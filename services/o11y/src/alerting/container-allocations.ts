@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { recordAlertFired, shouldSuppress } from './dedup';
+import {
+  readAlertEpisodeState,
+  transitionAlertEpisode,
+  writeAlertEpisodeState,
+} from './alert-episode';
 import { sendAlertNotification, type AlertPayload } from './notify';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
@@ -110,15 +115,124 @@ export async function evaluateContainerAllocations(
     })
   );
 
+  // The page tier is an episode, not a cooldown: one post per crossing, then
+  // silence until three consecutive ticks below the page threshold. A
+  // dimension above the page threshold never also emits a ticket or info:
+  // those tiers describe a condition the page has already escalated.
+  const abovePageThreshold = allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.page;
+  const pageState = await readAlertEpisodeState(
+    env.O11Y_ALERT_STATE,
+    'page:container_capacity',
+    'cloudflare',
+    NATIVE_CONTAINER_APP,
+    'containers'
+  );
+  const pageTransition = transitionAlertEpisode(
+    pageState.state,
+    abovePageThreshold ? 'above' : 'below'
+  );
+
+  if (!abovePageThreshold && pageState.absent) {
+    // A pre-episode page marker with no episode record means that page's
+    // episode is open; seed it as active and count this clear as the first of
+    // the three that close it. A recross before three resets the streak
+    // without paging; the third clear records the close.
+    const legacyPaged = await shouldSuppress(
+      env.O11Y_ALERT_STATE,
+      'page',
+      'container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers'
+    );
+    if (legacyPaged) {
+      const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
+      await writeAlertEpisodeState(
+        env.O11Y_ALERT_STATE,
+        'page:container_capacity',
+        'cloudflare',
+        NATIVE_CONTAINER_APP,
+        'containers',
+        seeded.state
+      );
+    }
+  }
+  if (pageTransition.page) {
+    // A cooldown marker from before episodes means this breach was already
+    // paged; seed the episode so a deploy does not duplicate the page. A
+    // stored closed episode is not missing state, so it pages immediately
+    // even while the marker from that page is still valid.
+    const alreadyPaged =
+      pageState.absent &&
+      (await shouldSuppress(
+        env.O11Y_ALERT_STATE,
+        'page',
+        'container_capacity',
+        'cloudflare',
+        NATIVE_CONTAINER_APP,
+        'containers'
+      ));
+    if (!alreadyPaged) {
+      await notifyFn(
+        {
+          alertType: 'container_capacity',
+          severity: 'page',
+          provider: 'cloudflare',
+          model: NATIVE_CONTAINER_APP,
+          clientName: 'containers',
+          allocatedInstances,
+          thresholdCount: CONTAINER_ALLOCATION_THRESHOLDS.page,
+          counts,
+        },
+        env
+      );
+    }
+    // Episode first: a failed marker write must not re-page the breach.
+    await writeAlertEpisodeState(
+      env.O11Y_ALERT_STATE,
+      'page:container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers',
+      pageTransition.state
+    );
+    if (!alreadyPaged) {
+      // Keep the cooldown marker so a lower severity for the same dimension is
+      // still suppressed for the cooldown window, exactly as before episodes.
+      await recordAlertFired(
+        env.O11Y_ALERT_STATE,
+        'page',
+        'container_capacity',
+        'cloudflare',
+        NATIVE_CONTAINER_APP,
+        'containers'
+      );
+    }
+  } else if (pageTransition.stateChanged) {
+    await writeAlertEpisodeState(
+      env.O11Y_ALERT_STATE,
+      'page:container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers',
+      pageTransition.state
+    );
+  }
+
+  // Above the page threshold the page tier owns the alert; do not fall through
+  // to ticket or info when the page cooldown marker has expired.
+  if (abovePageThreshold) return;
+
   const severity =
-    allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.page
-      ? 'page'
-      : allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.ticket
-        ? 'ticket'
-        : allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.info
-          ? 'info'
-          : null;
+    allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.ticket
+      ? 'ticket'
+      : allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.info
+        ? 'info'
+        : null;
   if (!severity) return;
+  // Below the page threshold there is no current page breach, so these tiers
+  // keep their pre-existing cooldown marker and the open episode does not veto
+  // them after that marker expires.
   const dimension = [
     severity,
     'container_capacity',

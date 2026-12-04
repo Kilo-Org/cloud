@@ -343,7 +343,7 @@ describe('handlePosthog', () => {
     expect(activity).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          details_json: { resource_hmac: hmacResourceRef(extra.id) },
+          details_json: { resource_hmac: await hmacResourceRef(extra.id) },
         }),
       ])
     );
@@ -592,7 +592,7 @@ async function setupSubmittedEffect(
     .set({
       progress_json: {
         provider_ref: options.providerRef ?? 'submitted',
-        encrypted_resource_ids: encryptDeletionResourceIds(personIds),
+        encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
         checkpoint_at: new Date().toISOString(),
       },
     })

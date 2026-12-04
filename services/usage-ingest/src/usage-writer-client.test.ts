@@ -234,10 +234,11 @@ describe('usage writer client', () => {
     });
     const sent = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
     expect(sent.metadata).toMatchObject({
-      user_prompt_prefix: null,
-      system_prompt_prefix: null,
-      abuse_delay: null,
-      abuse_downgraded_from: null,
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
     });
     pending.resolve(Response.json({ status: 'recorded', result }));
     expect(await outcome).toEqual({ kind: 'recorded', result });
@@ -309,20 +310,17 @@ describe('usage writer client', () => {
     }
   );
 
-  it.each([undefined, 'queue_vercel'] as const)(
-    'keeps the helper acknowledgement log for source %s',
-    async source => {
-      fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
-      expect(await recordLlmUsage(usage, { ...config, source })).toEqual({
-        kind: 'recorded',
-        result,
-      });
-      expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
-        usageId: usage.core.id,
-        outcome: 'recorded',
-      });
-    }
-  );
+  it('keeps the helper acknowledgement log for an unclassified caller', async () => {
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
+    expect(await recordLlmUsage(usage, config)).toEqual({
+      kind: 'recorded',
+      result,
+    });
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
+      usageId: usage.core.id,
+      outcome: 'recorded',
+    });
+  });
 
   it('does not let a throwing info sink turn a queue acknowledgement into invalid_response', async () => {
     vi.mocked(console.info).mockImplementation(() => {

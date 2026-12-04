@@ -795,6 +795,51 @@ describe('recoverMissedReviews', () => {
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
   });
 
+  it('does not restart a review whose source branch is excluded', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      manual_config: null,
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        excluded_base_branches: ['feature'],
+        repository_excluded_base_branches: [
+          { repository_id: 501, repo_full_name: 'acme/widgets', branches: ['release'] },
+        ],
+      },
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('restarts a manual review on an excluded source branch', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      manual_config: {
+        agentConfig: { review_style: 'balanced', focus_areas: [], model_slug: 'kilo/test' },
+        instructions: null,
+        outputMode: 'kilo',
+      },
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: { excluded_base_branches: ['feature'] },
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 1, skippedRetryRefused: 0 });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
+  });
+
   it('does not restart a configuration that cannot be read', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',

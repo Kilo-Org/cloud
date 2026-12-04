@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  readBundleSecret,
   readGmailPushSecret,
   resetStsReadMarkerForTest,
   secretsSource,
@@ -39,55 +38,67 @@ function storeSecret(value: string) {
 }
 
 describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
+  it('fixes production to STS and development to the Secrets Store', () => {
+    expect(secretsSource({ WORKER_ENV: 'production' })).toBe('sts');
+    expect(secretsSource({ WORKER_ENV: 'development' })).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
-  });
+  it.each([undefined, '', 'staging', 'dev', 'Production', 'sts', 'secrets-store'])(
+    'names no source for WORKER_ENV %j',
+    environment => {
+      expect(secretsSource({ WORKER_ENV: environment })).toBeUndefined();
+    }
+  );
 });
 
 describe('readGmailPushSecret', () => {
   it.each(NAMES)(
-    'reads %s from its binding by default and from the bundle under sts',
+    'reads %s from the bundle in production and from its binding in development',
     async name => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
       const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding };
 
-      expect(await readGmailPushSecret(env, name)).toBe('legacy-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
-
-      expect(await readGmailPushSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe(
+      expect(await readGmailPushSecret({ ...env, WORKER_ENV: 'production' }, name)).toBe(
         'bundle-value'
       );
-      expect(store.get).toHaveBeenCalledOnce();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
+      expect(store.get).not.toHaveBeenCalled();
 
-      // Flipping the variable back reads the legacy binding again.
-      expect(await readGmailPushSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)).toBe(
+      expect(await readGmailPushSecret({ ...env, WORKER_ENV: 'development' }, name)).toBe(
         'legacy-value'
       );
-      expect(store.get).toHaveBeenCalledTimes(2);
+      expect(store.get).toHaveBeenCalledOnce();
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
 
-  it('reads a plain Worker secret, which arrives as a string', async () => {
+  it('keeps production on the bundle whatever a leftover SECRETS_SOURCE says', async () => {
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding();
+    const env = {
+      INTERNAL_API_SECRET: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+      SECRETS_SOURCE: 'secrets-store',
+    };
+
+    expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
+    expect(store.get).not.toHaveBeenCalled();
+  });
+
+  it('reads a plain Worker secret in development, which arrives as a string', async () => {
     expect(
-      await readGmailPushSecret({ INTERNAL_API_SECRET: 'plain-value' }, 'INTERNAL_API_SECRET')
+      await readGmailPushSecret(
+        { INTERNAL_API_SECRET: 'plain-value', WORKER_ENV: 'development' },
+        'INTERNAL_API_SECRET'
+      )
     ).toBe('plain-value');
   });
 
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
 
     await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -95,28 +106,40 @@ describe('readGmailPushSecret', () => {
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('refuses every read without the STS binding or on an unknown source', async () => {
+  it('refuses production without the STS binding, and reads no legacy binding', async () => {
     const store = storeSecret('legacy-value');
-    const env = { INTERNAL_API_SECRET: store.secret, SECRETS_SOURCE: 'sts' };
+    const env = { INTERNAL_API_SECRET: store.secret, WORKER_ENV: 'production' };
 
     await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
       /STS service binding is missing/
     );
-    await expect(
-      readGmailPushSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'INTERNAL_API_SECRET')
-    ).rejects.toThrow(/SECRETS_SOURCE/);
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
-    await expect(readGmailPushSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /INTERNAL_API_SECRET is not configured/
-    );
+  it.each([undefined, 'staging', 'sts'])(
+    'refuses WORKER_ENV %j without reading either source',
+    async environment => {
+      const store = storeSecret('legacy-value');
+      const sts = stsBinding();
+      const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: environment };
+
+      await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
+        'WORKER_ENV must be either "production" or "development"'
+      );
+      expect(store.get).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed in development when the legacy binding is absent', async () => {
+    await expect(
+      readGmailPushSecret({ WORKER_ENV: 'development' }, 'INTERNAL_API_SECRET')
+    ).rejects.toThrow(/INTERNAL_API_SECRET is not configured/);
   });
 
-  it('serves every read in an isolate from one bundle call', async () => {
+  it('serves every production read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: sts.binding, WORKER_ENV: 'production' };
 
     expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
@@ -124,7 +147,7 @@ describe('readGmailPushSecret', () => {
   });
 });
 
-describe('the selected STS read marker', () => {
+describe('the production STS read marker', () => {
   beforeEach(() => {
     resetStsReadMarkerForTest();
   });
@@ -137,16 +160,16 @@ describe('the selected STS read marker', () => {
     return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
   }
 
-  it('logs once, on the first non-empty value the sts source serves', async () => {
+  it('logs once, on the first non-empty value production serves', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
     const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
 
-    const emptyEnv = { STS: empty.binding, SECRETS_SOURCE: 'sts' };
+    const emptyEnv = { STS: empty.binding, WORKER_ENV: 'production' };
     expect(await readGmailPushSecret(emptyEnv, 'INTERNAL_API_SECRET')).toBe('');
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: served.binding, WORKER_ENV: 'production' };
     await readGmailPushSecret(env, 'INTERNAL_API_SECRET');
     await readGmailPushSecret(env, 'INTERNAL_API_SECRET');
 
@@ -158,7 +181,7 @@ describe('the selected STS read marker', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
 
     await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -168,16 +191,18 @@ describe('the selected STS read marker', () => {
     expect(markerLines(log)).toEqual([]);
   });
 
-  it('is never logged by the legacy source or a raw bundle read', async () => {
+  it('is never logged by a development read', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
 
-    await readGmailPushSecret(
-      { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding },
-      'INTERNAL_API_SECRET'
-    );
-    expect(await readBundleSecret(sts.binding, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
+    expect(
+      await readGmailPushSecret(
+        { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding, WORKER_ENV: 'development' },
+        'INTERNAL_API_SECRET'
+      )
+    ).toBe('legacy-value');
 
+    expect(sts.getBundle).not.toHaveBeenCalled();
     expect(markerLines(log)).toEqual([]);
   });
 });

@@ -22,6 +22,9 @@ type Expected = {
   ref: string;
   workflows: string[];
   events: string[];
+  jobWorkflowEvents?: Record<string, string[]>;
+  directWorkflow?: true;
+  dynamic?: { grant: string }[];
   secrets: string[];
 };
 
@@ -51,8 +54,14 @@ const EXPECTED: Expected[] = [
     workload: 'ci-kilocode-app-key',
     environment: 'automation',
     ref: MAIN,
-    workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml'],
+    workflows: [
+      'nix-hashes.yml',
+      'prepare-jetbrains-release.yml',
+      'docs-sync.yml',
+      'v2-port-tracker.yml',
+    ],
     events: ['push', 'workflow_dispatch'],
+    jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
   },
   {
@@ -97,12 +106,22 @@ const EXPECTED: Expected[] = [
     secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK', 'KILOCODE_V2_SYNC_SLACK_WEBHOOK'],
   },
   {
-    workload: 'ci-kilocode-opencode-watch',
-    environment: 'automation',
+    workload: 'ci-kilocode-docs-sync',
+    environment: 'agent',
     ref: MAIN,
-    workflows: ['watch-opencode-releases.yml'],
+    workflows: ['docs-sync.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_OPENCODE_WATCH_SLACK_WEBHOOK'],
+    directWorkflow: true,
+    secrets: [],
+  },
+  {
+    workload: 'ci-kilocode-v2-port-tracker',
+    environment: 'agent',
+    ref: MAIN,
+    workflows: ['v2-port-tracker.yml'],
+    events: ['push', 'workflow_dispatch'],
+    directWorkflow: true,
+    secrets: [],
   },
 ];
 
@@ -129,7 +148,7 @@ function claims(
   };
 }
 
-async function fixture(environment: 'production' | 'staging' | 'development'): Promise<{
+async function fixture(environment: 'production' | 'staging'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -142,29 +161,39 @@ async function fixture(environment: 'production' | 'staging' | 'development'): P
   return { verify: async body => verifier.verify(await signToken(github, body)) };
 }
 
-const cases = EXPECTED.flatMap(policy =>
-  policy.workflows.flatMap(file =>
-    policy.events.map(event => [policy.workload, file, event, policy] as const)
-  )
+const workflowCases = EXPECTED.flatMap(policy =>
+  policy.workflows.map(file => ({
+    policy,
+    file,
+    events: policy.jobWorkflowEvents?.[file] ?? policy.events,
+  }))
+);
+const cases = workflowCases.flatMap(({ policy, file, events }) =>
+  events.map(event => [policy.workload, file, event, policy] as const)
 );
 
 describe('shipped Kilo-Org/kilocode policies', () => {
   it('load with exactly the requested identity and secrets, production only, bundles in /ci', () => {
     const shipped = policyIndex
       .all()
-      .filter(policy => policy.identity.kind === 'github-oidc')
-      .filter(policy => policy.workload.startsWith('ci-kilocode-'));
+      .filter(
+        policy =>
+          policy.identity.kind === 'github-oidc' && policy.identity.repositoryId === REPOSITORY_ID
+      );
     expect(shipped.map(policy => policy.workload).sort()).toEqual(
       EXPECTED.map(policy => policy.workload).sort()
     );
     for (const expected of EXPECTED) {
       const policy = policyIndex.get('production', expected.workload);
+      if (policy === null || policy.identity.kind !== 'github-oidc') {
+        throw new Error(`${expected.workload} is not served as a GitHub workload in production`);
+      }
       expect(policy, expected.workload).toMatchObject({
         workload: expected.workload,
         environments: ['production'],
         secrets: expected.secrets,
-        audiences: [],
-        scopes: [],
+        audiences: expected.directWorkflow ? ['uts'] : [],
+        scopes: expected.directWorkflow ? ['uts:bot-token.mint'] : [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/kilocode',
@@ -177,10 +206,19 @@ describe('shipped Kilo-Org/kilocode policies', () => {
           legacySubject: true,
         },
       });
-      expect(policy?.dynamic ?? [], expected.workload).toEqual([]);
+      expect(policy.dynamic, expected.workload).toEqual(expected.dynamic ?? []);
+      expect(policy.environmentGrants, expected.workload).toEqual({});
+      expect(policy.identity.jobWorkflowEvents, expected.workload).toEqual(
+        expected.jobWorkflowEvents === undefined
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(expected.jobWorkflowEvents).map(([file, events]) => [
+                pinned(file, expected.ref),
+                events,
+              ])
+            )
+      );
       expect(policyIndex.get('staging', expected.workload)).toBeNull();
-      expect(policyIndex.get('development', expected.workload)).toBeNull();
-      if (policy === null) throw new Error(`${expected.workload} is not served in production`);
       expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${expected.workload}` });
     }
   });
@@ -217,35 +255,32 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
-  it.each(cases)(
-    'refuses %s for %s on an unlisted event',
-    async (workload, file, _event, policy) => {
-      const { verify } = await fixture('production');
-      const unlisted = [
-        'push',
-        'schedule',
-        'workflow_dispatch',
-        'workflow_run',
-        'pull_request',
-        'pull_request_target',
-        'issues',
-        'issue_comment',
-        'merge_group',
-        'workflow_call',
-      ].filter(event => !policy.events.includes(event));
-      expect(unlisted.length).toBeGreaterThan(0);
-      for (const event of unlisted) {
-        expect(
-          await verify(claims(policy.environment, file, event, policy.ref)),
-          event
-        ).toMatchObject({
-          status: 'denied',
-          reason: 'identity_rejected',
-          subject: { actor: workload, claims: { event_name: event } },
-        });
-      }
+  it.each(workflowCases)('refuses $file on an unlisted event', async ({ policy, file, events }) => {
+    const { verify } = await fixture('production');
+    const unlisted = [
+      'push',
+      'schedule',
+      'workflow_dispatch',
+      'workflow_run',
+      'pull_request',
+      'pull_request_target',
+      'issues',
+      'issue_comment',
+      'merge_group',
+      'workflow_call',
+    ].filter(event => !events.includes(event));
+    expect(unlisted.length).toBeGreaterThan(0);
+    for (const event of unlisted) {
+      expect(
+        await verify(claims(policy.environment, file, event, policy.ref)),
+        event
+      ).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: policy.workload, claims: { event_name: event } },
+      });
     }
-  );
+  });
 
   it.each(EXPECTED)('refuses an unlisted workflow in $environment', async policy => {
     const { verify } = await fixture('production');
@@ -259,6 +294,18 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     ]) {
       if (policy.workflows.includes(file)) continue;
       const event = policy.events[0] ?? 'workflow_dispatch';
+      // Another workload may list this file on the same environment, ref and event.
+      if (
+        workflowCases.some(
+          entry =>
+            entry.file === file &&
+            entry.policy.environment === policy.environment &&
+            entry.policy.ref === policy.ref &&
+            entry.events.includes(event)
+        )
+      ) {
+        continue;
+      }
       const body = claims(policy.environment, 'x.yml', event, policy.ref);
       body.job_workflow_ref = pinned(file, policy.ref);
       expect(await verify(body), file).toMatchObject({
@@ -268,9 +315,9 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
-  it('refuses a listed workflow from another GitHub environment', async () => {
+  it('resolves a listed workflow to only the workload bound to its GitHub environment', async () => {
     const { verify } = await fixture('production');
-    for (const policy of EXPECTED) {
+    for (const { policy, file, events } of workflowCases) {
       for (const environment of [
         'release',
         'release-keys',
@@ -279,15 +326,95 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         'agent',
       ]) {
         if (environment === policy.environment) continue;
-        const file = policy.workflows[0] ?? '';
-        const event = policy.events[0] ?? '';
+        const event = events[0] ?? '';
         const outcome = await verify(claims(environment, file, event, policy.ref));
-        expect(outcome, `${policy.workload} in ${environment}`).toMatchObject({
-          status: 'denied',
-          reason: 'identity_rejected',
-        });
+        const other = workflowCases.find(
+          entry =>
+            entry.file === file &&
+            entry.policy.environment === environment &&
+            entry.policy.ref === policy.ref &&
+            entry.events.includes(event)
+        );
+        expect(outcome, `${file} in ${environment}`).toMatchObject(
+          other
+            ? { status: 'verified', workload: other.policy.workload }
+            : { status: 'denied', reason: 'identity_rejected' }
+        );
       }
     }
+  });
+
+  it('refuses docs-sync without the exact job workflow, repository, owner and subject', async () => {
+    const { verify } = await fixture('production');
+    const base = {
+      ...claims('agent', 'docs-sync.yml', 'schedule'),
+      sub: 'repo:Kilo-Org/kilocode:environment:agent',
+    };
+    const changes: Record<string, string>[] = [
+      { job_workflow_ref: pinned('docs-sync.yaml') },
+      { job_workflow_ref: pinned('x-docs-sync.yml') },
+      { repository_id: '999999999' },
+      { repository_owner_id: '1' },
+      { sub: 'repo:Kilo-Org/kilocode:environment:automation' },
+      { sub: 'repo:Kilo-Org/other:environment:agent' },
+      { workflow_ref: pinned('other.yml') },
+    ];
+    for (const change of changes) {
+      expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({
+        status: 'denied',
+      });
+    }
+    const direct: Record<string, string> = { ...base };
+    delete direct.job_workflow_ref;
+    expect(await verify(direct)).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-docs-sync',
+    });
+    expect(await verify({ ...direct, workflow_ref: pinned('other.yml') })).toMatchObject({
+      status: 'denied',
+    });
+    expect(await verify({ ...direct, job_workflow_ref: pinned('other.yml') })).toMatchObject({
+      status: 'denied',
+    });
+  });
+
+  it('separates the Landing mint identity from the existing bundle identity', async () => {
+    const { verify } = await fixture('production');
+    const workflow = 'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main';
+    const body = {
+      repository: 'Kilo-Org/kilocode-landing',
+      repository_id: '1033243276',
+      repository_owner_id: OWNER_ID,
+      ref: MAIN,
+      workflow_ref: workflow,
+      event_name: 'workflow_dispatch',
+      run_id: '4242',
+    };
+    const subject = `repo:Kilo-Org@${OWNER_ID}/kilocode-landing@1033243276:environment:`;
+    const direct = { ...body, sub: `${subject}review-bot`, environment: 'review-bot' };
+    expect(await verify(direct)).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-landing-review-bot',
+    });
+    expect(await verify({ ...direct, event_name: 'push' })).toMatchObject({ status: 'denied' });
+    expect(
+      await verify({ ...direct, sub: 'repo:Kilo-Org/kilocode-landing:environment:review-bot' })
+    ).toMatchObject({ status: 'denied' });
+    expect(
+      await verify({
+        ...body,
+        sub: `${subject}production`,
+        environment: 'production',
+        job_workflow_ref: workflow,
+      })
+    ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-landing-review' });
+    expect(policyIndex.get('production', 'ci-kilocode-landing-review-bot')).toMatchObject({
+      audiences: ['uts'],
+      scopes: ['uts:bot-token.mint'],
+      secrets: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
   });
 
   it('refuses publish.yml from the release environment, which is not the trusted one', async () => {
@@ -453,7 +580,12 @@ secrets: [APP_SECRET]
       expect(policyIndex.get('production', 'ci-kilocode-app-key')?.identity).toMatchObject({
         environment: 'automation',
         refs: [MAIN],
-        jobWorkflowRefs: [pinned('nix-hashes.yml'), pinned('prepare-jetbrains-release.yml')],
+        jobWorkflowRefs: [
+          pinned('nix-hashes.yml'),
+          pinned('prepare-jetbrains-release.yml'),
+          pinned('docs-sync.yml'),
+          pinned('v2-port-tracker.yml'),
+        ],
         events: ['push', 'workflow_dispatch'],
       });
     });
@@ -461,6 +593,7 @@ secrets: [APP_SECRET]
     it('refuses every other workflow file on refs/heads/v2 in automation', async () => {
       const { verify } = await fixture('production');
       for (const file of [
+        'docs-sync.yml',
         'nix-hashes.yml',
         'prepare-jetbrains-release.yml',
         'security-findings-notify.yml',
@@ -567,16 +700,15 @@ secrets: [APP_SECRET]
     });
   });
 
-  it.each(['staging', 'development'] as const)(
-    'serves none of them from %s STS',
-    async environment => {
-      const { verify } = await fixture(environment);
-      expect(
-        await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))
-      ).toMatchObject({
-        status: 'denied',
-        reason: 'environment_mismatch',
-      });
-    }
-  );
+  it.each(['staging'] as const)('serves none of them from %s STS', async environment => {
+    const { verify } = await fixture(environment);
+    expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+    expect(await verify(claims('automation', 'docs-sync.yml', 'schedule'))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+  });
 });

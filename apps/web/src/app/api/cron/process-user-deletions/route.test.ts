@@ -1,8 +1,8 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@/lib/user/deletion-queue/deletion-worker', () => ({
   runUserDeletionWorker: jest.fn(),

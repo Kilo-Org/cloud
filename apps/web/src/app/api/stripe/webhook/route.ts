@@ -1,9 +1,8 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { headers } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 import { captureException } from '@sentry/nextjs';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import Stripe from 'stripe';
 
 const SIGNATURE_FAILURE_REPORT_INTERVAL_MS = 60_000;
@@ -27,7 +26,8 @@ export async function POST(req: Request): Promise<NextResponse<unknown>> {
     return new NextResponse('Webhook Error', { status: 400 });
   }
 
-  if (!getEnvVariable('STRIPE_WEBHOOK_SECRET')) {
+  const webhookSecret = await readServerSecret('STRIPE_WEBHOOK_SECRET').catch(() => '');
+  if (!webhookSecret) {
     const error = new Error('STRIPE_WEBHOOK_SECRET is not set');
     console.error(error.message);
     captureException(error);
@@ -37,11 +37,9 @@ export async function POST(req: Request): Promise<NextResponse<unknown>> {
   try {
     let event: Stripe.Event;
     try {
-      event = client.webhooks.constructEvent(
-        body,
-        signature,
-        getEnvVariable('STRIPE_WEBHOOK_SECRET')
-      );
+      // Signature verification needs only the webhook secret, not the API key, so the static
+      // verifier keeps a rejected delivery from reading STRIPE_SECRET_KEY.
+      event = Stripe.webhooks.constructEvent(body, signature, webhookSecret);
     } catch (err: unknown) {
       if (err instanceof Stripe.errors.StripeSignatureVerificationError) {
         reportSignatureFailure(err);

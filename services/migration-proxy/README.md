@@ -11,7 +11,8 @@ exactly what is on `main` at an attested commit.
   jurisdiction. It is the single-run lock and holds the runs, the blob and GitHub caches, the
   recorded session pairs and the audit outbox. It owns the one container (`ctx.container`).
 - **Container** (`container/`): Node 24 with `pg` and drizzle-orm, one Postgres session per run
-  with `verify-full` TLS against `ca-bundle.pem` (only the Supabase Root 2021 CA). A standalone
+  with `verify-full` TLS against `ca-bundle.pem` (only the Supabase Root 2021 CA; the UTS
+  production migration workflow pins its SHA-256 in `services/uts/production-migration-target.json`). A standalone
   package outside the pnpm workspace: its own `pnpm-lock.yaml`, exact pins, a digest-pinned base
   image, pnpm pinned by sha512, built from `container/` alone. HTTP(S) out is refused by two
   intercepts registered before `start()`; Postgres TCP stays open.
@@ -79,7 +80,12 @@ at `pg_stat_activity` and `pg_stat_progress_create_index` for progress.
 
 Every environment rule derives from `MIGRATION_PROXY_ENVIRONMENT` (`src/config.ts`), which also
 fixes the identity the attestation re-check expects (`ci-db-migrate` on `deploy-production.yml`,
-or `ci-db-migrate-staging` on `deploy-staging.yml`).
+or `ci-db-migrate-staging` on `deploy-staging.yml`). It accepts `production` and `staging` only:
+the local stack (contract §10 step 5) runs as `staging` and marks itself with
+`MIGRATION_PROXY_LOCAL: "1"` in `test/fixtures/e2e/wrangler.jsonc`, which a deployed
+configuration never sets. That marker, and no environment name, is what lets the fixture use a
+loopback fake GitHub and what makes the Worker address the plain Durable Object namespace and skip
+the deployed container `instance` name, neither of which workerd implements.
 
 | Var | Production | Staging |
 |---|---|---|
@@ -89,11 +95,36 @@ or `ci-db-migrate-staging` on `deploy-staging.yml`).
 | `MIGRATION_SESSION_SAMPLE_MINUTES` | `60` | `0` (required in direct mode) |
 | `MIGRATION_DB_TARGET` | the direct host, `<host>:5432/postgres` (set by setup) | `db.xrcpuwfztrhiazsslhuu.supabase.co:5432/postgres` |
 | `MIGRATION_PROXY_GITHUB_APP_ID`, `..._INSTALLATION_ID`, `MIGRATION_REVIEW_BASELINE_SHA` | set by setup | set by setup |
+| `MIGRATION_PROXY_GITHUB_RELAY_MINT` | not supported | unset (direct mint); `staging` uses the relay for minting |
+| `MIGRATION_PROXY_LOCAL` | unset | unset (only the local fixture sets `"1"`) |
 
 Until setup fills the empty values, every request answers `config_invalid`. The bundle
 (`/workloads/migration-proxy`) holds `MIGRATION_PROXY_DB_PASSWORD` and
 `MIGRATION_PROXY_GITHUB_APP_KEY`; production's password is the `kilo_migration_proxy` one, never
 `postgres`'s. The password reaches the container only in the `/apply` body.
+
+The mint opt-in requires the pinned staging App and installation and the read relay URL. It
+uses a separate staging STS scope from the read and proof routes. A refusal makes GitHub
+unavailable for that attempt; it does not fall back to a direct mint. See the GitHub relay
+README for the rollout and rollback order.
+
+## GitHub mint proof (not wired to the Worker)
+
+`mintGithubProofToken` in `src/github.ts` is a code-only entrypoint for a separately approved
+proof. It uses the existing proxy key accessor for the pinned App and installation, plus a distinct
+relay authorization provider for `github-relay:migration-proxy.mint-proof`. Normal runs still mint
+with `contents:read` and `pull_requests:read`; they never call this helper. This does not grant
+the proof scope or enable the relay control. Live use requires separate approval of the exact
+merged revision and execution path, including access to key custody and the dedicated proof scope.
+
+The relay's contents route does not allow root `package.json`. For one approved read of that file,
+derive its blob SHA in a trusted checkout with `git rev-parse <reviewed-main-sha>:package.json`
+and verify the file is approved for the proof. Use exactly one
+GET of the existing `/migration-proxy/repos/Kilo-Org/cloud/git/blobs/<blob-sha>` path, with the
+contents-only installation token in memory and the relay's existing **read** authorization. Do not
+call `createGithubClient` for that GET: it would mint a new, broader token. Refuse redirects and do
+not retry or fall back. Record only redacted outcomes, never the response body, credentials or
+headers. Any off-allowlist verification is a separate approved operation, not a client fallback.
 
 ## Owner-approval check
 

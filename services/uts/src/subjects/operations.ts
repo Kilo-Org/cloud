@@ -1,16 +1,26 @@
 import {
   type AccountImportAnswer,
-  AccountImportRequestSchema,
+  type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
+  type AuthorityHoldAction,
+  type AuthorityHoldAnswer,
+  AuthorityHoldPrepareSchema,
+  AuthorityHoldReferenceSchema,
   type AuthorityKind,
+  CredentialRemovalRequestSchema,
+  type GuidedImportEvidence,
   EmailSyncRequestSchema,
+  type ImportReplayMode,
   MembershipSyncRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
   SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
+  UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -72,6 +82,18 @@ export async function runSubjectOperation(
   if (!reasonAllowed(operation, request.reason)) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
+  // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
+  // as that same user) and for its authority outbox's two reasons. `actor` narrows the shape only:
+  // the trust boundary is the Web workload itself, not a proof from the end user.
+  if (
+    workload === 'web' &&
+    operation === 'end-browser-sessions' &&
+    !(request.reason === 'sign_out'
+      ? request.actor === `user:${request.subject}`
+      : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+  ) {
+    return { outcome: 'refused', error: 'reason_not_allowed' };
+  }
   let row;
   try {
     row = await deps.subjects(store =>
@@ -113,6 +135,7 @@ export async function runSubjectOperation(
 export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
+  | { outcome: 'not_ready' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
 /** Seconds an import waits for the SSO sync it needs. */
@@ -120,24 +143,73 @@ export const SSO_SYNC_RETRY_SECONDS = 60;
 
 export async function runAccountImport(
   deps: SubjectDeps,
-  body: unknown,
-  workload: string
+  request: AccountImportRequest,
+  workload: string,
+  {
+    enforceSsoPolicy = false,
+    replayMode,
+    guidedImport,
+  }: {
+    enforceSsoPolicy?: boolean;
+    replayMode?: ImportReplayMode;
+    guidedImport?: GuidedImportEvidence;
+  } = {}
 ): Promise<ImportResult> {
-  const parsed = AccountImportRequestSchema.safeParse(body);
-  if (!parsed.success) return { outcome: 'invalid_request' };
-  const request = parsed.data;
   try {
     const row = await deps.subjects(store =>
-      store.importAccount({ environment: deps.environment, workload, request, rpId: deps.rpId })
+      store.importAccount({
+        environment: deps.environment,
+        workload,
+        request,
+        rpId: deps.rpId,
+        enforceSsoPolicy,
+        replayMode,
+        ...(guidedImport === undefined ? {} : { guidedImport }),
+      })
     );
     switch (row.outcome) {
+      case 'unavailable':
+        return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
       case 'imported':
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
+      case 'replayed_exact':
+        return replayMode === UTS_EXACT_IMPORT_REPLAY || replayMode === UTS_EXACT_PORTABLE_REPLAY
+          ? {
+              outcome: 'already_imported',
+              account_id: request.app_user_id,
+              replay_attestation: replayMode,
+            }
+          : { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+      case 'imported_mailbox':
+      case 'replayed_mailbox':
+        if (replayMode !== UTS_EXACT_MAILBOX_REPLAY)
+          return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+        return {
+          outcome: row.outcome === 'imported_mailbox' ? 'imported' : 'already_imported',
+          account_id: request.app_user_id,
+          replay_attestation: replayMode,
+        };
       default:
         return row;
     }
   } catch (error) {
+    if (
+      replayMode !== undefined &&
+      error instanceof IdentityStoreError &&
+      error.sqlState === '42883'
+    ) {
+      return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+    }
+    // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
+    if (
+      error instanceof IdentityStoreError &&
+      error.sqlState === '23505' &&
+      error.table === 'sign_in_methods' &&
+      error.constraint === 'sign_in_methods_provider_subject_key'
+    ) {
+      return { outcome: 'refused', error: 'identity_taken' };
+    }
     const failure = storeFailure(error, 'accounts.import');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
@@ -150,18 +222,30 @@ export type AuthorityResult =
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
+export type AuthoritySyncKind = AuthorityKind | 'email-unconfirmed';
+
 async function syncOf(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess: boolean
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
-    case 'email': {
+    case 'credential-removal': {
+      const parsed = CredentialRemovalRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
+    case 'email':
+    case 'email-unconfirmed': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
       const request = parsed.data;
+      if ((kind === 'email-unconfirmed') !== (request.move !== undefined)) return null;
       const row = await deps.subjects(store =>
         store.syncPrimaryEmail({
           ...caller,
@@ -170,6 +254,8 @@ async function syncOf(
           sourceVersion: request.source_version,
           subject: request.subject,
           primaryEmail: request.primary_email,
+          move: request.move?.kind,
+          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -215,13 +301,14 @@ async function syncOf(
 
 export async function runAuthoritySync(
   deps: SubjectDeps,
-  kind: AuthorityKind,
+  kind: AuthoritySyncKind,
   body: unknown,
-  workload: string
+  workload: string,
+  revokeEmailAccess = false
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload);
+    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'
@@ -236,7 +323,53 @@ export async function runAuthoritySync(
   if ((await deps.publish(row.feedEntries)) === 'unpublished') {
     return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
   }
-  return { outcome: row.outcome, operation_id: operationId };
+  if (row.outcome === 'refused') {
+    return {
+      outcome: 'refused',
+      error: row.error,
+      operation_id: operationId,
+      ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+      ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+    };
+  }
+  return {
+    outcome: row.outcome,
+    operation_id: operationId,
+    ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
+    ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+  };
+}
+
+export async function runAuthorityHold(
+  deps: SubjectDeps,
+  action: AuthorityHoldAction,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const caller = { environment: deps.environment, workload };
+  try {
+    if (action === 'prepare') {
+      const parsed = AuthorityHoldPrepareSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
+    const parsed = AuthorityHoldReferenceSchema.safeParse(body);
+    if (!parsed.success) return { outcome: 'invalid_request' };
+    return await deps.subjects(store =>
+      store.authorityHold({ ...caller, action, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
 }
 
 export type AppEventsResult =

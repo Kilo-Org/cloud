@@ -1,10 +1,17 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
+  KILO_API_AUDIENCE,
   AuthorizationServerMetadataSchema,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   IntrospectionResponseSchema,
   TokenResponseSchema,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   UtsAccessTokenClaimsSchema,
+  UTS_MAX_TOKENS_PER_CALL,
+  UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
+  resourceOriginOf,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -22,6 +29,7 @@ import { signerForGrant } from '../../src/keys/signer-choice';
 import type { AuthorizationHandoff, PendingAuthorization } from '../../src/oauth/authorize';
 import { type OAuthDeps, handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
+import { completeMint } from '../../src/oauth/token-endpoint';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
 import {
   firstPartyRefreshToken,
@@ -29,6 +37,7 @@ import {
   grantIdOfCode,
   randomCredential,
 } from '../../src/token/credentials';
+import { envSettings } from '../secrets-support';
 import { keySet } from './support';
 import {
   INTROSPECT_URL,
@@ -43,6 +52,7 @@ import {
   recordingPublisher,
   unexpectedStore,
   storeFailure,
+  testScopes,
 } from './oauth-support';
 import { config, env, noSignInMethods } from './test-env';
 
@@ -64,6 +74,49 @@ async function verifiedClaims(token: string, audience: string) {
   });
   return { claims: UtsAccessTokenClaimsSchema.parse(payload), kid: protectedHeader.kid ?? '' };
 }
+
+it('returns a prepared token response while the receipt recorder is still pending', async () => {
+  const stalled = Promise.withResolvers<void>();
+  const recordMintCompletion = vi.fn(() => stalled.promise);
+  const deps = oauthDeps(fakeGrants().access, { recordMintCompletion });
+  try {
+    const response = await Promise.race([
+      completeMint(
+        deps,
+        { kind: 'first_party', clientId: 'kilo-cli' },
+        crypto.randomUUID(),
+        minted(),
+        null,
+        'refresh_token'
+      ),
+      scheduler.wait(2000).then(() => {
+        throw new Error('successful mint waited for its stalled recorder');
+      }),
+    ]);
+    expect(response.status).toBe(200);
+    expect(TokenResponseSchema.parse(await response.json()).issued_tokens).toHaveLength(1);
+    expect(recordMintCompletion).toHaveBeenCalledTimes(1);
+  } finally {
+    stalled.resolve();
+  }
+});
+
+it('refuses to sign an account-only scope bound to an organization', async () => {
+  const response = await completeMint(
+    oauthDeps(fakeGrants().access),
+    { kind: 'confidential_web', clientId: 'kilo-web' },
+    crypto.randomUUID(),
+    minted({
+      orgId: crypto.randomUUID(),
+      orgRole: 'member',
+      scopes: ['session-ingest:instances.read'],
+    }),
+    null,
+    'refresh_token'
+  );
+  expect(response.status).toBe(400);
+  expect(await errorOf(response)).toBe('invalid_grant');
+});
 
 describe('token endpoint: authorization_code', () => {
   it('exchanges a first-party code with a DPoP proof for a grant and signed tokens', async () => {
@@ -139,6 +192,60 @@ describe('token endpoint: authorization_code', () => {
     });
     expect(claims.exp - claims.iat).toBe(600);
     expect(signerOfTokenKid(kid)).toBe(await signerForGrant(exchange.grantId));
+  });
+
+  it('mints one token per extension scope at the per-call cap and refuses a ninth', async () => {
+    // The eight scopes the browser extension requests in one authorization. Each mints its own
+    // token, so the set names exactly the per-call cap and cannot grow without a design change.
+    const scopes = [
+      'kilo-api:profile.read',
+      'kilo-api:organizations.read',
+      'kilo-gateway:inference',
+      'kilo-api:model-preferences.read',
+      'kilo-api:model-preferences.write',
+      'kilo-api:exa.search',
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
+    ].sort();
+    expect(scopes).toHaveLength(UTS_MAX_TOKENS_PER_CALL);
+    const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const fields = {
+      grant_type: 'authorization_code',
+      code: randomCredential(),
+      redirect_uri: redirect,
+      client_id: 'kilo-extension',
+      code_verifier: VERIFIER,
+      scope: scopes.join(' '),
+    };
+    const key = await dpopKey();
+    const grants = fakeGrants({
+      exchangeCode: async () => ({
+        outcome: 'issued',
+        refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+        ...minted({ scopes, tokenIds: scopes.map(() => crypto.randomUUID()) }),
+        subjectId: 'extension-subject',
+      }),
+    });
+    const response = await call(
+      formRequest('/token', fields, { DPoP: await dpopProof(key) }),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(200);
+    const body = TokenResponseSchema.parse(await response.json());
+    expect(body.issued_tokens).toHaveLength(UTS_MAX_TOKENS_PER_CALL);
+    expect(body.issued_tokens.map(token => token.scope).sort()).toEqual(scopes);
+
+    const ninth = 'kilo-api:sessions.write';
+    const refused = await call(
+      formRequest(
+        '/token',
+        { ...fields, code: randomCredential(), scope: [...scopes, ninth].join(' ') },
+        { DPoP: await dpopProof(key) }
+      ),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(refused.status).toBe(400);
+    expect(await errorOf(refused)).toBe('invalid_scope');
   });
 
   it('needs a DPoP proof from a first-party client and refuses one from a third-party client', async () => {
@@ -371,7 +478,9 @@ describe('token endpoint: refresh_token', () => {
       );
       expect(after.status).toBe(400);
       expect(await errorOf(after)).toBe('invalid_scope');
-      expect(stored.calls).toHaveLength(1);
+      expect(stored.calls.map(({ method }) => method)).toEqual(
+        firstPartyClient ? ['refreshFirstParty'] : ['refreshThirdParty']
+      );
       expect(signed).toBe(false);
     }
   );
@@ -473,6 +582,7 @@ describe('token endpoint: refresh_token', () => {
     expect(body.refresh_token).not.toBe(presented);
     const { claims } = await verifiedClaims(body.access_token, 'mcp');
     expect(claims).toMatchObject({ sid: familyId, client_id: THIRD_PARTY });
+    expect(grants.calls.map(({ method }) => method)).toEqual(['refreshThirdParty']);
   });
 
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
@@ -591,6 +701,7 @@ describe('token endpoint: request shape', () => {
             signIn: unexpectedStore,
             methods: noSignInMethods,
             userCodeSecret: 'A'.repeat(43),
+            scopes: testScopes,
           },
         },
       })
@@ -696,6 +807,64 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
+  it('persists more than eight registered CLI scopes for a personal grant', async () => {
+    const cliScopes = Object.entries(UTS_SCOPE_REGISTRY)
+      .filter(
+        ([, entry]) =>
+          entry.issuance === 'grant' &&
+          entry.allowedClients.includes('kilo-cli') &&
+          !entry.requiresOrgClaim
+      )
+      .map(([scope]) => scope)
+      .sort();
+    // The CLI's scopes span more audiences than one authorization may name; the audience limit
+    // has its own test below, so this one keeps the scopes of the first audiences that fit.
+    const audiences = [...new Set(cliScopes.map(scope => scope.split(':')[0]))].slice(
+      0,
+      UTS_MAX_TOKENS_PER_CALL
+    );
+    const scopes = cliScopes.filter(scope => audiences.includes(scope.split(':')[0]));
+    expect(scopes.length).toBeGreaterThan(8);
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const response = await call(
+      authorizeUrl({ ...base, scope: scopes.join(' ') }),
+      oauthDeps(grants.access, { handoff: approve })
+    );
+    expect(redirectOf(response).searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toEqual([
+      { method: 'issueCode', input: expect.objectContaining({ scopes }) },
+    ]);
+  });
+
+  it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`);
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = oauthDeps(grants.access, { handoff: approve, scopes: () => policy });
+    const refused = await call(authorizeUrl({ ...base, scope: scopes.join(' ') }), deps);
+    expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
+    const accepted = await call(authorizeUrl({ ...base, scope: scopes.slice(1).join(' ') }), deps);
+    expect(redirectOf(accepted).searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toHaveLength(1);
+  });
+
+  it('refuses nine registered audiences before handing off to sign-in', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 9 }, (_, index) => `service${index}:read`);
+    const grants = fakeGrants();
+    const response = await call(
+      authorizeUrl({ ...base, scope: scopes.join(' ') }),
+      oauthDeps(grants.access, {
+        scopes: scope => ({ ...policy, audience: scope.split(':')[0] }),
+      })
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_target');
+    expect(grants.calls).toEqual([]);
+  });
+
   it('shows an error without redirecting for a bad client or redirect URI', async () => {
     const deps = oauthDeps(fakeGrants().access, {
       handoff: approve,
@@ -716,15 +885,130 @@ describe('authorization endpoint', () => {
     }
   });
 
+  it('only issues extension codes for an enrolled callback and a scope the registry admits', async () => {
+    const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = oauthDeps(grants.access, { handoff: approve });
+    const enabled = { ...deps, config: { ...config, extensionRedirectUris: [redirect] } };
+    const inputs = {
+      ...base,
+      client_id: 'kilo-extension',
+      redirect_uri: redirect,
+      resource: 'http://localhost:3000',
+      scope: 'kilo-api:profile.read',
+    };
+    const disabled = await call(authorizeUrl(inputs), deps);
+    expect(disabled.status).toBe(400);
+    expect(disabled.headers.get('Location')).toBeNull();
+
+    const wrongCallback = await call(
+      authorizeUrl({ ...inputs, redirect_uri: `${redirect}/elsewhere` }),
+      enabled
+    );
+    expect(wrongCallback.status).toBe(400);
+    expect(wrongCallback.headers.get('Location')).toBeNull();
+
+    const wrongScope = redirectOf(
+      await call(authorizeUrl({ ...inputs, scope: 'kilo-api:sessions.write' }), enabled)
+    );
+    expect(wrongScope.searchParams.get('error')).toBe('invalid_scope');
+    const wrongAudience = redirectOf(
+      await call(authorizeUrl({ ...inputs, resource: 'http://localhost:3010' }), enabled)
+    );
+    expect(wrongAudience.searchParams.get('error')).toBe('invalid_target');
+    const wrongTenant = redirectOf(
+      await call(authorizeUrl({ ...inputs, org: crypto.randomUUID() }), enabled)
+    );
+    expect(wrongTenant.searchParams.get('error')).toBe('invalid_request');
+    expect(grants.calls).toEqual([]);
+
+    const approved = redirectOf(await call(authorizeUrl(inputs), enabled));
+    expect(`${approved.origin}${approved.pathname}`).toBe(redirect);
+    expect(approved.searchParams.get('state')).toBe(inputs.state);
+    expect(approved.searchParams.get('iss')).toBe(config.endpoints.issuer);
+    expect(approved.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'issueCode',
+        input: {
+          client: { kind: 'first_party', clientId: 'kilo-extension' },
+          scopes: ['kilo-api:profile.read'],
+          audiences: ['kilo-api'],
+          orgId: null,
+        },
+      },
+    ]);
+  });
+
+  it('stores a selected organization only for the exact extension scope profile and approved target', async () => {
+    const [redirect] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
+    const resource = resourceOriginOf('production', KILO_API_AUDIENCE);
+    if (redirect === undefined || resource === null)
+      throw new Error('missing extension release origins');
+    const orgId = crypto.randomUUID();
+    const browserSessionId = crypto.randomUUID();
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const inputs = {
+      ...base,
+      client_id: 'kilo-extension',
+      redirect_uri: redirect,
+      resource,
+      scope: KILO_EXTENSION_ORG_AGENT_SCOPES.join(' '),
+      org: orgId,
+    };
+    const depsFor = (approvedOrg: string | null, enabled = true) => ({
+      ...oauthDeps(grants.access, {
+        handoff: async () => ({
+          status: 'approved',
+          approval: {
+            accountId: 'oauth/user',
+            amr: ['sso'],
+            authTime: new Date(),
+            browserSessionId,
+            clientKind: 'first_party',
+            orgId: approvedOrg,
+          },
+        }),
+      }),
+      config: {
+        ...config,
+        environment: 'production' as const,
+        extensionReleaseClient: true,
+        ...(enabled ? { extensionSelectedOrg: true as const } : {}),
+      },
+    });
+    const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
+    expect(off.searchParams.get('error')).toBe('invalid_request');
+    const uncorrelated = redirectOf(
+      await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId))
+    );
+    expect(uncorrelated.searchParams.get('error')).toBe('invalid_request');
+    for (const other of [null, crypto.randomUUID()]) {
+      const refused = redirectOf(await call(authorizeUrl(inputs), depsFor(other)));
+      expect(refused.searchParams.get('error')).toBe('access_denied');
+    }
+    expect(grants.calls).toEqual([]);
+    const approved = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId)));
+    expect(approved.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'issueCode',
+        input: {
+          audiences: ['kilo-api'],
+          browserSessionId,
+          orgId,
+          scopes: KILO_EXTENSION_ORG_AGENT_SCOPES,
+        },
+      },
+    ]);
+  });
+
   it.each([
     ['another response type', { response_type: 'token' }, 'unsupported_response_type'],
     ['a plain PKCE method', { code_challenge_method: 'plain' }, 'invalid_request'],
     ['no scope', { scope: '' }, 'invalid_scope'],
-    [
-      'nine scopes, so nine audiences',
-      { scope: Array.from({ length: 9 }, (_, index) => `service${index}:read`).join(' ') },
-      'invalid_scope',
-    ],
     [
       'nine resources',
       {
@@ -844,6 +1128,45 @@ describe('authorization endpoint', () => {
     }
   });
 
+  it('refuses an account-only scope bound to an organization before storing a code', async () => {
+    const org = crypto.randomUUID();
+    const inOrg: AuthorizationHandoff = async (request, pending) => {
+      const decision = await approve(request, pending);
+      return decision.status === 'approved'
+        ? {
+            status: 'approved',
+            approval: {
+              ...decision.approval,
+              clientKind: 'first_party',
+              browserSessionId: 'session-1',
+              orgId: org,
+            },
+          }
+        : decision;
+    };
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
+    const deps = oauthDeps(grants.access, {
+      config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+      handoff: inOrg,
+    });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    const response = await call(
+      authorizeUrl({
+        ...webBase,
+        client_id: 'kilo-web',
+        redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+        scope: 'session-ingest:instances.read',
+      }),
+      deps
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
+  });
+
   /** A third-party client whose metadata names one redirect URI. */
   const knownClient: ThirdPartyClients = async clientId => ({
     kind: 'client',
@@ -883,6 +1206,27 @@ describe('authorization endpoint', () => {
     expect(lookupFailure.status).toBe(503);
     expect(lookupFailure.headers.get('Retry-After')).not.toBeNull();
     expect(lookupFailure.headers.get('Location')).toBeNull();
+  });
+
+  it('does not increase the third-party authorization cap for otherwise valid scopes', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 9 }, (_, index) => `gateway:permission${index}`);
+    const grants = fakeGrants();
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        client_id: THIRD_PARTY,
+        redirect_uri: 'https://client.example.com/callback',
+        dpop_jkt: '',
+        scope: scopes.join(' '),
+      }),
+      oauthDeps(grants.access, { clients: knownClient, scopes: () => policy })
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
 
   it.each([
@@ -1003,6 +1347,9 @@ describe('authorization endpoint', () => {
     ['a first-party-only service scope', THIRD_PARTY, 'event-service:events.subscribe'],
     ['an exchange-only scope for a third-party client', THIRD_PARTY, 'kilo-api:mcp.read'],
     ['an exchange-only scope for the CLI', 'kilo-cli', 'kilo-api:mcp.read'],
+    ['the exchange-only call scope for a third-party client', THIRD_PARTY, 'kilo-api:mcp.call'],
+    ['the exchange-only call scope for the CLI', 'kilo-cli', 'kilo-api:mcp.call'],
+    ['invoke consent for the CLI loopback', 'kilo-cli', KILO_MCP_CATALOG_INVOKE_SCOPE],
   ])('refuses %s before the hand-off and stores nothing', async (_name, clientId, scope) => {
     const grants = fakeGrants({
       issueCode: async () => ({ outcome: 'issued', orgRole: null }),
@@ -1302,7 +1649,10 @@ describe('mint Worker wiring', () => {
     ).toBe(404);
 
     const withDevice = await metadata(
-      await fetchMint(metadataRequest(), { ...env, DEVICE_USER_CODE_KEY: 'A'.repeat(43) })
+      await fetchMint(metadataRequest(), {
+        ...env,
+        ...envSettings({ DEVICE_USER_CODE_KEY: 'A'.repeat(43) }),
+      })
     );
     expect(withDevice).toMatchObject({
       device_authorization_endpoint: `${config.endpoints.issuer}/device_authorization`,
@@ -1318,7 +1668,7 @@ describe('mint Worker wiring', () => {
   it('serves every other route, without the device grant, while the user-code secret is malformed', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      const malformed: Env = { ...env, DEVICE_USER_CODE_KEY: 'not a key' };
+      const malformed: Env = { ...env, ...envSettings({ DEVICE_USER_CODE_KEY: 'not a key' }) };
       const response = await fetchMint(metadataRequest(), malformed);
       expect(response.status).toBe(200);
       const document = await metadata(response);

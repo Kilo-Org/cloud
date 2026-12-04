@@ -31,7 +31,10 @@ export async function insertInventoryRow(
       provider_id: 'byteplus-coding',
       upstream_plan_id: `upstream-plan-${crypto.randomUUID()}`,
       upstream_usage_id: `seat-${crypto.randomUUID()}`,
-      credential_fingerprint: codingPlanCredentialFingerprint(crypto.randomUUID()),
+      credential_fingerprint: codingPlanCredentialFingerprint(
+        process.env.BYOK_ENCRYPTION_KEY ?? '',
+        crypto.randomUUID()
+      ),
       status: 'available',
       ...overrides,
     })

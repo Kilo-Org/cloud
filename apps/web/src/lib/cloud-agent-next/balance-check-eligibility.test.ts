@@ -28,7 +28,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModel: (...args: unknown[]) => mockGetDirectByokModel(...args),
+  findDirectByokProvider: (providerId: string) => ({ id: providerId }),
+  getByokPrivateProviders: (keys: { providerId: string; privateProvider?: unknown }[]) =>
+    keys.flatMap(key => (key.privateProvider ? [{ id: key.providerId }] : [])),
   supportsCatalogMode: (...args: unknown[]) => mockSupportsCatalogMode(...args),
+  servesModelInCatalogMode: (key: { serveCatalogModels: boolean }, provider: unknown) =>
+    key.serveCatalogModels && mockSupportsCatalogMode(provider) === true,
   getDirectByokCatalogModelIds: (...args: unknown[]) => mockGetDirectByokCatalogModelIds(...args),
 }));
 
@@ -115,7 +120,7 @@ function granted(row: Record<string, unknown> | null) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockIsFreeModel.mockReturnValue(false);
+  mockIsFreeModel.mockResolvedValue(false);
   mockGetModelUserByokProviders.mockResolvedValue([]);
   mockGetUserByokProviderIds.mockResolvedValue([]);
   mockGetOrganizationByokProviderIds.mockResolvedValue([]);
@@ -133,7 +138,7 @@ beforeEach(() => {
 
 describe('computeCloudAgentNextBalanceCheckEligibility', () => {
   it('returns isFree and skips BYOK when the model is free', async () => {
-    mockIsFreeModel.mockReturnValueOnce(true);
+    mockIsFreeModel.mockResolvedValueOnce(true);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
       fromDb: fakeDb,
@@ -425,7 +430,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     beforeEach(() => {
       mockGetUserByokProviderIds.mockResolvedValue(['opencode-go']);
-      mockSupportsCatalogMode.mockImplementation(providerId => providerId === 'opencode-go');
+      mockSupportsCatalogMode.mockImplementation(
+        provider => (provider as { id: string }).id === 'opencode-go'
+      );
     });
 
     it('counts an enabled key for its bespoke model', async () => {
@@ -460,6 +467,27 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
       expect(await eligibility(DIRECT_MODEL)).toEqual({
         isFree: false,
         hasUserByokAvailable: false,
+      });
+    });
+
+    it("counts a private provider model of the organization's enabled private provider", async () => {
+      const privateModel = 'private-a1b2c3d4e5/acme/coder';
+      mockGetOrganizationByokProviderIds.mockResolvedValue(['private-a1b2c3d4e5']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'private-a1b2c3d4e5', serveCatalogModels: false, privateProvider: {} },
+      ]);
+      mockGetDirectByokModel.mockImplementation(
+        async (_modelId: string, providers?: { id: string }[]) =>
+          providers?.length ? { provider: providers[0], model: { id: 'acme/coder' } } : {}
+      );
+
+      expect(await eligibility(privateModel, 'org-1')).toEqual({
+        isFree: false,
+        hasUserByokAvailable: true,
+      });
+      expect(mockGetEnabledByokProviders).toHaveBeenCalledWith(fakeDb, {
+        type: 'organization',
+        id: 'org-1',
       });
     });
 

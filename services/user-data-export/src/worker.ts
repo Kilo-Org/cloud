@@ -14,6 +14,7 @@ import {
   type StateDb,
 } from './databases';
 import { SourceReadError, TerminalExportError } from './errors';
+import { dispatchExport } from './dispatch';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
   webInternalCredential,
@@ -33,6 +34,7 @@ import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
 import { readUserDataExportSecret, type UserDataExportSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 /**
@@ -165,7 +167,8 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
-} & WebInternalAuthEnv;
+} & WebInternalAuthEnv &
+  InternalReceiverEnv;
 
 function objectKey(exportId: string): string {
   return `exports/${exportId}/kilo-data-export.jsonl.gz`;
@@ -895,8 +898,9 @@ export async function processScheduledExportWork(
     | 'failedMultipartUploads'
     | 'clearMultipartUpload'
     | 'pendingOutbox'
-    | 'markOutboxSent'
-    | 'recordOutboxFailure'
+    | 'claimOutboxGeneration'
+    | 'completeOutboxClaim'
+    | 'releaseOutboxClaim'
   >
 ): Promise<void> {
   for (const item of await state.expiredObjects()) {
@@ -933,24 +937,17 @@ export async function processScheduledExportWork(
     }
   }
   for (const item of await state.pendingOutbox()) {
-    try {
-      await env.EXPORT_QUEUE.send({
-        version: 1,
-        operation: 'generate',
-        exportId: item.export_id,
-        generation: item.generation,
-      });
-      await state.markOutboxSent(item.id);
+    const message = {
+      version: 1,
+      operation: 'generate',
+      exportId: item.export_id,
+      generation: item.generation,
+    } as const;
+    const result = await dispatchExport(message, { kind: 'service' }, state, env.EXPORT_QUEUE);
+    if (result === 'accepted') {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
-      });
-    } catch (error) {
-      await state.recordOutboxFailure(item.id);
-      logExportEvent('warn', 'export_outbox_dispatch_failed', {
-        exportId: item.export_id,
-        generation: item.generation,
-        ...safeError(error),
       });
     }
   }
@@ -1006,11 +1003,7 @@ export function redirectTargetHost(response: Response, requestUrl: URL): string 
 }
 
 export async function dispatchReadyNotifications(
-  env: Pick<
-    ExportEnv,
-    'USER_DATA_EXPORT_WEB_URL' | 'INTERNAL_API_SECRET' | 'SECRETS_SOURCE' | 'STS'
-  > &
-    WebInternalAuthEnv,
+  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL' | 'STS' | 'WORKER_ENV'> & WebInternalAuthEnv,
   state: Pick<StateDb, 'pendingNotifications'>,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -1024,18 +1017,21 @@ export async function dispatchReadyNotifications(
   const pending = await state.pendingNotifications();
   // Nothing to send is the common cron run, and it must not fail on a secret read.
   if (pending.length === 0) return;
-  // The shared key is read only when a send actually falls back to it: under WEB_INTERNAL_AUTH=sts
-  // every item carries a minted token, so a missing INTERNAL_API_SECRET must not fail the sweep.
-  // One read per sweep.
+  const production = env.WORKER_ENV === 'production';
+  const authEnv = production ? { STS: env.STS, WEB_INTERNAL_AUTH: 'sts' } : env;
+  // Only non-production legacy sends read the shared key, once per sweep.
   let sharedKey: Promise<string> | undefined;
+  const legacy = {
+    header: 'x-internal-api-key',
+    secret: production
+      ? async () => undefined
+      : () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
+  };
   for (const item of pending) {
     // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
     let credential: Awaited<ReturnType<typeof webInternalCredential>>;
     try {
-      credential = await webInternalCredential(env, STS_WEB_USER_DATA_EXPORT_READY, {
-        header: 'x-internal-api-key',
-        secret: () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
-      });
+      credential = await webInternalCredential(authEnv, STS_WEB_USER_DATA_EXPORT_READY, legacy);
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
       // unavailable path does and leave every item for the next run.
@@ -1047,11 +1043,11 @@ export async function dispatchReadyNotifications(
       return;
     }
     if (credential.kind === 'unavailable') {
-      // The rest of the sweep would fail the same way; the lease keeps every item for the next.
       logExportEvent('warn', 'export_notification_callback_failed', {
         exportId: item.id,
         reason: 'credential_unavailable',
       });
+      if (production) continue;
       return;
     }
     try {

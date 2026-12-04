@@ -134,14 +134,10 @@ export async function signManagerLoginJwt(
   env: Env,
   config: UtsConfig
 ): Promise<ManagerLoginJwtResult> {
-  const signed = await withDORetry(
-    () => getManagerAuthStub(env, config),
-    stub =>
-      plain<ManagerLoginJwtResult>(
-        () => stub.signLoginJwt(),
-        answer => ({ ...answer })
-      ),
-    'uts.managerAuth.signLoginJwt'
+  // Each call creates a fresh JWT and jti, so only the runtime's pre-delivery retries are safe.
+  const signed = await plain<ManagerLoginJwtResult>(
+    () => getManagerAuthStub(env, config).signLoginJwt(),
+    answer => ({ ...answer })
   );
   if (signed.status === 'signed') {
     signedLogins += 1;

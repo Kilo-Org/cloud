@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hyr me ChatGPT)",
         "xiaomi": "Xiaomi (paguaj sipas përdorimit)",
-        "zai": "Z.ai (paguaj sipas përdorimit)",
-        "bedrockByok": "Amazon Bedrock (direkt)",
-        "vertexByok": "Google Vertex AI (direkt)"
+        "zai": "Z.ai (paguaj sipas përdorimit)"
       },
       "modelMappings": "Hartëzimet e modeleve",
       "modelMappingsDescription": "Drejto një model të gateway-t te një emër i personalizuar deployment-i.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalo aplikacionin Kilo për GitHub për të sinkronizuar automatikisht njoftimet e Dependabot dhe për të menaxhuar gjetjet e sigurisë në të gjitha depot e tua.",
-      "connectOwnerOnly": "Kërko një pronar ose administrator të organizatës që të lidhë {{platform}}.",
       "connectTitle": "Lidh GitHub për të filluar",
       "couldNotLoad": "Nuk u ngarkua agjenti i sigurisë.",
       "installApp": "Instalo aplikacionin GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Modelet kryesore",
     "topFeatures": "Veçoritë kryesore",
     "emptyTitle": "Asnjë përdorim në këtë periudhë",
-    "unavailableTitle": "Përdorimi nuk është i disponueshëm",
-    "unavailableDescription": "Përdorimi nuk është konfiguruar për këtë hapësirë pune. Kontaktoni mbështetjen nëse prisni të shihni përdorim këtu.",
     "orgSelfNotice": "Po shihni përdorimin tuaj në këtë organizatë.",
+    "historyPartialNotice": "Përdorimi para {{date}} nuk është ende i disponueshëm, prandaj këto totale mund të jenë jo të plota.",
+    "historyNotBuiltNotice": "Historiku i përdorimit nuk është ende i disponueshëm.",
     "viewDetails": "Shiko detajet e përdorimit",
     "orgSelfEntryTitle": "Përdorimi juaj"
   },

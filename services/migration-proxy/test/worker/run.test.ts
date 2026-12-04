@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import type { MintBinding } from '@kilocode/service-token-client';
+import {
+  MIGRATION_PROXY_GITHUB_MINT,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+} from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { expectedRun } from '../../src/config';
 import { INACTIVITY_TIMEOUT_MS } from '../../src/dos/MigrationRunDO';
 import { attested, withProxy, type Proxy } from './harness';
 import { MIGRATIONS, doneStatus, post, readyRun, repoFiles } from './scenario';
@@ -21,6 +28,85 @@ const failureOf = (proxy: Proxy) =>
   JSON.parse(run(proxy)?.failure ?? 'null') as Record<string, unknown> | null;
 
 describe('a run', () => {
+  it('uses separate staging STS authorizations to mint and read via the relay', async () => {
+    const { appId, installationId, path } = MIGRATION_PROXY_GITHUB_MINT;
+    const relay = 'http://127.0.0.1:8780';
+    await withProxy(
+      {
+        vars: {
+          MIGRATION_PROXY_ENVIRONMENT: 'staging',
+          MIGRATION_PROXY_LOCAL: '1',
+          MIGRATION_PROXY_GITHUB_APP_ID: appId,
+          MIGRATION_PROXY_GITHUB_INSTALLATION_ID: installationId,
+          MIGRATION_PROXY_GITHUB_API_URL: 'http://127.0.0.1:1',
+          MIGRATION_PROXY_GITHUB_RELAY_URL: `${relay}/migration-proxy`,
+          MIGRATION_PROXY_GITHUB_RELAY_MINT: 'staging',
+        },
+      },
+      async proxy => {
+        const { head } = await readyRun(proxy);
+        const { jobWorkflowRef, workload } = expectedRun('staging');
+        proxy.sts.allow(
+          'tok',
+          attested({ sha: head, environment: 'staging', jobWorkflowRef }, workload)
+        );
+        proxy.container.status = runId => doneStatus(runId);
+        const mintTokens = vi.fn<MintBinding['mintTokens']>(async ({ tokens }) => ({
+          status: 'ok',
+          tokens: tokens.map(target => ({
+            ...target,
+            status: 'issued',
+            token: `fixture:${target.scope}`,
+            jti: crypto.randomUUID(),
+            expiresAt: Math.floor(Date.now() / 1000) + 600,
+          })),
+        }));
+        Object.assign(proxy.sts, { mintTokens });
+        const relayCalls: string[] = [];
+        vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+          const url = new URL(input);
+          if (url.origin !== relay) return new Response(null, { status: 503 });
+          const headers = new Headers(init.headers);
+          const mint = init.method === 'POST' && url.pathname === path;
+          const scope = mint
+            ? STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
+            : STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
+          if (headers.get('Kilo-Relay-Authorization') !== `Bearer fixture:${scope.scope}`) {
+            return new Response(null, { status: 403 });
+          }
+          if (mint) {
+            relayCalls.push('mint');
+            return Response.json(
+              {
+                token: 'fixture-installation',
+                expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+              },
+              { status: 201, headers: { 'cache-control': 'no-store' } }
+            );
+          }
+          if (headers.get('authorization') !== 'token fixture-installation') {
+            return new Response(null, { status: 401 });
+          }
+          relayCalls.push('read');
+          return await proxy.github.fetch(
+            `http://127.0.0.1${url.pathname.slice('/migration-proxy'.length)}${url.search}`,
+            init
+          );
+        });
+        const created = await post(proxy, head);
+        await proxy.drive();
+        expect(created.status).toBe(202);
+        expect(run(proxy)).toMatchObject({ state: 'succeeded', phase: 'done' });
+        expect(relayCalls[0]).toBe('mint');
+        expect(relayCalls.filter(call => call === 'mint')).toHaveLength(1);
+        expect(mintTokens.mock.calls.map(([request]) => request.tokens)).toEqual([
+          [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
+          [STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
+        ]);
+      }
+    );
+  });
+
   it('fetches, reviews, starts the container with the password in /apply only, and succeeds', async () => {
     await withProxy({}, async proxy => {
       const { head } = await readyRun(proxy);
@@ -39,7 +125,7 @@ describe('a run', () => {
       expect(events[1]?.data.attributes).toMatchObject({
         runId: created.body.run?.id,
         files: expect.arrayContaining([
-          expect.stringMatching(/0001_widgets\.sql@[0-9a-f]{40}#7:eshurakov$/),
+          expect.stringMatching(/0001_widgets\.sql@[0-9a-f]{40}#7:intentionally-left-nil$/),
         ]),
       });
       expect(events[3]?.data.attributes).toMatchObject({
@@ -345,23 +431,30 @@ describe('the container (§1)', () => {
     });
   });
 
-  it('re-applies the inactivity timeout inside blockConcurrencyWhile when the container runs', async () => {
-    await withProxy({ containerRunning: true }, async proxy => {
-      expect(proxy.log.slice(0, 2)).toEqual([
-        'blockConcurrencyWhile',
-        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:blocked`,
+  it('re-applies the inactivity timeout once per object instance, outside the storage gate', async () => {
+    const vars = { MIGRATION_SESSION_SAMPLE_MINUTES: '0' };
+    await withProxy({ containerRunning: true, vars }, async proxy => {
+      expect(proxy.log).toEqual(['blockConcurrencyWhile']);
+      await proxy.object.alarm();
+      await proxy.object.alarm();
+      expect(proxy.log.filter(entry => entry.startsWith('setInactivityTimeout:'))).toEqual([
+        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:free`,
       ]);
+
+      proxy.container.running = true;
       proxy.log.length = 0;
       await proxy.restart();
-      expect(proxy.log).toEqual([
-        'blockConcurrencyWhile',
-        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:blocked`,
+      expect(proxy.log).toEqual(['blockConcurrencyWhile']);
+      await proxy.object.alarm();
+      expect(proxy.log.filter(entry => entry.startsWith('setInactivityTimeout:'))).toEqual([
+        `setInactivityTimeout:${INACTIVITY_TIMEOUT_MS}:free`,
       ]);
     });
   });
 
   it('does not touch the timeout when no container runs', async () => {
-    await withProxy({ containerRunning: false }, async proxy => {
+    await withProxy({ vars: { MIGRATION_SESSION_SAMPLE_MINUTES: '0' } }, async proxy => {
+      await proxy.object.alarm();
       expect(proxy.log).toEqual(['blockConcurrencyWhile']);
     });
   });
@@ -488,10 +581,12 @@ describe('malformed GitHub answers', () => {
 });
 
 describe('the owner-approval phase (§5 step 5)', () => {
-  it('fails migration_not_approved, listing files, writing review_check_failed, starting nothing', async () => {
+  it('rejects the removed owner with migration_not_approved and starts nothing', async () => {
     await withProxy({}, async proxy => {
-      const { head } = await readyRun(proxy);
-      proxy.github.reviews.set(7, [{ userId: 55_555, state: 'APPROVED', commitId: head }]);
+      const { head, branch } = await readyRun(proxy);
+      proxy.github.reviews.set(7, [
+        { userId: 2350930, login: 'intentionally-left-nil', state: 'APPROVED', commitId: branch },
+      ]);
       await post(proxy, head);
       await proxy.drive();
       expect(failureOf(proxy)).toMatchObject({
@@ -512,10 +607,13 @@ describe('the owner-approval phase (§5 step 5)', () => {
     });
   });
 
-  it('fails owners_unreadable without CODEOWNERS and owners_mismatch for another owner set', async () => {
+  it('fails owners_unreadable without CODEOWNERS and owners_mismatch for the former roster', async () => {
     for (const [codeowners, code] of [
       [null, 'owners_unreadable'],
-      ['/packages/db/src/migrations/ @eshurakov @iscekic @chrarnoldus\n', 'owners_mismatch'],
+      [
+        '/packages/db/src/migrations/ @eshurakov @iscekic @chrarnoldus @johnnyeric\n',
+        'owners_mismatch',
+      ],
     ] as const) {
       await withProxy({}, async proxy => {
         const base = await proxy.github.push(repoFiles(['0000_base']));

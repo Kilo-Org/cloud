@@ -2,22 +2,59 @@
 
 import type { DrawerStackHelpers } from '@/components/drawer';
 import { hasVisibleText } from '@kilocode/app-shared/text';
+import {
+  findOrganizationGroupPolicy,
+  type OrganizationGroupModelAccessPolicy,
+} from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
+import {
+  MAX_NAMED_POLICY_DRAFTS,
+  type NamedPolicyDraft,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
-import { organizationGroupPolicyDefinition } from '@/components/organizations/groups/policies/registry.client';
+import { modelAccessModeLabels } from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
+import {
+  namedPolicyKindLabels,
+  newNamedPolicy,
+  organizationLockChange,
+  type NamedPolicyEditorValue,
+  type NamedPolicyKind,
+} from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
+
+const NAMED_POLICY_KINDS = ['agent_permissions', 'client_configuration'] as const;
+
+type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
+type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
+type PolicyDraft = NamedPolicyEditorValue & { id: string; isNew: boolean };
+
+function modelPolicyForMode(
+  mode: Exclude<GroupModelAccessMode, 'default'>
+): OrganizationGroupModelAccessPolicy {
+  return {
+    type: 'model_access',
+    data: mode === 'selected' ? { mode, model_allow_list: [], provider_allow_list: [] } : { mode },
+  };
+}
 
 export function GroupDetailsPanel({
   organizationId,
@@ -30,7 +67,10 @@ export function GroupDetailsPanel({
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const organizationQuery = useOrganizationWithMembers(organizationId);
+  const isDefaults = entry.mode === 'defaults';
+  const canEdit = !isDefaults || entry.canEdit;
+  const { showNamedPolicies } = entry;
+  const organizationQuery = useOrganizationWithMembers(organizationId, { enabled: !isDefaults });
   const groupQuery = useQuery({
     ...trpc.organizations.groups.get.queryOptions({
       organizationId,
@@ -38,11 +78,57 @@ export function GroupDetailsPanel({
     }),
     enabled: entry.mode === 'edit',
   });
+  const settingsQuery = useQuery({
+    ...trpc.organizations.groups.getPolicySettings.queryOptions({ organizationId }),
+    enabled: isDefaults,
+  });
+  const namedPolicyApi = trpc.organizations.groups.adminPermissionPolicy;
+  const namedPoliciesQuery = useQuery({
+    ...namedPolicyApi.list.queryOptions({ organizationId }),
+    enabled: showNamedPolicies,
+  });
+  const group = entry.mode === 'edit' ? groupQuery.data?.group : undefined;
+  const namedPolicies = namedPoliciesQuery.data?.policies ?? [];
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
+  const [draftModelMode, setDraftModelMode] = useState<GroupModelAccessMode>();
+  const [draftModelSelection, setDraftModelSelection] =
+    useState<OrganizationGroupModelAccessPolicy>();
+  const [draftNamedPolicies, setDraftNamedPolicies] = useState<NamedPolicySelections>({});
+  const [policyDrafts, setPolicyDrafts] = useState<PolicyDraft[]>([]);
+  const policyOptions = [
+    ...namedPolicies.map(policy => policyDrafts.find(draft => draft.id === policy.id) ?? policy),
+    ...policyDrafts.filter(draft => draft.isNew),
+  ];
+  const atDraftLimit = policyDrafts.length >= MAX_NAMED_POLICY_DRAFTS;
+  const savedModelPolicy = findOrganizationGroupPolicy(
+    (isDefaults ? settingsQuery.data?.defaultPolicies : group?.policies) ?? [],
+    'model_access'
+  );
+  const savedModelMode = savedModelPolicy?.data.mode ?? 'default';
+  const modelMode = draftModelMode ?? savedModelMode;
+  const selectedModelPolicy =
+    draftModelSelection ??
+    (savedModelPolicy?.data.mode === 'selected'
+      ? savedModelPolicy
+      : modelPolicyForMode('selected'));
+  const selection = selectedModelPolicy.data;
+  const modelCount = selection.mode === 'selected' ? selection.model_allow_list.length : 0;
+  const providerCount = selection.mode === 'selected' ? selection.provider_allow_list.length : 0;
+  const modelCountLabel = `${modelCount} ${modelCount === 1 ? 'model' : 'models'}`;
+  const modelAccessSummary = providerCount
+    ? `${modelCountLabel}, ${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} enabled`
+    : `${modelCountLabel} enabled`;
   const initializedGroupIdRef = useRef<string | null>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (entry.mode !== 'create') return;
+    const frame = requestAnimationFrame(() => nameInputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [entry.mode]);
 
   useEffect(() => {
     if (
@@ -57,59 +143,145 @@ export function GroupDetailsPanel({
     setMemberIds(groupQuery.data.group.memberIds);
   }, [entry.mode, groupQuery.data]);
 
-  const createMutation = useMutation(trpc.organizations.groups.create.mutationOptions());
-  const updateMutation = useMutation(trpc.organizations.groups.updateDetails.mutationOptions());
-  const isSaving = createMutation.isPending || updateMutation.isPending;
+  const createMutation = useMutation(
+    trpc.organizations.groups.create.mutationOptions({ onSuccess: invalidate })
+  );
+  const updateMutation = useMutation(
+    trpc.organizations.groups.updateDetails.mutationOptions({ onSuccess: invalidate })
+  );
+  const updateDefaultsMutation = useMutation(
+    trpc.organizations.groups.adminUpdateDefaultPolicies.mutationOptions({ onSuccess: invalidate })
+  );
+  const isSaving =
+    createMutation.isPending || updateMutation.isPending || updateDefaultsMutation.isPending;
+  const modelPolicyChanged =
+    modelMode !== savedModelMode || (modelMode === 'selected' && draftModelSelection !== undefined);
+  const namedPolicyAssignments: NamedPolicySelections = {};
+  for (const kind of NAMED_POLICY_KINDS) {
+    const policyId = draftNamedPolicies[kind];
+    if (policyId !== undefined && policyId !== savedNamedPolicyId(kind)) {
+      namedPolicyAssignments[kind] = policyId;
+    }
+  }
 
   async function invalidate() {
     await queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
   }
 
+  function openModelEditor() {
+    helpers.push({
+      type: 'model-access-draft',
+      policy: selectedModelPolicy,
+      onApply: setDraftModelSelection,
+    });
+  }
+
+  function savedNamedPolicyId(kind: NamedPolicyKind) {
+    return (
+      namedPolicies.find(
+        policy =>
+          policy.kind === kind &&
+          policy.attachments.some(attachment =>
+            isDefaults
+              ? attachment.type === 'default'
+              : attachment.type === 'group' && attachment.groupId === group?.id
+          )
+      )?.id ?? null
+    );
+  }
+
+  function selectNamedPolicy(kind: NamedPolicyKind, policyId: string | null) {
+    setDraftNamedPolicies(current => ({ ...current, [kind]: policyId }));
+  }
+
+  function createPolicyDraft(kind: NamedPolicyKind) {
+    const id = crypto.randomUUID();
+    setPolicyDrafts(current => [
+      ...current,
+      { ...newNamedPolicy(kind, policyOptions), id, isNew: true },
+    ]);
+    selectNamedPolicy(kind, id);
+  }
+
+  function openNamedPolicyEditor(policy: NamedPolicyEditorValue & { id: string }) {
+    helpers.push({
+      type: 'named-policy-draft',
+      policy,
+      onApply: edited =>
+        setPolicyDrafts(current => {
+          const previous = current.find(draft => draft.id === policy.id);
+          const draft = { ...edited, id: policy.id, isNew: previous?.isNew ?? false };
+          return previous
+            ? current.map(item => (item.id === draft.id ? draft : item))
+            : [...current, draft];
+        }),
+    });
+  }
+
   async function save() {
-    try {
-      if (entry.mode === 'create') {
-        await createGroup(false);
-        return;
+    if (!canEdit) return;
+    const modelPolicy =
+      modelMode === 'default'
+        ? null
+        : modelMode === 'selected'
+          ? selectedModelPolicy
+          : modelPolicyForMode(modelMode);
+    const organizationLocksEnabled = namedPoliciesQuery.data?.organizationLocksEnabled === true;
+    const namedPolicyDrafts = policyDrafts.map(
+      ({ isNew, id, kind, name, document, restrictToOrganization }): NamedPolicyDraft => {
+        const changes = {
+          id,
+          name,
+          document,
+          ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
+        };
+        return isNew ? { type: 'create', kind, ...changes } : { type: 'update', ...changes };
       }
-      await updateMutation.mutateAsync({
-        organizationId,
-        groupId: entry.groupId,
-        name,
-        description: description || null,
-        userIds: memberIds,
-      });
-      await invalidate();
-      toast.success('Group updated');
+    );
+    const details = {
+      organizationId,
+      name,
+      description: description || null,
+      userIds: memberIds,
+      namedPolicyAssignments,
+      namedPolicyDrafts,
+    };
+    try {
+      if (entry.mode === 'defaults') {
+        await updateDefaultsMutation.mutateAsync({
+          organizationId,
+          modelPolicy: modelPolicyChanged ? modelPolicy : undefined,
+          namedPolicyAssignments,
+          namedPolicyDrafts,
+        });
+        toast.success('Default policies updated');
+      } else if (entry.mode === 'create') {
+        await createMutation.mutateAsync({
+          ...details,
+          policies: modelPolicy ? [modelPolicy] : [],
+        });
+        toast.success('Group created');
+      } else {
+        await updateMutation.mutateAsync({
+          ...details,
+          groupId: entry.groupId,
+          modelPolicy: modelPolicyChanged ? modelPolicy : undefined,
+        });
+        toast.success('Group updated');
+      }
       helpers.pop();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to save group');
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : isDefaults
+            ? 'Failed to save default policies'
+            : 'Failed to save group'
+      );
     }
   }
 
-  async function createGroup(openPolicyPicker: boolean) {
-    try {
-      const created = await createMutation.mutateAsync({
-        organizationId,
-        name,
-        description: description || null,
-        policies: [],
-      });
-      await invalidate();
-      const groupId = created.result.id;
-      helpers.replace({ type: 'group-details', mode: 'edit', groupId });
-      if (openPolicyPicker) {
-        helpers.push({
-          type: 'policy-type-picker',
-          target: { kind: 'group', groupId },
-        });
-      }
-      toast.success('Group created.');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to create group');
-    }
-  }
-
-  if (entry.mode === 'edit' && groupQuery.isLoading) {
+  if ((entry.mode === 'edit' && groupQuery.isLoading) || (isDefaults && settingsQuery.isLoading)) {
     return (
       <div className="grid gap-3 p-5">
         <Skeleton className="h-10" />
@@ -117,15 +289,14 @@ export function GroupDetailsPanel({
       </div>
     );
   }
-  if (entry.mode === 'edit' && !groupQuery.data) {
+  if ((entry.mode === 'edit' && !groupQuery.data) || (isDefaults && !settingsQuery.data)) {
     return (
       <p role="alert" className="type-body text-status-destructive p-5">
-        Unable to load this group.
+        {isDefaults ? 'Unable to load default policies.' : 'Unable to load this group.'}
       </p>
     );
   }
 
-  const group = entry.mode === 'edit' ? groupQuery.data?.group : undefined;
   const members =
     organizationQuery.data?.members.flatMap(member =>
       member.status === 'active' ? [member] : []
@@ -152,84 +323,161 @@ export function GroupDetailsPanel({
   return (
     <div className="flex min-h-full flex-col">
       <div className="flex flex-1 flex-col gap-5 p-5">
-        <section className="grid gap-3">
-          <div className="grid gap-1.5">
-            <Label htmlFor="group-name">Name</Label>
-            <Input
-              id="group-name"
-              value={name}
-              maxLength={80}
-              placeholder="e.g. Engineering"
-              onChange={event => setName(event.target.value)}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="group-description">Description</Label>
-            <Textarea
-              id="group-description"
-              value={description}
-              maxLength={500}
-              rows={2}
-              placeholder="Optional"
-              onChange={event => setDescription(event.target.value)}
-            />
-          </div>
-        </section>
-
-        <section className="grid gap-2 border-t pt-5">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="type-label text-muted-foreground uppercase tracking-wide">Policies</h3>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-muted-foreground hover:text-foreground"
-              disabled={!hasVisibleText(name) || isSaving}
-              onClick={() =>
-                group
-                  ? helpers.push({
-                      type: 'policy-type-picker',
-                      target: { kind: 'group', groupId: group.id },
-                    })
-                  : void createGroup(true)
-              }
-            >
-              <Plus className="size-4" />
-              Add policy
-            </Button>
-          </div>
-          {!group || group.policies.length === 0 ? (
-            <p className="type-body text-muted-foreground rounded-lg border border-dashed px-4 py-3">
-              No policies yet. Members inherit organization defaults.
-            </p>
-          ) : (
-            <div className="divide-y overflow-hidden rounded-lg border">
-              {group.policies.map(policy => {
-                const definition = organizationGroupPolicyDefinition(policy.type);
-                const ListItem = definition.ListItem;
-                const Icon = definition.Icon;
-                return (
-                  <button
-                    key={policy.type}
-                    className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left hover:bg-surface-hover"
-                    onClick={() =>
-                      helpers.push({
-                        type: 'policy-editor',
-                        target: { kind: 'group', groupId: group.id },
-                        policyType: policy.type,
-                      })
-                    }
-                  >
-                    <Icon className="size-4 shrink-0 text-muted-foreground" />
-                    <ListItem policy={policy} />
-                    <ChevronRight className="ml-auto size-4 shrink-0 text-muted-foreground" />
-                  </button>
-                );
-              })}
+        {!isDefaults && (
+          <section className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="group-name">Name</Label>
+              <Input
+                ref={nameInputRef}
+                id="group-name"
+                value={name}
+                disabled={isSaving}
+                maxLength={80}
+                placeholder="e.g. Engineering"
+                onChange={event => setName(event.target.value)}
+              />
             </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="group-description">Description</Label>
+              <Textarea
+                id="group-description"
+                value={description}
+                disabled={isSaving}
+                maxLength={500}
+                rows={2}
+                placeholder="Optional"
+                onChange={event => setDescription(event.target.value)}
+              />
+            </div>
+          </section>
+        )}
+
+        <section className={isDefaults ? 'grid gap-3' : 'grid gap-3 border-t pt-5'}>
+          {!isDefaults && (
+            <h3 className="type-label text-muted-foreground uppercase tracking-wide">Policies</h3>
+          )}
+          {!canEdit && <p className="type-label text-muted-foreground">Read only.</p>}
+          {showNamedPolicies && namedPoliciesQuery.isError && (
+            <p role="alert" className="type-label text-muted-foreground">
+              Unable to load named policies.
+            </p>
+          )}
+          {canEdit &&
+            showNamedPolicies &&
+            namedPoliciesQuery.data?.managed &&
+            !namedPoliciesQuery.data.writesEnabled && (
+              <p className="type-label text-muted-foreground">
+                Agent permissions and client configuration are read only.
+              </p>
+            )}
+
+          <div className="grid gap-1.5">
+            <Label htmlFor="group-model-access">Model access</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={modelMode}
+                disabled={!canEdit || isSaving}
+                onValueChange={value => {
+                  if (
+                    value === 'default' ||
+                    value === 'all' ||
+                    value === 'none' ||
+                    value === 'selected'
+                  ) {
+                    setDraftModelMode(value);
+                  }
+                }}
+              >
+                <SelectTrigger id="group-model-access" className="min-w-0 grow basis-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="z-[70]">
+                  <SelectItem value="default">Use defaults</SelectItem>
+                  <SelectSeparator />
+                  {Object.entries(modelAccessModeLabels).map(([mode, label]) => (
+                    <SelectItem key={mode} value={mode}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {modelMode === 'selected' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!canEdit || isSaving}
+                  onClick={openModelEditor}
+                >
+                  Configure ({modelAccessSummary})
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {showNamedPolicies &&
+            NAMED_POLICY_KINDS.map(kind => {
+              const label = namedPolicyKindLabels[kind];
+              const draftPolicyId = draftNamedPolicies[kind];
+              const policyId =
+                draftPolicyId === undefined ? savedNamedPolicyId(kind) : draftPolicyId;
+              const options = policyOptions.filter(policy => policy.kind === kind);
+              const selected = options.find(policy => policy.id === policyId);
+              const disabled = !canEdit || isSaving || !namedPoliciesQuery.data?.writesEnabled;
+              return (
+                <div key={kind} className="grid gap-1.5">
+                  <Label htmlFor={`group-policy-${kind}`}>{label}</Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={policyId ?? 'none'}
+                      disabled={disabled}
+                      onValueChange={value => {
+                        if (value === 'create') createPolicyDraft(kind);
+                        else selectNamedPolicy(kind, value === 'none' ? null : value);
+                      }}
+                    >
+                      <SelectTrigger id={`group-policy-${kind}`} className="min-w-0 grow basis-48">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="z-[70]">
+                        <SelectItem value="none">Use defaults</SelectItem>
+                        <SelectItem value="create" disabled={atDraftLimit}>
+                          Create {label.toLowerCase()} policy
+                        </SelectItem>
+                        {options.length > 0 && <SelectSeparator />}
+                        {options.map(policy => (
+                          <SelectItem key={policy.id} value={policy.id}>
+                            {policy.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {selected && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        aria-label={`Configure ${label.toLowerCase()} policy`}
+                        disabled={
+                          disabled ||
+                          (atDraftLimit && !policyDrafts.some(draft => draft.id === selected.id))
+                        }
+                        onClick={() => openNamedPolicyEditor(selected)}
+                      >
+                        Configure
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          {policyDrafts.length > 0 && (
+            <p className="type-label text-muted-foreground">
+              {atDraftLimit ? 'Draft limit reached. ' : null}
+              Policy drafts are not saved until you save this drawer.
+            </p>
           )}
         </section>
 
-        {group && (
+        {!isDefaults && (
           <section className="grid gap-2 border-t pt-5">
             <div className="flex items-center justify-between gap-3">
               <h3 className="type-label text-muted-foreground uppercase tracking-wide">Members</h3>
@@ -248,6 +496,7 @@ export function GroupDetailsPanel({
                     checked={
                       allVisibleSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false
                     }
+                    disabled={isSaving}
                     aria-label={isFilteringMembers ? 'Select all matches' : 'Select all members'}
                     onCheckedChange={toggleAllVisibleMembers}
                   />
@@ -271,6 +520,7 @@ export function GroupDetailsPanel({
                   >
                     <Checkbox
                       checked={memberIds.includes(member.id)}
+                      disabled={isSaving}
                       onCheckedChange={checked =>
                         setMemberIds(current =>
                           checked
@@ -298,9 +548,21 @@ export function GroupDetailsPanel({
         <Button variant="outline" onClick={helpers.closeAll}>
           Close
         </Button>
-        <Button disabled={!hasVisibleText(name) || isSaving} onClick={() => void save()}>
-          {isSaving ? 'Saving...' : entry.mode === 'create' ? 'Create group' : 'Save changes'}
-        </Button>
+        {canEdit && (
+          <Button
+            disabled={
+              isSaving ||
+              (isDefaults
+                ? !modelPolicyChanged &&
+                  Object.keys(namedPolicyAssignments).length === 0 &&
+                  policyDrafts.length === 0
+                : !hasVisibleText(name))
+            }
+            onClick={() => void save()}
+          >
+            {isSaving ? 'Saving...' : entry.mode === 'create' ? 'Create group' : 'Save changes'}
+          </Button>
+        )}
       </div>
     </div>
   );

@@ -13,7 +13,7 @@ import {
 } from '@/lib/kilo-pass-org/stripe-adapter';
 import { OrganizationKiloPassCheckoutScheduleError } from '@/lib/kilo-pass-org/cancellation-schedule';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
@@ -327,6 +327,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
       }
 
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
+      const stripe = await getStripeClient();
       const history = await listKiloPassOrganizationInvoices({
         customerId,
         itemIds,

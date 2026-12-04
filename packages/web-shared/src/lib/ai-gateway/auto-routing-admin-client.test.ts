@@ -5,15 +5,23 @@ import {
   updateAutoRoutingClassifierModel,
   updateAutoRoutingMode,
 } from './auto-routing-admin-client';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
+
+const internalApiSecret = 'test-internal-secret';
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, INTERNAL_API_SECRET: internalApiSecret });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 const classifierModelResponse = {
   model: 'google/gemini-2.5-flash-lite',
@@ -160,7 +168,7 @@ describe('platform routing mode admin client', () => {
         {
           method: 'GET',
           signal: expect.any(AbortSignal),
-          headers: { authorization: `Bearer ${INTERNAL_API_SECRET}` },
+          headers: { authorization: `Bearer ${internalApiSecret}` },
         }
       );
     }
@@ -188,7 +196,7 @@ describe('platform routing mode admin client', () => {
           method: 'PUT',
           signal: expect.any(AbortSignal),
           headers: {
-            authorization: `Bearer ${INTERNAL_API_SECRET}`,
+            authorization: `Bearer ${internalApiSecret}`,
             'content-type': 'application/json',
           },
           body: JSON.stringify({ ...owner, mode }),

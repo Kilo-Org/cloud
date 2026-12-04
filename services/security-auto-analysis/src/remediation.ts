@@ -53,6 +53,9 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { SecurityCallbackTarget } from '@kilocode/worker-utils/security-callback-binding';
+import { hashToken, remediationAttemptState } from './callback-attempt.js';
+import { securityBindingTarget } from './callback-credential.js';
 import {
   getAnalysisActorById,
   getSecurityFindingById,
@@ -63,9 +66,19 @@ import {
   type SecurityFindingRecord,
 } from './db/queries.js';
 import { InsufficientCreditsError } from './launch.js';
+import {
+  readUnconfirmedSessionRegistration,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
+import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
+import {
+  CloudAgentPrepareAuthError,
+  cloudAgentPrepareHeaders,
+} from './cloud-agent-prepare-auth.js';
 import { type QueueOwner, type SecurityAgentConfig } from './types.js';
 
 const REMEDIATION_LAUNCH_MAX_ATTEMPTS = 3;
@@ -74,6 +87,7 @@ const REMEDIATION_CONTENDED_DEFERRAL_SECONDS = 60;
 const REMEDIATION_PREPARE_SESSION_TIMEOUT_MS = 60_000;
 const REMEDIATION_PRELAUNCH_RECOVERY_LIMIT = 100;
 const REMEDIATION_PRELAUNCH_FAILURE_CODE = 'PRELAUNCH_TIMEOUT';
+const REMEDIATION_REGISTRATION_UNCONFIRMED_CODE = 'LAUNCH_REGISTRATION_UNCONFIRMED';
 const REMEDIATION_PRELAUNCH_READ_FAILURE_CODE = 'PRELAUNCH_READ_FAILED';
 const APPLY_AUTO_REMEDIATION_SCAN_LIMIT = 200;
 const ACTIVE_ATTEMPT_STATUSES = ['queued', 'launching', 'running'] as const;
@@ -174,6 +188,7 @@ export const SecurityRemediationCallbackMessageSchema = z.object({
   attemptId: z.string().uuid(),
   attemptToken: z.string().min(1),
   payload: SecurityRemediationCallbackPayloadSchema,
+  requireRunning: z.literal(true).optional(),
 });
 
 export type SecurityRemediationCallbackMessage = z.infer<
@@ -567,27 +582,24 @@ export function buildRemediationPrepareSessionBody(params: {
   prompt: string;
   model: string;
   repoFullName: string;
+  /** Immutable repository ID; binds the session's sandbox credentials to it. */
+  repositoryId?: number;
   organizationId: string | undefined;
   githubIntegrationId: string;
-  callbackTarget: { url: string; headers: Record<string, string> };
+  callbackTarget: SecurityCallbackTarget | { url: string; headers: Record<string, string> };
 }) {
   return {
     prompt: params.prompt,
     mode: 'code',
     model: params.model,
     githubRepo: params.repoFullName,
+    ...(params.repositoryId !== undefined ? { githubRepositoryId: params.repositoryId } : {}),
     kilocodeOrganizationId: params.organizationId,
     githubIntegrationId: params.githubIntegrationId,
     createdOnPlatform: 'security-remediation',
     autoCommit: false,
     callbackTarget: params.callbackTarget,
   };
-}
-
-async function hashToken(token: string): Promise<string> {
-  const encoded = new TextEncoder().encode(token);
-  const digest = await crypto.subtle.digest('SHA-256', encoded);
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function enqueueRemediationAttempt(
@@ -622,6 +634,7 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
         id: security_findings.id,
         platform_integration_id: security_findings.platform_integration_id,
         repo_full_name: security_findings.repo_full_name,
+        provider_repository_id: security_findings.provider_repository_id,
         source: security_findings.source,
         source_id: security_findings.source_id,
         created_at: security_findings.created_at,
@@ -999,7 +1012,8 @@ async function transitionAttemptLaunchFailure(params: {
     ? and(
         ownedLaunchingClaimWhere(params.attempt),
         lte(security_remediation_attempts.claimed_at, params.recoverClaimedBefore.toISOString()),
-        isNull(security_remediation_attempts.cancellation_requested_at)
+        isNull(security_remediation_attempts.cancellation_requested_at),
+        sql`${security_remediation_attempts.failure_code} IS NOT DISTINCT FROM ${params.attempt.failure_code}`
       )
     : ownedActiveClaimWhere(params.attempt);
   const applied = await params.db.transaction(async tx => {
@@ -1167,7 +1181,10 @@ export async function recoverStaleRemediationLaunchAttempts(
         continue;
       }
 
-      const terminal = attempt.launch_attempt_count >= REMEDIATION_LAUNCH_MAX_ATTEMPTS;
+      const registrationUnconfirmed =
+        attempt.failure_code === REMEDIATION_REGISTRATION_UNCONFIRMED_CODE;
+      const terminal =
+        registrationUnconfirmed || attempt.launch_attempt_count >= REMEDIATION_LAUNCH_MAX_ATTEMPTS;
       let finding: SecurityFindingRecord | null = null;
       if (terminal) {
         finding = await getSecurityFindingById(db, attempt.finding_id);
@@ -1177,9 +1194,13 @@ export async function recoverStaleRemediationLaunchAttempts(
         db,
         attempt,
         finding: finding ?? undefined,
-        failureCode: REMEDIATION_PRELAUNCH_FAILURE_CODE,
-        errorMessage: 'Remediation launch did not start before the prelaunch timeout',
-        retryable: true,
+        failureCode: registrationUnconfirmed
+          ? REMEDIATION_REGISTRATION_UNCONFIRMED_CODE
+          : REMEDIATION_PRELAUNCH_FAILURE_CODE,
+        errorMessage: registrationUnconfirmed
+          ? UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+          : 'Remediation launch did not start before the prelaunch timeout',
+        retryable: !registrationUnconfirmed,
         recoverClaimedBefore: params.claimedBefore,
       });
       if (!transition.applied) continue;
@@ -1355,9 +1376,24 @@ async function launchAttempt(params: {
     throw new Error('Security remediation finding is missing its GitHub integration');
   }
   const githubIntegrationId = params.finding.platform_integration_id;
-  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = await Promise.all([
+  // A finding with an immutable repository ID is remediated in the repository that ID names now,
+  // never by its stored name, which may belong to another repository.
+  let repoFullName = params.finding.repo_full_name;
+  if (params.finding.provider_repository_id) {
+    const resolved = await resolveFindingRepository({
+      env: params.env,
+      providerRepositoryId: params.finding.provider_repository_id,
+      userId: params.actor.id,
+      orgId: params.owner.type === 'org' ? params.owner.id : undefined,
+      expectedIntegrationId: githubIntegrationId,
+    });
+    if (resolved.status !== 'ok') {
+      throw new Error('Security remediation repository is unavailable for its repository ID');
+    }
+    repoFullName = resolved.fullName;
+  }
+  const [nextAuthSecret, callbackTokenSecret] = await Promise.all([
     readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
     readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
   ]);
   const authToken = await generateControlToken(
@@ -1368,37 +1404,47 @@ async function launchAttempt(params: {
     params.owner.type === 'org' ? params.owner.id : undefined
   );
   const attemptToken = randomUUID();
-  const callbackToken = await deriveCallbackToken({
-    secret: callbackTokenSecret,
-    scope: 'security-remediation-callback',
-    resourceParts: [params.attempt.id, attemptToken],
-  });
-  const callbackTarget = buildRemediationCallbackTarget(
-    params.env,
-    params.attempt.id,
-    callbackToken,
-    attemptToken
-  );
+  const callbackTarget =
+    securityBindingTarget(params.env, 'remediation', params.attempt.id, attemptToken) ??
+    buildRemediationCallbackTarget(
+      params.env,
+      params.attempt.id,
+      await deriveCallbackToken({
+        secret: callbackTokenSecret,
+        scope: 'security-remediation-callback',
+        resourceParts: [params.attempt.id, attemptToken],
+      }),
+      attemptToken
+    );
   const prompt = buildRemediationPrompt({
     finding: params.finding,
     branchName: params.attempt.branch_name,
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
-  const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
+  const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, authToken);
+
+  const fenced = await params.db
+    .update(security_remediation_attempts)
+    .set({ failure_code: REMEDIATION_REGISTRATION_UNCONFIRMED_CODE, updated_at: sql`now()` })
+    .where(ownedLaunchingClaimWhere(params.attempt))
+    .returning({ id: security_remediation_attempts.id });
+  if (fenced.length === 0) return { status: 'claim-lost' };
+
+  const prepare = params.env.CLOUD_AGENT_NEXT.fetch(
     new Request('https://cloud-agent-next/trpc/prepareSession', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-        'x-internal-api-key': internalApiSecret,
-      },
+      headers: prepareHeaders,
+      redirect: 'manual',
       signal: AbortSignal.timeout(REMEDIATION_PREPARE_SESSION_TIMEOUT_MS),
       body: JSON.stringify(
         buildRemediationPrepareSessionBody({
           prompt,
           model: params.attempt.remediation_model_slug,
-          repoFullName: params.finding.repo_full_name,
+          repoFullName,
+          ...(params.finding.provider_repository_id
+            ? { repositoryId: Number(params.finding.provider_repository_id) }
+            : {}),
           organizationId: params.owner.type === 'org' ? params.owner.id : undefined,
           githubIntegrationId,
           callbackTarget,
@@ -1406,13 +1452,23 @@ async function launchAttempt(params: {
       ),
     })
   );
+  const prepareResponse =
+    'securityCallback' in callbackTarget
+      ? await prepare.catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(message.replaceAll(attemptToken, '[redacted]'));
+        })
+      : await prepare;
   if (!prepareResponse.ok) {
-    const text = await prepareResponse.text();
+    const body = await prepareResponse.text();
+    const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, body);
+    if (unconfirmed) throw unconfirmed;
+    const text = body.replaceAll(attemptToken, '[redacted]');
     throw new Error(text || `prepareSession failed with ${prepareResponse.status}`);
   }
-  const prepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
-  if (!prepare.success) throw new Error('Invalid prepareSession response shape');
-  const { cloudAgentSessionId, kiloSessionId } = prepare.data.result.data;
+  const parsedPrepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
+  if (!parsedPrepare.success) throw new Error('Invalid prepareSession response shape');
+  const { cloudAgentSessionId, kiloSessionId } = parsedPrepare.data.result.data;
   if (await getAttemptCancellationRequestedAt(params.db, params.attempt.id)) {
     const cancelled = await finalizeAttemptCancellation({
       db: params.db,
@@ -1435,6 +1491,7 @@ async function launchAttempt(params: {
         cloud_agent_session_id: cloudAgentSessionId,
         kilo_session_id: kiloSessionId,
         callback_attempt_token_hash: await hashToken(attemptToken),
+        failure_code: null,
         launched_at: sql`now()`,
         updated_at: sql`now()`,
       })
@@ -1672,14 +1729,24 @@ export async function processRemediationAttempt(params: {
     }
     return 'launched';
   } catch (error) {
+    const registrationUnconfirmed = error instanceof UnconfirmedSessionRegistrationError;
+    const insufficientCredits = error instanceof InsufficientCreditsError;
+    const prepareAuthFailure = error instanceof CloudAgentPrepareAuthError ? error : undefined;
     const transition = await transitionAttemptLaunchFailure({
       db,
       attempt,
       finding,
       failureCode:
-        error instanceof InsufficientCreditsError ? 'INSUFFICIENT_CREDITS' : 'LAUNCH_UPSTREAM_5XX',
+        prepareAuthFailure?.failureCode ??
+        (registrationUnconfirmed
+          ? REMEDIATION_REGISTRATION_UNCONFIRMED_CODE
+          : insufficientCredits
+            ? 'INSUFFICIENT_CREDITS'
+            : 'LAUNCH_UPSTREAM_5XX'),
       errorMessage: error instanceof Error ? error.message : String(error),
-      retryable: !(error instanceof InsufficientCreditsError),
+      retryable: prepareAuthFailure
+        ? prepareAuthFailure.failureCode === 'REQUEUE_TEMPORARY_PRECONDITION'
+        : !registrationUnconfirmed && !insufficientCredits,
     });
     if (transition.terminal) {
       await emitRemediationTerminalLifecycleEvent({
@@ -1719,27 +1786,66 @@ function parsePrUrl(url: string | null | undefined): {
   return { repoFullName: match[1], number: Number(match[2]) };
 }
 
-async function getGitHubTokenForAttempt(params: {
+type AttemptRepository = {
+  token: string;
+  /** Current repository name; resolved from the immutable ID when the finding has one. */
+  repoFullName: string;
+  /** API path prefix that addresses the repository, by ID when the finding has one. */
+  apiPath: string;
+  /** Immutable repository ID when the finding has one; the PR is then matched by it. */
+  repositoryId: number | null;
+};
+
+async function getGitHubRepositoryForAttempt(params: {
   env: CloudflareEnv;
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
-}): Promise<string | null> {
+}): Promise<AttemptRepository | null> {
   const actor = await actorForAttempt(params);
   if (!actor) return null;
   const [finding] = await params.db
-    .select({ platformIntegrationId: security_findings.platform_integration_id })
+    .select({
+      platformIntegrationId: security_findings.platform_integration_id,
+      providerRepositoryId: security_findings.provider_repository_id,
+    })
     .from(security_findings)
     .where(eq(security_findings.id, params.attempt.finding_id))
     .limit(1);
   if (!finding?.platformIntegrationId) return null;
+  const orgId = params.owner.type === 'org' ? params.owner.id : undefined;
+  if (finding.providerRepositoryId) {
+    const resolved = await resolveFindingRepository({
+      env: params.env,
+      providerRepositoryId: finding.providerRepositoryId,
+      userId: actor.id,
+      orgId,
+      expectedIntegrationId: finding.platformIntegrationId,
+    });
+    return resolved.status === 'ok'
+      ? {
+          token: resolved.token,
+          repoFullName: resolved.fullName,
+          apiPath: `repositories/${finding.providerRepositoryId}`,
+          repositoryId: Number(finding.providerRepositoryId),
+        }
+      : null;
+  }
+  // Older findings without an ID keep the name-based lookup.
   const result = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
     githubRepo: params.attempt.repo_full_name,
     userId: actor.id,
-    orgId: params.owner.type === 'org' ? params.owner.id : undefined,
+    orgId,
     expectedIntegrationId: finding.platformIntegrationId,
   });
-  return result.success ? result.token : null;
+  return result.success
+    ? {
+        token: result.token,
+        repoFullName: params.attempt.repo_full_name,
+        apiPath: `repos/${params.attempt.repo_full_name}`,
+        repositoryId: null,
+      }
+    : null;
 }
 
 async function verifyPr(params: {
@@ -1750,18 +1856,23 @@ async function verifyPr(params: {
   result: StructuredRemediationResult;
 }): Promise<StructuredRemediationResult | null> {
   const parsedUrl = parsePrUrl(params.result.prUrl);
-  if (!parsedUrl || parsedUrl.repoFullName !== params.attempt.repo_full_name) return null;
+  if (!parsedUrl) return null;
   if (params.result.headBranch && params.result.headBranch !== params.attempt.branch_name) {
     return null;
   }
-  const token = await getGitHubTokenForAttempt(params);
-  if (!token) return null;
+  const repository = await getGitHubRepositoryForAttempt(params);
+  if (!repository) return null;
+  // A finding with a repository ID verifies the PR by number in that repository, whatever name
+  // the URL carries (the repository may have been renamed) and whatever the PR state is.
+  if (repository.repositoryId === null && parsedUrl.repoFullName !== repository.repoFullName) {
+    return null;
+  }
   const response = await fetch(
-    `https://api.github.com/repos/${params.attempt.repo_full_name}/pulls/${parsedUrl.number}`,
+    `https://api.github.com/${repository.apiPath}/pulls/${parsedUrl.number}`,
     {
       headers: {
         Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${repository.token}`,
         'User-Agent': 'kilo-security-remediation',
         'X-GitHub-Api-Version': '2022-11-28',
       },
@@ -1773,11 +1884,17 @@ async function verifyPr(params: {
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
-    head?: { ref?: string; repo?: { full_name?: string } };
+    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
   };
   if (pr.number !== parsedUrl.number) return null;
   if (pr.head?.ref !== params.attempt.branch_name) return null;
-  if (pr.head.repo?.full_name !== params.attempt.repo_full_name) return null;
+  if (
+    repository.repositoryId === null
+      ? pr.head.repo?.full_name !== repository.repoFullName
+      : pr.head.repo?.id !== repository.repositoryId
+  ) {
+    return null;
+  }
   return {
     ...params.result,
     prUrl: pr.html_url ?? params.result.prUrl,
@@ -1794,16 +1911,18 @@ async function recoverPrByExpectedBranch(params: {
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
 }): Promise<StructuredRemediationResult | null> {
-  const token = await getGitHubTokenForAttempt(params);
-  if (!token) return null;
-  const [repoOwner] = params.attempt.repo_full_name.split('/');
+  const repository = await getGitHubRepositoryForAttempt(params);
+  if (!repository) return null;
+  const [repoOwner] = repository.repoFullName.split('/');
   if (!repoOwner) return null;
+  // A finding with a repository ID also recovers a PR that was already closed or merged.
+  const state = repository.repositoryId === null ? 'open' : 'all';
   const response = await fetch(
-    `https://api.github.com/repos/${params.attempt.repo_full_name}/pulls?state=open&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
+    `https://api.github.com/${repository.apiPath}/pulls?state=${state}&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
     {
       headers: {
         Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${repository.token}`,
         'User-Agent': 'kilo-security-remediation',
         'X-GitHub-Api-Version': '2022-11-28',
       },
@@ -1815,12 +1934,14 @@ async function recoverPrByExpectedBranch(params: {
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
-    head?: { ref?: string; repo?: { full_name?: string } };
+    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
   }>;
   const matches = prs.filter(
     pr =>
       pr.head?.ref === params.attempt.branch_name &&
-      pr.head.repo?.full_name === params.attempt.repo_full_name
+      (repository.repositoryId === null
+        ? pr.head.repo?.full_name === repository.repoFullName
+        : pr.head.repo?.id === repository.repositoryId)
   );
   const pr = matches.length === 1 ? matches[0] : null;
   if (!pr?.html_url || !pr.number) return null;
@@ -1844,6 +1965,22 @@ type ExpectedAttemptFence = {
   status: 'launching' | 'running';
 };
 
+type AttemptWriteFence =
+  | ExpectedAttemptFence
+  | { status: 'running'; callbackHash: string; sessionId: string };
+
+function attemptOutcomeCondition(id: string, fence: AttemptWriteFence) {
+  const attempt = security_remediation_attempts;
+  const state = and(eq(attempt.id, id), eq(attempt.status, fence.status));
+  return 'callbackHash' in fence
+    ? and(
+        state,
+        eq(attempt.callback_attempt_token_hash, fence.callbackHash),
+        eq(attempt.cloud_agent_session_id, fence.sessionId)
+      )
+    : and(state, eq(attempt.claim_token, fence.claimToken));
+}
+
 async function finalizeAttemptOutcome(params: {
   db: WorkerDb;
   finding: SecurityFindingRecord;
@@ -1851,7 +1988,7 @@ async function finalizeAttemptOutcome(params: {
   result: StructuredRemediationResult;
   finalAssistantMessage: string | undefined;
   actor: SecurityFindingAuditActor;
-  expectedAttempt?: ExpectedAttemptFence;
+  expectedAttempt?: AttemptWriteFence;
 }): Promise<boolean> {
   const status = params.result.status;
   const auditAction =
@@ -1889,13 +2026,7 @@ async function finalizeAttemptOutcome(params: {
 
     if (params.expectedAttempt) {
       const rows = await attemptUpdate
-        .where(
-          and(
-            eq(security_remediation_attempts.id, params.attempt.id),
-            eq(security_remediation_attempts.claim_token, params.expectedAttempt.claimToken),
-            eq(security_remediation_attempts.status, params.expectedAttempt.status)
-          )
-        )
+        .where(attemptOutcomeCondition(params.attempt.id, params.expectedAttempt))
         .returning({ id: security_remediation_attempts.id });
       if (rows.length === 0) return false;
     } else {
@@ -1954,18 +2085,24 @@ async function finalizeAttemptAsFailed(params: {
   attempt: SecurityRemediationAttempt;
   failureCode: string;
   message: string;
-}): Promise<void> {
-  await params.db.transaction(async tx => {
-    await tx
-      .update(security_remediation_attempts)
-      .set({
-        status: 'failed',
-        failure_code: params.failureCode,
-        last_error_redacted: params.message,
-        completed_at: sql`now()`,
-        updated_at: sql`now()`,
-      })
-      .where(eq(security_remediation_attempts.id, params.attempt.id));
+  expectedAttempt?: AttemptWriteFence;
+}): Promise<boolean> {
+  return params.db.transaction(async tx => {
+    const attemptUpdate = tx.update(security_remediation_attempts).set({
+      status: 'failed',
+      failure_code: params.failureCode,
+      last_error_redacted: params.message,
+      completed_at: sql`now()`,
+      updated_at: sql`now()`,
+    });
+    if (params.expectedAttempt) {
+      const rows = await attemptUpdate
+        .where(attemptOutcomeCondition(params.attempt.id, params.expectedAttempt))
+        .returning({ id: security_remediation_attempts.id });
+      if (rows.length === 0) return false;
+    } else {
+      await attemptUpdate.where(eq(security_remediation_attempts.id, params.attempt.id));
+    }
     await tx
       .update(security_remediations)
       .set({
@@ -1986,6 +2123,7 @@ async function finalizeAttemptAsFailed(params: {
       afterState: { remediation_status: 'failed', failure_code: params.failureCode },
       metadata: { failure_code: params.failureCode },
     });
+    return true;
   });
 }
 
@@ -2373,6 +2511,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
   attemptToken: string;
   payload: SecurityRemediationCallbackPayload;
   ctx?: ExecutionContext;
+  requireRunning?: true;
 }): Promise<{ status: string }> {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const [attempt] = await db
@@ -2381,17 +2520,22 @@ export async function finalizeRemediationCallbackFromEnv(params: {
     .where(eq(security_remediation_attempts.id, params.attemptId))
     .limit(1);
   if (!attempt) return { status: 'missing' };
-  if (attempt.callback_attempt_token_hash !== (await hashToken(params.attemptToken))) {
+  const callbackHash = await hashToken(params.attemptToken);
+  if (attempt.callback_attempt_token_hash !== callbackHash) {
     return { status: 'stale-attempt' };
   }
   if (attempt.cloud_agent_session_id !== params.payload.cloudAgentSessionId) {
     return { status: 'stale-session' };
   }
+  if (params.requireRunning && attempt.status !== 'running') return { status: 'stale-attempt' };
   if (
     !(attempt.status === 'running' || attempt.status === 'launching' || attempt.status === 'queued')
   ) {
     return { status: 'already-terminal' };
   }
+  const expectedAttempt: AttemptWriteFence | undefined = params.requireRunning
+    ? { status: 'running', callbackHash, sessionId: params.payload.cloudAgentSessionId }
+    : undefined;
   const finding = await getSecurityFindingById(db, attempt.finding_id);
   const owner =
     attempt.owned_by_organization_id !== null
@@ -2403,7 +2547,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
 
   if (params.payload.status === 'interrupted') {
     if (attempt.cancellation_requested_at) {
-      await finalizeAttemptOutcome({
+      const applied = await finalizeAttemptOutcome({
         db,
         finding,
         attempt,
@@ -2414,7 +2558,9 @@ export async function finalizeRemediationCallbackFromEnv(params: {
         },
         finalAssistantMessage: params.payload.lastAssistantMessageText,
         actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+        expectedAttempt,
       });
+      if (!applied) return { status: 'stale-attempt' };
       await settleSecurityRemediationLedgerRow({
         db,
         finding,
@@ -2430,13 +2576,15 @@ export async function finalizeRemediationCallbackFromEnv(params: {
       });
       return { status: 'cancelled-finalized' };
     }
-    await finalizeAttemptAsFailed({
+    const applied = await finalizeAttemptAsFailed({
       db,
       finding,
       attempt,
       failureCode: 'CLOUD_AGENT_INTERRUPTED',
       message: params.payload.errorMessage ?? 'Cloud Agent interrupted',
+      expectedAttempt,
     });
+    if (!applied) return { status: 'stale-attempt' };
     await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: 'failed' });
     await emitRemediationTerminalLifecycleEvent({
       env: params.env,
@@ -2449,13 +2597,15 @@ export async function finalizeRemediationCallbackFromEnv(params: {
   }
 
   if (params.payload.status === 'failed') {
-    await finalizeAttemptAsFailed({
+    const applied = await finalizeAttemptAsFailed({
       db,
       finding,
       attempt,
       failureCode: 'CLOUD_AGENT_FAILED',
       message: params.payload.errorMessage ?? 'Cloud Agent failed',
+      expectedAttempt,
     });
+    if (!applied) return { status: 'stale-attempt' };
     await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: 'failed' });
     await emitRemediationTerminalLifecycleEvent({
       env: params.env,
@@ -2476,7 +2626,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
     result = await recoverPrByExpectedBranch({ env: params.env, db, attempt, owner });
   }
   if (!result) {
-    await finalizeAttemptAsFailed({
+    const applied = await finalizeAttemptAsFailed({
       db,
       finding,
       attempt,
@@ -2484,7 +2634,9 @@ export async function finalizeRemediationCallbackFromEnv(params: {
       message: parsed
         ? 'Remediation result PR could not be verified'
         : 'Remediation result block missing or malformed',
+      expectedAttempt,
     });
+    if (!applied) return { status: 'stale-attempt' };
     await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: 'failed' });
     await emitRemediationTerminalLifecycleEvent({
       env: params.env,
@@ -2495,14 +2647,16 @@ export async function finalizeRemediationCallbackFromEnv(params: {
     });
     return { status: 'failed-finalized' };
   }
-  await finalizeAttemptOutcome({
+  const applied = await finalizeAttemptOutcome({
     db,
     finding,
     attempt,
     result,
     finalAssistantMessage: params.payload.lastAssistantMessageText,
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+    expectedAttempt,
   });
+  if (!applied) return { status: 'stale-attempt' };
   await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: result.status });
   await emitRemediationTerminalLifecycleEvent({
     env: params.env,
@@ -2964,18 +3118,38 @@ export async function consumeRemediationCallbackBatch(
       continue;
     }
     try {
+      if (parsed.data.requireRunning) {
+        const state = await remediationAttemptState(
+          env,
+          parsed.data.attemptId,
+          parsed.data.attemptToken
+        );
+        if (state !== 'running') {
+          logger.warn('Security remediation binding callback dropped', {
+            attempt_id: parsed.data.attemptId,
+            state,
+          });
+          message.ack();
+          continue;
+        }
+      }
       await finalizeRemediationCallbackFromEnv({
         env,
         attemptId: parsed.data.attemptId,
         attemptToken: parsed.data.attemptToken,
         payload: parsed.data.payload,
         ctx,
+        requireRunning: parsed.data.requireRunning,
       });
       message.ack();
     } catch (error) {
       logger.error('Security remediation callback failed', {
         attempt_id: parsed.data.attemptId,
-        error: error instanceof Error ? error.message : String(error),
+        error: parsed.data.requireRunning
+          ? 'binding_callback_failed'
+          : error instanceof Error
+            ? error.message
+            : String(error),
       });
       message.retry();
     }

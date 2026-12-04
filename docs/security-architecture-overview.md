@@ -464,7 +464,6 @@ flowchart LR
 | Provider-backed KiloClaw runtime hosting | Runtime-selected | Hosts owner-scoped KiloClaw runtimes and persistent runtime volumes; active providers and rollout require live inventory validation |
 | Redis-compatible cache | Runtime-selected | Optional cache and adapter storage for selected web functionality; active production provider is environment-driven |
 | Vector index services | Runtime-selected | Feature-specific code-indexing storage; active production provider and residency require validation |
-| Snowflake | Feature-dependent | Analytical and billing-query integration for selected operational workflows |
 
 ### 9.3 Identity, security, and source-control providers
 
@@ -521,7 +520,7 @@ The repository supports dynamic model routing, including controlled experiments.
 | Cloudflare Analytics Engine and Pipelines | Feature-dependent | Structured operational metrics and export pipelines |
 | Better Stack | Feature-dependent | Scheduled-worker heartbeat monitoring |
 | Slack | Feature-dependent | Operational alert delivery |
-| Snowflake | Feature-dependent | Analytical export and selected billing-query workflows |
+| Snowflake | Production validation required | Referenced as a downstream destination for operational metrics exports; not queried by the application |
 
 The mobile application is configured for Sentry error reporting with sampled session replay and error-time diagnostic attachments, including screenshots and view hierarchy. Production privacy review must validate masking, access controls, retention, and the effective deployed configuration.
 

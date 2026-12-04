@@ -58,6 +58,7 @@ import {
   disconnectGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
+import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
 import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
@@ -167,7 +168,7 @@ export const githubAppsRouter = createTRPCRouter({
         userId: ctx.user.id,
         stage: 'discover',
       });
-      const credentials = getGitHubAppCredentials(githubAppType);
+      const credentials = await getGitHubAppCredentials(githubAppType);
       if (!credentials.clientId)
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -204,7 +205,7 @@ export const githubAppsRouter = createTRPCRouter({
         stage: 'confirm',
         selectedInstallationId: input.installationId,
       });
-      const credentials = getGitHubAppCredentials(attempt.github_app_type);
+      const credentials = await getGitHubAppCredentials(attempt.github_app_type);
       if (!credentials.clientId)
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -352,7 +353,7 @@ export const githubAppsRouter = createTRPCRouter({
         message: 'Disconnect your current GitHub identity before connecting another account',
       });
     }
-    const credentials = getGitHubAppCredentials('standard');
+    const credentials = await getGitHubAppCredentials('standard');
     if (!credentials.clientId) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
@@ -379,7 +380,7 @@ export const githubAppsRouter = createTRPCRouter({
     .input(GitHubIdentityPreconditionSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        await disconnectGitHubUserAuthorization(ctx.user.id, input);
+        await disconnectGitHubUserAuthorization(ctx.user.id, input, ctx);
       } catch (error) {
         if (error instanceof GitHubIdentityConflictError)
           throw new TRPCError({ code: 'CONFLICT', message: 'connection_conflict' });
@@ -399,7 +400,11 @@ export const githubAppsRouter = createTRPCRouter({
     .input(ProvidedGitHubTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        const result = await connectProvidedGitHubToken(ctx.user.id, input);
+        const result = await connectProvidedGitHubToken(
+          ctx.user.id,
+          input,
+          githubForgeGrantConsent(ctx.headersList, ctx.user.id)
+        );
         if (result.status !== 'connected')
           throw new TRPCError({ code: 'CONFLICT', message: result.status });
         return result;

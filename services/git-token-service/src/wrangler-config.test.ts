@@ -12,13 +12,16 @@ const PRODUCTION_HOST = 'git-token-service.kilosessions.ai';
 const LOCAL_DATABASE = 'postgres://postgres:postgres@localhost:5432/postgres';
 
 describe('git-token-service wrangler.jsonc', () => {
-  it('keeps the production render as it was', () => {
+  it('renders production on the STS secret source with unchanged resources', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('git-token-service');
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
+    expect(production.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(production.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBeUndefined();
+    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -43,6 +46,10 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.hyperdrive).toEqual([
       { binding: 'HYPERDRIVE', id: 'local-only', localConnectionString: LOCAL_DATABASE },
     ]);
+    expect(dev.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(dev.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBe('true');
+    expect(dev.vars?.WORKER_ENV).toBe('development');
+    expect(dev.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
 
     const rendered = JSON.stringify(dev);
     for (const absentValue of [

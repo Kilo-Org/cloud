@@ -1,7 +1,6 @@
 // Do not import `jest` from '@jest/globals': the SWC transform hoists these `jest.mock` calls only
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'env-only-secret',
   BOUNCER_URL: 'https://bouncer.example.com',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.example.com',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark.example.com',
@@ -25,12 +24,14 @@ import {
 import { createWorkerAdminFetch } from './ai-gateway/worker-admin-fetch';
 import { recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { deliverCreditEventWireBody } from './bouncer/client';
-import { installInternalApiSecretRead } from './internal-api-secret';
+import { installServerSecretRead } from './server-secret';
 import { dispatchSpendAlertPush } from './notifications-worker-client';
 
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
-// installs its read; a process with nothing installed keeps its configured value whatever
-// SECRETS_SOURCE says. Bouncer is not one of them: it authenticates with an STS token alone.
+// installs its read; a process with nothing installed keeps its configured value. Bouncer is not
+// one of them: it authenticates with an STS token alone.
+
+const originalEnv = process.env;
 
 const DELIVERED = 'sts-delivered-secret';
 const installedRead = jest.fn<Promise<string>, []>();
@@ -63,33 +64,35 @@ const usageRecord = {} as UsageRecordRequest;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  delete process.env.SECRETS_SOURCE;
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   installedRead.mockResolvedValue(DELIVERED);
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   global.fetch = fetchMock as unknown as typeof fetch;
   fetchMock.mockImplementation(async () => Response.json({ perRecipient: [] }));
 });
 
 afterEach(() => {
-  delete process.env.SECRETS_SOURCE;
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  process.env = originalEnv;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe.each([
-  ['a process with nothing installed and an unrelated SECRETS_SOURCE', false, 'env-only-secret'],
+  ['a process with nothing installed', false, 'env-only-secret'],
   ['an app with the installed read', true, DELIVERED],
 ])('in %s', (_name, installed, expected) => {
   beforeEach(() => {
-    if (installed) installInternalApiSecretRead(installedRead);
-    else process.env.SECRETS_SOURCE = 'sts';
+    if (installed) installServerSecretRead(installedRead);
   });
 
   it('bouncer neither reads the secret nor sends x-internal-api-key', async () => {
-    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toMatchObject({
-      delivered: true,
+    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
+      delivered: false,
+      permanent: false,
+      status: null,
+      error: 'sts_token_unavailable',
     });
-    expect(sentHeader('x-internal-api-key')).toBeNull();
     expect(installedRead).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('notifications sends X-Internal-Secret', async () => {
@@ -103,23 +106,26 @@ describe.each([
       workerUrl: 'https://worker.example.com',
       unconfiguredError: 'Worker is not configured',
     });
-    await fetchAdmin('/admin/x', { method: 'GET' }, z.object({ ok: z.literal(true) }));
+    await fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, z.object({ ok: z.literal(true) }));
     expect(sentHeader('authorization')).toBe(`Bearer ${expected}`);
   });
 });
 
 describe('when STS cannot deliver the secret', () => {
   beforeEach(() => {
-    installInternalApiSecretRead(installedRead);
+    installServerSecretRead(installedRead);
     installedRead.mockRejectedValue(denial());
   });
 
-  it('bouncer still sends, without reading the secret', async () => {
-    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toMatchObject({
-      delivered: true,
+  it('bouncer sends nothing, without reading the secret', async () => {
+    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
+      delivered: false,
+      permanent: false,
+      status: null,
+      error: 'sts_token_unavailable',
     });
     expect(installedRead).not.toHaveBeenCalled();
-    expect(sentHeader('x-internal-api-key')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('notifications sends nothing, never rejects, and captures the failure', async () => {
@@ -142,7 +148,7 @@ describe('when STS cannot deliver the secret', () => {
       unconfiguredError: 'Worker is not configured',
     });
     await expect(
-      fetchAdmin('/admin/x', { method: 'GET' }, z.object({ ok: z.literal(true) }))
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, z.object({ ok: z.literal(true) }))
     ).resolves.toEqual({ status: 500, body: { error: 'Worker is not configured' } });
     expect(fetchMock).not.toHaveBeenCalled();
   });

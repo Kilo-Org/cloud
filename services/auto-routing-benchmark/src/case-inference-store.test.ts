@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
+  BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
@@ -12,13 +14,13 @@ import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
 import {
   createCaseInferenceDeps,
-  handleCaseAdmit,
   handleCaseInference,
   registerCaseInferenceRoutes,
   type CaseInferenceBindings,
   type CaseInferencePayer,
 } from './case-inference';
 import { reconcilePaidPayerReceipts } from './paid-benchmark';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 const SECRET = 'synthetic-case-inference-secret';
 const GATEWAY = 'https://gateway.test';
@@ -44,6 +46,24 @@ type Bindings = CaseInferenceBindings;
 let sqlite: ReturnType<typeof openPaidDatabase>['sqlite'];
 let db: D1Database;
 let bindings: Bindings;
+
+async function handleCaseAdmit(
+  env: Bindings,
+  authorization: string,
+  body: unknown
+): Promise<Response> {
+  const app = new Hono<HonoEnv>();
+  registerCaseInferenceRoutes(app);
+  const headers = { authorization, 'content-type': 'application/json' };
+  if (authorization === `Bearer ${SECRET}`) {
+    headers.authorization = `Bearer ${await stsBearer('POST', BENCHMARK_CASE_ADMIT_PATH)}`;
+  }
+  return await app.request(
+    `https://benchmark.test${BENCHMARK_CASE_ADMIT_PATH}`,
+    { method: 'POST', headers, body: JSON.stringify(body) },
+    env as Env
+  );
+}
 
 function planJson(projectId: string): string {
   return JSON.stringify({
@@ -188,16 +208,20 @@ async function caseRequest(modelRequestId: string): Promise<Request> {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   const opened = openPaidDatabase();
   sqlite = opened.sqlite;
   db = opened.db;
   bindings = {
+    ...STS_ENV,
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: GATEWAY,
     INTERNAL_API_SECRET_PROD: {
       get: async () => SECRET,
     },
+    STS: stsBinding({ INTERNAL_API_SECRET: SECRET }),
   } as unknown as Bindings;
   seedRun();
 });

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as DomainGates from '@kilocode/web-shared/lib/user/domain-gates';
@@ -10,10 +11,10 @@ import type * as CommonModule from './common';
 import type * as SignedToken from '@/lib/signed-token';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-actor-signing-secret',
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: jest.fn(),
+  readScopedUtsBrowserSession: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
@@ -28,7 +29,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { getUserFromAuth } = jest.requireMock<typeof UserServer>(
+const { getUserFromAuth, readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>(
   '@kilocode/web-shared/lib/user/server'
 );
 const { findUserById } = jest.requireMock<typeof FindUserById>(
@@ -60,9 +61,12 @@ function callbackRequest(cookie?: string): NextRequest {
   );
 }
 
-function flowCookie(webSessionPepper: string | null = null): string {
-  const token = createAppShellFlowToken({
-    session: bindAppShellSession(USER_ID, webSessionPepper),
+async function flowCookie(
+  webSessionPepper: string | null = null,
+  utsSessionId: string | null = null
+): Promise<string> {
+  const token = await createAppShellFlowToken({
+    session: bindAppShellSession(USER_ID, webSessionPepper, utsSessionId),
     state: RAW_STATE,
   });
   return `kilo_app_shell_flow=${token}`;
@@ -72,7 +76,10 @@ beforeEach(() => {
   jest.resetAllMocks();
   // The in-app browser has no web session: only the shell's state and its flow
   // cookie can identify the caller.
-  mockGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
+  mockGetUserFromAuth.mockResolvedValue({
+    user: null,
+    authFailedResponse: NextResponse.json(failureResult('unauthenticated'), { status: 401 }),
+  });
   mockIsUserBlacklistedByDomain.mockResolvedValue(false);
 });
 
@@ -81,7 +88,7 @@ describe('resolveOAuthCallbackActor', () => {
     mockFindUserById.mockResolvedValue(shellUser(USER_ID));
 
     const actor = await resolveOAuthCallbackActor({
-      request: callbackRequest(flowCookie()),
+      request: callbackRequest(await flowCookie()),
       rawState: RAW_STATE,
       verified: VERIFIED,
     });
@@ -89,12 +96,42 @@ describe('resolveOAuthCallbackActor', () => {
     expect(actor).toMatchObject({ status: 'app_shell', user: { id: USER_ID } });
   });
 
+  test('requires the original live UTS session even when the same user has a web login', async () => {
+    const user = shellUser(USER_ID);
+    mockGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+    const input = {
+      request: callbackRequest(await flowCookie(null, 'original-session')),
+      rawState: RAW_STATE,
+      verified: VERIFIED,
+    };
+    const mockScoped = jest.mocked(readScopedUtsBrowserSession);
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      sessionId: 'other-session',
+      userId: USER_ID,
+      user,
+    });
+    await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      sessionId: 'original-session',
+      userId: USER_ID,
+      user,
+    });
+    await expect(resolveOAuthCallbackActor(input)).resolves.toMatchObject({
+      status: 'app_shell',
+      user: { id: USER_ID },
+    });
+    mockScoped.mockResolvedValue(null);
+    await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
+  });
+
   test('refuses a flow started before the web-session pepper rotated', async () => {
     mockFindUserById.mockResolvedValue({ ...shellUser(USER_ID), web_session_pepper: 'pepper-2' });
 
     await expect(
       resolveOAuthCallbackActor({
-        request: callbackRequest(flowCookie('pepper-1')),
+        request: callbackRequest(await flowCookie('pepper-1')),
         rawState: RAW_STATE,
         verified: VERIFIED,
       })
@@ -109,7 +146,7 @@ describe('resolveOAuthCallbackActor', () => {
 
     await expect(
       resolveOAuthCallbackActor({
-        request: callbackRequest(flowCookie()),
+        request: callbackRequest(await flowCookie()),
         rawState: RAW_STATE,
         verified: VERIFIED,
       })
@@ -122,7 +159,7 @@ describe('resolveOAuthCallbackActor', () => {
 
     await expect(
       resolveOAuthCallbackActor({
-        request: callbackRequest(flowCookie()),
+        request: callbackRequest(await flowCookie()),
         rawState: RAW_STATE,
         verified: VERIFIED,
       })
@@ -150,7 +187,7 @@ describe('resolveOAuthCallbackActor', () => {
     // A shell session token, and a flow token minted before flows carried a
     // purpose, both share the signing key and the payload shape.
     for (const purpose of ['app-shell-session', undefined]) {
-      const token = createSignedToken({ purpose, ...session, stateHash });
+      const token = await createSignedToken({ purpose, ...session, stateHash });
       await expect(
         resolveOAuthCallbackActor({
           request: callbackRequest(`kilo_app_shell_flow=${token}`),

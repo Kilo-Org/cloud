@@ -54,12 +54,22 @@ export function defineTestUser(userData: Partial<User> = {}): User {
     external_id: null,
     personal_account_disabled: false,
     anthropic_user_profile_id: null,
+    user_numeric_id: 0,
     ...userData,
   } satisfies User;
 }
 
+/**
+ * A full user row without `user_numeric_id`, for inserting. The column default assigns the id from
+ * its sequence; inserting an explicit value could collide with a sequence-assigned one.
+ */
+export function defineTestUserInsert(userData: Partial<User> = {}): Omit<User, 'user_numeric_id'> {
+  const { user_numeric_id: _userNumericId, ...values } = defineTestUser(userData);
+  return values;
+}
+
 export async function insertTestUser(userData: Partial<User> = {}): Promise<User> {
-  const result = await db.insert(kilocode_users).values(defineTestUser(userData)).returning();
+  const result = await db.insert(kilocode_users).values(defineTestUserInsert(userData)).returning();
   return result[0];
 }
 

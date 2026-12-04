@@ -29,7 +29,7 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
   createDelegatedResourceToken: jest.fn(async () => ({ token: 'delegated', expiresAt: 'expiry' })),
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateOrganizationApiToken: jest.fn(() => ({ token: 'legacy', expiresAt: 'expiry' })),
+  generateOrganizationApiToken: jest.fn(async () => ({ token: 'legacy', expiresAt: 'expiry' })),
 }));
 
 beforeEach(() => {

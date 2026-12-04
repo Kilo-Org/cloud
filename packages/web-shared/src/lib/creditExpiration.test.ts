@@ -5,7 +5,7 @@ import {
 } from '@kilocode/db/schema';
 import { computeNextExpirationAmount, processLocalExpirations } from './creditExpiration';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { computeExpiration } from '@kilocode/db/credit-expiration';
@@ -471,7 +471,7 @@ describe('processLocalExpirations', () => {
   const insertMigratedTestUser = async (
     userData: Partial<typeof kilocode_users.$inferInsert> = {}
   ) => {
-    const user = defineTestUser(userData);
+    const user = defineTestUserInsert(userData);
     const [insertedUser] = await db.insert(kilocode_users).values(user).returning();
     // Note: NOT inserting into legacy_orb_credit_expiration_users - this is a migrated user
     return insertedUser;

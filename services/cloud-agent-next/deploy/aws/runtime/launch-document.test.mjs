@@ -1,7 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { parseLaunchEnvelope, readLaunchDocument } from './launch-document.mjs';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { rootCertificates } from 'node:tls';
+import {
+  drainUnitProcesses,
+  installProxyTrust,
+  loadLaunchFromProxy,
+  parseLaunchEnvelope,
+  readLaunchDocument,
+  stackProxyAddress,
+} from './launch-document.mjs';
 
 function fixture(override = {}) {
   const deadlineAt = Date.now() + 60_000;
@@ -87,4 +98,113 @@ test('the envelope cannot redirect launch authority to another host or storage p
     assert.throws(() => parseLaunchEnvelope({ ...envelope, url }));
   assert.throws(() => parseLaunchEnvelope({ ...envelope, deadlineAt: Date.now() - 1 }));
   assert.throws(() => parseLaunchEnvelope({ ...envelope, proxy: 'https://proxy:3128' }));
+});
+
+test('proxy trust preserves public roots and is readable by the workload', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aws-trust-test-'));
+  try {
+    const publicRootsPath = join(directory, 'public.pem');
+    const publicRoots = rootCertificates[0];
+    const proxyCa = rootCertificates[1];
+    await writeFile(publicRootsPath, publicRoots);
+    const env = await installProxyTrust(
+      {
+        PATH: '/usr/bin',
+        KILO_AWS_EGRESS_CA_CERTIFICATE: proxyCa,
+        SSL_CERT_FILE: '/wrong',
+        GIT_SSL_CAINFO: '/wrong',
+      },
+      { publicRootsPath, tempRoot: directory }
+    );
+    assert.equal(env.PATH, '/usr/bin');
+    assert.equal(Object.hasOwn(env, 'KILO_AWS_EGRESS_CA_CERTIFICATE'), false);
+    assert.equal(await readFile(env.NODE_EXTRA_CA_CERTS, 'utf8'), proxyCa);
+    assert.equal(await readFile(env.SSL_CERT_FILE, 'utf8'), publicRoots + '\n' + proxyCa);
+    assert.equal(env.GIT_SSL_CAINFO, env.SSL_CERT_FILE);
+    assert.equal(env.CURL_CA_BUNDLE, env.SSL_CERT_FILE);
+    assert.equal((await stat(env.SSL_CERT_FILE)).mode & 0o777, 0o644);
+    assert.equal((await stat(join(env.SSL_CERT_FILE, '..'))).mode & 0o777, 0o755);
+    await assert.rejects(installProxyTrust({ KILO_AWS_EGRESS_CA_CERTIFICATE: 'invalid' }));
+    assert.deepEqual(await installProxyTrust({ PATH: '/usr/bin' }), { PATH: '/usr/bin' });
+  } finally {
+    await chmod(directory, 0o700);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a sandbox VM finds the stack proxy as its DHCP DNS server', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kilo-proxy-address-'));
+  try {
+    const path = join(root, 'resolv.conf');
+    await writeFile(path, '# managed by resolved\nnameserver 10.84.0.10\nsearch .\n');
+    assert.equal(await stackProxyAddress(path), '10.84.0.10');
+    await writeFile(path, 'nameserver 8.8.8.8\n');
+    await assert.rejects(stackProxyAddress(path), /proxy address unavailable/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a sandbox VM polls the proxy until its grant and launch document exist', async () => {
+  const { bytes, document } = fixture();
+  const ca = '-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n';
+  const launches = [new Response(null, { status: 403 }), new Response(null, { status: 404 })];
+  const requested = [];
+  let waits = 0;
+  const result = await loadLaunchFromProxy({
+    address: async () => '10.84.0.10',
+    wait: async () => {
+      waits += 1;
+    },
+    fetch: async url => {
+      requested.push(url);
+      if (url.endsWith('/ca.pem')) return new Response(ca);
+      return launches.shift() ?? new Response(bytes);
+    },
+  });
+  assert.equal(waits, 2);
+  assert.equal(result.base, 'http://10.84.0.10:3129');
+  assert.deepEqual(result.document.argv, document.argv);
+  assert.deepEqual(result.document.env, { ...document.env, KILO_AWS_EGRESS_CA_CERTIFICATE: ca });
+  assert.ok(requested.every(url => url.startsWith('http://10.84.0.10:3129/')));
+
+  const expired = fixture({ deadlineAt: Date.now() - 1 }).bytes;
+  await assert.rejects(
+    loadLaunchFromProxy({
+      address: async () => '10.84.0.10',
+      wait: async () => assert.fail('an expired document must not be polled again'),
+      fetch: async url => new Response(url.endsWith('/ca.pem') ? ca : expired),
+    }),
+    /Invalid AWS launch document/
+  );
+});
+
+test('a clean stop waits until every other process of the unit exited', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kilo-drain-'));
+  try {
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(join(root, 'proc/self'), { recursive: true });
+    await mkdir(join(root, 'cgroup/system.slice/kilo-sandbox.service'), { recursive: true });
+    await writeFile(join(root, 'proc/self/cgroup'), '0::/system.slice/kilo-sandbox.service\n');
+    const procs = join(root, 'cgroup/system.slice/kilo-sandbox.service/cgroup.procs');
+    let running = [10, 20, 30];
+    await writeFile(procs, running.join('\n') + '\n');
+    const signalled = [];
+    await drainUnitProcesses({
+      procRoot: join(root, 'proc'),
+      cgroupRoot: join(root, 'cgroup'),
+      pid: 10,
+      kill: (pid, signal) => signalled.push([pid, signal]),
+      wait: async () => {
+        running = running.slice(0, -1);
+        await writeFile(procs, running.join('\n') + '\n');
+      },
+    });
+    assert.deepEqual(signalled, [
+      [20, 'SIGTERM'],
+      [30, 'SIGTERM'],
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

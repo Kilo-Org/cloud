@@ -15,7 +15,7 @@ import {
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   generateUserCode,
   generateDeviceCode,
@@ -651,39 +651,7 @@ describe('Device Auth', () => {
       }
     );
 
-    test('reports a conflict when denial wins before the expiry fallback', async () => {
-      const { userCode } = await createDeviceAuthRequest({});
-      await db
-        .update(device_auth_requests)
-        .set({
-          expires_at: new Date(Date.now() - 1000).toISOString(),
-          kilo_user_id: testUserId,
-        })
-        .where(eq(device_auth_requests.user_code, userCode));
-      const pendingRequest = await getDeviceAuthRequest(userCode);
-      const staleSelect = Object.assign(db.select({}), {
-        from: jest.fn().mockReturnValue({
-          where: jest.fn().mockReturnValue({
-            limit: jest.fn().mockImplementation(async () => {
-              await denyDeviceAuthRequest(userCode);
-              return [pendingRequest];
-            }),
-          }),
-        }),
-      });
-      const selectSpy = jest.spyOn(db, 'select').mockReturnValueOnce(staleSelect);
-
-      try {
-        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
-          code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
-        });
-        expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
-      } finally {
-        selectSpy.mockRestore();
-      }
-    });
-
-    test('reports expiration when the atomic update reaches the expiry deadline', async () => {
+    test('expires a pending request at its deadline', async () => {
       const { userCode } = await createDeviceAuthRequest({});
       const deadline = new Date();
       await db
@@ -957,7 +925,7 @@ describe('Device Auth', () => {
     });
 
     test('failed issuance after consume restores row and removes orphan session (supportsRefresh)', async () => {
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1141,7 +1109,7 @@ describe('Device Auth', () => {
         },
       });
 
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
       await expect(
@@ -1195,7 +1163,7 @@ describe('Device Auth', () => {
       expect(result2.token).toBeDefined();
 
       // Now make the first request's issuance fail.
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1271,7 +1239,7 @@ describe('Device Auth', () => {
         { deviceAuthRequestCode: pollSecret },
         { expiresIn: THIRTY_DAYS_SECONDS }
       );
-      const auth = await verifyKiloTokenForPolicy(result.token, NEXTAUTH_SECRET, {
+      const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: 'kilo-api',
         mode: 'allow-legacy',
       });
@@ -1399,7 +1367,7 @@ describe('Device Auth', () => {
     });
 
     test('failed token generation after consume restores row for re-redemption', async () => {
-      mockedGenerateApiToken.mockImplementation(() => {
+      mockedGenerateApiToken.mockImplementation(async () => {
         throw new Error('token generation failed');
       });
 

@@ -1,51 +1,22 @@
-/**
- * Authentication middleware for API routes
- *
- * Uses internal API key authentication for backend-to-backend calls.
- * The backend is trusted to call the correct endpoints - userId/orgId
- * are extracted from URL path parameters for logging context.
- */
-
+/** STS authentication for the production control API. */
 import { createMiddleware } from 'hono/factory';
+import type { Context } from 'hono';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { resError } from '@kilocode/worker-utils';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import type { HonoContext } from '../index';
-import { logger } from './logger';
-import { resError } from '@kilocode/worker-utils';
 import { expectedSecret, secretUnavailableResponse } from '../secrets';
+import { logger } from './logger';
 
-/** Header name for internal API key */
-export const INTERNAL_API_KEY_HEADER = 'X-Internal-API-Key';
-
-/**
- * Validates the internal API key header against the configured secret.
- * Returns success with no user context - the backend is trusted.
- */
-export function validateInternalApiKey(
-  apiKeyHeader: string | null,
-  secret: string
-): { success: true } | { success: false; error: string } {
-  if (!apiKeyHeader || apiKeyHeader.length === 0) {
-    return { success: false, error: 'Missing internal API key' };
-  }
-
-  if (!timingSafeEqual(apiKeyHeader, secret)) {
-    return { success: false, error: 'Invalid internal API key' };
-  }
-
-  return { success: true };
-}
-
-/**
- * Hono middleware for authenticating internal API requests.
- * Validates X-Internal-API-Key header against INTERNAL_API_SECRET from the source that
- * `ENVIRONMENT` fixes (src/secrets.ts).
- * Does NOT set user context - routes extract userId/orgId from URL path.
- */
 export const internalApiMiddleware = createMiddleware<HonoContext>(async (c, next) => {
   // The /api/callbacks subtree authenticates with a scoped X-Callback-Token
   // (see routes/callbacks.ts via verifyCallbackToken), NOT the internal API key.
@@ -57,42 +28,57 @@ export const internalApiMiddleware = createMiddleware<HonoContext>(async (c, nex
   if (c.req.path.startsWith('/api/callbacks/')) {
     return next();
   }
+  const refusal =
+    c.env.ENVIRONMENT === 'development'
+      ? await developmentRefusal(c)
+      : await internalReceiver.admitSts(c.req.raw, c.env, API_ROUTE, {
+          waitUntil: promise => c.executionCtx.waitUntil(promise),
+        });
+  if (refusal !== null) return refusal;
 
-  const apiKeyHeader = c.req.header(INTERNAL_API_KEY_HEADER) ?? null;
-  const expected = await expectedSecret(c.env, 'INTERNAL_API_SECRET', apiKeyHeader);
+  await next();
+});
+
+/** `/api/*` but the callbacks: the web app's trigger routes, one scope, sent only by `web`. */
+const API_ROUTE: InternalRouteContract = {
+  label: 'api',
+  scope: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-API-Key',
+};
+
+export const internalReceiver = createInternalServiceReceiver({
+  receiver: 'webhook-agent-ingest',
+  audience: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.audience,
+  routes: [API_ROUTE],
+});
+
+async function developmentRefusal(c: Context<HonoContext>): Promise<Response | null> {
+  const given = c.req.header(API_ROUTE.legacyHeader) ?? null;
+  const expected = await expectedSecret(c.env, 'INTERNAL_API_SECRET', given);
   if (expected.status === 'refused') {
     return secretUnavailableResponse('internal-api', expected.reason);
   }
-
   if (expected.status === 'read' && !expected.secret) {
     logger.error('INTERNAL_API_SECRET not configured');
     return c.json(resError('Internal server error'), 500);
   }
-
-  // A keyless request in production read no secret; validation refuses it as missing.
-  const result = validateInternalApiKey(
-    apiKeyHeader,
-    expected.status === 'read' ? expected.secret : ''
-  );
-
-  if (!result.success) {
+  if (!given || expected.status !== 'read' || !timingSafeEqual(given, expected.secret)) {
     logger.warn('Internal API authentication failed', {
-      error: result.error,
+      error: given ? 'Invalid internal API key' : 'Missing internal API key',
       route: 'internal-api',
       secret: 'INTERNAL_API_SECRET',
       source: expected.source,
-      reason: apiKeyHeader ? 'invalid' : 'missing',
+      reason: given ? 'invalid' : 'missing',
     });
     return c.json(resError('Unauthorized'), 401);
   }
-
   logger.info('Internal API request authenticated');
   observeInternalAuth(
     'webhook-agent-ingest',
-    'api',
+    API_ROUTE.label,
     'legacy_shared_secret',
     callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
   );
-
-  await next();
-});
+  return null;
+}

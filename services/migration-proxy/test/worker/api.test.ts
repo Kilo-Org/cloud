@@ -58,6 +58,21 @@ describe('POST /v1/runs', () => {
     });
   });
 
+  it('does not replay run creation after a retryable transport error', async () => {
+    await withProxy({}, async proxy => {
+      const { head } = await readyRun(proxy);
+      const reset = Object.assign(new Error('Object reset'), { retryable: true });
+      const createRun = vi.spyOn(proxy.object, 'createRun').mockRejectedValueOnce(reset);
+      try {
+        await expect(post(proxy, head)).rejects.toBe(reset);
+        expect(createRun).toHaveBeenCalledTimes(1);
+        expect(proxy.routes).toHaveLength(1);
+      } finally {
+        createRun.mockRestore();
+      }
+    });
+  });
+
   it('200 existing: the same attempt while active, succeeded, or failed for good', async () => {
     await withProxy({}, async proxy => {
       const { head } = await readyRun(proxy);
@@ -273,6 +288,16 @@ describe('POST /v1/runs', () => {
       };
       const limited = await post(proxy, head);
       expect(limited.body.retryAfterSeconds).toBeGreaterThan(500);
+      // A direct GitHub 503 ignores Retry-After; only a relayed read honours it.
+      proxy.github.outage = { status: 503, headers: { 'retry-after': '120' } };
+      const busy = await post(proxy, head);
+      expect(busy.status).toBe(503);
+      expect(busy.body).toMatchObject({
+        status: 'unavailable',
+        reason: 'github_unavailable',
+        retryAfterSeconds: 30,
+      });
+      expect(busy.headers.get('Retry-After')).toBe('30');
     });
   });
 
@@ -458,23 +483,27 @@ describe('addressing the object (§1)', () => {
       await post(proxy, head);
       expect(proxy.routes).toEqual(['eu:runs']);
     });
-    // workerd implements no jurisdictions, so `wrangler dev` (development) addresses `runs` directly.
-    await withProxy({ vars: { MIGRATION_PROXY_ENVIRONMENT: 'development' } }, async proxy => {
-      const { head } = await readyRun(proxy);
-      proxy.sts.allow(
-        'local',
-        attested(
-          {
-            sha: head,
-            environment: 'staging',
-            jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
-          },
-          'ci-db-migrate-staging'
-        )
-      );
-      expect((await post(proxy, head, 'local')).status).toBe(202);
-      expect(proxy.routes).toEqual(['plain:runs']);
-    });
+    // workerd implements no jurisdictions, so the local stack (staging, marked MIGRATION_PROXY_LOCAL)
+    // addresses `runs` directly.
+    await withProxy(
+      { vars: { MIGRATION_PROXY_ENVIRONMENT: 'staging', MIGRATION_PROXY_LOCAL: '1' } },
+      async proxy => {
+        const { head } = await readyRun(proxy);
+        proxy.sts.allow(
+          'local',
+          attested(
+            {
+              sha: head,
+              environment: 'staging',
+              jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
+            },
+            'ci-db-migrate-staging'
+          )
+        );
+        expect((await post(proxy, head, 'local')).status).toBe(202);
+        expect(proxy.routes).toEqual(['plain:runs']);
+      }
+    );
   });
 });
 
@@ -497,6 +526,28 @@ describe('GET /v1/runs/{id}', () => {
       expect((await proxy.request('GET', '/v1/runs/not-a-uuid', { token: 'watcher' })).status).toBe(
         404
       );
+    });
+  });
+
+  it('reacquires the run object after a transient error on a status poll', async () => {
+    await withProxy({}, async proxy => {
+      const { head } = await readyRun(proxy);
+      const created = await post(proxy, head);
+      const id = created.body.run?.id;
+      const routesBefore = proxy.routes.length;
+      proxy.clearAlarm();
+      const getRun = vi
+        .spyOn(proxy.object, 'getRun')
+        .mockRejectedValueOnce(Object.assign(new Error('Object reset'), { retryable: true }));
+      try {
+        const found = await proxy.request('GET', `/v1/runs/${id}`, { token: 'tok' });
+        expect(found.status).toBe(200);
+        expect(await found.json()).toMatchObject({ id, state: 'pending' });
+        expect(proxy.routes).toHaveLength(routesBefore + 2);
+        expect(proxy.alarmAt()).not.toBeNull();
+      } finally {
+        getRun.mockRestore();
+      }
     });
   });
 

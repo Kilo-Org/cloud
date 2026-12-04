@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se putem ChatGPT računa)",
         "xiaomi": "Xiaomi (plaćanje po utrošku)",
-        "zai": "Z.ai (plaćanje po utrošku)",
-        "bedrockByok": "Amazon Bedrock (direktno)",
-        "vertexByok": "Google Vertex AI (direktno)"
+        "zai": "Z.ai (plaćanje po utrošku)"
       },
       "modelMappings": "Mapiranja modela",
       "modelMappingsDescription": "Preusmjeri gateway model na prilagođeni naziv deploymenta.",
@@ -2062,7 +2060,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instaliraj Kilo GitHub aplikaciju za automatsku sinhronizaciju upozorenja iz Dependabota i upravljanje sigurnosnim nalazima u svojim repozitorijima.",
-      "connectOwnerOnly": "Zamolite vlasnika organizacije ili administratora da poveže {{platform}}.",
       "connectTitle": "Poveži GitHub za početak",
       "couldNotLoad": "Nije moguće učitati sigurnosnog agenta.",
       "installApp": "Instaliraj GitHub aplikaciju",
@@ -5079,9 +5076,9 @@
     "topModels": "Najčešći modeli",
     "topFeatures": "Najčešće funkcije",
     "emptyTitle": "Nema potrošnje u ovom periodu",
-    "unavailableTitle": "Potrošnja nije dostupna",
-    "unavailableDescription": "Potrošnja nije podešena za ovaj radni prostor. Obratite se podršci ako očekujete da ovdje vidite potrošnju.",
     "orgSelfNotice": "Vidite vlastitu potrošnju u ovoj organizaciji.",
+    "historyPartialNotice": "Potrošnja prije {{date}} još nije dostupna, pa ovi zbirovi mogu biti nepotpuni.",
+    "historyNotBuiltNotice": "Historija potrošnje još nije dostupna.",
     "viewDetails": "Prikaži detalje potrošnje",
     "orgSelfEntryTitle": "Vaša potrošnja"
   },

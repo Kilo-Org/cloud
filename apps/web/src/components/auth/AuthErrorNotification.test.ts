@@ -62,4 +62,16 @@ describe('AuthErrorNotification', () => {
     expect(html).toContain('Sign in again to change your sign-in methods.');
     expect(html).not.toContain('>Sign in again</button>');
   });
+
+  test.each([
+    ['SIGN-OUT-REQUIRED', 'Error'],
+    ['different_browser_account', 'Error'],
+    ['LINKING-FAILED', 'Account Linking Failed'],
+  ])('does not turn the raw %s error into a sign-out action', (error, expectedTitle) => {
+    const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
+
+    expect(html).toContain(expectedTitle);
+    expect(html).not.toContain('Signed In to Another Account');
+    expect(html).not.toContain('>Sign out</button>');
+  });
 });

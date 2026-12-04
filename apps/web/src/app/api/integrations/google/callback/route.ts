@@ -109,7 +109,7 @@ export async function GET(request: NextRequest) {
     const error = searchParams.get('error');
     const errorDescription = searchParams.get('error_description');
 
-    const verifiedState = verifyGoogleOAuthState(state);
+    const verifiedState = await verifyGoogleOAuthState(state);
     if (!verifiedState) {
       captureMessage('Google callback invalid or tampered state', {
         level: 'warning',
@@ -269,7 +269,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildGoogleRedirectPath(verifyGoogleOAuthState(state), 'error=connection_failed'),
+        buildGoogleRedirectPath(await verifyGoogleOAuthState(state), 'error=connection_failed'),
         APP_URL
       )
     );

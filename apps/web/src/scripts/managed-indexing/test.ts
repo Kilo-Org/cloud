@@ -70,7 +70,9 @@ async function getAuthConfig(organizationId: string): Promise<AuthConfig> {
     }
 
     console.log(`   User Email: ${organizationId}`);
-    const authToken = generateApiToken(user[0], undefined, { expiresIn: TOKEN_EXPIRY.oneHour });
+    const authToken = await generateApiToken(user[0], undefined, {
+      expiresIn: TOKEN_EXPIRY.oneHour,
+    });
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
     console.log('   ✅ Token generated successfully');
     return { authToken, baseUrl, organizationId: null };

@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登入）",
         "xiaomi": "Xiaomi（按用量付費）",
-        "zai": "Z.ai（按用量付費）",
-        "bedrockByok": "Amazon Bedrock（直接計費）",
-        "vertexByok": "Google Vertex AI（直接計費）"
+        "zai": "Z.ai（按用量付費）"
       },
       "modelMappings": "模型對應",
       "modelMappingsDescription": "將閘道模型對應到自訂的部署名稱。",
@@ -1397,7 +1395,6 @@
     },
     "scopeEntry": {
       "connectDescription": "安裝 Kilo GitHub App，即可自動同步 Dependabot 警報，並管理各個存放庫的資安問題。",
-      "connectOwnerOnly": "請組織擁有者或管理員連結 {{platform}}。",
       "connectTitle": "連結 GitHub 即可開始使用",
       "couldNotLoad": "無法載入資安代理程式。",
       "installApp": "安裝 GitHub App",
@@ -4898,9 +4895,9 @@
     "topModels": "最常用模型",
     "topFeatures": "最常用功能",
     "emptyTitle": "此期間沒有用量",
-    "unavailableTitle": "用量無法使用",
-    "unavailableDescription": "此工作區尚未設定用量。若預期此處應顯示用量，請聯絡支援團隊。",
     "orgSelfNotice": "你看到的是你自己在此組織中的用量。",
+    "historyPartialNotice": "{{date}}之前的用量暫時無法使用，因此這些總計可能不完整。",
+    "historyNotBuiltNotice": "用量記錄暫時無法使用。",
     "viewDetails": "查看用量詳情",
     "orgSelfEntryTitle": "你的用量"
   },

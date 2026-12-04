@@ -1,8 +1,15 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { TRPCError } from '@trpc/server';
+import {
+  SECURITY_CALLBACK_BINDING_PATH,
+  SECURITY_CALLBACK_BINDING_TARGET,
+  SecurityCallbackAttemptSchema,
+  type SecurityCallbackDelivery,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
+  CallbackJob,
   CallbackTarget,
   ExecutionCallbackPayload,
 } from './types.js';
@@ -69,7 +76,8 @@ function redirectOrigin(response: Response, targetUrl: string): string | undefin
 async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  fetcher?: Pick<Fetcher, 'fetch'>
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
@@ -83,7 +91,9 @@ async function deliverToTarget(
       // is registered.
       redirect: 'manual',
     };
-    const response = await fetch(target.url, requestInit);
+    const response = fetcher
+      ? await fetcher.fetch(new Request(target.url, requestInit))
+      : await fetch(target.url, requestInit);
     const movedTo = redirectOrigin(response, target.url);
 
     logger
@@ -122,6 +132,45 @@ async function deliverToTarget(
   }
 }
 
+async function deliverSecurityCallback(
+  target: CallbackTarget,
+  payload: ExecutionCallbackPayload,
+  env: CallbackSenderAuthEnv
+): Promise<TargetResult> {
+  if (target.url !== SECURITY_CALLBACK_BINDING_TARGET || target.headers !== undefined) {
+    return { ok: false, status: 400, error: 'Invalid security callback binding target' };
+  }
+  const attempt = SecurityCallbackAttemptSchema.safeParse(target.securityCallback);
+  if (!attempt.success) {
+    return { ok: false, status: 400, error: 'Invalid security callback binding target' };
+  }
+  if (
+    env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS !== 'binding' ||
+    !env.SECURITY_AUTO_ANALYSIS
+  ) {
+    return { ok: false, error: 'Security callback binding unavailable' };
+  }
+  try {
+    const body: SecurityCallbackDelivery = { target: attempt.data, payload };
+    const response = await env.SECURITY_AUTO_ANALYSIS.fetch(
+      new Request(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+      })
+    );
+    const { status } = response;
+    logger
+      .withFields({ messageId: payload.messageId, status, callbackKind: attempt.data.kind })
+      .info('Security callback binding response received');
+    return { ok: status === 202, status };
+  } catch {
+    return { ok: false, error: 'Security callback binding failed' };
+  }
+}
+
 /**
  * Delivers one execution callback with the headers `callbackAuth` resolves for its target. With no
  * credential under `sts` nothing is sent and the delivery retries like an unanswered request, so
@@ -131,9 +180,17 @@ export async function deliverCallbackJob(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
   attempts: number,
-  sender: { env: CallbackSenderAuthEnv; ctx?: ServiceTokensExecutionContext }
+  sender: {
+    env: CallbackSenderAuthEnv;
+    ctx?: ServiceTokensExecutionContext;
+    webhookAuth?: CallbackJob['webhookAuth'];
+  }
 ): Promise<DeliveryResult> {
-  const auth = await callbackAuth(sender.env, target, sender.ctx);
+  if (target.url === SECURITY_CALLBACK_BINDING_TARGET || target.securityCallback !== undefined) {
+    const result = await deliverSecurityCallback(target, payload, sender.env);
+    return classifyCallbackDelivery(result, payload, attempts);
+  }
+  const auth = await callbackAuth(sender.env, target, sender.ctx, sender.webhookAuth);
   if (auth.kind === 'unavailable') {
     logger
       .withFields({
@@ -150,7 +207,15 @@ export async function deliverCallbackJob(
       attempts
     );
   }
-  const result = await deliverToTarget(target, payload, auth.headers);
+  if (auth.kind === 'headers' && auth.legacyWebhook) {
+    console.log('webhook_execution_callback_legacy_send');
+  }
+  const result = await deliverToTarget(
+    target,
+    payload,
+    auth.headers,
+    auth.kind === 'binding' ? auth.fetcher : undefined
+  );
 
   return classifyCallbackDelivery(result, payload, attempts);
 }

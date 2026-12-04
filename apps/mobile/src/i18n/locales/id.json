@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Masuk dengan ChatGPT)",
         "xiaomi": "Xiaomi (bayar sesuai pemakaian)",
-        "zai": "Z.ai (bayar sesuai pemakaian)",
-        "bedrockByok": "Amazon Bedrock (langsung)",
-        "vertexByok": "Google Vertex AI (langsung)"
+        "zai": "Z.ai (bayar sesuai pemakaian)"
       },
       "modelMappings": "Pemetaan model",
       "modelMappingsDescription": "Arahkan model gateway ke nama deployment kustom.",
@@ -1397,7 +1395,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Pasang aplikasi GitHub Kilo untuk menyinkronkan peringatan Dependabot secara otomatis dan mengelola temuan keamanan di semua repositorimu.",
-      "connectOwnerOnly": "Minta pemilik organisasi atau admin untuk menghubungkan {{platform}}.",
       "connectTitle": "Hubungkan GitHub untuk memulai",
       "couldNotLoad": "Tidak dapat memuat Agen keamanan.",
       "installApp": "Pasang aplikasi GitHub",
@@ -4901,9 +4898,9 @@
     "topModels": "Model teratas",
     "topFeatures": "Fitur teratas",
     "emptyTitle": "Tidak ada penggunaan pada periode ini",
-    "unavailableTitle": "Penggunaan tidak tersedia",
-    "unavailableDescription": "Penggunaan belum disiapkan untuk workspace ini. Hubungi dukungan jika Anda berharap melihat penggunaan di sini.",
     "orgSelfNotice": "Anda melihat penggunaan Anda sendiri di organisasi ini.",
+    "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi total ini mungkin tidak lengkap.",
+    "historyNotBuiltNotice": "Riwayat penggunaan belum tersedia.",
     "viewDetails": "Lihat detail penggunaan",
     "orgSelfEntryTitle": "Penggunaan Anda"
   },

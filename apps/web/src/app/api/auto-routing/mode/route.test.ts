@@ -14,6 +14,7 @@ import {
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   getUserFromAuth,
@@ -23,7 +24,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { staffStepUpRefusal } from '@/tests/helpers/staff-refusal.helper';
 import { GET, PUT } from './route';
@@ -86,6 +87,117 @@ describe('/api/auto-routing/mode', () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
     expect((await GET(request())).status).toBe(401);
     expect((await PUT(request('', { mode: 'best_accuracy' }))).status).toBe(401);
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('forwards an anonymous UTS discovery challenge instead of a bare 401', async () => {
+    const challenge =
+      'Bearer resource_metadata="https://kilo.test/.well-known/oauth-protected-resource"';
+    const discovery = NextResponse.json(failureResult('Unauthorized'), {
+      status: 401,
+      headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' },
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: discovery,
+      utsDiscoveryChallenge: true,
+    } as never);
+
+    const getResponse = await GET(request());
+    const putResponse = await PUT(request('', { mode: 'best_accuracy' }));
+
+    for (const response of [getResponse, putResponse]) {
+      expect(response).toBe(discovery);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    await expect(getResponse.json()).resolves.toEqual(failureResult('Unauthorized'));
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('keeps its bare 401 when the shared code did not mark discovery', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Invalid API token'), { status: 401 }),
+      credentialsRejected: true,
+    } as never);
+
+    const response = await GET(request());
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: 'Authentication required' });
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, number, string, string | null, Record<string, unknown>]>([
+    [
+      'an unchecked session keeps its 503 and Retry-After',
+      503,
+      'Session check unavailable',
+      '60',
+      { sessionCheckUnavailable: { retryAfterSeconds: 60 } },
+    ],
+    [
+      'a rejected session cookie keeps its 401',
+      401,
+      'Reauthentication required',
+      null,
+      { credentialsRejected: true },
+    ],
+  ])('a selected UTS browser session: %s', async (_label, status, error, retryAfter, fields) => {
+    const refused = NextResponse.json(failureResult(error), {
+      status,
+      headers: {
+        'cache-control': 'no-store',
+        ...(retryAfter !== null && { 'retry-after': retryAfter }),
+      },
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      utsBrowserRefusal: true,
+      ...fields,
+    } as never);
+
+    const getResponse = await GET(request());
+    const putResponse = await PUT(request('', { mode: 'best_accuracy' }));
+
+    for (const response of [getResponse, putResponse]) {
+      expect(response).toBe(refused);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBe(retryAfter);
+    }
+    await expect(getResponse.json()).resolves.toEqual(failureResult(error));
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('passes the selected bearer refusal through without reading or changing routing mode', async () => {
+    const refused = NextResponse.json(failureResult('temporarily_unavailable'), {
+      status: 503,
+      headers: { 'retry-after': '11', 'cache-control': 'no-store' },
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      utsRefusal: { error: 'temporarily_unavailable' },
+    });
+    const organizationId = crypto.randomUUID();
+    const query = `?organizationId=${organizationId}`;
+    expect(await GET(request(query))).toBe(refused);
+    expect(mockedGetUserFromAuth).toHaveBeenLastCalledWith({
+      adminOnly: false,
+      uts: { scope: 'kilo-api:auto-routing.read', organizationId },
+    });
+    expect(await PUT(request(query, { mode: 'best_accuracy' }))).toBe(refused);
+    expect(mockedGetUserFromAuth).toHaveBeenLastCalledWith({
+      adminOnly: false,
+      uts: { scope: 'kilo-api:auto-routing.write', organizationId },
+    });
     expect(mockedGetMode).not.toHaveBeenCalled();
     expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
@@ -168,6 +280,59 @@ describe('/api/auto-routing/mode', () => {
       expect(mockedRequireActiveSubscription).toHaveBeenCalledWith(organization.id);
     }
   );
+
+  test('a UTS organization request uses the canonical owner for reads and writes despite another case in the URL', async () => {
+    const organization = await createTestOrganization('UTS canonical owner', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+      organizationId: organization.id,
+    } as never);
+    const query = `?organizationId=${organization.id.toUpperCase()}`;
+
+    const read = await GET(request(query));
+    expect(read.status).toBe(200);
+    expect(mockedGetMode).toHaveBeenCalledWith({ ownerType: 'org', ownerId: organization.id });
+
+    const write = await PUT(request(query, { mode: 'best_accuracy' }));
+    expect(write.status).toBe(200);
+    expect(mockedUpdateMode).toHaveBeenCalledWith({
+      ownerType: 'org',
+      ownerId: organization.id,
+      mode: 'best_accuracy',
+    });
+    expect(mockedRequireActiveSubscription).toHaveBeenCalledWith(organization.id);
+  });
+
+  test('a UTS organization request without a trusted organization fails closed before the Worker', async () => {
+    const organization = await createTestOrganization('UTS missing owner', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+    } as never);
+    const query = `?organizationId=${organization.id}`;
+
+    for (const response of [
+      await GET(request(query)),
+      await PUT(request(query, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('a legacy organization request keeps the raw URL id for the owner', async () => {
+    const organization = await createTestOrganization('Legacy raw owner', user.id, 0);
+    const upper = organization.id.toUpperCase();
+    const query = `?organizationId=${upper}`;
+
+    expect((await GET(request(query))).status).toBe(200);
+    expect(mockedGetMode).toHaveBeenCalledWith({ ownerType: 'org', ownerId: upper });
+  });
 
   test('lets ordinary members read organization modes but not change them', async () => {
     const organization = await createTestOrganization('Read-only mode', user.id, 0);

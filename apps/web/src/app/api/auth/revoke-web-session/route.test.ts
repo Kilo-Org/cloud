@@ -8,6 +8,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { NextResponse } from 'next/server';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 import { POST } from './route';
 
@@ -71,5 +72,29 @@ describe('POST /api/auth/revoke-web-session audit', () => {
       expect.objectContaining({ action: 'auth.sign_out', outcome: 'success', method: 'web' }),
     ]);
     expect(events).toEqual([expect.objectContaining({ stored: true, persisted: true })]);
+  });
+
+  it('answers 503 with Retry-After and revokes nothing when the session could not be checked', async () => {
+    mockAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Session check unavailable' },
+        { status: 503, headers: { 'Retry-After': '7' } }
+      ),
+      sessionCheckUnavailable: { retryAfterSeconds: 7 },
+    } as never);
+
+    const response = await POST(revokeRequest());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('7');
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        userId: null,
+        failureReason: 'session_check_unavailable',
+      }),
+    ]);
   });
 });

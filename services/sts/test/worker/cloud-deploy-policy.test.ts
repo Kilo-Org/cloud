@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import { Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
+import { bundleFolder, Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
 const RUNTIME_PUBLISH =
   'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main';
 const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
+const PAGES_SYNC_TOKEN = 'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN';
 
 /** A Kilo-Org/cloud deploy policy; each part can be replaced to break one rule. */
 function deployPolicy(
@@ -100,9 +102,121 @@ describe('Kilo-Org/cloud deploy policies', () => {
       });
       expect(policy?.dynamic.map(entry => entry.grant)).toEqual(['cloudflare-deploy']);
       // Default deny: no other STS environment serves it.
-      for (const other of ['development', 'staging', 'production'] as const) {
+      for (const other of ['staging', 'production'] as const) {
         if (other !== environment) expect(policyIndex.get(other, workload)).toBeNull();
       }
+    }
+  });
+
+  it('admits only the protected Pages dispatch for the exact bundle and no deploy-token grant', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-pages-dev');
+    expect(policy?.identity).toEqual({
+      kind: 'github-oidc',
+      repository: 'Kilo-Org/cloud',
+      repositoryId: '1145038391',
+      repositoryOwnerId: '201822503',
+      environment: 'deploy-pages-dev',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/sync-pages-secrets.yml@refs/heads/main'],
+      events: ['workflow_dispatch'],
+    });
+    expect(policy?.secrets.toSorted()).toEqual([
+      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+      'PAGES_KILO_EXCHANGE_SECRET',
+      'PAGES_SLACK_BOT_TOKEN',
+      'PAGES_SLACK_SIGNING_SECRET',
+      PAGES_SYNC_TOKEN,
+    ]);
+    expect(policy?.dynamic).toEqual([]);
+    expect(policyIndex.get('staging', 'ci-deploy-pages-dev')).toBeNull();
+    for (const environment of ['production', 'staging'] as const) {
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(entry => entry.secrets.includes(PAGES_SYNC_TOKEN))
+        .map(entry => entry.workload);
+      expect(holders).toEqual(environment === 'production' ? ['ci-deploy-pages-dev'] : []);
+    }
+  });
+
+  it('refuses a shared-only Pages sync credential while still resolving the shared keyring', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-pages-dev');
+    if (policy === null) throw new Error('Expected a production Pages sync policy');
+    const path = bundleFolder(policy).path;
+    const keyring = 'NOTEBOOK_CLOUD_APP_SESSION_KEYS';
+    const shared: FolderCopy = {
+      entries: [
+        {
+          path: '/shared',
+          name: PAGES_SYNC_TOKEN,
+          value: 'shared-fixture',
+          id: 'shared',
+          version: 1,
+        },
+        { path: '/shared', name: keyring, value: 'keyring-fixture', id: 'keyring', version: 1 },
+      ],
+      refused: [],
+    };
+    const own: FolderCopy = { entries: [], refused: [] };
+    const names = [PAGES_SYNC_TOKEN, keyring];
+    const sharedOnly = resolveWorkloadSecrets(
+      path,
+      names,
+      own,
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(sharedOnly.missing).toEqual([PAGES_SYNC_TOKEN]);
+    expect(sharedOnly.secrets).not.toHaveProperty(PAGES_SYNC_TOKEN);
+    expect(sharedOnly.secrets[keyring]?.source).toBe('shared');
+
+    own.entries.push({ path, name: PAGES_SYNC_TOKEN, value: 'own-fixture', id: 'own', version: 1 });
+    expect(
+      resolveWorkloadSecrets(path, names, own, shared, policy.aliases, policy.localOnlySecrets)
+    ).toMatchObject({
+      secrets: { [PAGES_SYNC_TOKEN]: { value: 'own-fixture', source: 'own' } },
+      missing: [],
+    });
+  });
+
+  it('keeps the exact production deploy and catalog grants', () => {
+    for (const [workload, groups] of [
+      [
+        'ci-deploy-cloud',
+        [
+          ['Workers Scripts Write', 'account'],
+          ['Workers Containers Write', 'account'],
+          ['Workers Routes Write', 'zone'],
+          ['Zone Read', 'zone'],
+          ['Queues Write', 'account'],
+          ['D1 Write', 'account'],
+          ['Workers R2 Storage Write', 'account'],
+        ],
+      ],
+      [
+        'ci-deploy-cloud-runtime',
+        [
+          ['Workers Containers Write', 'account'],
+          ['Workers R2 Storage Write', 'account'],
+        ],
+      ],
+      [
+        'ci-deploy-cloud-mcp-catalog',
+        [
+          ['Vectorize Write', 'account'],
+          ['Vectorize Read', 'account'],
+          ['Workers AI Read', 'account'],
+          ['Workers AI Write', 'account'],
+        ],
+      ],
+    ] as const) {
+      const grant = policyIndex.get('production', workload)?.dynamic[0];
+      expect(
+        grant?.grant === 'cloudflare-deploy' &&
+          grant.permissionGroups.map(group => [group.name, group.scope]),
+        workload
+      ).toEqual(groups);
+      if (workload !== 'ci-deploy-cloud') expect(grant).toMatchObject({ zones: [] });
     }
   });
 
@@ -121,10 +235,19 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 16,
       ttlSeconds: 3600,
     });
-    // The staging token holds no container, route or D1 right.
+    expect(staging).toMatchObject({
+      zones: ['9f7103cbcadbe93a052c120f231e8507'],
+      intendedRoutes: [],
+    });
     expect(
-      staging?.grant === 'cloudflare-deploy' && staging.permissionGroups.map(group => group.name)
-    ).toEqual(['Workers Scripts Write', 'Queues Write']);
+      staging?.grant === 'cloudflare-deploy' &&
+        staging.permissionGroups.map(group => [group.id, group.name, group.scope])
+    ).toEqual([
+      ['e086da7e2179491d91ee5f35b3ca210a', 'Workers Scripts Write', 'account'],
+      ['366f57075ffc42689627bcf8242a1b6d', 'Queues Write', 'account'],
+      ['2072033d694d415a936eaeb94e6405b8', 'Workers Routes Read', 'zone'],
+      ['c8fed203ed3043cba015a93ad1616f1f', 'Zone Read', 'zone'],
+    ]);
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {

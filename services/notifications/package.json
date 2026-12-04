@@ -29,6 +29,8 @@
     "@kilocode/notifications": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/service-token-client';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { localStsIdentity } from './sts-local-identity';
 
 /**
  * The STS service tokens `apps/web` and `apps/ai-gateway` present to other Kilo services. One token
@@ -17,21 +18,22 @@ import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
  * sender's STS mode, so a deployment on its legacy credential never loads the client or the Vercel
  * OIDC exchange.
  */
-const clients = new Map<StsEnvironment, ServiceTokens>();
+const clients = new Map<string, ServiceTokens>();
 
-function clientFor(environment: StsEnvironment): ServiceTokens {
-  const held = clients.get(environment);
+function clientFor(issuer: string): ServiceTokens {
+  const held = clients.get(issuer);
   if (held !== undefined) return held;
-  const issuer = STS_ISSUERS[environment];
   const client = createHttpServiceTokens({
     stsUrl: issuer,
-    getIdentityToken: vercelIdentity({
-      stsAudience: issuer,
-      // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-      cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-    }),
+    getIdentityToken:
+      localStsIdentity(issuer) ??
+      vercelIdentity({
+        stsAudience: issuer,
+        // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
+        cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
+      }),
   });
-  clients.set(environment, client);
+  clients.set(issuer, client);
   return client;
 }
 
@@ -51,7 +53,15 @@ export function stsServiceToken(
   environment: StsEnvironment,
   request: ServiceTokenRequest
 ): Promise<string> {
-  return clientFor(environment).get(request, lifetime);
+  return clientFor(STS_ISSUERS[environment]).get(request, lifetime);
+}
+
+/**
+ * The token for `request` from one explicit issuer: the loopback issuer a local run's `sts-local`
+ * serves, which a local web build names in its own `STS_URL`.
+ */
+export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest): Promise<string> {
+  return clientFor(issuer).get(request, lifetime);
 }
 
 /** Why there was no token: the error's name and the token client's closed reasons, never a message. */
@@ -77,8 +87,8 @@ export type HeldTokenRead =
   | { kind: 'failed'; error: unknown };
 
 /**
- * Reads still waiting for a token, one per STS environment and scope. While one waits the client
- * holds no usable token for that scope, so a later read answers `not_held` without asking it.
+ * Reads still waiting for a token, one per STS issuer and scope. While one waits the client holds
+ * no usable token for that scope, so a later read answers `not_held` without asking it.
  */
 const waiting = new Map<string, Promise<unknown>>();
 
@@ -87,15 +97,26 @@ const waiting = new Map<string, Promise<unknown>>();
  * or its refusal when it refuses at once (a denial, or a backoff after a failed mint), both
  * answered within the current turn of the event loop. Otherwise `not_held` at once: the read, and
  * the mint it started, run on under `waitUntil`, so a later send finds the token. One such read
- * waits per environment and scope; others answer `not_held` without a read of their own.
+ * waits per issuer and scope; others answer `not_held` without a read of their own.
  */
 export async function stsServiceTokenIfHeld(
   environment: StsEnvironment,
   request: ServiceTokenRequest
 ): Promise<HeldTokenRead> {
-  const key = `${environment} ${request.scope}`;
+  return stsServiceTokenIfHeldFrom(STS_ISSUERS[environment], request);
+}
+
+/**
+ * `stsServiceTokenIfHeld` from one explicit issuer: the loopback issuer a local run's `sts-local`
+ * serves, which a local web build names in its own `STS_URL`.
+ */
+export async function stsServiceTokenIfHeldFrom(
+  issuer: string,
+  request: ServiceTokenRequest
+): Promise<HeldTokenRead> {
+  const key = `${issuer} ${request.scope}`;
   if (waiting.has(key)) return { kind: 'not_held' };
-  const read: Promise<HeldTokenRead> = stsServiceToken(environment, request).then(
+  const read: Promise<HeldTokenRead> = stsServiceTokenFrom(issuer, request).then(
     token => ({ kind: 'token', token }),
     (error: unknown) => ({ kind: 'failed', error })
   );

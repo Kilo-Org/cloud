@@ -30,13 +30,13 @@ export type VerifiedLinearBotLinkState = {
   callbackPath: string;
 };
 
-export function createLinearBotLinkState(params: {
+export async function createLinearBotLinkState(params: {
   userId: string;
   platformIntegrationId: string;
   organizationId: string;
   callbackPath?: string;
-}): string {
-  return createSignedToken({
+}): Promise<string> {
+  return await createSignedToken({
     kind: KIND,
     userId: params.userId,
     platformIntegrationId: params.platformIntegrationId,
@@ -45,8 +45,10 @@ export function createLinearBotLinkState(params: {
   });
 }
 
-export function verifyLinearBotLinkState(state: string | null): VerifiedLinearBotLinkState | null {
-  return verifySignedToken(state, {
+export async function verifyLinearBotLinkState(
+  state: string | null
+): Promise<VerifiedLinearBotLinkState | null> {
+  return await verifySignedToken(state, {
     ttlSeconds: STATE_TTL_SECONDS,
     parse: payload => {
       const result = linearBotLinkStatePayloadSchema.safeParse(payload);

@@ -1,8 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { experimental_readRawConfig, unstable_readConfig } from 'wrangler';
 import { readGmailPushSecret, resetStsReadMarkerForTest, STS_SOURCE_READ_EVENT } from './secrets';
-import { createSecretsComparison } from './secrets-compare';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, rather than the raw file.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
@@ -18,14 +18,13 @@ describe('gmail-push wrangler.jsonc', () => {
     vi.restoreAllMocks();
   });
 
-  it('serves production from STS with the comparison off and every binding kept', () => {
+  it('serves production from STS only and keeps every binding', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('cloudflare-gmail-push');
     expect(production.vars).toEqual({
       OIDC_AUDIENCE_BASE: 'https://kiloclaw-gmail.kiloapps.io',
-      SECRETS_SOURCE: 'sts',
-      SECRETS_COMPARE_ENABLED: 'false',
+      WORKER_ENV: 'production',
     });
     // No `remote` flag: a raw local `wrangler dev` resolves `sts` and `kiloclaw` only through the
     // local dev registry, never the deployed Workers.
@@ -38,7 +37,7 @@ describe('gmail-push wrangler.jsonc', () => {
         props: { caller: 'cloudflare-gmail-push' },
       },
     ]);
-    // Bound but unread under `sts`: reverting the switch needs no binding change.
+    // Bound for local development, which reads it; production never does.
     expect(production.secrets_store_secrets).toEqual([
       {
         binding: 'INTERNAL_API_SECRET',
@@ -53,7 +52,7 @@ describe('gmail-push wrangler.jsonc', () => {
     expect(production.durable_objects).toEqual({
       bindings: [{ name: 'IDEMPOTENCY', class_name: 'GmailPushIdempotency' }],
     });
-    // The one custom domain and Workers Logs without traces. Logpush is not this switch's to set.
+    // The one custom domain and Workers Logs without traces. Logpush is not this cleanup's to set.
     expect(production.routes).toEqual([
       { pattern: 'kiloclaw-gmail.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
     ]);
@@ -71,7 +70,7 @@ describe('gmail-push wrangler.jsonc', () => {
     }
   });
 
-  it('makes the configured source serve the bundle, mark it and start no comparison', async () => {
+  it('makes the configured environment serve the bundle and mark it', async () => {
     resetStsReadMarkerForTest();
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const getBundle = vi.fn(async () => ({
@@ -86,8 +85,7 @@ describe('gmail-push wrangler.jsonc', () => {
     }));
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
-      SECRETS_SOURCE: productionVar('SECRETS_SOURCE'),
-      SECRETS_COMPARE_ENABLED: productionVar('SECRETS_COMPARE_ENABLED'),
+      WORKER_ENV: productionVar('WORKER_ENV'),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },
     };
@@ -97,14 +95,28 @@ describe('gmail-push wrangler.jsonc', () => {
     expect(log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT)).toEqual([
       [STS_SOURCE_READ_EVENT, { source: 'sts' }],
     ]);
-
-    const lifetime = vi.fn();
-    createSecretsComparison().accepted(env, lifetime, {
-      route: 'queue',
-      selected: 'bundle-internal-secret',
-    });
-    expect(lifetime).not.toHaveBeenCalled();
     expect(getBundle).toHaveBeenCalledOnce();
-    expect(legacyGet).not.toHaveBeenCalled();
+  });
+
+  it('keeps local development on the Secrets Store binding', async () => {
+    const example = readFileSync(
+      fileURLToPath(new URL('../.dev.vars.example', import.meta.url).href),
+      'utf8'
+    );
+    // `@override` keeps a WORKER_ENV from .env.local out of this Worker's .dev.vars.
+    expect(example).toContain('# @override\nWORKER_ENV=development\n');
+    const assignments = example.split('\n').filter(line => line !== '' && !line.startsWith('#'));
+    expect(assignments).toEqual(['WORKER_ENV=development']);
+
+    const getBundle = vi.fn();
+    const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
+    const env = {
+      WORKER_ENV: assignments[0].slice('WORKER_ENV='.length),
+      STS: { getBundle },
+      INTERNAL_API_SECRET: { get: legacyGet },
+    };
+
+    expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('legacy-internal-secret');
+    expect(getBundle).not.toHaveBeenCalled();
   });
 });

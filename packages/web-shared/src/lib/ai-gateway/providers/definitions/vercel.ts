@@ -1,4 +1,3 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import {
@@ -9,7 +8,7 @@ import {
 export const VERCEL_AI_GATEWAY = defineGatewayProvider({
   type: 'vercel',
   apiUrl: 'https://ai-gateway.vercel.sh/v1',
-  apiKey: getEnvVariable('VERCEL_AI_GATEWAY_API_KEY'),
+  apiKey: { serverSecret: 'AI_GATEWAY_PROVIDER_API_KEY' },
   transformRequest: dropThinkingBlocksOnPrefixMismatch,
 });
 

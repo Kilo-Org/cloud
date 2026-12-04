@@ -32,9 +32,26 @@ const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/?#@"'<>]+@/gi;
 const SENTRY_ORG_TOKEN_PATTERN =
   /\bsntrys_eyJ[A-Za-z0-9+/]+={0,2}_[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/=_])/g;
 
+const ORGANIZATION_API_PATH =
+  /(^|[\s"'=({<])((?:https?:\/\/[^/\s?#"'<>]+)?\/api\/organizations\/)([a-fA-F0-9%-]{36,108})(?=$|[/?#\s"'<>])/g;
+const UUID_SEGMENT = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
 function sanitizeAnalyticsText(text: string): string {
   // The base64 secret can contain a slash segment that looks like a capability path.
-  return sanitizeAnalyticsPaths(text.replace(SENTRY_ORG_TOKEN_PATTERN, FILTERED_VALUE));
+  return sanitizeAnalyticsPaths(text.replace(SENTRY_ORG_TOKEN_PATTERN, FILTERED_VALUE)).replace(
+    ORGANIZATION_API_PATH,
+    (match, boundary: string, path: string, segment: string) => {
+      let decoded = segment;
+      if (segment.includes('%')) {
+        try {
+          decoded = decodeURIComponent(segment);
+        } catch {
+          return match;
+        }
+      }
+      return UUID_SEGMENT.test(decoded) ? `${boundary}${path}[id]` : match;
+    }
+  );
 }
 
 const SECRET_VALUE_PATTERNS = [

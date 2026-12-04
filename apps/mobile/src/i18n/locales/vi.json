@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Đăng nhập bằng ChatGPT)",
         "xiaomi": "Xiaomi (trả theo mức sử dụng)",
-        "zai": "Z.ai (trả theo mức sử dụng)",
-        "bedrockByok": "Amazon Bedrock (trực tiếp)",
-        "vertexByok": "Google Vertex AI (trực tiếp)"
+        "zai": "Z.ai (trả theo mức sử dụng)"
       },
       "modelMappings": "Ánh xạ mô hình",
       "modelMappingsDescription": "Chuyển một mô hình gateway tới tên deployment tùy chỉnh.",
@@ -1413,7 +1411,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Cài đặt ứng dụng Kilo trên GitHub để tự động đồng bộ cảnh báo Dependabot và quản lý vấn đề bảo mật trong các kho lưu trữ của bạn.",
-      "connectOwnerOnly": "Hãy đề nghị chủ sở hữu tổ chức hoặc quản trị viên kết nối {{platform}}.",
       "connectTitle": "Kết nối GitHub để bắt đầu",
       "couldNotLoad": "Không thể tải Trợ lý bảo mật.",
       "installApp": "Cài đặt ứng dụng GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Mô hình hàng đầu",
     "topFeatures": "Tính năng hàng đầu",
     "emptyTitle": "Không có mức sử dụng trong kỳ này",
-    "unavailableTitle": "Mức sử dụng không khả dụng",
-    "unavailableDescription": "Mức sử dụng chưa được thiết lập cho vùng làm việc này. Hãy liên hệ bộ phận hỗ trợ nếu bạn nghĩ mức sử dụng lẽ ra phải hiển thị ở đây.",
     "orgSelfNotice": "Bạn đang xem mức sử dụng của chính mình trong tổ chức này.",
+    "historyPartialNotice": "Chưa có mức sử dụng trước {{date}}, nên các tổng này có thể chưa đầy đủ.",
+    "historyNotBuiltNotice": "Chưa có lịch sử mức sử dụng.",
     "viewDetails": "Xem chi tiết mức sử dụng",
     "orgSelfEntryTitle": "Mức sử dụng của bạn"
   },

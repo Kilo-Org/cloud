@@ -34,12 +34,13 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () =
   return { ...actual, createAuditLog: jest.fn(actual.createAuditLog) };
 });
 
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: () => mockBotInitialize(),
     getState: () => mockBotGetState(),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: () => mockUnlinkTeamKiloUsers(),

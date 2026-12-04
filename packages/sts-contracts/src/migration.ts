@@ -15,6 +15,24 @@ export const MIGRATION_RUN_GRANT = 'migration-run';
 /** The props caller of the migration proxy's STS binding, the only one `attestGithubRun` serves. */
 export const MIGRATION_PROXY_WORKLOAD = 'migration-proxy';
 
+export const MIGRATION_PROXY_GITHUB_MINT_PROOF = {
+  path: '/migration-proxy/mint-proof',
+  appId: '5952011',
+  installationId: '186479258',
+  repositoryId: 1145038391,
+  assertionLifetimeSeconds: 60,
+} as const;
+
+export const MIGRATION_PROXY_GITHUB_MINT = {
+  ...MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  path: '/migration-proxy/mint',
+} as const;
+
+export const MIGRATION_PROXY_GITHUB_PERMISSIONS = {
+  contents: 'read',
+  pull_requests: 'read',
+} as const;
+
 /** A GitHub OIDC token is a few kilobytes; anything longer is refused before it is decoded. */
 export const GITHUB_RUN_ATTESTATION_TOKEN_MAX_LENGTH = 8192;
 

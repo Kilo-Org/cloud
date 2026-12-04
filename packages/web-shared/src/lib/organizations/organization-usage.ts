@@ -1,9 +1,5 @@
-import type {
-  MicrodollarUsage,
-  Organization,
-  OrganizationUserLimitType,
-  User,
-} from '@kilocode/db/schema';
+import type { Organization, OrganizationUserLimitType, User } from '@kilocode/db/schema';
+import type { CoreUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   organization_user_limits,
@@ -325,7 +321,7 @@ export function scheduleOrganizationUsageAutoTopUp(result: OrganizationUsageMuta
   }
 }
 
-export async function ingestOrganizationTokenUsage(usage: MicrodollarUsage): Promise<void> {
+export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<void> {
   if (!usage.organization_id) return;
   const result = await db.transaction(tx => mutateOrganizationUsage(tx, usage));
   scheduleOrganizationLowBalanceAlert(usage.organization_id, result);
@@ -385,7 +381,7 @@ export async function updateOrganizationUserLimit(
  * held by a non-bot user. Written as a semi-join so the per-day reads need no member id list;
  * the organization filter alone does not exclude former members' usage rows.
  */
-function isActiveHumanMemberOf(
+export function isActiveHumanMemberOf(
   organizationId: Organization['id'],
   userId: AnyColumn,
   fromDb: DrizzleConnection
@@ -406,7 +402,7 @@ function isActiveHumanMemberOf(
 }
 
 /**
- * Fetch agent interactions (non-autocomplete usage) per day for the organization's active members
+ * Fetch agent interactions (non-autocomplete usage) per UTC day for the organization's active members
  * @param fromDb - Database instance to use (defaults to primary db, pass a replica connection for reads that tolerate lag)
  */
 export async function getAgentInteractionsPerDay(
@@ -415,10 +411,11 @@ export async function getAgentInteractionsPerDay(
   endDate: string,
   fromDb: DrizzleConnection = db
 ) {
+  const utcDate = sql<string>`DATE(${microdollar_usage.created_at} AT TIME ZONE 'UTC')`;
   return await fromDb
     .select({
       userId: microdollar_usage.kilo_user_id,
-      date: sql<string>`DATE(${microdollar_usage.created_at})`.as('date'),
+      date: utcDate.as('date'),
       requestCount: count(microdollar_usage.id),
     })
     .from(microdollar_usage)
@@ -431,7 +428,7 @@ export async function getAgentInteractionsPerDay(
         isActiveHumanMemberOf(organizationId, microdollar_usage.kilo_user_id, fromDb)
       )
     )
-    .groupBy(microdollar_usage.kilo_user_id, sql`DATE(${microdollar_usage.created_at})`);
+    .groupBy(microdollar_usage.kilo_user_id, utcDate);
 }
 
 /**

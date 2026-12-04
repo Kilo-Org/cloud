@@ -35,7 +35,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
 }));
 jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
@@ -68,7 +67,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: () => {},
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing', () => ({ calculateCustomCost_mUsd: () => undefined }));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   normalizeJa4: () => null,
   usageEventWireBody: jest.fn((event: unknown) => event),
@@ -107,7 +105,6 @@ const {
 const publisher = jest.requireMock<typeof UsagePublisher>('./usage-publisher');
 const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/config.server') as {
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 };
 const { db } = jest.requireMock<{
   db: { transaction: jest.Mock; query: { microdollar_usage: { findFirst: jest.Mock } } };
@@ -137,10 +134,8 @@ const stats: MicrodollarUsageStats = {
   responseContent: '',
   hasError: false,
   inference_provider: 'synthetic',
-  upstream_id: null,
   finish_reason: 'stop',
   latency: null,
-  moderation_latency: null,
   generation_time: null,
   streamed: false,
   cancelled: false,
@@ -168,7 +163,6 @@ const context: MicrodollarUsageContext = {
   },
   promptInfo: { system_prompt_length: 16, system_prompt_kind: null },
   max_tokens: null,
-  has_middle_out_transform: null,
   isStreaming: false,
   prior_microdollar_usage: 100,
   posthog_distinct_id: 'synthetic-distinct',
@@ -253,7 +247,7 @@ beforeEach(() => {
   process.env.VERCEL_ENV = 'preview';
   bouncer.deliverBouncerUsageEventNow.mockResolvedValue(true);
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
   process.env.VERCEL_REGION = 'fra1';
   sent = [];
   autoTopUpUser = null;
@@ -327,7 +321,7 @@ function configureQueueEnvironment(overrides: Record<string, string | undefined>
     else process.env[key] = value;
   }
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
 }
 
 const personalBouncer: NonNullable<MicrodollarUsageContext['bouncer']> = {
@@ -711,7 +705,7 @@ describe('production queued transport details', () => {
 
   test('writes every unconfigured-publisher row but reports at most once per interval', async () => {
     configureQueueEnvironment();
-    config.USAGE_INGEST_PUBLISH_SECRET = '';
+    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
     const record = async () => {
       const lifetime = requestLifetime();
       const result = await lifetime.run(() =>
@@ -1048,7 +1042,6 @@ describe('gateway accounting integration', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0].core.id).toBe(record?.usageId);
       expect(sent[0].core.cost).toBe(0);
-      expect(sent[0].core.cache_discount).toBe(0);
       expect(sent[0].metadata.market_cost).toBe(1234);
       expect(sent[0].metadata.is_free).toBe(!byok);
       expect(sent[0].metadata.is_user_byok).toBe(byok);
@@ -1070,7 +1063,7 @@ describe('gateway accounting integration', () => {
       expect(record?.status).toBe('queued');
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({
-        core: { provider, cost: 0, cache_discount: 0 },
+        core: { provider, cost: 0 },
         metadata: { is_user_byok: true, is_free: false, market_cost: 1234 },
       });
       expect(writer).not.toHaveBeenCalled();
@@ -1409,7 +1402,7 @@ describe('queued usage accounting', () => {
         }
         if (failure.startsWith('missing')) advancePublisherReportClock();
         if (failure === 'missing_url') config.USAGE_INGEST_URL = '';
-        else if (failure === 'missing_secret') config.USAGE_INGEST_PUBLISH_SECRET = '';
+        else if (failure === 'missing_secret') delete process.env.USAGE_INGEST_PUBLISH_SECRET;
         else if (failure === 'unexpected_rejection')
           jest
             .mocked(publisher.enqueueUsage)

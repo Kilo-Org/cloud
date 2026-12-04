@@ -14,7 +14,7 @@ import type { UtsManagerAuthDO } from './UtsManagerAuthDO';
 import type { UtsSignerDO } from './UtsSignerDO';
 
 /**
- * A Durable Object never moves after creation, so the first `get()` places it: the `eu`
+ * A Durable Object never moves after creation, so the first access places it: the `eu`
  * jurisdiction keeps it in the EU, and the hint asks for western Europe, near the identity store's
  * primary in Frankfurt (design 5.7). The hint is best effort; the jurisdiction is enforced.
  */
@@ -205,7 +205,7 @@ export function getSignerStub(
   config: UtsConfig,
   signer: number
 ): DurableObjectStub<UtsSignerDO> {
-  return signerNamespace(env, config).get(signerObjectId(env, config, signer), {
+  return signerNamespace(env, config).getByName(signerObjectName(config.environment, signer), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
   });
 }
@@ -217,7 +217,7 @@ export function getKeySetShardStub(
 ): DurableObjectStub<UtsKeySetDO> {
   const namespace =
     config.jurisdiction === 'eu' ? env.UTS_KEY_SET_DO.jurisdiction('eu') : env.UTS_KEY_SET_DO;
-  return namespace.get(namespace.idFromName(keySetShardObjectName(config.environment, shard)), {
+  return namespace.getByName(keySetShardObjectName(config.environment, shard), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
   });
 }
@@ -245,7 +245,7 @@ export function getManagerAuthStub(
   env: Env,
   config: UtsConfig
 ): DurableObjectStub<UtsManagerAuthDO> {
-  return managerAuthNamespace(env, config).get(managerAuthObjectId(env, config), {
+  return managerAuthNamespace(env, config).getByName(managerAuthObjectName(config.environment), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
   });
 }
@@ -259,18 +259,25 @@ function loginRotationNamespace(
     : env.UTS_LOGIN_ROTATION_DO;
 }
 
+function loginRotationObjectName(environment: UtsEnvironment): string {
+  return `${environment}:login-rotation`;
+}
+
 /** The id of the one login rotation object of this environment (src/dos/UtsLoginRotationDO.ts). */
 export function loginRotationObjectId(env: Env, config: UtsConfig): DurableObjectId {
-  return loginRotationNamespace(env, config).idFromName(`${config.environment}:login-rotation`);
+  return loginRotationNamespace(env, config).idFromName(
+    loginRotationObjectName(config.environment)
+  );
 }
 
 export function getLoginRotationStub(
   env: Env,
   config: UtsConfig
 ): DurableObjectStub<UtsLoginRotationDO> {
-  return loginRotationNamespace(env, config).get(loginRotationObjectId(env, config), {
-    locationHint: UTS_OBJECT_LOCATION_HINT,
-  });
+  return loginRotationNamespace(env, config).getByName(
+    loginRotationObjectName(config.environment),
+    { locationHint: UTS_OBJECT_LOCATION_HINT }
+  );
 }
 
 export function getFeedStub(
@@ -280,7 +287,7 @@ export function getFeedStub(
 ): DurableObjectStub<UtsFeedDO> {
   const namespace = feedNamespace(env, config);
   const index = UtsFeedIndexSchema.parse(feed);
-  return namespace.get(namespace.idFromName(feedObjectName(config.environment, index)), {
+  return namespace.getByName(feedObjectName(config.environment, index), {
     locationHint: FEED_OBJECT_LOCATION_HINTS[index],
   });
 }
@@ -338,7 +345,7 @@ export function getAuditRelayStub(
   shard: number
 ): DurableObjectStub<UtsAuditRelayDO> {
   const namespace = auditRelayNamespace(env, config);
-  return namespace.get(namespace.idFromName(auditRelayObjectName(config.environment, shard)), {
+  return namespace.getByName(auditRelayObjectName(config.environment, shard), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
   });
 }

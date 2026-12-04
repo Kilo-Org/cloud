@@ -17,7 +17,9 @@ const message: InboundEmailQueueMessage = {
 
 function makeEnv(response: Response): { env: AppEnv; fetchMock: ReturnType<typeof vi.fn> } {
   const fetchMock = vi.fn().mockResolvedValue(response);
+  // Local development reads the Secrets Store binding; production is covered below.
   const env = {
+    WORKER_ENV: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
     KILOCLAW: { fetch: fetchMock },
   } as unknown as AppEnv;
@@ -56,7 +58,7 @@ describe('deliverInboundEmail', () => {
   });
 });
 
-describe('handleQueue under the sts source', () => {
+describe('handleQueue in production', () => {
   function bundle(secrets: Record<string, string>, missing: string[] = []) {
     return {
       status: 'ok' as const,
@@ -78,7 +80,7 @@ describe('handleQueue under the sts source', () => {
     const legacyGet = vi.fn(async () => 'legacy-key');
     const fetchMock = vi.fn(async (_request: Request) => response);
     const env = {
-      SECRETS_SOURCE: 'sts',
+      WORKER_ENV: 'production',
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },
       KILOCLAW: { fetch: fetchMock },

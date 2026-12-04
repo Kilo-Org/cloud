@@ -29,6 +29,15 @@ jest.mock('@/lib/code-reviews/compute-billing', () => {
 });
 
 const createCaller = createCallerFactory(codeReviewRouter);
+
+// `compute_usage_charge` is partitioned by month and the Jest worker setup only
+// creates the current month plus the next two, so fixtures stay in the current
+// month instead of a fixed one.
+const clock = new Date();
+const monthStartMs = Date.UTC(clock.getUTCFullYear(), clock.getUTCMonth(), 1);
+function monthDay(day: number, hour = 12): string {
+  return new Date(monthStartMs + ((day - 1) * 24 + hour) * 3_600_000).toISOString();
+}
 type Payer = { type: 'user' | 'org'; id: string };
 
 async function fixture(type: Payer['type'] = 'user') {
@@ -59,7 +68,7 @@ async function fixture(type: Payer['type'] = 'user') {
       head_sha: 'a'.repeat(40),
       status: 'completed',
       session_id: sessionId,
-      created_at: '2026-10-01 00:00:00+00',
+      created_at: monthDay(1, 0),
     })
     .returning();
   await db.insert(cloud_agent_code_review_attempts).values([
@@ -95,7 +104,7 @@ async function seedUsage(input: {
   billingMode?: 'paid' | 'shadow';
 }) {
   const id = crypto.randomUUID();
-  const date = input.createdAt ?? '2026-10-31T12:00:00.000Z';
+  const date = input.createdAt ?? monthDay(20);
   const billingMode = input.billingMode ?? 'paid';
   await db.insert(container_usage_interval).values({
     id,
@@ -149,7 +158,7 @@ describe('codeReviewRouter.get compute costs', () => {
         ...data,
         sessionId: data.attemptSessionId,
         seconds: 60,
-        createdAt: '2026-11-01T12:00:00.000Z',
+        createdAt: monthDay(21),
       });
       await seedUsage({ ...data, payer: { type: 'user', id: data.outsider.id }, seconds: 999 });
       await seedUsage({

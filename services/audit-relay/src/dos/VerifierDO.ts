@@ -1,385 +1,155 @@
 import { DurableObject } from 'cloudflare:workers';
-import { withDORetry } from '@kilocode/worker-utils';
-import {
-  checkpointSignatureValid,
-  newestCheckpointKeyAfter,
-  readCheckpointFile,
-  readPublicKeys,
-  type CheckpointFile,
-} from '../checkpoint';
+import { withDORetry } from '../do-retry';
 import type { Env } from '../env';
-import { pageOperator } from '../page';
-import { GENESIS_HASH } from '../relay/chain';
-import { errorName } from '../relay/error-name';
-import { walkStream, type ChainPosition, type VerifyFailureReason } from '../verify';
+import { pageArchiveHole } from '../page';
+import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
+import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
 import { getRegistryDOStub } from './RegistryDO';
+import { getStreamDOStub } from './StreamDO';
 
-/** `daily`: from the last verified checkpoint. `full`: from the genesis hash of every stream. */
-export type VerifyPassKind = 'daily' | 'full';
+const STATE = 'sequence_holes';
+const LEGACY_FLOOR = 'legacy_floor';
+const LAST_PAGE = 'last_hole_page';
+const SWEEP_CURSOR = 'sequence_sweep_cursor';
+const COORDINATOR_NAME = 'verifier';
+const DAY_MS = 24 * 60 * 60_000;
 
-/**
- * What one alarm reads before it yields and re-arms. Each object is one R2 GET plus a gunzip, a
- * schema parse and a SHA-256 of its decompressed JSON, so CPU follows bytes, not objects: a
- * slice stops at 1,000 objects or after the object that passes 64 MiB decompressed, which keeps
- * it well inside an alarm's 30 s CPU and 10,000-subrequest limits even when every batch is a
- * full 500 events. `AUDIT_VERIFY_SLICE_OBJECTS` overrides the object count; only the test config
- * sets it, to force a pass across many slices.
- */
-export const VERIFY_SLICE_OBJECTS = 1000;
-export const VERIFY_SLICE_BYTES = 64 * 1024 * 1024;
-/**
- * Slices of one pass that may end without finishing, then the pass fails and pages. A slice
- * counts itself before it walks, so one the runtime kills (CPU limit, eviction) is counted too.
- */
-export const MAX_SLICE_ERRORS = 5;
-const SLICE_ERROR_RETRY_MS = 60_000;
-/** Design 8.1 runs the full pass monthly; it pages once one has not completed in this window. */
-export const FULL_PASS_DEADLINE_MS = 35 * 24 * 60 * 60 * 1000;
-/** A daily pass fails and pages when the newest signed checkpoint is older than this. */
-export const CHECKPOINT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
-
-const VERIFIED_CHECKPOINT_KEY = 'verified_checkpoint';
-const FULL_COMPLETED_AT_KEY = 'full_completed_at';
-const FULL_BASELINE_AT_KEY = 'full_baseline_at';
-
-function lastResultKey(kind: VerifyPassKind): string {
-  return `last:${kind}`;
+/** The per-stream object name, shared by the stub helper and the `check` identity guard. */
+function verifierName(stream: string): string {
+  return `holes:${stream}`;
 }
 
-function passKey(kind: VerifyPassKind): string {
-  return `pass:${kind}`;
-}
-
-/**
- * One verification pass in progress. `from` holds the anchor checkpoint's entries (empty for a
- * full pass, so every stream starts at genesis) and `checkpoint` the newest checkpoint's entries,
- * which the chain must land on. `cursor` is the stream being walked and the last position it
- * verified; streams before it in name order are done.
- */
-type VerifyPass = {
-  kind: VerifyPassKind;
-  startedAt: number;
-  anchorKey: string | null;
-  targetKey: string | null;
-  from: Record<string, ChainPosition>;
-  checkpoint: Record<string, ChainPosition>;
-  cursor: { stream: string; position: ChainPosition } | null;
-  objects: number;
-  errors: number;
-};
-
-export type StartPassResult =
-  | { kind: 'started'; pass: VerifyPassKind; anchorKey: string | null; targetKey: string | null }
-  | { kind: 'running'; pass: VerifyPassKind }
-  | { kind: 'failed'; pass: VerifyPassKind; reason: VerifyFailureReason; detail: string };
-
-type SliceResult =
-  | { kind: 'idle' }
-  | { kind: 'progress'; pass: VerifyPassKind; objects: number }
-  | { kind: 'retry'; pass: VerifyPassKind; errors: number }
-  | { kind: 'completed'; pass: VerifyPassKind; objects: number; targetKey: string | null }
-  | { kind: 'failed'; pass: VerifyPassKind; reason: VerifyFailureReason; detail: string };
-
-/** The outcome of the last finished pass of a kind, kept in storage as its record. */
-export type PassResult =
-  | {
-      outcome: 'completed';
-      at: number;
-      objects: number;
-      anchorKey: string | null;
-      targetKey: string | null;
-    }
-  | { outcome: 'failed'; at: number; reason: VerifyFailureReason; detail: string };
-
-/**
- * Owns archive verification (design 8.1). A cron starts a pass; the pass then walks the archive
- * in bounded slices, one per alarm, saving a per-stream cursor between slices, so neither a long
- * archive nor a large backlog ever has to fit one invocation.
- */
+/** The class name preserves storage; there is no checkpoint verification or signing. */
 export class VerifierDO extends DurableObject<Env> {
-  async startPass(kind: VerifyPassKind, now: number = Date.now()): Promise<StartPassResult> {
-    if (kind === 'daily') await this.pageIfFullPassOverdue(now);
-    if (await this.ctx.storage.get<VerifyPass>(passKey(kind))) {
-      // The runtime drops an alarm after its own retries run out; the next cron re-arms it so a
-      // running pass can never stall without a slice scheduled.
-      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
-      return { kind: 'running', pass: kind };
-    }
+  private checking: Promise<void> | undefined;
 
-    const verified = (await this.ctx.storage.get<string>(VERIFIED_CHECKPOINT_KEY)) ?? null;
-    const anchorKey = kind === 'daily' ? verified : null;
-    let targetKey: string | null;
-    let anchor: CheckpointFile | null = null;
-    let target: CheckpointFile | null = null;
-    try {
-      targetKey = (await newestCheckpointKeyAfter(this.env.AUDIT_ARCHIVE, verified)) ?? verified;
-      if (anchorKey) anchor = await this.readSignedCheckpoint(anchorKey);
-      if (targetKey) target = await this.readSignedCheckpoint(targetKey);
-    } catch (error) {
-      const failure =
-        error instanceof CheckpointRejectedError
-          ? { reason: error.reason, detail: error.message }
-          : { reason: 'checkpoint_read' as const, detail: errorName(error) };
-      await this.reportFailure(kind, failure.reason, failure.detail);
-      return { kind: 'failed', pass: kind, ...failure };
+  async check(stream: string): Promise<void> {
+    if (!this.ctx.id.equals(this.env.AUDIT_VERIFIER.idFromName(verifierName(stream)))) {
+      throw new Error('wrong stream object');
     }
-
-    // The hourly job signs a checkpoint every hour; a daily pass that finds none recent would
-    // only re-verify the old anchor and report success while checkpoints have stopped.
-    if (kind === 'daily') {
-      const newestAt = target ? Date.parse(target.time) : null;
-      if (newestAt === null || now - newestAt > CHECKPOINT_MAX_AGE_MS) {
-        const detail =
-          newestAt === null
-            ? 'no signed checkpoint exists'
-            : `newest checkpoint ${targetKey} is ${Math.floor((now - newestAt) / 3_600_000)} h old`;
-        await this.reportFailure(kind, 'checkpoint_stale', detail);
-        return { kind: 'failed', pass: kind, reason: 'checkpoint_stale', detail };
-      }
-    }
-
-    const pass: VerifyPass = {
-      kind,
-      startedAt: now,
-      anchorKey,
-      targetKey,
-      from: positionsOf(anchor),
-      checkpoint: positionsOf(target),
-      cursor: null,
-      objects: 0,
-      errors: 0,
-    };
-    await this.ctx.storage.put(passKey(kind), pass);
-    await this.ctx.storage.setAlarm(Date.now());
-    return { kind: 'started', pass: kind, anchorKey, targetKey };
+    this.checking ??= this.checkOnce(stream).finally(() => {
+      this.checking = undefined;
+    });
+    await this.checking;
   }
 
-  async alarm(): Promise<void> {
-    const result = await this.runSlice(this.sliceBudget());
-    if (result.kind === 'idle') return;
-    if (result.kind === 'retry') {
-      await this.ctx.storage.setAlarm(Date.now() + SLICE_ERROR_RETRY_MS);
-      return;
-    }
-    if (await this.nextPass()) await this.ctx.storage.setAlarm(Date.now());
-  }
-
-  /** Walks one budgeted slice of one pass: the daily pass first, then the full pass. */
-  private async runSlice(budget: { objects: number; bytes: number }): Promise<SliceResult> {
-    const pass = await this.nextPass();
-    if (!pass) return { kind: 'idle' };
-    if (pass.errors >= MAX_SLICE_ERRORS) {
-      return this.failPass(
-        pass,
-        'archive_read',
-        `${pass.errors} slices in a row ended without finishing`
+  private async checkOnce(stream: string): Promise<void> {
+    const nowMs = Date.now();
+    const [stored, savedFloor] = await Promise.all([
+      this.ctx.storage.get<HoleScanState>(STATE),
+      this.ctx.storage.get<number>(LEGACY_FLOOR),
+    ]);
+    const state = stored?.legacyFloor === savedFloor ? stored : undefined;
+    let legacyFloor = savedFloor ?? 0;
+    if (state === undefined) {
+      // Existing counters are the migration inventory. A new archive writes no custody rows.
+      await withDORetry(
+        () => getStreamDOStub(this.env, stream),
+        stub => stub.resumeLegacyDrain(stream),
+        'resumeLegacyDrain'
       );
+      if (savedFloor === undefined) {
+        legacyFloor = await withDORetry(
+          () => getRegistryDOStub(this.env),
+          stub => stub.legacyFloor(stream),
+          'legacyFloor'
+        );
+      }
+      const seed = await this.completeLegacyFloor(stream, legacyFloor);
+      if (seed === null) return;
+      legacyFloor = seed;
     }
-    // The marker: this slice counts as failed until it saves progress, completes or fails, so a
-    // slice the runtime kills is seen by the next alarm (the runtime's retry, or the next cron).
-    const started: VerifyPass = { ...pass, errors: pass.errors + 1 };
-    await this.ctx.storage.put(passKey(pass.kind), started);
-    try {
-      return await this.walkPass(started, budget);
-    } catch (error) {
-      console.error(
+    const result = await scanHoles(this.env.AUDIT_ARCHIVE, { stream, legacyFloor, nowMs, state });
+    await this.ctx.storage.put(STATE, result.state);
+    for (const hole of result.agedHoles) {
+      console.warn(
         JSON.stringify({
-          event: 'audit_relay.verification_slice_error',
-          pass: pass.kind,
-          errors: started.errors,
-          error: errorName(error),
+          event: 'audit_relay.sequence_hole',
+          stream,
+          ...hole,
+          ageMs: nowMs - hole.firstSeenAtMs,
         })
       );
-      if (started.errors < MAX_SLICE_ERRORS) {
-        return { kind: 'retry', pass: pass.kind, errors: started.errors };
-      }
-      return this.failPass(
-        started,
-        'archive_read',
-        `slice failed ${started.errors} times: ${errorName(error)}`
-      );
     }
-  }
+    const hole = result.pageCandidate;
+    if (hole === null) return;
+    const last = await this.ctx.storage.get<number>(LAST_PAGE);
+    if (last !== undefined && nowMs - last < DAY_MS) return;
 
-  private async walkPass(
-    pass: VerifyPass,
-    budget: { objects: number; bytes: number }
-  ): Promise<SliceResult> {
-    const heads = await withDORetry(
-      () => getRegistryDOStub(this.env),
-      stub => stub.listStreams(),
-      'listStreams'
-    );
-    const registered = new Set(heads.map(head => head.stream));
-    const unknown = Object.keys(pass.checkpoint).find(stream => !registered.has(stream));
-    if (unknown !== undefined) {
-      return this.failPass(
-        pass,
-        'head',
-        `stream ${unknown} is in the checkpoint, not the registry`
-      );
+    // A legacy writer already in flight at cutover could have added one final old-format object.
+    // Do not page for a range it covered, even if the old registry write was interrupted.
+    const latest = await this.completeLegacyFloor(stream, legacyFloor);
+    if (latest === null || latest > legacyFloor) return;
+    const fresh = await recheckPageCandidate(this.env.AUDIT_ARCHIVE, stream, result.state, hole);
+    if (fresh === 'changed') {
+      await this.ctx.storage.put(STATE, result.state);
+      return;
     }
-
-    let index = 0;
-    if (pass.cursor) {
-      const cursorStream = pass.cursor.stream;
-      index = heads.findIndex(head => head.stream === cursorStream);
-      if (index < 0) {
-        return this.failPass(pass, 'head', `stream ${cursorStream} left the registry`);
-      }
-    }
-
-    const remaining = { ...budget };
-    let objects = pass.objects;
-    for (; index < heads.length; index += 1) {
-      const head = heads[index];
-      const resume = pass.cursor?.stream === head.stream ? pass.cursor.position : null;
-      const walk = await walkStream(this.env.AUDIT_ARCHIVE, {
-        stream: head.stream,
-        from: resume ?? pass.from[head.stream] ?? { seq: 0, hash: GENESIS_HASH },
-        checkpoint: pass.checkpoint[head.stream] ?? null,
-        head,
-        budget: remaining,
-      });
-      if (walk.kind === 'failed') return this.failPass(pass, walk.reason, walk.detail);
-      remaining.objects -= walk.objects;
-      remaining.bytes -= walk.bytes;
-      objects += walk.objects;
-      if (walk.kind === 'paused') {
-        await this.ctx.storage.put(passKey(pass.kind), {
-          ...pass,
-          cursor: { stream: head.stream, position: walk.position },
-          objects,
-          errors: 0,
-        });
-        return { kind: 'progress', pass: pass.kind, objects };
-      }
-    }
-
-    return this.completePass(pass, objects);
-  }
-
-  private async completePass(pass: VerifyPass, objects: number): Promise<SliceResult> {
-    const now = Date.now();
-    // No await between these writes, so the storage commits them atomically: a crash can neither
-    // repeat a finished pass nor lose the anchor it earned.
-    const result: PassResult = {
-      outcome: 'completed',
-      at: now,
-      objects,
-      anchorKey: pass.anchorKey,
-      targetKey: pass.targetKey,
-    };
-    const writes: Promise<unknown>[] = [
-      this.ctx.storage.delete(passKey(pass.kind)),
-      this.ctx.storage.put(lastResultKey(pass.kind), result),
-    ];
-    if (pass.kind === 'daily' && pass.targetKey) {
-      writes.push(this.ctx.storage.put(VERIFIED_CHECKPOINT_KEY, pass.targetKey));
-    }
-    if (pass.kind === 'full') writes.push(this.ctx.storage.put(FULL_COMPLETED_AT_KEY, now));
-    await Promise.all(writes);
-    console.log(
+    const unconfirmed = fresh === 'incomplete';
+    const posted = await pageArchiveHole(this.env, stream, hole, this.ctx, unconfirmed);
+    if (posted) await this.ctx.storage.put(LAST_PAGE, Date.now());
+    console.warn(
       JSON.stringify({
-        event: 'audit_relay.verification_completed',
-        pass: pass.kind,
-        objects,
-        anchorKey: pass.anchorKey,
-        targetKey: pass.targetKey,
-        durationMs: now - pass.startedAt,
+        event: 'audit_relay.sequence_hole_page',
+        stream,
+        ...hole,
+        unconfirmed,
+        posted,
       })
     );
-    return { kind: 'completed', pass: pass.kind, objects, targetKey: pass.targetKey };
   }
 
-  private async failPass(
-    pass: VerifyPass,
-    reason: VerifyFailureReason,
-    detail: string
-  ): Promise<SliceResult> {
-    await this.ctx.storage.delete(passKey(pass.kind));
-    await this.reportFailure(pass.kind, reason, detail);
-    return { kind: 'failed', pass: pass.kind, reason, detail };
-  }
-
-  /** Records the failure as the kind's last result, logs it and pages; the anchor stays put. */
-  private async reportFailure(
-    kind: VerifyPassKind,
-    reason: VerifyFailureReason,
-    detail: string
-  ): Promise<void> {
-    const result: PassResult = { outcome: 'failed', at: Date.now(), reason, detail };
-    await this.ctx.storage.put(lastResultKey(kind), result);
-    console.error(
-      JSON.stringify({ event: 'audit_relay.verification_failed', pass: kind, reason, detail })
-    );
-    await pageOperator(
-      this.env,
-      `audit-relay ${kind} chain verification failed (${reason}): ${detail}`,
-      this.ctx
-    );
-  }
-
-  private sliceBudget(): { objects: number; bytes: number } {
-    const configured = Number(this.env.AUDIT_VERIFY_SLICE_OBJECTS);
-    const objects =
-      Number.isInteger(configured) && configured > 0 ? configured : VERIFY_SLICE_OBJECTS;
-    return { objects, bytes: VERIFY_SLICE_BYTES };
-  }
-
-  private async nextPass(): Promise<VerifyPass | null> {
-    const daily = await this.ctx.storage.get<VerifyPass>(passKey('daily'));
-    if (daily) return daily;
-    return (await this.ctx.storage.get<VerifyPass>(passKey('full'))) ?? null;
-  }
-
-  private async readSignedCheckpoint(key: string): Promise<CheckpointFile> {
-    const file = await readCheckpointFile(this.env.AUDIT_ARCHIVE, key);
-    if (!file) throw new CheckpointRejectedError('checkpoint_read', `checkpoint ${key} is missing`);
-    if (!(await checkpointSignatureValid(await readPublicKeys(this.env), file))) {
-      throw new CheckpointRejectedError('checkpoint_signature', key);
-    }
-    return file;
-  }
-
-  private async pageIfFullPassOverdue(now: number): Promise<void> {
-    let since = await this.ctx.storage.get<number>(FULL_COMPLETED_AT_KEY);
-    if (since === undefined) {
-      since = await this.ctx.storage.get<number>(FULL_BASELINE_AT_KEY);
-      if (since === undefined) {
-        await this.ctx.storage.put(FULL_BASELINE_AT_KEY, now);
-        return;
+  private async completeLegacyFloor(stream: string, start: number): Promise<number | null> {
+    let floor = start;
+    for (let chunk = 0; chunk < 8; chunk += 1) {
+      const page = await this.env.AUDIT_ARCHIVE.list({
+        prefix: archiveStreamPrefix(stream),
+        delimiter: '/',
+        startAfter: floor === 0 ? undefined : archiveObjectKey(stream, floor),
+        limit: 1000,
+      });
+      for (const item of page.objects) {
+        const seq = archiveSequenceOf(item.key);
+        if (seq !== null && item.key === archiveObjectKey(stream, seq))
+          floor = Math.max(floor, seq);
+      }
+      if (!page.truncated) {
+        if (floor !== start || (await this.ctx.storage.get(LEGACY_FLOOR)) === undefined) {
+          await this.ctx.storage.put(LEGACY_FLOOR, floor);
+        }
+        return floor;
       }
     }
-    if (now - since <= FULL_PASS_DEADLINE_MS) return;
-    const days = Math.floor((now - since) / (24 * 60 * 60 * 1000));
-    console.error(JSON.stringify({ event: 'audit_relay.full_verification_overdue', days }));
-    await pageOperator(
-      this.env,
-      `audit-relay full chain verification has not completed for ${days} days`,
-      this.ctx
-    );
+    await this.ctx.storage.put(LEGACY_FLOOR, floor);
+    return null;
+  }
+
+  async readSweepCursor(): Promise<string | undefined> {
+    return this.ctx.storage.get<string>(SWEEP_CURSOR);
+  }
+
+  async writeSweepCursor(cursor: string | undefined): Promise<void> {
+    if (cursor === undefined) await this.ctx.storage.delete(SWEEP_CURSOR);
+    else await this.ctx.storage.put(SWEEP_CURSOR, cursor);
+  }
+
+  /** Retire any alarm an older verification build scheduled before the cutover. */
+  async alarm(): Promise<void> {
+    await this.ctx.storage.deleteAlarm();
   }
 }
 
-class CheckpointRejectedError extends Error {
-  constructor(
-    readonly reason: 'checkpoint_read' | 'checkpoint_signature',
-    message: string
-  ) {
-    super(message);
-    this.name = 'CheckpointRejectedError';
-  }
+/** The one hole-check object of `stream`; the name is the identity `check` guards on. */
+export function getVerifierDOStub(
+  env: Pick<Env, 'AUDIT_VERIFIER'>,
+  stream: string
+): DurableObjectStub<VerifierDO> {
+  return env.AUDIT_VERIFIER.getByName(verifierName(stream));
 }
 
-function positionsOf(file: CheckpointFile | null): Record<string, ChainPosition> {
-  const positions: Record<string, ChainPosition> = {};
-  for (const entry of file?.streams ?? []) {
-    positions[entry.stream] = { seq: entry.seq, hash: entry.hash };
-  }
-  return positions;
-}
-
-export function getVerifierDOStub(env: Pick<Env, 'AUDIT_VERIFIER'>): DurableObjectStub<VerifierDO> {
-  return env.AUDIT_VERIFIER.get(env.AUDIT_VERIFIER.idFromName('verifier'));
+/** The one coordinator object holding the hourly sweep cursor; it never runs `check`. */
+export function getVerifierCoordinatorStub(
+  env: Pick<Env, 'AUDIT_VERIFIER'>
+): DurableObjectStub<VerifierDO> {
+  return env.AUDIT_VERIFIER.getByName(COORDINATOR_NAME);
 }

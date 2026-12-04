@@ -28,7 +28,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateInternalServiceToken: jest.fn(() => 'svc-mock-token'),
+  generateInternalServiceToken: jest.fn(async () => 'svc-mock-token'),
   TOKEN_EXPIRY: { fiveMinutes: 300 },
 }));
 

@@ -463,9 +463,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Idħol b'ChatGPT)",
         "xiaomi": "Xiaomi (ħlas skont l-użu)",
-        "zai": "Z.ai (ħlas skont l-użu)",
-        "bedrockByok": "Amazon Bedrock (dirett)",
-        "vertexByok": "Google Vertex AI (dirett)"
+        "zai": "Z.ai (ħlas skont l-użu)"
       },
       "modelMappings": "Mappjar tal-mudelli",
       "modelMappingsDescription": "Ibgħat mudell tal-gateway lejn isem tad-deployment personalizzat.",
@@ -2150,7 +2148,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installa l-app ta' Kilo fuq GitHub biex tissinkronizza awtomatikament l-allerti ta' Dependabot u timmaniġġja s-sejbiet tas-sigurtà fir-repożitorji tiegħek.",
-      "connectOwnerOnly": "Staqsi lis-sid jew l-amministratur tal-organizzazzjoni biex jikkonnettja {{platform}}.",
       "connectTitle": "Ikkonnettja GitHub biex tibda",
       "couldNotLoad": "Ma setax jitgħabba l-aġent tas-sigurtà.",
       "installApp": "Installa l-app ta' GitHub",
@@ -5267,9 +5264,9 @@
     "topModels": "Il-mudelli l-aktar użati",
     "topFeatures": "Il-funzjonijiet l-aktar użati",
     "emptyTitle": "L-ebda użu f'dan il-perjodu",
-    "unavailableTitle": "L-użu mhux disponibbli",
-    "unavailableDescription": "L-użu mhuwiex konfigurat għal dan il-workspace. Ikkuntattja l-appoġġ jekk tistenna li tara l-użu hawnhekk.",
     "orgSelfNotice": "Qed tara l-użu tiegħek stess f'din l-organizzazzjoni.",
+    "historyPartialNotice": "L-użu qabel {{date}} għadu mhux disponibbli, għalhekk dawn it-totali jistgħu ma jkunux kompluti.",
+    "historyNotBuiltNotice": "L-istorja tal-użu għadha mhix disponibbli.",
     "viewDetails": "Ara d-dettalji tal-użu",
     "orgSelfEntryTitle": "L-użu tiegħek"
   },

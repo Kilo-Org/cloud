@@ -3,8 +3,7 @@ import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -15,6 +14,7 @@ import type {
   PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -29,10 +29,12 @@ import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gatewa
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import {
   extractHeaderAndLimitLength,
   makeErrorReadable,
   modelDoesNotExistResponse,
+  credentialUnreadableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   freeModelRateLimitRejection,
@@ -63,7 +65,6 @@ import {
   emitGatewayApiMetrics,
   type ApiMetricsParams,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   responseUsageContext,
   rewriteModelResponse_UsageEndpoint,
@@ -137,7 +138,9 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
-  }): Promise<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>;
+  }): Promise<
+    { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+  >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
   buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
@@ -165,8 +168,13 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAtMs = Date.now();
 
   const ipAddress = rawClientIp(request);
-  // Like chat, cap the account before reading the body or authenticating.
-  const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
+  // Like chat, cap the account before reading the body or resolving the account.
+  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const accountRateLimited = await gatewayAccountRateLimitRejection(
+    request,
+    ipAddress,
+    gatewayBearer
+  );
   if (accountRateLimited) return accountRateLimited;
 
   const parsed = await endpoint.parse(request);
@@ -185,10 +193,11 @@ export async function handleUsageEndpointRequest<Body>(
   }
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const auth = await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE });
+  const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
+  const requestedModelIsFree = await isFreeModel(requestedModelLowerCased);
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
-        allowAnonymous: isFreeModel(requestedModelLowerCased),
+        allowAnonymous: requestedModelIsFree,
         ipAddress,
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
@@ -197,16 +206,19 @@ export async function handleUsageEndpointRequest<Body>(
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
 
-  // Custom LLMs are served only through chat routes; never forward their ids
+  // Custom LLMs and private providers are served only through chat routes; never forward their ids
   // elsewhere. Checked after auth so anonymous callers cannot probe for them.
-  if (await isCustomLlm(requestedModelLowerCased)) {
+  if (
+    isByokPrivateModelId(requestedModelLowerCased) ||
+    (await isCustomLlm(requestedModelLowerCased))
+  ) {
     return modelDoesNotExistResponse();
   }
 
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) || endpoint.defaultFeature
   );
-  if (isFreeModel(requestedModelLowerCased)) {
+  if (requestedModelIsFree) {
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller,
@@ -241,13 +253,15 @@ export async function handleUsageEndpointRequest<Body>(
     settings: account?.settings,
   });
 
-  const { provider, userByok, isFree } = await endpoint.resolveProvider({
+  const resolved = await endpoint.resolveProvider({
     requestedModelLowerCased,
     user,
     organizationId,
     organizationDecision,
     gatewaySettings,
   });
+  if ('kind' in resolved) return credentialUnreadableResponse('byok');
+  const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);
   const ja4Digest = usageBase.context.fraudHeaders.http_x_vercel_ja4_digest;
@@ -474,7 +488,7 @@ export async function accountAndRewriteUsageResponse(
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
-    usageContext: responseUsageContext(usageContext, await getCustomPricingConfig()),
+    usageContext: responseUsageContext(usageContext),
     vercelRequestId: upstream.vercelRequestId,
   });
 }

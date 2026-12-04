@@ -4,9 +4,12 @@ import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import {
   createAnonymousContext,
+  getAnonymousUserId,
   type AnonymousUserContext,
 } from '@kilocode/web-shared/lib/anonymous';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
 import { gatewayBalanceRead } from '@kilocode/web-shared/lib/ai-gateway/benchmark-balance-policy';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -18,6 +21,7 @@ import {
   isDeniedByProviderPrivacy,
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type {
   OrganizationPlan,
@@ -38,6 +42,7 @@ import {
   zeroDataRetentionUnavailableResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
+  extractParentSessionId,
   gatewayAccountRateLimitResponse,
   getOrganizationProviderPrivacy,
   inferenceRegionRefusedResponse,
@@ -45,11 +50,13 @@ import {
   managedGatewayDisabledResponse,
   modelNotAllowedResponse,
   paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import {
   freeModelRateLimitKey,
   isFreeModelRateLimited,
@@ -86,17 +93,63 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
 
 /**
  * Caps one account's inference request rate across every source address. Routes
- * call this before authentication: the key comes from the signed token, so a
- * flooded request costs no database query. See `isGatewayAccountRateLimited`.
+ * call this before reading the account. The key comes from the signed legacy
+ * token or the verified UTS subject, so a flooded request costs no database query.
  * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
+ *
+ * A bot grant or bot runtime lease counts against the source address here, not
+ * the linked account: its live link is only rechecked during authorization, so
+ * until that passes a revoked grant must not spend the account's allowance.
+ * `gatewayValidatedBotRateLimitRejection` charges the account afterwards.
  */
 export async function gatewayAccountRateLimitRejection(
   request: NextRequest,
-  ipAddress: string | undefined
+  ipAddress: string | undefined,
+  gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
-  const accountKey = gatewayRateLimitKey(request.headers, ipAddress);
+  let accountKey: string;
+  try {
+    if (
+      gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-ci' ||
+      gatewayBearer?.kind === 'uts-watch' ||
+      gatewayBearer?.kind === 'uts-ci-bot' ||
+      gatewayBearer?.kind === 'uts-benchmark'
+    ) {
+      accountKey = gatewayBearer.subject;
+    } else if (
+      gatewayBearer?.kind === 'refused' ||
+      gatewayBearer?.kind === 'uts-bot' ||
+      gatewayBearer?.kind === 'uts-bot-runtime'
+    )
+      accountKey = getAnonymousUserId(ipAddress ?? '');
+    else {
+      const bearer = extractBearerToken(request.headers.get('authorization'));
+      accountKey = await (bearer === null
+        ? gatewayRateLimitKey(request.headers, ipAddress)
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer)));
+    }
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
   if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
+  return gatewayAccountRateLimitResponse();
+}
+
+/**
+ * The account charge for a bot bearer whose authorization already passed (live
+ * link rechecked, or a runtime lease's account resolved). Bot bearers were
+ * IP-capped by `gatewayAccountRateLimitRejection` before that check, so this
+ * is the only subject charge they take. Null for every other bearer.
+ */
+export async function gatewayValidatedBotRateLimitRejection(
+  request: NextRequest,
+  gatewayBearer?: GatewayBearer
+): Promise<NextResponse | null> {
+  if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
+  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
 }
 
@@ -167,9 +220,8 @@ export async function resolveOrganizationGatewaySettings(params: {
  * Who an inference request runs as. A presented credential that failed
  * verification is never downgraded to anonymous; see `invalidTokenResponse`.
  *
- * This rule covers inference requests only. The public model catalog routes
- * return the catalog to every caller, and a verified organization member
- * receives it filtered to that member's own model access.
+ * Flag-off public catalogs keep their legacy fallback to public data. Opted-in
+ * catalogs use `getGatewayCatalogAuth` to refuse a presented bearer explicitly.
  *
  * A refused authorization always returns the authentication layer's response,
  * whether or not `passThroughAuthFailure` is set. That covers a blocked
@@ -198,6 +250,7 @@ export function resolveGatewayCaller(
       cloudAgentRuntimeProxied: auth.cloudAgentRuntimeProxied === true,
     };
   }
+  if (auth.utsRefusal) return { kind: 'rejected', response: auth.authFailedResponse };
   if (auth.rejectionReason === 'empty_organization_context') {
     return { kind: 'rejected', response: auth.authFailedResponse };
   }
@@ -211,7 +264,7 @@ export function resolveGatewayCaller(
 }
 
 /** Free models are not usage-funded, so reading their balance skips auto top-up. */
-export function readGatewayBalance(
+export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
   model: string,
@@ -223,7 +276,7 @@ export function readGatewayBalance(
   options: { noAutoTopUp?: boolean; fresh?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({
-    isFreeModel: isFreeModel(model),
+    isFreeModel: await isFreeModel(model),
     benchmark: Boolean(options.fresh || options.noAutoTopUp),
   });
   return getBalanceAndOrgSettings(
@@ -342,10 +395,14 @@ export async function dataCollectionPolicyRejection(
   model: string,
   effectiveProviderPolicy: OpenRouterProviderConfig | undefined
 ): Promise<NextResponse | null> {
+  const customLlm = await isCustomLlm(model);
   // Kilo does not vouch for zero data retention on any custom LLM.
-  if (effectiveProviderPolicy?.zdr === true && (await isCustomLlm(model))) {
+  if (effectiveProviderPolicy?.zdr === true && customLlm) {
     return zeroDataRetentionUnavailableResponse();
   }
+  // An organization's own upstream is not a free model whatever its id ends with, and Kilo has no
+  // data-collection knowledge of it.
+  if (!customLlm && (await isOwnerByokModelId(model))) return null;
   if (await isDeniedByProviderPrivacy(model, effectiveProviderPolicy)) {
     return dataCollectionRequiredResponse();
   }
@@ -376,12 +433,12 @@ export function gatewayUsageContextBase(
     session_id:
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
       extractHeaderAndLimitLength(request, 'x-kilo-session'),
+    parent_session_id: extractParentSessionId(request),
     posthog_distinct_id: caller.kind === 'signed-in' ? caller.user.google_user_email : undefined,
     prior_microdollar_usage: caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
     custom_llm_pricing: null,
     max_tokens: null,
-    has_middle_out_transform: null,
     reasoning_setting: null,
     inference_region: null,
     status_code: null,

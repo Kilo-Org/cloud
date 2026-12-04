@@ -13,15 +13,11 @@ import { eq, inArray } from 'drizzle-orm';
 import { SignJWT } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import {
-  FIXTURE_CLIENT,
-  createUtsFixture,
-  fixtureScopeRegistry,
-} from '@kilocode/worker-uts-auth/testing';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import { authorize, exchange, type AuthEnv } from '../../src/auth';
 import { exchangeResponseSchema } from '../../src/protocol';
+import { stsBinding } from '../sts-fixture';
 
 const NEXTAUTH_SECRET = 'exchange-postgres-nextauth-secret-0123456789';
 const GRANT_SECRET = 'exchange-postgres-grant-secret-0123456789abc';
@@ -41,8 +37,7 @@ beforeAll(() => {
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   env = {
-    NEXTAUTH_SECRET,
-    SESSION_SYNC_SECRET: GRANT_SECRET,
+    STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString } as Hyperdrive,
     ENVIRONMENT: 'development',
   };
@@ -261,15 +256,6 @@ describe('credential exchange against the account database', () => {
 
 describe('UTS token exchange against the account database', () => {
   const SCOPE = 'session-sync:grants.exchange';
-  const gate = createUtsUserGate({
-    audience: 'session-sync',
-    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
-    routes: {
-      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
-      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
-    },
-    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
-  });
   const fixture = createUtsFixture();
 
   /** `tokenOrg` is the token's `org` claim: the organization the body names unless null. */
@@ -277,7 +263,8 @@ describe('UTS token exchange against the account database', () => {
     subject: string,
     organizationID?: string,
     lifetime = 600,
-    tokenOrg: string | null = organizationID ?? null
+    tokenOrg: string | null = organizationID ?? null,
+    mode = 'legacy-and-uts'
   ) {
     const { feed, mint } = await fixture;
     const now = Math.floor(Date.now() / 1000);
@@ -289,32 +276,94 @@ describe('UTS token exchange against the account database', () => {
       iat: now,
       exp: now + lifetime,
     });
-    return exchange(
-      request(token, organizationID),
-      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed },
-      undefined,
-      gate
-    );
+    return exchange(request(token, organizationID), {
+      ...env,
+      STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
+      USER_BEARER_ACCEPT: mode,
+      UTS_FEED: feed,
+    });
   }
 
-  it('issues a personal grant that never outlives the token or 300 seconds', async () => {
+  it('returns the resource-bound UTS credential itself, with the issuer’s expiry', async () => {
     const user = await account();
+    const { feed, mint } = await fixture;
     for (const lifetime of [600, 120]) {
-      const response = await utsExchange(user.id, undefined, lifetime);
+      const now = Math.floor(Date.now() / 1000);
+      const exp = now + lifetime;
+      const token = await mint({
+        aud: 'session-sync',
+        scope: SCOPE,
+        sub: user.id,
+        iat: now,
+        exp,
+      });
+      const response = await exchange(request(token), {
+        ...env,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_SESSION_SYNC_ENABLED: 'true',
+        UTS_FEED: feed,
+      });
       expect(response.status).toBe(200);
       const body = exchangeResponseSchema.parse(await response.json());
+      // No Worker-local grant: the issuer-signed, feed-checked token is the credential.
+      expect(body.token).toBe(token);
+      expect(Date.parse(body.expiresAt)).toBe(exp * 1000);
       expect(body).toMatchObject({ userID: user.id, tenant: { type: 'user', id: user.id } });
-      const remaining = Date.parse(body.expiresAt) - Date.now();
-      expect(remaining).toBeGreaterThan(0);
-      expect(remaining).toBeLessThanOrEqual(Math.min(300, lifetime) * 1000);
-      const data = new Request('https://session-sync.test/v1/sessions/ses_synthetic', {
-        headers: { Authorization: `Bearer ${body.token}` },
-      });
-      await expect(authorize(data, env)).resolves.toEqual({
-        userID: user.id,
-        tenant: { type: 'user', id: user.id },
-      });
     }
+  });
+
+  it('keeps the uts-only exchange result usable while direct admission is off', async () => {
+    const user = await account();
+    const response = await utsExchange(user.id, undefined, 600, null, 'uts-only');
+    expect(response.status).toBe(200);
+    const { token } = exchangeResponseSchema.parse(await response.json());
+    const data = new Request('https://session-sync.test/v1/sessions', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    await expect(authorize(data, { ...env, USER_BEARER_ACCEPT: 'uts-only' })).resolves.toEqual({
+      userID: user.id,
+      tenant: { type: 'user', id: user.id },
+    });
+  });
+
+  it('rechecks block status and organization membership for the same direct credential', async () => {
+    const user = await account();
+    const org = await organization(user.id);
+    const { feed, mint } = await fixture;
+    const directEnv = {
+      ...env,
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_SESSION_SYNC_ENABLED: 'true',
+      UTS_FEED: feed,
+    };
+    const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: user.id, org });
+    const use = () =>
+      authorize(
+        new Request('https://session-sync.test/v1/sessions', {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        directEnv
+      );
+    await expect(use()).resolves.toEqual({
+      userID: user.id,
+      tenant: { type: 'organization', id: org },
+    });
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org));
+    const noMembership = await use();
+    if (!(noMembership instanceof Response)) throw new Error('Membership still admitted');
+    expect(await code(noMembership)).toEqual({ status: 403, code: 'organization_access_denied' });
+    await client.db
+      .insert(organization_memberships)
+      .values({ organization_id: org, kilo_user_id: user.id, role: 'member' });
+    await client.db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'synthetic block' })
+      .where(eq(kilocode_users.id, user.id));
+    const blocked = await use();
+    if (!(blocked instanceof Response)) throw new Error('Blocked account still admitted');
+    expect(await code(blocked)).toEqual({ status: 403, code: 'account_blocked' });
   });
 
   it('needs no pepper or device session row: the feed covers both', async () => {
@@ -344,6 +393,13 @@ describe('UTS token exchange against the account database', () => {
     const unnamed = await utsExchange(member.id, undefined, 600, org);
     expect(unnamed.status).toBe(403);
     await expect(unnamed.json()).resolves.toEqual({ error: 'org_mismatch' });
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org));
+    expect(await code(await utsExchange(member.id, org))).toEqual({
+      status: 403,
+      code: 'organization_access_denied',
+    });
   });
 
   it('refuses a blocked or missing account', async () => {

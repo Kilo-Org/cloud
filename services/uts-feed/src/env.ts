@@ -1,9 +1,10 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_HTTPS_WORKLOADS,
   UtsEnvironmentSchema,
   type FeedReadsBinding,
+  type WidgetGrantReadsBinding,
   type SignerKeysBinding,
   type UtsEndpoints,
   type UtsEnvironment,
@@ -23,6 +24,8 @@ export type Env = {
    * feed objects, which only the mint Worker binds.
    */
   UTS_FEED_READS: FeedReadsBinding;
+  /** The mint Worker's widget-grant status entrypoint, for long-lived widget registrations. */
+  UTS_WIDGET_GRANTS?: WidgetGrantReadsBinding;
   /** This deployment's version; its id keeps the feed's cache entries private (src/revocation.ts). */
   CF_VERSION_METADATA: WorkerVersionMetadata;
   /**
@@ -32,10 +35,13 @@ export type Env = {
   FEED_HTTPS_ENABLED?: string;
   /**
    * The STS issuer whose service tokens the HTTPS feed accepts: the `iss` it requires and the base
-   * of the key-set URL. It must be `STS_ISSUERS` of this Worker's environment; development may
-   * also name a loopback origin (the local end-to-end runs). Absent or another value: 503.
+   * of the key-set URL. It must be `STS_ISSUERS` of this Worker's STS environment (staging for a
+   * local development Worker), or a bare loopback origin, which the local end-to-end runs use.
+   * Absent or another value: 503.
    */
   STS_URL?: string;
+  HTTPS_FEED_LIMITER?: RateLimit;
+  HTTPS_FEED_UPSTREAM_LIMITER?: RateLimit;
 };
 
 /**
@@ -66,14 +72,22 @@ const EnvVarsSchema = z.object({
 const LoopbackUrlSchema = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
 
 /**
- * The STS issuer `stsUrl` names for `environment`, or null: exactly that environment's
- * `STS_ISSUERS` entry, or in development a bare loopback `http:` origin (no path or trailing
- * slash), which the verification library accepts as an issuer.
+ * The STS environment a UTS environment verifies: a local development Worker reads staging's STS,
+ * so it shares staging's issuer and `env` claims.
+ */
+export function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
+  return environment === 'development' ? 'staging' : environment;
+}
+
+/**
+ * The STS issuer `stsUrl` names for `environment`, or null: exactly its STS environment's
+ * `STS_ISSUERS` entry, or, outside production, a bare loopback `http:` origin (no path or trailing
+ * slash) for the local end-to-end runs, whose `sts-local` signs with its own keys.
  */
 function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): string | null {
   if (stsUrl === undefined) return null;
-  if (stsUrl === STS_ISSUERS[environment]) return stsUrl;
-  if (environment !== 'development') return null;
+  if (stsUrl === STS_ISSUERS[stsEnvironmentOf(environment)]) return stsUrl;
+  if (environment === 'production') return null;
   const loopback = LoopbackUrlSchema.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl ? stsUrl : null;
 }

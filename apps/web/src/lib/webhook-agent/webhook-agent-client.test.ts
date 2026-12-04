@@ -1,8 +1,7 @@
-import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const mockConfig = { WEBHOOK_AGENT_URL: 'https://webhook-agent.test' };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
   get WEBHOOK_AGENT_URL() {
     return mockConfig.WEBHOOK_AGENT_URL;
   },
@@ -20,6 +19,17 @@ let invokeWorkerScheduledTrigger!: Client['invokeWorkerScheduledTrigger'];
 let isWebhookAgentConfigured!: Client['isWebhookAgentConfigured'];
 let listWorkerRequests!: Client['listWorkerRequests'];
 let updateWorkerTrigger!: Client['updateWorkerTrigger'];
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 // `jest` comes from '@jest/globals', so the mock above is not hoisted above a static import.
 // Loading the client here makes it read the mocked config instead of the real one.
@@ -384,6 +394,23 @@ describe('scheduled trigger invocation', () => {
       success: false,
       error: 'Scheduled trigger invocation failed',
       status: 404,
+    });
+  });
+
+  it('flags a worker conflict caused by a run in progress', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'RUN_IN_PROGRESS' }), { status: 409 })
+      );
+
+    await expect(
+      invokeWorkerScheduledTrigger('user-1', undefined, 'scheduled-trigger')
+    ).resolves.toEqual({
+      success: false,
+      error: 'Scheduled trigger invocation failed',
+      status: 409,
+      runInProgress: true,
     });
   });
 

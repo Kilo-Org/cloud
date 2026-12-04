@@ -6,6 +6,7 @@ import type { BundleSecrets } from '../types';
  * policy hash, every secret's manager id, version and value, and the missing names. It changes
  * whenever anything a caller would receive changes, including a value replaced under the same
  * version, and it reveals nothing about the values to anyone without the key.
+ * Delivery provenance also participates, so a change of source is saved with the bundle.
  */
 export async function computeBundleEtag(
   etagKey: string,
@@ -17,7 +18,16 @@ export async function computeBundleEtag(
     .sort()
     .map(name => {
       const secret = secrets[name];
-      return [name, secret.id, secret.version, secret.value];
+      const entry = [
+        name,
+        secret.id,
+        secret.version,
+        secret.value,
+        secret.source,
+        secret.sharedTarget,
+      ];
+      if (secret.aliasTarget !== undefined) entry.push(secret.aliasTarget);
+      return entry;
     });
   const material = JSON.stringify([policyHash, entries, [...missing].sort()]);
   const key = await crypto.subtle.importKey(

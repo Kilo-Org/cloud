@@ -37,7 +37,6 @@ export async function run() {
       (COUNT(*) FILTER (WHERE project_id IS NULL) * 100.0 / COUNT(*))::float as project_id_null_pct,
       
       -- Numeric columns null percentages
-      (COUNT(*) FILTER (WHERE cache_discount IS NULL) * 100.0 / COUNT(*))::float as cache_discount_null_pct,
       (COUNT(*) FILTER (WHERE organization_id IS NULL) * 100.0 / COUNT(*))::float as organization_id_null_pct,
       
       -- Numeric stats
@@ -68,11 +67,8 @@ export async function run() {
       (COUNT(*) FILTER (WHERE ja4_digest_id IS NULL) * 100.0 / COUNT(*))::float as ja4_digest_id_null_pct,
       
       -- Other nullable columns
-      (COUNT(*) FILTER (WHERE vercel_ip_latitude IS NULL) * 100.0 / COUNT(*))::float as vercel_ip_latitude_null_pct,
-      (COUNT(*) FILTER (WHERE vercel_ip_longitude IS NULL) * 100.0 / COUNT(*))::float as vercel_ip_longitude_null_pct,
       (COUNT(*) FILTER (WHERE system_prompt_length IS NULL) * 100.0 / COUNT(*))::float as system_prompt_length_null_pct,
       (COUNT(*) FILTER (WHERE max_tokens IS NULL) * 100.0 / COUNT(*))::float as max_tokens_null_pct,
-      (COUNT(*) FILTER (WHERE has_middle_out_transform IS NULL) * 100.0 / COUNT(*))::float as has_middle_out_transform_null_pct,
       
       -- Numeric stats
       AVG(system_prompt_length)::float as system_prompt_length_avg,

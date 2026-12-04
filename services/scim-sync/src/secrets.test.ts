@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  readScimSyncSecret,
-  secretsSource,
-  type ScimSyncSecretName,
-  type ScimSyncSecretsEnv,
-} from './secrets';
+import { readScimSyncSecret, type ScimSyncSecretName } from './secrets';
 
 const NAMES: ScimSyncSecretName[] = ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID', 'INTERNAL_API_SECRET'];
 const ETAG = '"0123456789abcdef"';
@@ -31,96 +26,43 @@ function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }
   return { binding: { getBundle } satisfies BundleBinding, getBundle };
 }
 
-function storeSecret(value: string) {
-  const get = vi.fn(async () => value);
-  return { secret: { get }, get };
-}
-
-/** Every legacy binding mapped to the same store, so any name resolves to `store.get`. */
-function legacyEnv(secret: { get(): Promise<string> }, sts?: BundleBinding): ScimSyncSecretsEnv {
-  return {
-    WORKOS_API_KEY: secret,
-    WORKOS_CLIENT_ID: secret,
-    INTERNAL_API_SECRET: secret,
-    ...(sts === undefined ? {} : { STS: sts }),
-  };
-}
-
-describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
-  });
-
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
-  });
-});
-
 describe('readScimSyncSecret', () => {
-  it.each(NAMES)('reads %s from the binding by default and the bundle under sts', async name => {
-    const store = storeSecret('legacy-value');
+  it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    const env = legacyEnv(store.secret, sts.binding);
-
-    expect(await readScimSyncSecret(env, name)).toBe('legacy-value');
-    expect(sts.getBundle).not.toHaveBeenCalled();
-
-    expect(await readScimSyncSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe('bundle-value');
-    expect(store.get).toHaveBeenCalledOnce();
-    expect(sts.getBundle).toHaveBeenCalledOnce();
-
-    // Flipping the variable back reads the legacy binding again.
-    expect(await readScimSyncSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)).toBe(
-      'legacy-value'
-    );
-    expect(store.get).toHaveBeenCalledTimes(2);
+    expect(await readScimSyncSecret({ STS: sts.binding }, name)).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
-  it('reads a plain Worker secret, which arrives as a string', async () => {
-    expect(await readScimSyncSecret({ WORKOS_API_KEY: 'plain-value' }, 'WORKOS_API_KEY')).toBe(
-      'plain-value'
-    );
-  });
-
-  it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
-    const store = storeSecret('legacy-value');
+  it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['WORKOS_CLIENT_ID']));
-    const env = { ...legacyEnv(store.secret, sts.binding), SECRETS_SOURCE: 'sts' };
-
-    await expect(readScimSyncSecret(env, 'WORKOS_CLIENT_ID')).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
-    expect(store.get).not.toHaveBeenCalled();
-  });
-
-  it('refuses every read without the STS binding or on an unknown source', async () => {
-    const store = storeSecret('legacy-value');
-    const env = { ...legacyEnv(store.secret), SECRETS_SOURCE: 'sts' };
-
-    await expect(readScimSyncSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
     await expect(
-      readScimSyncSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'INTERNAL_API_SECRET')
-    ).rejects.toThrow(/SECRETS_SOURCE/);
-    expect(store.get).not.toHaveBeenCalled();
+      readScimSyncSecret({ STS: sts.binding }, 'WORKOS_CLIENT_ID')
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
-    await expect(readScimSyncSecret({}, 'WORKOS_API_KEY')).rejects.toThrow(
-      /WORKOS_API_KEY is not configured/
-    );
+  it('fails closed without the STS binding', async () => {
+    await expect(
+      readScimSyncSecret(
+        { ENVIRONMENT: 'production', WORKOS_API_KEY: 'unused-staging-value' },
+        'WORKOS_API_KEY'
+      )
+    ).rejects.toThrow(/STS service binding is missing/);
+  });
+
+  it.each(NAMES)('reads %s from the existing staging binding without calling STS', async name => {
+    const sts = stsBinding();
+    const env = {
+      ENVIRONMENT: 'staging',
+      [name]: { get: async () => 'staging-value' },
+      STS: sts.binding,
+    };
+    expect(await readScimSyncSecret(env, name)).toBe('staging-value');
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
-
+    const env = { STS: sts.binding };
     expect(await readScimSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readScimSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();

@@ -10,4 +10,6 @@ identity:
   kind: worker-binding
 secrets:
   - ADMIN_SECRET
+  # Both names are allowed during the production reader cutover.
+  - AI_ATTRIBUTION_ADMIN_SECRET
   - NEXTAUTH_SECRET

@@ -1,10 +1,9 @@
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { createWorkerAdminFetch, WORKER_ADMIN_TIMEOUT_MS } from './worker-admin-fetch';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
+// Leave the sender switches unset so these requests use legacy auth.
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch as unknown as typeof fetch;
@@ -18,6 +17,10 @@ function configuredFetch(workerUrl: string | undefined) {
 
 describe('createWorkerAdminFetch', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      INTERNAL_API_SECRET: 'test-internal-secret',
+    });
     mockFetch.mockReset();
     mockFetch.mockResolvedValue({
       ok: true,
@@ -26,10 +29,16 @@ describe('createWorkerAdminFetch', () => {
     });
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   test('sends an admin request to an https worker endpoint', async () => {
     const fetchAdmin = configuredFetch('https://worker.example.com');
 
-    await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
       status: 200,
       body: { ok: true },
     });
@@ -44,7 +53,9 @@ describe('createWorkerAdminFetch', () => {
   test('sends an admin request to an https worker endpoint with a trailing slash', async () => {
     const fetchAdmin = configuredFetch('https://worker.example.com/');
 
-    await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
       status: 200,
       body: { ok: true },
     });
@@ -59,7 +70,9 @@ describe('createWorkerAdminFetch', () => {
   test('sends an admin request to a loopback http worker endpoint', async () => {
     const fetchAdmin = configuredFetch('http://127.0.0.1:8799');
 
-    await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
       status: 200,
       body: { ok: true },
     });
@@ -76,7 +89,9 @@ describe('createWorkerAdminFetch', () => {
     async workerUrl => {
       const fetchAdmin = configuredFetch(workerUrl);
 
-      await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+      await expect(
+        fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+      ).resolves.toEqual({
         status: 500,
         body: { error: unconfiguredError },
       });
@@ -89,7 +104,7 @@ describe('createWorkerAdminFetch', () => {
     const fetchAdmin = configuredFetch('https://worker.example.com');
     const signal = new AbortController().signal;
 
-    await fetchAdmin('/admin/x', { method: 'GET', signal }, responseSchema);
+    await fetchAdmin('adminRead', '/admin/x', { method: 'GET', signal }, responseSchema);
 
     expect(mockFetch).toHaveBeenCalledWith(
       'https://worker.example.com/admin/x',
@@ -106,7 +121,9 @@ describe('createWorkerAdminFetch', () => {
     );
     const fetchAdmin = configuredFetch('https://worker.example.com');
 
-    await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
       status: 500,
       body: { error: 'Internal server error', message: 'D1 DB is overloaded' },
     });
@@ -116,7 +133,9 @@ describe('createWorkerAdminFetch', () => {
     mockFetch.mockResolvedValue(new Response('<html>Bad gateway</html>', { status: 502 }));
     const fetchAdmin = configuredFetch('https://worker.example.com');
 
-    await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
       status: 502,
       body: { error: 'Request failed: 502' },
     });
@@ -128,7 +147,9 @@ describe('createWorkerAdminFetch', () => {
     mockFetch.mockRejectedValue(expired.reason);
     const fetchAdmin = configuredFetch('https://worker.example.com');
 
-    await expect(fetchAdmin('/admin/x', { method: 'GET' }, responseSchema)).resolves.toEqual({
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
       status: 504,
       body: { error: 'Worker request timed out' },
     });
@@ -153,7 +174,7 @@ describe('createWorkerAdminFetch', () => {
       mockFetch.mockResolvedValue(new Response(body, { status }));
       const fetchAdmin = configuredFetch('https://worker.example.com');
 
-      const result = fetchAdmin('/admin/x', { method: 'GET' }, responseSchema);
+      const result = fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema);
       await reading.promise;
       deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
 
@@ -172,7 +193,12 @@ describe('createWorkerAdminFetch', () => {
     const fetchAdmin = configuredFetch('https://worker.example.com');
 
     await expect(
-      fetchAdmin('/admin/x', { method: 'GET', signal: controller.signal }, responseSchema)
+      fetchAdmin(
+        'adminRead',
+        '/admin/x',
+        { method: 'GET', signal: controller.signal },
+        responseSchema
+      )
     ).rejects.toBe(controller.signal.reason);
   });
 });

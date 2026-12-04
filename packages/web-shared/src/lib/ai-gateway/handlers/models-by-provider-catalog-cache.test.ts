@@ -107,8 +107,10 @@ describe('catalog snapshot cache shared by both handlers', () => {
   test('serves repeated requests to both handlers from one snapshot read', async () => {
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    const modelsBody = await handleModelsByProviderRequest().then(response => response.json());
-    await handleModelsByProviderRequest();
+    const modelsBody = await handleModelsByProviderRequest(new Request('http://localhost')).then(
+      response => response.json()
+    );
+    await handleModelsByProviderRequest(new Request('http://localhost'));
     const providersBody = await handleProvidersRequest().then(response => response.json());
 
     expect(mockReadDb.select).toHaveBeenCalledTimes(1);
@@ -125,7 +127,7 @@ describe('catalog snapshot cache shared by both handlers', () => {
   test('re-reads the snapshot once the TTL has passed', async () => {
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    await handleModelsByProviderRequest();
+    await handleModelsByProviderRequest(new Request('http://localhost'));
     jest.spyOn(Date, 'now').mockReturnValue(Date.now() + SNAPSHOT_TTL_MS + 1);
 
     await handleProvidersRequest();
@@ -140,7 +142,7 @@ describe('catalog snapshot cache shared by both handlers', () => {
     });
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    const orgResponse = await handleModelsByProviderRequest();
+    const orgResponse = await handleModelsByProviderRequest(new Request('http://localhost'));
     const orgBody = await orgResponse.json();
     const providersBody = await handleProvidersRequest().then(response => response.json());
 
@@ -169,7 +171,9 @@ describe('catalog snapshot cache shared by both handlers', () => {
     mockSnapshotRow([]);
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    await expect(handleModelsByProviderRequest()).rejects.toThrow(/No models data found/);
+    await expect(handleModelsByProviderRequest(new Request('http://localhost'))).rejects.toThrow(
+      /No models data found/
+    );
 
     mockSnapshotRow([{ data: snapshot }]);
     jest.spyOn(Date, 'now').mockReturnValue(Date.now() + FAILURE_BACKOFF_MS + 1);

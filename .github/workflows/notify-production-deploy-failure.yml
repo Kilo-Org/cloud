@@ -1,5 +1,6 @@
 name: Notify Production Deployment Failure
 
+# Out-of-band alert: keep the GitHub webhook so STS failures can still reach Slack.
 on:
   workflow_run:
     workflows: [Deploy to Production]
@@ -13,12 +14,14 @@ jobs:
     # Both automatic entry points alert: the CI-completion trigger and the
     # catch-up poll. A manual dispatch is run by a person who is already watching.
     if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
       github.event.workflow_run.conclusion == 'failure' &&
       (github.event.workflow_run.event == 'workflow_run' ||
       github.event.workflow_run.event == 'schedule') &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Build Slack payload
@@ -28,11 +31,11 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             const payload = {
-              text: `Production deployment failed on main: ${run.html_url}`,
+              text: `bot: Production deployment failed on main: ${run.html_url}`,
               blocks: [
                 {
                   type: 'header',
-                  text: { type: 'plain_text', text: 'Production deployment failed' },
+                  text: { type: 'plain_text', text: 'bot: Production deployment failed' },
                 },
                 {
                   type: 'section',
@@ -57,6 +60,6 @@ jobs:
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
         with:
           errors: true
-          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
+          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}
           webhook-type: incoming-webhook
           payload: ${{ steps.payload.outputs.payload }}

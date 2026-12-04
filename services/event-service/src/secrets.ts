@@ -9,8 +9,8 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
- * `/shared`; services/sts/policy/event-service.yaml grants it.
+ * environment suffix) mapped to the binding local development reads. `NEXTAUTH_SECRET` resolves
+ * from `/shared`; services/sts/policy/event-service.yaml grants it.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
@@ -26,45 +26,40 @@ type LegacySecretValue = string | { get(): Promise<string> };
 type LegacyBindings = Partial<Record<BindingName, LegacySecretValue>>;
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the
- * deployment holds today, `sts` reads the bundle over the `STS` service binding. An absent value
- * means `secrets-store`, so merging this path changes nothing until secrets-cutover flips the
- * variable. The `sts` source never falls back to the legacy binding: a failed bundle read fails
- * the read.
+ * `WORKER_ENV` fixes where every read goes. `production` (the deployed Worker) reads the bundle
+ * over the `STS` service binding and never falls back to the Secrets Store. `development` (local
+ * `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding, a `.dev.vars` string
+ * included. Any other value, an absent one included, reads neither and refuses.
  */
 export type EventServiceSecretsEnv = LegacyBindings & {
-  SECRETS_SOURCE?: string;
+  WORKER_ENV?: string;
   STS?: BundleBinding;
 };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
-/** The selected source as a fixed log label: an unrecognised value is `invalid`, never its text. */
+/** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
+export function secretsSource(
+  env: Pick<EventServiceSecretsEnv, 'WORKER_ENV'>
+): SecretsSource | undefined {
+  if (env.WORKER_ENV === 'production') return 'sts';
+  if (env.WORKER_ENV === 'development') return 'secrets-store';
+  return undefined;
+}
+
+/** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
 export type SecretsSourceLabel = SecretsSource | 'invalid';
 
 export function secretsSourceLabel(
-  env: Pick<EventServiceSecretsEnv, 'SECRETS_SOURCE'>
+  env: Pick<EventServiceSecretsEnv, 'WORKER_ENV'>
 ): SecretsSourceLabel {
-  const source = env.SECRETS_SOURCE ?? 'secrets-store';
-  return source === 'secrets-store' || source === 'sts' ? source : 'invalid';
-}
-
-/** Fails closed: an unrecognised value refuses every read instead of guessing a source. */
-export function secretsSource(env: Pick<EventServiceSecretsEnv, 'SECRETS_SOURCE'>): SecretsSource {
-  const source = secretsSourceLabel(env);
-  if (source === 'invalid') {
-    throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
-  }
-  return source;
+  return secretsSource(env) ?? 'invalid';
 }
 
 /** One client per binding keeps one bundle per isolate across requests. */
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
-/**
- * The fixed event the first non-empty value the `sts` source serves in an isolate logs, once. Only
- * `readEventServiceSecret` logs it; the source comparison's own bundle reads never do.
- */
+/** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'event_service_secret_source_read';
 
 let stsReadLogged = false;
@@ -81,46 +76,35 @@ export function resetStsReadMarkerForTest(): void {
 }
 
 /**
- * Reads one secret from the selected source and returns it as stored, empty included, so every
- * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
- * Worker request): a bundle revalidation it starts runs under that invocation's `waitUntil`.
+ * Reads one secret from the source `WORKER_ENV` fixes and returns it as stored, empty included, so
+ * every caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read
+ * (the Worker request): a bundle revalidation it starts runs under that invocation's `waitUntil`.
  */
 export async function readEventServiceSecret(
   env: EventServiceSecretsEnv,
   name: EventServiceSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (secretsSource(env) === 'sts') {
-    const binding = env.STS;
-    if (binding === undefined) {
-      throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
-    }
-    const value = await readBundleSecret(binding, name, ctx);
-    logStsReadOnce(value);
-    return value;
+  const source = secretsSource(env);
+  if (source === undefined) {
+    throw new Error('WORKER_ENV must be either "production" or "development"');
   }
-  return readLegacySecret(env, name);
-}
-
-/**
- * Reads one secret from the STS bundle over `binding`, whatever `SECRETS_SOURCE` selects, through
- * the isolate's one client for that binding.
- */
-export async function readBundleSecret(
-  binding: BundleBinding,
-  name: EventServiceSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
+  if (source === 'secrets-store') return readLegacySecret(env, name);
+  const binding = env.STS;
+  if (binding === undefined) {
+    throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
+  }
   let client = stsClients.get(binding);
   if (client === undefined) {
     client = createWorkerSecrets(binding);
     stsClients.set(binding, client);
   }
-  return client.get(name, ctx);
+  const value = await client.get(name, ctx);
+  logStsReadOnce(value);
+  return value;
 }
 
-/** Reads one secret from its legacy binding, whatever `SECRETS_SOURCE` selects. */
-export async function readLegacySecret(
+async function readLegacySecret(
   env: LegacyBindings,
   name: EventServiceSecretName
 ): Promise<string> {
@@ -137,7 +121,7 @@ export type GuardRoute = 'connect_ticket';
 
 /** Why a check had no expected value. Every value is fixed here; none comes from an error. */
 export type SecretRefusal =
-  | 'invalid_source'
+  | 'unsupported_environment'
   | 'binding_missing'
   | SecretUnavailableReason
   | 'empty'
@@ -156,8 +140,8 @@ export function secretRefusal(
   name: EventServiceSecretName,
   error: unknown
 ): SecretRefusal {
-  const source = secretsSourceLabel(env);
-  if (source === 'invalid') return 'invalid_source';
+  const source = secretsSource(env);
+  if (source === undefined) return 'unsupported_environment';
   const binding = source === 'sts' ? env.STS : env[BINDINGS[name]];
   if (binding === undefined) return 'binding_missing';
   return error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)

@@ -91,6 +91,9 @@ function harness() {
       put: async (key: string, value: string) => {
         store.set(key, value);
       },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
     },
     O11Y_CF_ACCOUNT_ID: 'test-account',
     STS: stsBundle({

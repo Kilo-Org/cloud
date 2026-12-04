@@ -1,4 +1,4 @@
-import { UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
+import { FirstPartyRefreshTokenSchema, UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 
@@ -19,11 +19,8 @@ const REFRESH_SECRET_LABEL = 'kilo-uts-first-party-refresh:';
 const SESSION_HANDLE_LABEL = 'kilo-uts-browser-session-handle:';
 
 const RANDOM_BYTES = 32;
-/** 32 bytes in base64url without padding. */
-const RANDOM_PART = /^[A-Za-z0-9_-]{43}$/;
-const FIRST_PARTY_REFRESH_TOKEN = new RegExp(
-  `^${UTS_REFRESH_TOKEN_PREFIX}([A-Za-z0-9_-]{22})[A-Za-z0-9_-]{43}$`
-);
+/** 32 bytes in base64url without padding; the sign-in script checks a link token against it too. */
+export const RANDOM_CREDENTIAL = /^[A-Za-z0-9_-]{43}$/;
 
 export function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url');
@@ -36,7 +33,7 @@ export function randomCredential(): string {
 
 /** True when `value` has the shape of `randomCredential()`. */
 export function isRandomCredential(value: string): boolean {
-  return RANDOM_PART.test(value);
+  return RANDOM_CREDENTIAL.test(value);
 }
 
 export async function sha256(value: string): Promise<Uint8Array> {
@@ -49,13 +46,6 @@ const UuidSchema = z.uuid();
 function uuidOfBytes(bytes: Uint8Array): string {
   const hex = Buffer.from(bytes).toString('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-/** The uuid that 22 base64url characters encode, or null when they encode no canonical uuid. */
-function uuidOfBase64url(value: string): string | null {
-  const bytes = Buffer.from(value, 'base64url');
-  if (bytes.byteLength !== 16 || base64url(bytes) !== value) return null;
-  return uuidOfBytes(bytes);
 }
 
 /**
@@ -76,7 +66,9 @@ export async function grantIdOfCode(code: string): Promise<string> {
 /** A first-party refresh token: the grant id and the 43-character secret in the token format. */
 export function firstPartyRefreshToken(grantId: string, secret: string): string {
   const grantIdBytes = Buffer.from(UuidSchema.parse(grantId).replaceAll('-', ''), 'hex');
-  return `${UTS_REFRESH_TOKEN_PREFIX}${base64url(grantIdBytes)}${secret}`;
+  return FirstPartyRefreshTokenSchema.parse(
+    `${UTS_REFRESH_TOKEN_PREFIX}${base64url(grantIdBytes)}${secret}`
+  );
 }
 
 /**
@@ -113,6 +105,7 @@ export async function browserSessionHandleOfExchange(
 
 /** The grant id a first-party refresh token names, or null when the value has another shape. */
 export function grantIdOfFirstPartyRefreshToken(token: string): string | null {
-  const match = FIRST_PARTY_REFRESH_TOKEN.exec(token);
-  return match === null ? null : uuidOfBase64url(match[1]);
+  if (!FirstPartyRefreshTokenSchema.safeParse(token).success) return null;
+  const first = UTS_REFRESH_TOKEN_PREFIX.length;
+  return uuidOfBytes(Buffer.from(token.slice(first, first + 22), 'base64url'));
 }

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (በChatGPT ይግቡ)",
         "xiaomi": "Xiaomi (በአጠቃቀም መጠን ይክፈሉ)",
-        "zai": "Z.ai (በአጠቃቀም መጠን ይክፈሉ)",
-        "bedrockByok": "Amazon Bedrock (በቀጥታ)",
-        "vertexByok": "Google Vertex AI (በቀጥታ)"
+        "zai": "Z.ai (በአጠቃቀም መጠን ይክፈሉ)"
       },
       "modelMappings": "የሞዴል ማዛመጃዎች",
       "modelMappingsDescription": "የGateway ሞዴልን ወደ ብጁ የDeployment ስም ይላኩ።",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "የDependabot ማስጠንቀቂያዎችን በራስ-ሰር ለማመሳሰል እና በማከማቻዎችዎ ያሉትን የደህንነት ግኝቶች ለማስተዳደር የKilo የGitHub መተግበሪያን ይጫኑ።",
-      "connectOwnerOnly": "አንድ የድርጅት ባለቤት ወይም አስተዳዳሪ {{platform}}ን እንዲያገናኝ ይጠይቁ።",
       "connectTitle": "ለመጀመር GitHubን ያገናኙ",
       "couldNotLoad": "የደህንነት ወኪሉን መጫን አልተቻለም።",
       "installApp": "የGitHub መተግበሪያን ይጫኑ",
@@ -4985,9 +4982,9 @@
     "topModels": "ዋና ሞዴሎች",
     "topFeatures": "ዋና ባህሪያት",
     "emptyTitle": "በዚህ ጊዜ ውስጥ ምንም አጠቃቀም የለም",
-    "unavailableTitle": "አጠቃቀም አይገኝም",
-    "unavailableDescription": "ለዚህ የሥራ አካባቢ አጠቃቀም አልተዋቀረም። እዚህ አጠቃቀም ለማየት የሚጠብቁ ከሆነ ድጋፍን ያግኙ።",
     "orgSelfNotice": "በዚህ ድርጅት ውስጥ የራስዎን አጠቃቀም እያዩ ነው።",
+    "historyPartialNotice": "ከ{{date}} በፊት ያለው አጠቃቀም እስካሁን አይገኝም፣ ስለዚህ እነዚህ ድምሮች ያልተሟሉ ሊሆኑ ይችላሉ።",
+    "historyNotBuiltNotice": "የአጠቃቀም ታሪክ እስካሁን አይገኝም።",
     "viewDetails": "የአጠቃቀም ዝርዝሮችን ይመልከቱ",
     "orgSelfEntryTitle": "የእርስዎ አጠቃቀም"
   },

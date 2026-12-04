@@ -54,6 +54,8 @@ export interface SessionInput {
   bitbucketExpectedHeadSha?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** GitLab merge request IID the review must publish its summary to. */
+  gitlabMergeRequestIid?: number;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, MCPServerConfig>;
   /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
@@ -170,10 +172,12 @@ export interface Env {
   // Environment variables
   API_URL: string;
   CLOUD_AGENT_NEXT_URL: string;
+  CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
+  CLOUD_AGENT_NEXT?: Fetcher;
 
-  // Runtime secrets, read only through `src/secrets.ts`, which selects the source with
-  // `SECRETS_SOURCE`. They are optional so a direct `this.env.<secret>` read fails type-checking
-  // instead of silently skipping the flag.
+  // Runtime secrets, read only through `src/secrets.ts`: production always reads STS, and
+  // `SECRETS_SOURCE` names the source outside production. They are optional so a direct
+  // `this.env.<secret>` read fails type-checking instead of silently skipping the flag.
   INTERNAL_API_SECRET?: string;
   CALLBACK_TOKEN_SECRET?: string;
   BACKEND_AUTH_TOKEN?: string;
@@ -185,17 +189,9 @@ export interface Env {
   STS?: BundleBinding & MintBinding;
   /** `legacy` (default) or `sts`: the credential of this Worker's own status writes. */
   CODE_REVIEW_STATUS_CALLBACK_AUTH?: string;
-  /**
-   * Which credentials web's calls to the review routes may carry (`src/backend-auth.ts`): unset or
-   * `legacy-only` (the `BACKEND_AUTH_TOKEN` bearer), `legacy-and-sts`, `sts-only` or `disabled`.
-   */
-  BACKEND_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment whose tokens the review routes accept; read only in an STS mode. */
+  /** The STS environment whose tokens the review routes accept. */
   STS_ENVIRONMENT?: string;
 
   // Optional Sentry
   SENTRY_DSN?: string;
-  CF_VERSION_METADATA?: {
-    id: string;
-  };
 }

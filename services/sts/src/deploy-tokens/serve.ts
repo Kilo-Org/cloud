@@ -1,4 +1,9 @@
 import {
+  DEFAULT_DO_RETRY_CONFIG,
+  isDurableObjectRetryDeadline,
+  withDORetry,
+} from '@kilocode/worker-utils';
+import {
   CloudflareDeployTokenRequestSchema,
   CloudflareDeployTokenRevokeRequestSchema,
   type CloudflareDeployTokenResult,
@@ -7,6 +12,7 @@ import {
 import { recordDenial, type DeployTokenDenialReason } from '../audit/denials';
 import type { DeployTokenAuditCaller } from '../audit/events';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
+import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { GithubRun } from '../identity/verify';
@@ -151,25 +157,37 @@ export async function serveDeployTokenRevoke(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'not_owner', tokenId);
     return { status: 'not_found' };
   }
-  const outcome = await callWithDeadline(
-    async () =>
-      await getDeployTokenStub(env, config).revoke({
-        environment: config.environment,
-        caller: auditCaller,
-        tokenId,
-      }),
-    DEPLOY_TOKEN_OBJECT_DEADLINE_MS
-  );
-  if (outcome.status !== 'answered') {
+  let result: DeployTokenRevokeOutcome;
+  try {
+    result = await withDORetry(
+      () => getDeployTokenStub(env, config),
+      async stub => {
+        const reply = await stub.revoke({
+          environment: config.environment,
+          caller: auditCaller,
+          tokenId,
+        });
+        try {
+          return { ...reply };
+        } finally {
+          reply[Symbol.dispose]?.();
+        }
+      },
+      'sts.revokeDeployToken',
+      {
+        ...DEFAULT_DO_RETRY_CONFIG,
+        scope: { deadlineAt: Date.now() + DEPLOY_TOKEN_OBJECT_DEADLINE_MS },
+      }
+    );
+  } catch (error) {
+    const deadline = isDurableObjectRetryDeadline(error);
     console.error('sts: deploy-token object revoke call failed', {
       workload: caller.workload,
-      outcome: outcome.status,
-      reason:
-        outcome.status === 'failed' && outcome.error instanceof Error ? outcome.error.name : 'none',
+      outcome: deadline ? 'deadline' : 'failed',
+      reason: !deadline && error instanceof Error ? error.name : 'none',
     });
     return UNAVAILABLE;
   }
-  const result = outcome.value;
   if (result.status === 'unavailable') return result;
   if (result.status === 'not_found') {
     recordDeployTokenDenial(env, config, caller, waitUntil, result.reason, tokenId);

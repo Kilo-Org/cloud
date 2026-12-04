@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { UTS_SUBJECT_REVOCATION_ENTRYPOINT } from '@kilocode/uts-contracts';
 import { JWKS_JITTER, JWKS_RETRY_MS } from '@kilocode/verify';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { generateKeyPair, SignJWT } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as devEntry from '../../src/dev-index';
 import * as deployedEntry from '../../src/index';
 import { config, env } from './test-env';
@@ -69,24 +69,32 @@ describe('deployed /internal/ routes', () => {
   });
 
   it('answer 503 temporarily_unavailable with the wait verify names, and write nothing, while the STS key set cannot be read', async () => {
-    // The development STS issuer has no key set in the test pool, so the fetch fails.
+    // No STS key set answers in the test pool, so the fetch fails.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('connection refused');
+    });
     const { privateKey } = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
     const now = Math.floor(Date.now() / 1000);
     const token = await new SignJWT({
       client_id: 'web',
       req: 'web',
       scope: 'uts:subjects.revoke',
-      env: 'development',
+      env: 'staging',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-test-0' })
-      .setIssuer(STS_ISSUERS.development)
+      .setIssuer(LOCAL_STS_ISSUER)
       .setAudience('uts')
       .setSubject('service:web')
       .setJti(randomUUID())
       .setIssuedAt(now)
       .setExpirationTime(now + 300)
       .sign(privateKey);
-    const response = await revoke(`Bearer ${token}`);
+    let response: Response;
+    try {
+      response = await revoke(`Bearer ${token}`);
+    } finally {
+      fetchSpy.mockRestore();
+    }
     expect(response.status).toBe(503);
     // verify names what is left of its wait (at most JWKS_RETRY_MS plus JWKS_JITTER), never the
     // route's own default.

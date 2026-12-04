@@ -52,7 +52,7 @@ import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
-const { resolveAutoModel, applyResolvedAutoModel } =
+const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
 
 const baseParams = {
@@ -118,7 +118,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: sampleDecision.model } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: sampleDecision.model },
+      routingOutcome: 'auto',
+    });
   });
 
   it('resolves to decision.model when the thunk returns a decision', async () => {
@@ -132,7 +136,65 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: 'anthropic/claude-haiku-4' } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'anthropic/claude-haiku-4' },
+      routingOutcome: 'auto',
+    });
+  });
+
+  it.each([
+    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
+    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
+  ])('never forwards the %s routing record to the upstream request', async (_, model) => {
+    const decision: AutoRoutingDecision = {
+      ...sampleDecision,
+      routing: {
+        labelSource: 'cached',
+        switched: false,
+        mode: {
+          configured: 'cost_per_accuracy',
+          source: 'default',
+          effective: 'cost_per_accuracy',
+          override: null,
+        },
+        freshPick: { model: sampleDecision.model, variant: null },
+        candidates: [
+          {
+            model: sampleDecision.model,
+            variant: null,
+            accuracy: 0.9,
+            avgCostUsd: 0.002,
+            estimatedRequestCostUsd: null,
+          },
+        ],
+        candidateCount: 1,
+      },
+    };
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model,
+        apiKind: 'chat_completions',
+        efficientDecision: async () => decision,
+        frontierDecision: async () => decision,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: sampleDecision.model },
+      routingOutcome: 'auto',
+    });
+    const request = {
+      kind: 'chat_completions',
+      body: { model, messages: [{ role: 'user', content: 'hi' }] },
+    } as unknown as Parameters<typeof applyResolvedModel>[0];
+    if (result.kind === 'ok') applyResolvedModel(request, result.resolved);
+    expect(JSON.stringify(request)).not.toContain('labelSource');
+    expect(JSON.stringify(request)).not.toContain('candidateCount');
+    expect(request.body).not.toHaveProperty('routing');
   });
 
   it('applies the decision reasoningEffort as a reasoning config', async () => {
@@ -148,6 +210,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: 'anthropic/claude-haiku-4',
         reasoning: { enabled: true, effort: 'minimal' },
@@ -166,7 +229,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: 'anthropic/claude-haiku-4' } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'anthropic/claude-haiku-4' },
+      routingOutcome: 'auto',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=responses', async () => {
@@ -176,7 +243,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=messages', async () => {
@@ -186,7 +257,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=chat_completions', async () => {
@@ -196,7 +271,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it.each([KILO_AUTO_BALANCED_MODEL.id, KILO_AUTO_EFFICIENT_MODEL.id])(
@@ -213,7 +292,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         zeroBalancePromise
       );
 
-      expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+      expect(result).toEqual({
+        kind: 'ok',
+        resolved: primaryDefaultFallback,
+        routingOutcome: 'fallback',
+      });
     }
   );
 
@@ -231,7 +314,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('does not call the thunk more than once', async () => {
@@ -282,6 +369,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(xhighResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: claudeModel,
         reasoning: { enabled: true, effort: 'xhigh' },
@@ -290,6 +378,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
     expect(maxResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: claudeModel,
         reasoning: { enabled: true, effort: 'max' },
@@ -317,6 +406,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: claudeModel,
         reasoning: { enabled: true, effort: 'max' },
@@ -341,7 +431,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when the model exposes no variants but decision has a variant', async () => {
@@ -359,7 +453,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('applies exact thinking and instant variant settings', async () => {
@@ -394,6 +492,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(thinkingResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: binaryModel,
         reasoning: { enabled: true, effort: 'high' },
@@ -401,6 +500,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
     expect(instantResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: binaryModel,
         reasoning: { enabled: false, effort: 'none' },
@@ -439,6 +539,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(withEffort).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: 'anthropic/claude-haiku-4',
         reasoning: { enabled: true, effort: 'high' },
@@ -446,10 +547,12 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
     expect(withoutEffort).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: 'anthropic/claude-haiku-4' },
     });
     expect(nullEffort).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: 'anthropic/claude-haiku-4' },
     });
   });
@@ -469,7 +572,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 });
 
@@ -516,6 +623,7 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: 'anthropic/claude-sonnet-5',
         reasoning: { enabled: true, effort: 'xhigh' },
@@ -554,7 +662,11 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
     expect(frontierDecision).not.toHaveBeenCalled();
   });
 });
@@ -702,6 +814,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
     );
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: sampleDecision.model },
       routingTarget: KILO_AUTO_BALANCED_MODEL.id,
     });
@@ -768,6 +881,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: sampleDecision.model },
       routingTarget: 'kilo-auto/frontier',
     });
@@ -937,6 +1051,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'fallback',
       resolved: primaryDefaultFallback,
       routingTarget: 'kilo-auto/balanced',
     });

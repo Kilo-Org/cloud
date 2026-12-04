@@ -388,8 +388,8 @@ describe('GitLab OAuth callback billing role gate', () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: users.member, authFailedResponse: null });
   });
 
-  function makeOrgState(userId: string = users.member.id): string {
-    return createGitLabOAuthState({ owner: { type: 'org', id: organization.id } }, userId);
+  async function makeOrgState(userId: string = users.member.id): Promise<string> {
+    return await createGitLabOAuthState({ owner: { type: 'org', id: organization.id } }, userId);
   }
 
   function mockSuccessfulGitLabOAuthExchange(): void {
@@ -421,7 +421,7 @@ describe('GitLab OAuth callback billing role gate', () => {
   it('denies a member when the org already has a GitLab integration', async () => {
     await seedGitLabIntegration();
 
-    const state = makeOrgState();
+    const state = await makeOrgState();
     const response = await handleGitLabOAuthCallback(
       makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
     );
@@ -434,7 +434,7 @@ describe('GitLab OAuth callback billing role gate', () => {
   });
 
   it('denies a member for a first-time connect', async () => {
-    const state = makeOrgState();
+    const state = await makeOrgState();
     const response = await handleGitLabOAuthCallback(
       makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
     );
@@ -454,7 +454,7 @@ describe('GitLab OAuth callback billing role gate', () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: users.member, authFailedResponse: null });
     mockSuccessfulGitLabOAuthExchange();
 
-    const state = makeOrgState();
+    const state = await makeOrgState();
     const response = await handleGitLabOAuthCallback(
       makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
     );
@@ -473,7 +473,7 @@ describe('GitLab OAuth callback billing role gate', () => {
       mockedGetUserFromAuth.mockResolvedValue({ user: users[roleKey], authFailedResponse: null });
       mockSuccessfulGitLabOAuthExchange();
 
-      const state = makeOrgState(users[roleKey].id);
+      const state = await makeOrgState(users[roleKey].id);
       const response = await handleGitLabOAuthCallback(
         makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
       );
@@ -498,7 +498,7 @@ describe('GitLab OAuth callback billing role gate', () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: users.owner, authFailedResponse: null });
     mockSuccessfulGitLabOAuthExchange();
 
-    const state = makeOrgState(users.owner.id);
+    const state = await makeOrgState(users.owner.id);
     const response = await handleGitLabOAuthCallback(
       makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
     );

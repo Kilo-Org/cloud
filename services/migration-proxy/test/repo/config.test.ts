@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { claimsMismatch } from '../../src/attest';
-import { expectedRun, readConfig } from '../../src/config';
+import { GITHUB_RELAY_URL, expectedRun, readConfig } from '../../src/config';
 
 /**
  * The three-barrier production refusal's first barrier (contract §3), against the real top-level
@@ -94,6 +94,7 @@ describe('the real wrangler.jsonc', () => {
     ['a member login with a malformed ref', 'MIGRATION_DB_USER', 'kilo_migration_proxy.ABC'],
     ['no environment', 'MIGRATION_PROXY_ENVIRONMENT', null],
     ['an unknown environment', 'MIGRATION_PROXY_ENVIRONMENT', 'prod'],
+    ['the removed development environment', 'MIGRATION_PROXY_ENVIRONMENT', 'development'],
   ])('refuses a copy whose top level has %s', (_label, name, value) => {
     const vars = { ...topLevelVars(withTopLevelVar(name, value)), ...SET_BY_E };
     expect(readConfig(vars).ok).toBe(false);
@@ -116,23 +117,96 @@ describe('the real wrangler.jsonc', () => {
     expect(readConfig({ ...stagingVars(), ...change })).toMatchObject({ ok: false });
   });
 
-  it('accepts a fake GitHub only in the development stack', () => {
+  it('accepts a loopback fake GitHub only on the local stack', () => {
     const fake = { MIGRATION_PROXY_GITHUB_API_URL: 'http://127.0.0.1:8787' };
     const production = readConfig({ ...topLevelVars(), ...SET_BY_E, ...fake });
     expect(production).toEqual({
       ok: false,
-      problems: ['MIGRATION_PROXY_GITHUB_API_URL: only the development stack may set it'],
+      problems: ['MIGRATION_PROXY_GITHUB_API_URL: only the local stack may set a loopback fake'],
     });
     expect(readConfig({ ...stagingVars(), ...fake }).ok).toBe(false);
-    const development = readConfig({
-      ...topLevelVars(),
-      ...SET_BY_E,
-      ...fake,
-      MIGRATION_PROXY_ENVIRONMENT: 'development',
-    });
-    expect(development.ok && development.config.github.apiUrl).toBe('http://127.0.0.1:8787');
+    const local = readConfig({ ...stagingVars(), ...fake, MIGRATION_PROXY_LOCAL: '1' });
+    expect(local.ok && local.config.github.apiUrl).toBe('http://127.0.0.1:8787');
+    expect(local.ok && local.config.local).toBe(true);
     const deployed = readConfig({ ...topLevelVars(), ...SET_BY_E });
     expect(deployed.ok && deployed.config.github.apiUrl).toBe('https://api.github.com');
+    expect(deployed.ok && deployed.config.local).toBe(false);
+  });
+
+  it('refuses the local marker in production', () => {
+    expect(readConfig({ ...topLevelVars(), ...SET_BY_E, MIGRATION_PROXY_LOCAL: '1' })).toEqual({
+      ok: false,
+      problems: ['MIGRATION_PROXY_LOCAL: only a non-production environment may set it'],
+    });
+  });
+
+  it('ships the relay off in production and on in staging, and accepts only the real relay or the local stack fake', () => {
+    expect(topLevelVars().MIGRATION_PROXY_GITHUB_RELAY_URL).toBe('');
+    expect(stagingVars().MIGRATION_PROXY_GITHUB_RELAY_URL).toBe(
+      'https://github-relay.kiloapps.io/migration-proxy'
+    );
+    const production = readConfig({ ...topLevelVars(), ...SET_BY_E });
+    expect(production.ok && production.config.github.relayUrl).toBeNull();
+    const staging = readConfig(stagingVars());
+    expect(staging.ok && staging.config.github).toMatchObject({
+      apiUrl: 'https://api.github.com',
+      relayUrl: 'https://github-relay.kiloapps.io/migration-proxy',
+    });
+    for (const vars of [{ ...topLevelVars(), ...SET_BY_E }, stagingVars()]) {
+      const direct = readConfig({ ...vars, MIGRATION_PROXY_GITHUB_RELAY_URL: '' });
+      expect(direct.ok && direct.config.github.relayUrl).toBeNull();
+      const relayed = readConfig({ ...vars, MIGRATION_PROXY_GITHUB_RELAY_URL: GITHUB_RELAY_URL });
+      expect(relayed.ok && relayed.config.github).toMatchObject({
+        apiUrl: 'https://api.github.com',
+        relayUrl: 'https://github-relay.kiloapps.io/migration-proxy',
+      });
+      for (const other of [
+        'https://github-relay.kiloapps.io',
+        'https://github-relay.kiloapps.io/migration-proxy/',
+        'http://github-relay.kiloapps.io/migration-proxy',
+        'https://relay.example.com/migration-proxy',
+        'http://127.0.0.1:8790/migration-proxy',
+      ]) {
+        expect(readConfig({ ...vars, MIGRATION_PROXY_GITHUB_RELAY_URL: other })).toEqual({
+          ok: false,
+          problems: [
+            `MIGRATION_PROXY_GITHUB_RELAY_URL: only empty, ${GITHUB_RELAY_URL} or a loopback fake on the local stack`,
+          ],
+        });
+      }
+    }
+    const local = readConfig({
+      ...stagingVars(),
+      MIGRATION_PROXY_LOCAL: '1',
+      MIGRATION_PROXY_GITHUB_RELAY_URL: 'http://127.0.0.1:8790/migration-proxy',
+    });
+    expect(local.ok && local.config.github.relayUrl).toBe('http://127.0.0.1:8790/migration-proxy');
+  });
+
+  it('opts in to relayed minting for the pinned staging installation only', () => {
+    const flag = { MIGRATION_PROXY_GITHUB_RELAY_MINT: 'staging' };
+    const vars = stagingVars();
+    const off = readConfig(vars);
+    const on = readConfig({ ...vars, ...flag });
+    expect(off.ok && off.config.github.relayMint).toBe(false);
+    expect(on.ok && on.config.github.relayMint).toBe(true);
+    expect(
+      readConfig({
+        ...topLevelVars(),
+        ...SET_BY_E,
+        ...flag,
+        MIGRATION_PROXY_GITHUB_APP_ID: vars.MIGRATION_PROXY_GITHUB_APP_ID,
+        MIGRATION_PROXY_GITHUB_INSTALLATION_ID: vars.MIGRATION_PROXY_GITHUB_INSTALLATION_ID,
+        MIGRATION_PROXY_GITHUB_RELAY_URL: GITHUB_RELAY_URL,
+      })
+    ).toEqual({
+      ok: false,
+      problems: ['MIGRATION_PROXY_GITHUB_RELAY_MINT: requires the pinned staging installation'],
+    });
+    expect(readConfig({ ...vars, ...flag, MIGRATION_PROXY_GITHUB_INSTALLATION_ID: '2' }).ok).toBe(
+      false
+    );
+    expect(readConfig({ ...vars, ...flag, MIGRATION_PROXY_GITHUB_RELAY_URL: '' }).ok).toBe(false);
   });
 
   it('refuses port 6543 and a target without a port', () => {

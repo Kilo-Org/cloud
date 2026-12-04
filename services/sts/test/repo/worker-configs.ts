@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
@@ -14,7 +14,7 @@ export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<stri
   [
     ['sts', 'production'],
     ['sts-staging', 'staging'],
-    ['sts-local', 'development'],
+    ['sts-local', 'staging'],
   ]
 );
 
@@ -88,6 +88,23 @@ export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
 ];
 
+// No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
+const C4_PREFIX = 'kilo-audit-credential-issuance-';
+const C4_WEB_BINDING = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
+const C4_WEB_PRODUCERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.map(worker => [
+  worker,
+  `${C4_PREFIX}web${worker.slice('audit-relay'.length)}`,
+]);
+const C4_PRIMARY_CONSUMERS: readonly Grant[] = C4_WEB_PRODUCERS.flatMap(([worker, web]) => [
+  [worker, web],
+  [worker, `${C4_PREFIX}uts${worker.slice('audit-relay'.length)}`],
+]);
+const C4_DEAD_LETTERS: readonly Grant[] = C4_PRIMARY_CONSUMERS.map(([worker, queue]) => [
+  worker,
+  `${queue}-dlq`,
+]);
+const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
+
 /**
  * Each relay deployment binds only its own environment's archive bucket. A foreign writer could
  * pre-write an archive key, which the 400-day object lock then keeps: a permanent stream stall or
@@ -133,6 +150,7 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   // services/uts/wrangler.dev.jsonc is the `uts-local` config.
   ['uts', 'uts'],
   ['uts-staging', 'uts'],
+  ['uts-login-rotation', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
   // The migration proxy holds an audit queue producer grant under these names, so only its own
@@ -150,6 +168,7 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
  * its own top-level name, read that workload's bundle.
  */
 export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
+  ['bouncer', 'Kilo-Org/bouncer'],
   // watch/wrangler.jsonc there is to bind `sts` from its top-level (production) block once
   // bouncer's step 2 lands.
   ['bouncer-watch', 'Kilo-Org/bouncer'],
@@ -676,6 +695,161 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
   ];
 }
 
+type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
+
+const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
+  'cloudflare-webhook-agent-ingest': {
+    '': ['cloud-agent-next'],
+    WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
+  },
+  'security-auto-analysis': { '': ['cloud-agent-next'] },
+  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
+  'cloud-agent-next': {
+    '': ['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
+  },
+};
+
+type BindingEdge = {
+  caller: string;
+  binding: string;
+  service: string;
+  entrypoint?: string;
+  envs: readonly (string | null)[];
+};
+
+const BINDING_EDGES: readonly BindingEdge[] = [
+  {
+    caller: 'cloud-agent-next',
+    binding: 'WEBHOOK_AGENT_INGEST',
+    service: 'cloudflare-webhook-agent-ingest',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
+    service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
+    envs: [null],
+  },
+  {
+    caller: 'uts',
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
+    service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'SECURITY_AUTO_ANALYSIS',
+    service: 'security-auto-analysis',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'SESSION_INGEST',
+    service: 'session-ingest',
+    entrypoint: 'SessionIngestRPC',
+    envs: [null, 'dev'],
+  },
+  {
+    caller: 'kilo-code-review-worker',
+    binding: 'CLOUD_AGENT_NEXT',
+    service: 'cloud-agent-next',
+    envs: [null],
+  },
+];
+
+const BindingPropsSchema = z.strictObject({ caller: z.string() });
+
+const DEPLOYED_CONFIG = /^services\/[^/]+\/wrangler\.jsonc$/;
+
+/** Every deployed name of a scoped receiver, each mapped to the receiver's top-level name. */
+function bindingReceivers(configs: readonly WorkerConfig[]): ReadonlyMap<string, string> {
+  const receivers = new Map(Object.keys(BINDING_PROP_RECEIVERS).map(name => [name, name]));
+  for (const worker of configs) {
+    const receiver = worker.config.name;
+    if (!DEPLOYED_CONFIG.test(worker.path) || receiver === undefined) continue;
+    if (!Object.hasOwn(BINDING_PROP_RECEIVERS, receiver)) continue;
+    for (const block of blocksOf(worker)) {
+      if (block.deployedName !== undefined) receivers.set(block.deployedName, receiver);
+    }
+  }
+  return receivers;
+}
+
+function serviceBindingCallerProblems(
+  worker: WorkerConfig,
+  blocks: readonly Block[],
+  receivers: ReadonlyMap<string, string>
+): string[] {
+  if (!DEPLOYED_CONFIG.test(worker.path)) return [];
+  const caller = worker.config.name;
+  const problems: string[] = [];
+  for (const block of blocks) {
+    for (const binding of block.bindings.services ?? []) {
+      const receiver = receivers.get(binding.service);
+      if (receiver === undefined || binding.props === undefined) continue;
+      const entrypoints = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoint = binding.entrypoint ?? '';
+      const allowed =
+        entrypoints && Object.hasOwn(entrypoints, entrypoint) ? entrypoints[entrypoint] : undefined;
+      const where = `${block.where}: ${binding.binding}`;
+      const props = BindingPropsSchema.safeParse(binding.props);
+      if (block.preview) {
+        problems.push(`${where}: a preview may not set service binding caller props`);
+      } else if (!props.success) {
+        problems.push(`${where}: props must contain exactly caller`);
+      } else if (binding.service !== receiver) {
+        problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
+      } else if (props.data.caller !== caller) {
+        problems.push(`${where}: props.caller must match its top-level name ${caller}`);
+      } else if (!allowed?.includes(props.data.caller)) {
+        problems.push(`${where}: caller ${props.data.caller} is not allowed by ${binding.service}`);
+      }
+    }
+  }
+
+  for (const edge of BINDING_EDGES) {
+    if (edge.caller !== caller) continue;
+    const matchesEdge = (binding: ServiceBinding) =>
+      binding.binding === edge.binding ||
+      (receivers.get(binding.service) === edge.service &&
+        (binding.entrypoint === edge.entrypoint ||
+          !BINDING_EDGES.some(
+            candidate =>
+              candidate.service === edge.service && candidate.entrypoint === binding.entrypoint
+          )));
+    for (const env of edge.envs) {
+      const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
+      const matching = block?.bindings.services?.filter(matchesEdge);
+      const binding = matching?.[0];
+      if (
+        matching?.length !== 1 ||
+        binding?.binding !== edge.binding ||
+        binding.service !== edge.service ||
+        binding.entrypoint !== edge.entrypoint ||
+        binding.environment !== undefined ||
+        binding.props?.caller !== caller
+      ) {
+        const where = block?.where ?? `${worker.path} (env.${env})`;
+        problems.push(`${where}: ${edge.binding} must bind ${edge.service} as ${caller}`);
+      }
+    }
+    for (const block of blocks) {
+      if (!block.preview && edge.envs.includes(block.env)) continue;
+      if (block.bindings.services?.some(matchesEdge)) {
+        problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
+      }
+    }
+  }
+  return problems;
+}
+
+function stsCallerFor(owner: string | undefined, bindingName: string): string | undefined {
+  if (owner === 'uts' && bindingName === 'STS_ROTATION') return 'uts-login-rotation';
+  return owner === 'uts-login-rotation' ? undefined : owner;
+}
+
 function stsBindingProblems(
   caller: string | undefined,
   block: Block,
@@ -710,18 +884,23 @@ function stsBindingProblems(
     problems.push(`${block.where}: a config with no top-level name binds STS`);
     return problems;
   }
-  if (binding.props?.caller !== caller) {
+  const expectedCaller = stsCallerFor(caller, binding.binding);
+  if (expectedCaller === undefined) {
+    problems.push(`${where}: ${caller} is a reserved STS caller, not a Worker name`);
+    return problems;
+  }
+  if (binding.props?.caller !== expectedCaller) {
     problems.push(
-      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the top-level name ${caller}`
+      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the ${expectedCaller === caller ? 'top-level name ' : 'dedicated caller '}${expectedCaller}`
     );
   }
-  const policy = workerBindingPolicies.get(caller);
+  const policy = workerBindingPolicies.get(expectedCaller);
   const served = STS_DEPLOYMENTS.get(binding.service);
   if (policy === undefined) {
-    problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
+    problems.push(`${block.where}: caller ${expectedCaller} has no worker-binding policy`);
   } else if (served !== undefined && !policy.environments.includes(served)) {
     problems.push(
-      `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
+      `${block.where}: policy ${expectedCaller} does not list ${served}, which ${binding.service} serves`
     );
   }
   return problems;
@@ -806,6 +985,12 @@ function auditQueueProblems(block: Block): string[] {
   const { producers = [], consumers = [] } = block.bindings.queues ?? {};
   const problems: string[] = [];
   for (const { binding, queue } of producers) {
+    if (binding === C4_WEB_BINDING || queue.startsWith(C4_PREFIX)) {
+      const what = `${block.where}: ${binding} produces to ${queue}`;
+      if (binding !== C4_WEB_BINDING) problems.push(`${what}; must bind as ${C4_WEB_BINDING}`);
+      problems.push(...grantProblem(C4_WEB_PRODUCERS, worker, queue, what));
+      continue;
+    }
     if (!isAuditQueue(queue)) continue;
     problems.push(
       ...grantProblem(
@@ -817,6 +1002,16 @@ function auditQueueProblems(block: Block): string[] {
     );
   }
   for (const { queue, dead_letter_queue: deadLetter } of consumers) {
+    if (queue.startsWith(C4_PREFIX) || deadLetter?.startsWith(C4_PREFIX)) {
+      problems.push(
+        ...grantProblem(C4_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
+      );
+      const expected = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      if (deadLetter !== expected || !queue.startsWith(C4_PREFIX)) {
+        problems.push(`${block.where}: ${queue} must use only its own C4 dead-letter queue`);
+      }
+      continue;
+    }
     if (isAuditQueue(queue)) {
       problems.push(
         ...grantProblem(AUDIT_QUEUE_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
@@ -966,9 +1161,11 @@ export function workerConfigProblems(
     if (paths.length > 1) problems.push(`top-level name ${name} is shared by ${paths.join(', ')}`);
   }
 
+  const receivers = bindingReceivers(configs);
   for (const worker of configs) {
     const caller = worker.config.name;
     const blocks = blocksOf(worker);
+    problems.push(...serviceBindingCallerProblems(worker, blocks, receivers));
     const bindsSts = bindsStsAnywhere(blocks);
     for (const block of blocks) {
       for (const key of block.unknownKeys) {
@@ -1077,8 +1274,9 @@ export function internalWorkerProblems(configs: readonly WorkerConfig[]): string
  * Problems with the vars of each STS deployment block: Wrangler inherits no vars into an env
  * block, and `readConfig` refuses every request when one is missing or malformed (a bad kid in
  * `TOKEN_SIGNING_KIDS_REVOKED`, say), so each block must pass `EnvVarsSchema` on its own, and its
- * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`). Each
- * replica `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
+ * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`), or the
+ * local block's own loopback issuer, which only a local run serves. Each replica
+ * `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
  */
 export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -1089,7 +1287,8 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(`${block.where}: vars do not pass EnvVarsSchema: ${vars.error.message}`);
         continue;
       }
-      const expected = STS_ISSUERS[vars.data.STS_ENVIRONMENT];
+      const expected =
+        block.env === 'local' ? LOCAL_STS_ISSUER : STS_ISSUERS[vars.data.STS_ENVIRONMENT];
       if (vars.data.STS_ISSUER !== expected) {
         problems.push(
           `${block.where}: STS_ISSUER is ${vars.data.STS_ISSUER}, expected ${expected}`
@@ -1124,8 +1323,17 @@ export function workerBindingPolicyProblems(
     .map(policy => policy.workload);
   for (const workload of workloads) {
     if (EXTERNAL_WORKLOADS.has(workload)) continue;
-    const bindsHere = configs.some(
-      worker => worker.config.name === workload && bindsStsAnywhere(blocksOf(worker))
+    const bindsHere = configs.some(worker =>
+      blocksOf(worker).some(
+        block =>
+          !block.preview &&
+          (block.bindings.services ?? []).some(
+            binding =>
+              isStsName(binding.service) &&
+              stsCallerFor(worker.config.name, binding.binding) === workload &&
+              binding.props?.caller === workload
+          )
+      )
     );
     if (!bindsHere) {
       problems.push(

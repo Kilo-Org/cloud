@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as z from 'zod';
 import {
   AutoRoutingClassifierAnalyticsResponseSchema,
   AutoRoutingClassifierModelResponseSchema,
@@ -6,6 +7,8 @@ import {
   AutoRoutingDecisionSchema,
   AutoRoutingModeOwnerQuerySchema,
   AutoRoutingModeResponseSchema,
+  ClassifierSubtaskTypeSchema,
+  ClassifierTaskTypeSchema,
   MirrorPayloadSchema,
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
@@ -1110,5 +1113,75 @@ describe('admin run cost contracts', () => {
     expect(
       BenchmarkRunSummariesResponseSchema.parse({ summaries: [] }).modelTotals
     ).toBeUndefined();
+  });
+});
+
+describe('AutoRoutingDecisionSchema routing record compatibility', () => {
+  const decision = {
+    model: 'anthropic/claude-haiku-4',
+    taskType: 'implementation',
+    subtaskType: 'feature_development',
+    source: 'benchmark',
+    tableVersion: 'v1',
+    sticky: false,
+  };
+  const routing = {
+    labelSource: 'sticky',
+    switched: false,
+    mode: {
+      configured: 'cheapest',
+      source: 'org',
+      effective: 'best_accuracy',
+      override: 'low_confidence',
+    },
+    freshPick: { model: 'anthropic/claude-haiku-4', variant: null },
+    candidates: [
+      {
+        model: 'anthropic/claude-haiku-4',
+        variant: null,
+        accuracy: 0.9,
+        avgCostUsd: 0.002,
+        estimatedRequestCostUsd: 0.0004,
+      },
+    ],
+    candidateCount: 3,
+  };
+
+  it('is dropped by a consumer schema that predates the record', () => {
+    // A consumer schema without `routing`, in the same non-strict object mode.
+    const priorSchema = z.object({
+      model: z.string().min(1),
+      taskType: ClassifierTaskTypeSchema.nullable(),
+      subtaskType: ClassifierSubtaskTypeSchema.nullable(),
+      source: z.literal('benchmark'),
+      tableVersion: z.string().nullable(),
+      variant: z.string().min(1).optional(),
+      reasoningEffort: z.string().nullable().optional(),
+      sticky: z.boolean().default(false),
+      switchReason: z.enum(['threshold', 'cost', 'capability']).nullable().optional(),
+      fallback: z.boolean().optional(),
+    });
+    expect(priorSchema.parse({ ...decision, routing })).toEqual(decision);
+  });
+
+  it('round trips a record and parses a decision without one', () => {
+    expect(AutoRoutingDecisionSchema.parse({ ...decision, routing }).routing).toEqual(routing);
+    expect(AutoRoutingDecisionSchema.parse(decision)).not.toHaveProperty('routing');
+  });
+
+  it('allows only current switch reasons in producer responses', () => {
+    const response = { cost: 0, classifierResult: null };
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'cost' },
+      }).success
+    ).toBe(true);
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'future_reason' },
+      }).success
+    ).toBe(false);
   });
 });

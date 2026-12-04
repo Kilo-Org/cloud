@@ -2,7 +2,6 @@
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'env-internal-secret',
   // Read at each call, so a test sets the switch through `mockSenderAuth`.
   get WEB_INTERNAL_SENDER_AUTH() {
     return mockSenderAuth.value;
@@ -12,14 +11,9 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
 }));
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/drizzle'),
-  isUSRegion: () => true,
-}));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
   stsServiceToken: jest.fn(),
-  stsServiceTokenIfHeld: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -30,14 +24,12 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { ServiceTokenError } from '@kilocode/service-token-client';
 import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage-contracts';
-import { getAuthoritativeClaudeBillingState } from './ai-gateway/claude-billing/payer-state';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
-import { installInternalApiSecretRead } from './internal-api-secret';
-import { stsServiceToken, stsServiceTokenIfHeld } from './sts-service-tokens';
+import { installServerSecretRead } from './server-secret';
+import { stsServiceToken } from './sts-service-tokens';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
-  STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   webInternalSenderCredential,
   webInternalSenderMode,
@@ -45,7 +37,6 @@ import {
 
 const mockSenderAuth: { value: string | undefined } = { value: undefined };
 const mintedToken = jest.mocked(stsServiceToken);
-const heldToken = jest.mocked(stsServiceTokenIfHeld);
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
 const secretRead = jest.fn<Promise<string>, []>();
@@ -83,17 +74,16 @@ function sentHeaders(): Headers {
 beforeEach(() => {
   mockSenderAuth.value = undefined;
   mintedToken.mockReset();
-  heldToken.mockReset();
   fetchMock.mockReset();
   secretRead.mockReset().mockResolvedValue('installed-internal-secret');
-  installInternalApiSecretRead(secretRead);
+  installServerSecretRead(secretRead);
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   // As `apps/ai-gateway/next.config.mjs` inlines it; a `kilocode-app` test deletes it.
   process.env.KILO_STS_WORKLOAD = 'ai-gateway';
 });
 
 afterEach(() => {
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   globalThis.fetch = nativeFetch;
   delete process.env.KILO_STS_WORKLOAD;
   delete process.env.VERCEL_ENV;
@@ -143,17 +133,14 @@ describe('webInternalSenderCredential', () => {
   it('mints from the deployment STS environment under sts and never reads the secret', async () => {
     mintedToken.mockResolvedValue('sts-token');
     await expect(
-      webInternalSenderCredential(STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ, {
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
         auth: 'sts',
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
-    // Outside Vercel the deployment's STS environment is development.
-    expect(mintedToken).toHaveBeenCalledWith(
-      'development',
-      STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ
-    );
+    // Outside Vercel the deployment's STS environment is staging.
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(secretRead).not.toHaveBeenCalled();
   });
 
@@ -178,33 +165,6 @@ describe('webInternalSenderCredential', () => {
     });
   });
 
-  it('reads only a held token under tokenWait held, never waiting for a mint', async () => {
-    heldToken.mockResolvedValue({ kind: 'token', token: 'held-token' });
-    await expect(
-      webInternalSenderCredential(STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ, {
-        legacySecret: secretRead,
-        auth: 'sts',
-        tokenWait: 'held',
-      })
-    ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer held-token' });
-    expect(heldToken).toHaveBeenCalledWith('development', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
-    expect(mintedToken).not.toHaveBeenCalled();
-  });
-
-  it('answers token_not_held at once when the client holds no token', async () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    heldToken.mockResolvedValue({ kind: 'not_held' });
-    await expect(
-      webInternalSenderCredential(STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ, {
-        legacySecret: secretRead,
-        auth: 'sts',
-        tokenWait: 'held',
-      })
-    ).resolves.toEqual({ kind: 'unavailable', reason: 'token_not_held' });
-    expect(mintedToken).not.toHaveBeenCalled();
-    expect(secretRead).not.toHaveBeenCalled();
-  });
-
   it('sends nothing under sts outside the ai-gateway build, never asking for a self-audience token', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     delete process.env.KILO_STS_WORKLOAD;
@@ -216,7 +176,6 @@ describe('webInternalSenderCredential', () => {
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'not_ai_gateway' });
     expect(mintedToken).not.toHaveBeenCalled();
-    expect(heldToken).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith('[web-internal-sts] no credential for a web internal route', {
       audience: 'web',
@@ -323,7 +282,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
       posthog_distinct_id: null,
     } as unknown as UsageRecordRequest);
     expect(outcome.kind).toBe('ok');
-    expect(mintedToken).toHaveBeenCalledWith('development', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(sentHeaders().get('x-usage-write-source')).toBe('region_handoff');
@@ -381,7 +340,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toEqual(
       new URL('https://app.example.com/api/internal/enkrypt-usage/record')
     );
-    expect(mintedToken).toHaveBeenCalledWith('development', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(secretRead).not.toHaveBeenCalled();
@@ -431,41 +390,6 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     );
   });
 
-  it('the Claude payer-state read presents a held web:claude-billing.payer-state.read token', async () => {
-    heldToken.mockResolvedValue({ kind: 'token', token: 'sts-payer-state-token' });
-    fetchMock.mockResolvedValue(Response.json({ connection: null }));
-    await expect(
-      getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
-    ).resolves.toBeNull();
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      'https://app.example.com/api/internal/claude-billing/payer-state'
-    );
-    expect(heldToken).toHaveBeenCalledWith('development', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
-    expect(mintedToken).not.toHaveBeenCalled();
-    expect(sentHeaders().get('authorization')).toBe('Bearer sts-payer-state-token');
-    expect(sentHeaders().has('x-internal-api-key')).toBe(false);
-    expect(secretRead).not.toHaveBeenCalled();
-  });
-
-  it('the Claude payer-state read makes no blocking call without a held token and fails retryably', async () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    heldToken.mockResolvedValue({ kind: 'not_held' });
-    await expect(
-      getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
-    ).rejects.toThrow('Claude payer-state token is unavailable; retry');
-    expect(mintedToken).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('the Claude payer-state read fails retryably when STS refuses the token', async () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    heldToken.mockResolvedValue({ kind: 'failed', error: new Error('STS unreachable') });
-    await expect(
-      getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
-    ).rejects.toThrow('Claude payer-state token is unavailable; retry');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it('a kilocode-app build hands nothing off and asks STS for nothing', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -476,11 +400,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     await expect(
       recordEnkryptUsageInPrimaryRegion({ id: randomUUID() } as unknown as EnkryptUsageWriteInput)
     ).resolves.toBe(false);
-    await expect(
-      getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
-    ).rejects.toThrow('Claude payer-state authentication is not configured');
     expect(mintedToken).not.toHaveBeenCalled();
-    expect(heldToken).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
   });

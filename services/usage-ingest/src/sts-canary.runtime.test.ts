@@ -46,7 +46,7 @@ async function webRoute(request: IncomingMessage, response: ServerResponse): Pro
       workload: 'web',
       audience: 'usage-ingest',
       scope: 'usage-ingest:sts.canary',
-      environment: 'development',
+      environment: 'staging',
     })
   );
   const outbound = await verifyAtWorker(own);
@@ -100,8 +100,8 @@ beforeAll(async () => {
       vars: {
         STS_CANARY_ENABLED: 'true',
         STS_URL: base,
-        // A loopback stand-in issuer is accepted only for development.
-        STS_ENVIRONMENT: 'development',
+        // A loopback stand-in issuer is accepted whatever the environment.
+        STS_ENVIRONMENT: 'staging',
         WEB_STS_CANARY_URL: `${base}/api/internal/sts-canary`,
         // Node exports `alg: "Ed25519"`, which workerd's importKey refuses for an Ed25519 key.
         TEST_SIGNING_JWK: JSON.stringify({

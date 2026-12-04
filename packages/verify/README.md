@@ -67,7 +67,7 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 | Input | Meaning |
 |---|---|
 | `config.audience` | This service; the one `aud` it accepts |
-| `config.environment` | `development`, `staging` or `production`: the one `env` claim it accepts, from either issuer |
+| `config.environment` | The one `env` claim it accepts, from either issuer: `staging` or `production`, and `development` in a UTS-only verifier of a local UTS deployment |
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge |
 | `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat? }` (ports below) |
@@ -140,7 +140,7 @@ They reject only when the config has no `uts` (a programming error). Step-up str
 | `UtsBootstrapSource` `(signal) => Promise<{ jwks, keyAges, head, list }>` | Phase 3 (the bootstrap endpoint) | One call: the UTS key-set body, its ages `keyAges: KeySetAges` = `{ newest, oldest }` (whole seconds at the feed Worker, `0 <= newest <= oldest`; the HTTPS JSON `key_ages`), a head and its list bytes, in the same formats. Used only while neither the UTS key set nor the feed holds data; it applies whole or not at all, and an answer without valid `keyAges` is a failed call. The keys count their age from `keyAges` and the start of the call, and never replace a held set that has newer keys |
 | `PatLookup` `(hash, signal)` | Phase 3 | `hash` is the lowercase-hex SHA-256 of the PAT. Answers `found` (a `PatRecordSchema` record), `not_found` (unknown, revoked or expired), `rate_limited` or `unavailable` with `retryAfterSeconds` |
 | `SharedPatCache` `{ get, put }` | The service: Workers Cache API or Vercel Runtime Cache | Opaque strings; errors count as a miss, and so does a read (with its key provider) that has not answered within `PAT_SHARED_CACHE_TIMEOUT_MS` (1 s) |
-| `PatConfig.cacheKeys` `(ctx) => Promise<{ current, previous? }>` | The service: two `Secrets.get` calls on its own bundle | Read on each shared-cache read and write, so a rotation reaches a running instance; `current` signs, `current` and `previous` verify; a rejection is a miss or a skipped write |
+| `PatConfig.cacheKeys` `(ctx) => Promise<{ current, previous? }>` | The service that has a shared cache: two `Secrets.get` calls on its own bundle | Required with `sharedCache` and read on each shared-cache read and write, so a rotation reaches a running instance; `current` signs, `current` and `previous` verify; a rejection is a miss or a skipped write. A workload with no shared cache and no cache key keeps only its per-instance entry |
 | `BrowserSessionRecord` `{ sub, sid, issuedAt }` | The web app (BFF), from the UTS `kilo-web` reply that phase 3 authenticates (slice 3.12) | Passed to `checkBrowserSession` only after the `kilo-web` transport authenticated the reply; `issued_at` moves only at sign-in, a legacy-bridge exchange or a step-up rotation |
 | `UtsTokenRecord` `{ sub, sid, issuedAt, kid }` | The Pages capability verifier, from the UTS token it verified at issue time | Passed to `checkUtsTokenRecord` only from a capability the caller authenticated; the raw token is never kept |
 

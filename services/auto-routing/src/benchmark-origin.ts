@@ -17,26 +17,63 @@ import {
   type CustomRoutingTable,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
+import {
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+  STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+} from '@kilocode/sts-contracts';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingSecret } from './secrets';
+import { internalAuthorization } from './internal-authorization';
 
-type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'>;
+/**
+ * `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` is the switch of this Worker's routing-table reads over
+ * `BENCHMARK_SERVICE` (routing table, classifier winner, custom router table, table version and
+ * epoch; the benchmark Worker's `routingTablesRead` routes), and their rollback (decision D59):
+ * - absent, empty or `legacy`: `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before;
+ * - `sts`: only an `auto-routing-benchmark:routing-tables.read` STS service token in
+ *   `Authorization: Bearer`, minted over the `STS` binding; the secret is not read, and a missing
+ *   token fails the read rather than fall back to it.
+ * `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` independently selects the credential for client eval.
+ */
+export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & {
+  BENCHMARK_ROUTING_TABLES_SENDER_AUTH?: string;
+  BENCHMARK_CLIENT_EVAL_SENDER_AUTH?: string;
+  /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
+  STS?: MintBinding & BundleBinding;
+};
 
-async function fetchBenchmark(
+function fetchBenchmark(
+  env: BenchmarkEnv,
+  path: string,
+  authorization: string,
+  init?: RequestInit
+): Promise<Response> {
+  return env.BENCHMARK_SERVICE.fetch(`https://auto-routing-benchmark${path}`, {
+    ...init,
+    headers: {
+      authorization,
+      ...(init?.headers ?? {}),
+    },
+  });
+}
+
+/** One read of a `routingTablesRead` route, under `BENCHMARK_ROUTING_TABLES_SENDER_AUTH`. */
+async function fetchRoutingTables(
   env: BenchmarkEnv,
   path: string,
   init?: RequestInit,
   ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  const secret = await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx);
-  return env.BENCHMARK_SERVICE.fetch(`https://auto-routing-benchmark${path}`, {
-    ...init,
-    headers: {
-      authorization: `Bearer ${secret}`,
-      ...(init?.headers ?? {}),
-    },
-  });
+  const authorization = await internalAuthorization(
+    env,
+    env.BENCHMARK_ROUTING_TABLES_SENDER_AUTH,
+    STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+    'auto_routing_benchmark_sender_unavailable',
+    ctx
+  );
+  return fetchBenchmark(env, path, authorization, init);
 }
 
 async function fetchBenchmarkJson(
@@ -45,7 +82,7 @@ async function fetchBenchmarkJson(
   init?: RequestInit,
   ctx?: SecretsExecutionContext
 ): Promise<unknown> {
-  const res = await fetchBenchmark(env, path, init, ctx);
+  const res = await fetchRoutingTables(env, path, init, ctx);
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     throw new Error(`benchmark origin ${path} responded ${res.status} ${detail}`);
@@ -54,17 +91,18 @@ async function fetchBenchmarkJson(
 }
 
 // The two cached origin reads below are loaded through `ttlCached` (routing-table.ts,
-// classifier-config.ts), whose loaders receive only the env. They therefore pass no invocation
-// context: each caller already authenticated through a ctx-bearing read in the same invocation.
+// classifier-config.ts) on the `/decide` path. Their caches hand the loader the invocation's
+// `ctx`, so a token renewal or a bundle revalidation runs under its `waitUntil`.
 export async function fetchRoutingTableFromOrigin(
   env: BenchmarkEnv,
-  router: AutoRouter = DEFAULT_AUTO_ROUTER
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  ctx?: SecretsExecutionContext
 ): Promise<RoutingTable | null> {
   const path =
     router === DEFAULT_AUTO_ROUTER
       ? '/admin/routing-table'
       : `/admin/routing-table?router=${router}`;
-  const body = await fetchBenchmarkJson(env, path);
+  const body = await fetchBenchmarkJson(env, path, undefined, ctx);
   const parsed = BenchmarkRoutingTableResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new Error(
@@ -75,9 +113,10 @@ export async function fetchRoutingTableFromOrigin(
 }
 
 export async function fetchClassifierWinnerFromOrigin(
-  env: BenchmarkEnv
+  env: BenchmarkEnv,
+  ctx?: SecretsExecutionContext
 ): Promise<ClassifierWinner | null> {
-  const body = await fetchBenchmarkJson(env, '/admin/classifier-winner');
+  const body = await fetchBenchmarkJson(env, '/admin/classifier-winner', undefined, ctx);
   const parsed = ClassifierWinnerResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new Error(
@@ -167,7 +206,7 @@ export async function fetchCustomRouterTable(
   context: CustomRouterBenchmarkContext,
   ctx?: SecretsExecutionContext
 ): Promise<CustomRouterTableLoad> {
-  const res = await fetchBenchmark(
+  const res = await fetchRoutingTables(
     env,
     CUSTOM_ROUTER_TABLE_PATH,
     {
@@ -203,16 +242,18 @@ export async function forwardClientEval(
   body: unknown,
   ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  const res = await fetchBenchmark(
+  const authorization = await internalAuthorization(
     env,
-    path,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    },
+    env.BENCHMARK_CLIENT_EVAL_SENDER_AUTH,
+    STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+    'auto_routing_benchmark_sender_unavailable',
     ctx
   );
+  const res = await fetchBenchmark(env, path, authorization, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   return new Response(res.body, {
     status: res.status,
     headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' },

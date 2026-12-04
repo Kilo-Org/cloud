@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage, wireUsage } from './usage.test-fixture';
 import worker from './index';
 import { MAX_USAGE_BYTES, type Env } from './publish-usage';
@@ -12,6 +11,7 @@ const queueResult: SendResult = {
 function setup() {
   const send = vi.fn<Env['USAGE_INGEST_QUEUE']['send']>().mockResolvedValue(queueResult);
   const env: Env = {
+    STS_ENVIRONMENT: 'staging',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
@@ -59,25 +59,30 @@ describe('usage publisher', () => {
     expect((await response).status).toBe(202);
   });
 
-  it('enqueues the retired metadata keys as null, replacing any legacy values', async () => {
+  it('enqueues the retired usage keys as placeholders, replacing any legacy values', async () => {
     const { send, env } = setup();
     const body = JSON.stringify({
       ...usage,
+      core: { ...usage.core, cache_discount: -2500, abuse_classification: 200 },
       metadata: {
         ...usage.metadata,
-        user_prompt_prefix: '🙂',
-        system_prompt_prefix: 'legacy system prompt',
-        abuse_delay: 3,
-        abuse_downgraded_from: 'legacy-model',
+        http_x_vercel_ip_latitude: 52.37,
+        http_x_vercel_ip_longitude: 4.89,
+        has_middle_out_transform: true,
+        upstream_id: 'chatcmpl-legacy',
+        moderation_latency: 12.5,
       },
     });
     expect((await worker.fetch(request(body), env)).status).toBe(202);
     expect(send.mock.calls[0][0]).toMatchObject({
+      core: { cache_discount: null, abuse_classification: 0 },
       metadata: {
-        user_prompt_prefix: null,
-        system_prompt_prefix: null,
-        abuse_delay: null,
-        abuse_downgraded_from: null,
+        message_id: usage.metadata.message_id,
+        http_x_vercel_ip_latitude: null,
+        http_x_vercel_ip_longitude: null,
+        has_middle_out_transform: null,
+        upstream_id: null,
+        moderation_latency: null,
       },
     });
   });
@@ -177,9 +182,8 @@ describe('usage publisher', () => {
   it('accepts the serialized boundary but rejects JSON expansion beyond it', async () => {
     const { send, env } = setup();
     const event = { ...usage, posthog_distinct_id: '' };
-    // The queued body carries the retired metadata keys, so the boundary is measured on it.
     event.posthog_distinct_id = 'x'.repeat(
-      MAX_USAGE_BYTES - Buffer.byteLength(JSON.stringify(toUsageRecordWireBody(event)))
+      MAX_USAGE_BYTES - Buffer.byteLength(JSON.stringify(event))
     );
     expect((await worker.fetch(request(JSON.stringify(event)), env)).status).toBe(202);
     send.mockClear();
@@ -194,6 +198,23 @@ describe('usage publisher', () => {
     expect(Buffer.byteLength(compact)).toBeLessThanOrEqual(MAX_USAGE_BYTES);
     expect((await worker.fetch(request(compact), env)).status).toBe(413);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('accepts a legacy record at the boundary that the retired key padding grows', async () => {
+    const { send, env } = setup();
+    const legacy = {
+      ...usage,
+      core: { ...usage.core, cache_discount: 0, abuse_classification: 0 },
+      posthog_distinct_id: '',
+    };
+    legacy.posthog_distinct_id = 'x'.repeat(
+      MAX_USAGE_BYTES - Buffer.byteLength(JSON.stringify(legacy))
+    );
+    const body = JSON.stringify(legacy);
+    expect(Buffer.byteLength(body)).toBe(MAX_USAGE_BYTES);
+    expect((await worker.fetch(request(body), env)).status).toBe(202);
+    const queued = JSON.stringify(send.mock.calls[0][0]);
+    expect(Buffer.byteLength(queued)).toBeGreaterThan(MAX_USAGE_BYTES);
   });
 
   it('returns a safe failure when enqueue rejects', async () => {

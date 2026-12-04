@@ -955,6 +955,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
   'internal_bot_user.create',
+  'internal_bot_user.ensure_ci_bot',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -967,6 +968,7 @@ export const AdminActionAuditAction = z.enum([
   'user.bulk_block',
   'user.domain_block',
   'user.blocked_at.backfill',
+  'user.uts_account.import',
   'user.api_token_pepper.backfill',
   'organization.credit_expiration.force_check',
   'organization.dev_credits.consume',
@@ -1157,6 +1159,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.set',
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
+  'gateway_config.enkrypt_limits.set',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
   'model_eval.promotions.sync',
@@ -1867,8 +1870,33 @@ const OrganizationSettingsSchema = z.object({
   // both. See `evaluateEffectiveModelAccessPolicy` in
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
+  // Obsolete: the provider deny list that `provider_allow_list` replaced in #2826; nothing reads it.
+  // Kept in the schema so that settings writes, which parse through this schema, do not drop the
+  // values organizations still carry.
+  provider_deny_list: z.array(z.string()).optional(),
+  // Obsolete: the migration marker #2826 used to trust `provider_allow_list`, removed in #2861;
+  // nothing reads it. Kept for the same reason as `provider_deny_list`.
+  provider_policy_mode: z.literal('allow').optional(),
 
+  // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
+  // from that list (the catalog models the organization has seen that are not on it, plus older
+  // entries outside the catalog) for the forms, audit diffs and older mobile builds, and use it to
+  // tell disabled models from ones the organization has not seen yet. No access decision reads it
+  // once `model_allow_list` is initialized, and new code must not depend on it; it is removed once
+  // older clients no longer send it and the "seen" record has a replacement. See `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_deny_list: z.array(z.string()).optional(),
+
+  // The sorted, normalized ids of the current models catalog an enterprise organization may use,
+  // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
+  // whatever `disable_new_models` says. Trusted only when `model_allow_list_version` is set;
+  // otherwise it is not initialized yet and `model_deny_list` applies. See
+  // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
+  // `apps/web/src/lib/organizations/model-allow-list.ts`.
+  model_allow_list: z.array(z.string()).optional(),
+  // Marker for `model_allow_list`. The key was used before, with different semantics, by a
+  // feature removed in April 2026, so some organizations still carry stale values. Every writer
+  // of `model_allow_list` sets this in the same write; an unmarked list is overwritten.
+  model_allow_list_version: z.literal(1).optional(),
 
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
@@ -1926,9 +1954,10 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy, independent of `gateway_settings`. When true, the provider
-  // sync adds models that become newly available to the organization to `model_deny_list` and
-  // records them in the audit log. See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
+  // Enterprise-only advanced policy, independent of `gateway_settings`. Models new to the catalog
+  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
+  // instead, and the ones that become available to the organization are recorded in the audit log.
+  // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
 });
 
@@ -2641,6 +2670,38 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
+// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
+// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
+export const ExcludedBaseBranchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
+  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
+
+// Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
+// larger because it covers every repository the owner configures.
+export const MAX_EXCLUDED_BASE_BRANCHES = 100;
+export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
+export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
+
+// Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
+// exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display
+// name is carried for the settings UI and is never used for matching. Uniqueness is enforced at
+// the write boundary, not here, so an older stored row still parses.
+export const RepositoryExcludedBaseBranchesSchema = z.object({
+  repository_id: z.union([z.number(), z.string()]),
+  repo_full_name: z.string().max(511),
+  branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .min(1)
+    .max(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY),
+});
+export type RepositoryExcludedBaseBranchesEntry = z.infer<
+  typeof RepositoryExcludedBaseBranchesSchema
+>;
+
 export const ReviewGuidelineSourceRepositoriesSchema = z
   .array(
     z
@@ -2682,6 +2743,20 @@ export const CodeReviewAgentConfigSchema = z.object({
   manually_added_repositories: z.array(ManuallyAddedRepositorySchema).optional(),
   // Per-repository model overrides. Absent/empty = every repo uses the global model_slug.
   repository_model_overrides: z.array(RepositoryModelOverrideSchema).optional(),
+  // Owner-wide source-branch exclusions for automatic reviews on this platform. Despite the
+  // legacy key, only the exact, case-sensitive source branch name is compared. A match here or
+  // in the per-repository list skips automatic review. An absent or empty list adds no exclusions.
+  // Manual reviews and direct user retries are unaffected.
+  excluded_base_branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .max(MAX_EXCLUDED_BASE_BRANCHES)
+    .optional(),
+  // Per-repository source-branch exclusions. Match the exact typed repository ID, not the display
+  // name. Additive with `excluded_base_branches`.
+  repository_excluded_base_branches: z
+    .array(RepositoryExcludedBaseBranchesSchema)
+    .max(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES)
+    .optional(),
   // Per-repository council opt-in. A repository whose ID is listed here runs the COUNCIL review
   // type on automated (webhook) reviews, using the single org-level `council` config above.
   // Absent/empty = no repo runs council automatically. Only meaningful when the org is
@@ -2870,6 +2945,8 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  manualTriageCommandId?: string;
+  resultReadAuth?: 'sts';
   correlationId?: string;
 };
 
@@ -3165,20 +3242,6 @@ export const ReasoningOptionSchema = z.discriminatedUnion('type', [
 
 export type ReasoningOption = z.infer<typeof ReasoningOptionSchema>;
 
-/**
- * Per-key BYOK settings. Every field is optional so new settings need no backfill.
- * `serve_catalog_models` (catalog mode): a direct BYOK key that serves only Kilo catalog model
- * ids, so organization model policies apply to it.
- * `priority`: the owner's chosen position of the key, lowest first, among keys that can serve the
- * same request. Keys without one keep their default order after every prioritized key.
- */
-export const ByokApiKeySettingsSchema = z.object({
-  serve_catalog_models: z.boolean().optional(),
-  priority: z.number().int().nonnegative().optional(),
-});
-
-export type ByokApiKeySettings = z.infer<typeof ByokApiKeySettingsSchema>;
-
 export const DirectByokModelFlagSchema = z.enum(['recommended', 'vision', 'reasoning']);
 
 export type DirectByokModelFlag = z.infer<typeof DirectByokModelFlagSchema>;
@@ -3381,7 +3444,6 @@ export type CustomLlmXApiKeyCredentials = z.infer<typeof CustomLlmXApiKeyCredent
  */
 export const CustomLlmSecureProxyCredentialsSchema = z.object({
   type: z.literal('secure_proxy'),
-  proxy_secret: z.string().min(1),
   config: z.object({
     url: SecureProxyUpstreamUrlSchema,
     extra_headers: CustomLlmExtraHeadersSchema.optional(),
@@ -3415,6 +3477,453 @@ export const CustomLlmCredentialsSchema = z.discriminatedUnion('type', [
 
 export type CustomLlmCredentials = z.infer<typeof CustomLlmCredentialsSchema>;
 
+/**
+ * An organization's own upstream private provider, stored as a BYOK key whose provider id is
+ * `private-` plus a random suffix. Its models are listed as `<provider id>/<model id>`, or, in
+ * catalog mode, serve the Kilo catalog ids they are named after.
+ */
+export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
+
+export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
+
+const BYOK_PRIVATE_PROVIDER_ID_PATTERN = /^private-[a-z0-9]{10}$/;
+
+export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
+  return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
+}
+
+export const ByokPrivateProviderIdSchema = z.custom<ByokPrivateProviderId>(
+  isByokPrivateProviderId,
+  { message: 'must be a private provider id such as "private-a1b2c3d4e5"' }
+);
+
+/** How the upstream returns reasoning; `reasoning-details` is OpenRouter's shape and needs no transform. */
+export const ByokPrivateProviderReasoningFormatSchema = z.enum([
+  'reasoning-details',
+  ReasoningDetailsTransform.ReasoningContent,
+  ReasoningDetailsTransform.Reasoning,
+  ReasoningDetailsTransform.GeminiThought,
+]);
+
+export type ByokPrivateProviderReasoningFormat = z.infer<
+  typeof ByokPrivateProviderReasoningFormatSchema
+>;
+
+/**
+ * The request headers a private provider may set, lowercase. The definition is stored
+ * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
+ * credentials:
+ * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
+ *   billed to, which OpenAI publishes as identifiers, not secrets.
+ * - `openai-beta`: OpenAI beta feature flags.
+ * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
+ *   `anthropic-beta` is added to the flags the gateway sets.
+ * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
+ * - `x-goog-user-project`: the Google Cloud project billed for quota.
+ * Configured headers are applied after the gateway's own and never include the auth headers
+ * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
+ */
+export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
+  'openai-organization',
+  'openai-project',
+  'openai-beta',
+  'anthropic-version',
+  'anthropic-beta',
+  'http-referer',
+  'x-title',
+  'x-goog-user-project',
+] as const;
+
+const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
+  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
+);
+
+/** Whether a private provider may set header `name`; header names are case-insensitive. */
+export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {
+  return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET.has(name.toLowerCase());
+}
+
+const BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH = 1000;
+
+/** Printable ASCII without leading or trailing spaces, so a value can never add a header line. */
+const ByokPrivateProviderHeaderValueSchema = z
+  .string()
+  .min(1)
+  .max(BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH)
+  .regex(/^[\x20-\x7e]+$/, 'Header values may only contain printable ASCII characters')
+  .refine(value => value.trim() === value, 'Header values must not start or end with a space');
+
+/** Non-secret request headers, by name; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
+export const ByokPrivateProviderExtraHeadersSchema = z
+  .record(z.string(), ByokPrivateProviderHeaderValueSchema)
+  .superRefine((headers, ctx) => {
+    const seen = new Set<string>();
+    for (const name of Object.keys(headers)) {
+      const lower = name.toLowerCase();
+      if (!isAllowedByokPrivateProviderHeaderName(name)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [name],
+          message: `Header ${name} is not allowed. Allowed headers: ${BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.join(', ')}`,
+        });
+      } else if (seen.has(lower)) {
+        ctx.addIssue({ code: 'custom', path: [name], message: `Duplicate header ${name}` });
+      }
+      seen.add(lower);
+    }
+  });
+
+export const BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES = 4096;
+/** The `extra_body` of the private provider and all its models together. */
+export const BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES = 64 * 1024;
+
+/**
+ * Top-level request fields `extra_body` may not set: the model and streaming mode the gateway
+ * decides, the user and session ids it removes before a request reaches a private provider, and
+ * fields that would reach object prototypes.
+ */
+export const BYOK_PRIVATE_PROVIDER_EXTRA_BODY_RESERVED_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+  'user',
+  'safety_identifier',
+  'session_id',
+  'prompt_cache_key',
+  ...REMOVE_FROM_BODY_BLOCKED_SEGMENTS,
+]);
+
+function jsonByteLength(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+/** Fields merged into the top level of every request body; see the reserved fields above. */
+export const ByokPrivateProviderExtraBodySchema = CustomLlmExtraBodySchema.superRefine(
+  (body, ctx) => {
+    for (const field of Object.keys(body)) {
+      if (BYOK_PRIVATE_PROVIDER_EXTRA_BODY_RESERVED_FIELDS.has(field)) {
+        ctx.addIssue({ code: 'custom', path: [field], message: `Field ${field} is not allowed` });
+      }
+    }
+    const metadata: unknown = body['metadata'];
+    if (typeof metadata === 'object' && metadata !== null && 'user_id' in metadata) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['metadata', 'user_id'],
+        message: 'Field metadata.user_id is not allowed',
+      });
+    }
+    if (jsonByteLength(body) > BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Extra body fields must be at most ${BYOK_PRIVATE_PROVIDER_EXTRA_BODY_MAX_BYTES} bytes of JSON`,
+      });
+    }
+  }
+);
+
+export const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS = 20;
+
+/** Top-level request fields `remove_from_body` may not delete: the gateway decides them. */
+const BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_RESERVED_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+]);
+
+/** Request body paths to delete, in the custom LLM `remove_from_body` format. */
+export const ByokPrivateProviderRemoveFromBodySchema = z
+  .array(
+    z
+      .string()
+      .max(200)
+      .pipe(CustomLlmRemoveFromBodyPathSchema)
+      .refine(
+        path => !BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_RESERVED_FIELDS.has(path),
+        'The model and stream fields cannot be removed'
+      )
+  )
+  .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
+
+/** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
+export const ByokPrivateModelIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[a-z0-9._/-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / _ -');
+
+// Refinements still run after Zod records a URL error, so an unparsable value passes here and is
+// reported by the URL check alone.
+function hasNoUserInfo(url: string): boolean {
+  try {
+    const { username, password } = new URL(url);
+    return username === '' && password === '';
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The API root of a private provider, or of one of its models, without a trailing slash. It may
+ * have a query, such as Azure OpenAI's `?api-version=…`: the gateway inserts the API path before
+ * it (`appendByokPrivateProviderApiPath`).
+ */
+// Plain HTTP is accepted so local development can reach local servers. Deployed gateways refuse
+// non-HTTPS and non-public upstreams at request time (`isUpstreamUrlPolicyEnforced`), as they do
+// for every configurable upstream.
+export const ByokPrivateProviderBaseUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .refine(url => !url.replace(/\?.*$/, '').endsWith('/'), 'must not end with a slash')
+  .refine(url => !url.includes('#'), 'must not have a fragment')
+  .refine(url => !url.endsWith('?'), 'must not end with ?')
+  .refine(hasNoUserInfo, 'must not contain a username or password')
+  // Nothing substitutes URL templates such as `{model}`; the URL is used verbatim.
+  .refine(url => !/[{}]/.test(url), 'must not contain { or }');
+
+/**
+ * How requests reach the upstream.
+ * - `standard`: the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
+ *   upstream model id as `model` in the body.
+ * - `vertex-anthropic` and `vertex-mistral`: Google Vertex AI's Claude and Mistral models. The
+ *   base URL is the `…/v1/projects/<project>/locations/<location>` root, and requests go to
+ *   `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`, or
+ *   `:streamRawPredict` when streaming, in Anthropic Messages or Mistral Chat Completions format.
+ *   The format decides the API, and the reasoning format and prompt cache key do not apply.
+ */
+export const ByokPrivateProviderRequestFormatSchema = z.enum([
+  'standard',
+  'vertex-anthropic',
+  'vertex-mistral',
+]);
+
+export type ByokPrivateProviderRequestFormat = z.infer<
+  typeof ByokPrivateProviderRequestFormatSchema
+>;
+
+/** The one gateway API each request format other than `standard` speaks. */
+export const BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS = {
+  'vertex-anthropic': 'messages',
+  'vertex-mistral': 'chat_completions',
+} as const satisfies Record<
+  Exclude<ByokPrivateProviderRequestFormat, 'standard'>,
+  CustomLlmApiKind
+>;
+
+/**
+ * A Vertex AI model id, which becomes one path segment of the request URL, so it can never add a
+ * segment, a query or a fragment, or be a dot segment.
+ */
+export const VERTEX_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._@-]*$/;
+
+/** Settings that the private provider sets for every model and a model may override. */
+const ByokPrivateModelOverridesSchema = z.object({
+  /**
+   * The model's own API root, for upstreams that serve some models from another host, such as
+   * Amazon Bedrock's mantle and runtime endpoints. The saved credentials are sent there too.
+   */
+  base_url: ByokPrivateProviderBaseUrlSchema.optional(),
+  /** Unset follows the private provider; a private provider without one uses `standard`. */
+  request_format: ByokPrivateProviderRequestFormatSchema.optional(),
+  api_kinds: z.array(CustomLlmApiKindSchema).min(1).optional(),
+  client_provider: CustomLlmProviderSchema.optional(),
+  reasoning_format: ByokPrivateProviderReasoningFormatSchema.optional(),
+  /**
+   * Whether Chat Completions and Responses requests keep the `prompt_cache_key` the gateway sets.
+   * Some upstreams reject the field, so it is sent only when turned on.
+   */
+  send_prompt_cache_key: z.boolean().optional(),
+  /**
+   * Sends requests to the base URL itself instead of appending `/chat/completions`, `/messages` or
+   * `/responses`, for full deployment URLs such as Azure OpenAI's. The model then supports one API.
+   */
+  disable_url_suffix: z.boolean().optional(),
+  /** Request headers; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. A model's replace these. */
+  extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
+  /** Fields merged into the request body. A model's replace these. */
+  extra_body: ByokPrivateProviderExtraBodySchema.optional(),
+  /** Request body paths deleted before `extra_body` is merged. A model's replace these. */
+  remove_from_body: ByokPrivateProviderRemoveFromBodySchema.optional(),
+  /** The custom LLM `reasoning_effort_map`, for upstreams that reject some efforts. */
+  reasoning_effort_map: ReasoningEffortMapSchema.optional(),
+});
+
+export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
+  .extend({
+    /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
+    id: ByokPrivateModelIdSchema,
+    /** The id the upstream knows the model by. */
+    internal_id: z.string().trim().min(1).max(500),
+    name: z.string().trim().min(1).max(200).optional(),
+    context_length: z.number().int().positive(),
+    max_completion_tokens: z.number().int().positive(),
+    /**
+     * Catalog mode for this model, overriding the key's `serve_catalog_models`: in catalog mode the
+     * model is served only under its id as a Kilo catalog id, otherwise only under its private
+     * provider model id.
+     */
+    serve_catalog_models: z.boolean().optional(),
+    /**
+     * The reasoning options clients offer for the model, for models with the `reasoning` flag.
+     * Without them, they are guessed from the model id.
+     */
+    reasoning_options: z
+      .array(ReasoningOptionSchema)
+      .min(1)
+      .max(2)
+      .refine(
+        options => options.every(option => option.type !== 'effort' || option.values.length <= 10),
+        'At most 10 effort values'
+      )
+      .optional(),
+  })
+  .extend(ByokPrivateModelOverridesSchema.shape);
+
+export type ByokPrivateModel = z.infer<typeof ByokPrivateModelSchema>;
+
+export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
+
+export const ByokPrivateProviderDefinitionSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    base_url: ByokPrivateProviderBaseUrlSchema,
+    request_format: ByokPrivateModelOverridesSchema.shape.request_format,
+    /** Gateway APIs the upstream serves. */
+    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
+    /** The API clients use: `anthropic` Messages, `openai` Responses, `openrouter` Chat Completions. */
+    client_provider: CustomLlmProviderSchema,
+    reasoning_format: ByokPrivateProviderReasoningFormatSchema,
+    send_prompt_cache_key: ByokPrivateModelOverridesSchema.shape.send_prompt_cache_key,
+    disable_url_suffix: ByokPrivateModelOverridesSchema.shape.disable_url_suffix,
+    extra_headers: ByokPrivateModelOverridesSchema.shape.extra_headers,
+    extra_body: ByokPrivateModelOverridesSchema.shape.extra_body,
+    remove_from_body: ByokPrivateModelOverridesSchema.shape.remove_from_body,
+    reasoning_effort_map: ByokPrivateModelOverridesSchema.shape.reasoning_effort_map,
+    models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
+  })
+  .superRefine((definition, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, model] of definition.models.entries()) {
+      if (seen.has(model.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'id'],
+          message: `Duplicate model id ${model.id}`,
+        });
+      }
+      seen.add(model.id);
+      const apiKinds = model.api_kinds ?? definition.api_kinds;
+      const clientApiKind = getCustomLlmClientApiKind(
+        model.client_provider ?? definition.client_provider
+      );
+      if (!apiKinds.includes(clientApiKind)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: model.api_kinds || model.client_provider ? ['models', index] : ['api_kinds'],
+          message: `The supported APIs must include ${clientApiKind}, the API clients use`,
+        });
+      }
+      const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
+      if (requestFormat === 'standard') continue;
+      const formatApiKind = BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[requestFormat];
+      if (apiKinds.length !== 1 || apiKinds[0] !== formatApiKind) {
+        ctx.addIssue({
+          code: 'custom',
+          path: model.api_kinds || model.request_format ? ['models', index] : ['api_kinds'],
+          message: `The ${requestFormat} request format supports ${formatApiKind} only`,
+        });
+      }
+      if (!VERTEX_MODEL_ID_PATTERN.test(model.internal_id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'internal_id'],
+          message:
+            'Vertex AI model IDs may only contain lowercase letters, digits, and . _ @ -, starting with a letter or digit',
+        });
+      }
+      // The request format fixes the URL, the body and the response handling, so these would do nothing.
+      for (const field of [
+        'reasoning_format',
+        'send_prompt_cache_key',
+        'disable_url_suffix',
+      ] as const) {
+        if (model[field] === undefined) continue;
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, field],
+          message: `The ${requestFormat} request format does not use this setting`,
+        });
+      }
+    }
+  })
+  .superRefine((definition, ctx) => {
+    const requestFormat = definition.request_format ?? 'standard';
+    if (requestFormat !== 'standard' && definition.disable_url_suffix !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['disable_url_suffix'],
+        message: `The ${requestFormat} request format does not use this setting`,
+      });
+    }
+    let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
+    for (const [index, model] of definition.models.entries()) {
+      if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      // The base URL is the request URL of one API only.
+      const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
+      if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path:
+            model.api_kinds || model.disable_url_suffix !== undefined
+              ? ['models', index]
+              : ['api_kinds'],
+          message:
+            'A base URL used as the full request URL supports one API only; select one supported API',
+        });
+      }
+      if (model.reasoning_options && !model.flags?.includes('reasoning')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'reasoning_options'],
+          message: 'Reasoning options need the Reasoning flag',
+        });
+      }
+    }
+    if (extraBodyBytes > BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['extra_body'],
+        message: `Extra body fields of the private provider and its models must be at most ${BYOK_PRIVATE_PROVIDER_TOTAL_EXTRA_BODY_MAX_BYTES} bytes of JSON together`,
+      });
+    }
+  });
+
+export type ByokPrivateProviderDefinition = z.infer<typeof ByokPrivateProviderDefinitionSchema>;
+
+export const ByokPrivateProviderCredentialsSchema = z.discriminatedUnion('type', [
+  CustomLlmApiKeyCredentialsSchema,
+  CustomLlmXApiKeyCredentialsSchema,
+  CustomLlmAwsBedrockCredentialsSchema,
+  GoogleServiceAccountKeySchema,
+]);
+
+export type ByokPrivateProviderCredentials = z.infer<typeof ByokPrivateProviderCredentialsSchema>;
+
+/**
+ * Per-key BYOK settings. Every field is optional so new settings need no backfill.
+ * `serve_catalog_models` (catalog mode): a direct BYOK key that serves only Kilo catalog model
+ * ids, so organization model policies apply to it.
+ * `priority`: the owner's chosen position of the key, lowest first, among keys that can serve the
+ * same request. Keys without one keep their default order after every prioritized key.
+ * `private_provider`: set exactly for an organization's private provider key (`BYOK_PRIVATE_PROVIDER_ID_PREFIX`),
+ * whose encrypted envelope then holds `ByokPrivateProviderCredentials` JSON.
+ */
+export const ByokApiKeySettingsSchema = z.object({
+  serve_catalog_models: z.boolean().optional(),
+  priority: z.number().int().nonnegative().optional(),
+  private_provider: ByokPrivateProviderDefinitionSchema.optional(),
+});
+
+export type ByokApiKeySettings = z.infer<typeof ByokApiKeySettingsSchema>;
+
 export const GatewayModelIdSchema = z
   .string()
   .trim()
@@ -3447,6 +3956,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
 });
 
 export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
@@ -3760,45 +4272,33 @@ export const PreferredProviderOrderConfigSchema = z.object({
 
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
 
-export const CUSTOM_PRICING_MAX_MODELS = 500;
+export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
 
-export const CustomPricingSchema = z.object({
-  model: GatewayModelIdSchema,
-  pricing: CustomPricingTiersSchema,
-  /** Human-readable discount shown in the model name; never used in calculations. */
-  discountPercentage: z.number().gt(0).lte(100).optional(),
-  /** Only use this pricing when the upstream response does not report a market cost. */
-  fallbackOnly: z.boolean().optional(),
-});
-
-export type CustomPricing = z.infer<typeof CustomPricingSchema>;
-
-/** Stored as an array because jsonb does not keep object key order. */
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
 export const CustomPricingConfigSchema = z.object({
-  models: z
-    .array(CustomPricingSchema)
-    .max(CUSTOM_PRICING_MAX_MODELS)
+  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
+  free_models: z
+    .array(GatewayModelIdSchema)
+    .max(CUSTOM_PRICING_MAX_FREE_MODELS)
     .superRefine((models, ctx) => {
       const seen = new Set<string>();
-      for (const [index, { model }] of models.entries()) {
+      for (const [index, model] of models.entries()) {
         if (seen.has(model)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Duplicate model "${model}"`,
-            path: [index, 'model'],
-          });
+          ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        // A latest alias is billed at the custom pricing of the model it resolves to.
+        // The gateway decides whether a latest alias is free by the model it resolves to.
         if (model.startsWith('~')) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are billed at their target model's custom pricing, so add an entry for the target model instead.`,
-            path: [index, 'model'],
+            message: `"${model}" is a latest alias. Aliases are free when their target model is, so add the target model instead.`,
+            path: [index],
           });
         }
         seen.add(model);
       }
-    }),
+    })
+    .default([]),
 });
 
 export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;
@@ -3978,6 +4478,11 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // The billed or acting user is blocked (abuse, ToS, deletion), not short on credit.
   'account_blocked',
   'model_not_found',
+  // The runtime does not support the requested variant (thinking effort) for the model.
+  'model_variant_unsupported',
+  // The Kilo account cannot use the session's organization, so the runtime
+  // cannot load the organization's model catalog.
+  'organization_unavailable',
   'github_installation_required',
   'github_ip_allow_list',
   'gitlab_project_access_required',
@@ -4005,6 +4510,10 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'assistant_rate_limited',
   'assistant_rate_limited_byok',
   'assistant_rate_limited_managed',
+  // A ChatGPT plan usage limit on a "Sign in with ChatGPT" connection. It is
+  // not a rate limit that clears in minutes, so it is kept apart from
+  // assistant_rate_limited.
+  'assistant_chatgpt_usage_limit',
   'assistant_unavailable',
   // `assistant_unavailable` collapsed two different gateway outcomes under one
   // label: a real upstream provider connection failure, and the gateway's own
@@ -4034,6 +4543,12 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'session_import_failed',
   'setup_command_failed',
   'container_shutdown',
+  // The review completed, but its provider summary was never published to the
+  // merge request. Set by the web completion gate for GitLab provider reviews,
+  // where the agent posts the note itself and there is no provider-verified
+  // publication signal to trust. Deliberately NOT benign: it is a publish-rate
+  // regression signal, not a customer or billing outcome.
+  'review_summary_not_published',
   // Closed out by the stale review reaper because it sat in a non-terminal state
   // past the reap threshold. Distinct from 'timeout', which means the agent
   // itself timed out; this one means nothing ever reported back at all.
@@ -4076,6 +4591,12 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   // ownership could be either.
   'assistant_rate_limited_byok',
   'assistant_invalid_request_byok',
+  // The customer's own ChatGPT plan allowance ran out. Like a BYOK quota, only
+  // the customer can restore it. 'model_variant_unsupported' and
+  // 'organization_unavailable' are deliberately NOT benign: the first is drift
+  // between the variants we offer and the runtime's list, and in the second
+  // admission accepted an organization that the runtime cannot use.
+  'assistant_chatgpt_usage_limit',
   // Set only by the stale review reaper, which measures cleanup rather than the
   // fault that stranded the review, so alerting on it would count janitorial work
   // as incidents. Every stranded pending review measured on 2026-08-04 traced to

@@ -102,7 +102,7 @@ async function fakeSts() {
       req: workload,
       scope,
       jti: randomUUID(),
-      env: 'development',
+      env: 'staging',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
       .setIssuer('http://localhost:8825')

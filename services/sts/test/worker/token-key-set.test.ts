@@ -111,7 +111,8 @@ function storedAlarm(): Promise<number | null> {
  * would; the shard then tells the key-set object before it answers. Returns the shard's keys.
  */
 async function changeRing(index: number, rewrite: (ring: KeyRing) => KeyRing): Promise<string[]> {
-  await runInDurableObject(shard(index), async (_instance, state) => {
+  await runInDurableObject(shard(index), async (instance, state) => {
+    await instance.getJwks();
     const ring = await state.storage.get<KeyRing>('token-key-ring');
     if (ring === undefined) throw new Error('expected a stored ring');
     await state.storage.put('token-key-ring', rewrite(ring));
@@ -364,13 +365,22 @@ describe('token key-set object', () => {
       const document = await state.storage.get<StoredDocument>(name);
       await state.storage.put(name, { ...document, stale: true });
       await state.storage.deleteAlarm();
-      state.abort('restart');
-    }).catch(() => undefined);
+    });
+    // A separate turn, so the write above is committed before the restart.
+    await runInDurableObject(keySet(), (_instance, state) => state.abort('restart')).catch(
+      () => undefined
+    );
+    expect(await storedDocument()).toMatchObject({ builtAt, stale: true });
+    expect(await storedAlarm()).toBeNull();
     vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
 
+    // The rebuild fails: the alarm retries one retry interval on, well before the refresh-ahead
+    // time a fresh document would be scheduled at.
     const now = Date.now();
     await runInDurableObject(keySet(), instance => instance.alarm());
-    expect(await storedAlarm()).toBeGreaterThanOrEqual(now + TOKEN_KEY_SET_RETRY_MS);
+    const retryAt = await storedAlarm();
+    expect(retryAt).toBeGreaterThanOrEqual(now + TOKEN_KEY_SET_RETRY_MS);
+    expect(retryAt).toBeLessThan(builtAt + TOKEN_JWKS_CACHE_MS - TOKEN_KEY_SET_REFRESH_AHEAD_MS);
     await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
 
     // Within one retry of the document's expiry, the alarm gives up.

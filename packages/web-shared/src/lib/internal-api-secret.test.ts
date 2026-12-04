@@ -1,47 +1,37 @@
-import { installInternalApiSecretRead, readInternalApiSecret } from './internal-api-secret';
+import { readInternalApiSecret } from './internal-api-secret';
+import { installServerSecretRead } from './server-secret';
 
-let mockEnvSecret = 'env-only-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get INTERNAL_API_SECRET() {
-    return mockEnvSecret;
-  },
-}));
+const originalEnv = process.env;
 
 const DELIVERED = 'sts-delivered-secret';
 const installedRead = jest.fn<Promise<string>, []>();
 
 beforeEach(() => {
-  mockEnvSecret = 'env-only-secret';
-  delete process.env.SECRETS_SOURCE;
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   installedRead.mockReset();
   installedRead.mockResolvedValue(DELIVERED);
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 afterEach(() => {
-  delete process.env.SECRETS_SOURCE;
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  process.env = originalEnv;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe('readInternalApiSecret without an installed read (scripts, tests)', () => {
-  it.each([undefined, 'env', 'sts', '', 'secrets-store'])(
-    'returns the configured value whatever SECRETS_SOURCE says (%j)',
-    async source => {
-      if (source !== undefined) process.env.SECRETS_SOURCE = source;
-      await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-    }
-  );
+  it('returns the configured environment value', async () => {
+    await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+  });
 
   it('keeps an empty configured value empty', async () => {
-    mockEnvSecret = '';
+    process.env.INTERNAL_API_SECRET = '';
     await expect(readInternalApiSecret()).resolves.toBe('');
   });
 });
 
 describe('readInternalApiSecret with the installed web read', () => {
   beforeEach(() => {
-    installInternalApiSecretRead(installedRead);
+    installServerSecretRead(installedRead);
   });
 
   it('returns only what the installed read returns', async () => {

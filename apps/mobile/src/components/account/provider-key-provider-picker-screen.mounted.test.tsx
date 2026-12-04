@@ -330,9 +330,7 @@ describe('ProviderKeyProviderPickerScreen', () => {
       { id: 'anthropic', name: 'Anthropic' },
       { id: 'azure', name: 'Azure Foundry' },
       { id: 'bedrock', name: 'AWS Bedrock' },
-      { id: 'bedrock-byok', name: 'Amazon Bedrock (direct)' },
       { id: 'vertex', name: 'Google Vertex AI' },
-      { id: 'vertex-byok', name: 'Google Vertex AI (direct)' },
     ];
     const root = await mount();
 
@@ -342,9 +340,7 @@ describe('ProviderKeyProviderPickerScreen', () => {
       'Anthropic',
       'Azure Foundry',
       'AWS Bedrock',
-      'Amazon Bedrock (direct)',
       'Google Vertex AI',
-      'Google Vertex AI (direct)',
     ]);
 
     act(() => {

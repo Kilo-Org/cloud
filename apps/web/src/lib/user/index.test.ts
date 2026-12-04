@@ -1,12 +1,24 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import {
+  enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   payment_methods,
   kilocode_users,
+  uts_account_import_outbox,
+  uts_auth_import_handoffs,
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  platform_bot_grants,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+  uts_guided_subject_reservations,
   credit_transactions,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -79,6 +91,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  cli_session_retirements,
   spend_alert_settings,
   spend_alert_rules,
   spend_alert_rule_state,
@@ -121,7 +134,6 @@ import {
   model_eval_ingestions,
   microdollar_usage,
   microdollar_usage_metadata,
-  system_prompt_prefix,
   stripe_dispute_actions,
   stripe_dispute_cases,
   stripe_early_fraud_warning_cases,
@@ -166,6 +178,7 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { reserveGuidedSubjects } from '@kilocode/web-shared/lib/uts-bff/guided-subject-owner';
 import {
   softDeleteUser,
   anonymizeCloudUserData,
@@ -222,7 +235,6 @@ import type * as EmailModule from '@kilocode/web-shared/lib/email';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   BOUNCER_URL: 'https://bouncer.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -287,7 +299,9 @@ const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({})
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   // Read through a wrapper: the factory runs while the module graph loads,
   // before the const below is initialized.
-  r2Client: { send: (command: { input: { Key?: string } }) => mockR2Send(command) },
+  getR2Client: async () => ({
+    send: (command: { input: { Key?: string } }) => mockR2Send(command),
+  }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
@@ -323,6 +337,17 @@ function chatGptConnectionColumns(accessToken: string) {
     status: 'connected',
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('User', () => {
   // Shared cleanup for all tests in this suite to prevent data pollution
@@ -1053,6 +1078,34 @@ describe('User', () => {
       if (!signedIn.success) return;
       expect(signedIn.isNew).toBe(false);
       expect(verifyAdmission).not.toHaveBeenCalled();
+    });
+
+    it('assigns distinct numeric ids to new users from the column default', async () => {
+      const createUser = async (email: string) => {
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'Numeric Id User',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'email',
+            provider_account_id: email,
+          },
+          undefined,
+          true,
+          new Headers({ 'x-forwarded-for': '203.0.113.71' })
+        );
+        expect(result.success).toBe(true);
+        if (!result.success) throw new Error('Expected user creation to succeed');
+        return result.user;
+      };
+
+      const first = await createUser('numeric-id-first@example.com');
+      const second = await createUser('numeric-id-second@example.com');
+
+      expect(first.user_numeric_id).toEqual(expect.any(Number));
+      expect(second.user_numeric_id).toEqual(expect.any(Number));
+      expect(first.user_numeric_id).not.toBe(second.user_numeric_id);
     });
 
     describe('while email signups are disabled', () => {
@@ -1981,6 +2034,100 @@ describe('User', () => {
       });
     });
 
+    it('lets a same-account WorkOS relink settle before guided reservation locks the account', async () => {
+      const user = await insertTestUser({ web_session_pepper: randomUUID() });
+      const subject = randomUUID();
+      const registration = 'workos-guide-test-client';
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'workos',
+        provider_account_id: randomUUID(),
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      await db.execute(sql`CREATE FUNCTION public.test_pause_workos_relink() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(901051, 243); RETURN NEW; END; $$`);
+      await db.execute(sql`CREATE TRIGGER test_pause_workos_relink
+        AFTER INSERT ON public.user_auth_provider FOR EACH ROW WHEN (NEW.provider = 'workos')
+        EXECUTE FUNCTION public.test_pause_workos_relink()`);
+      jest.replaceProperty(process, 'env', { ...process.env, WORKOS_CLIENT_ID: registration });
+      const pending: Promise<unknown>[] = [];
+      try {
+        const { relink, reservation } = await db.transaction(async gate => {
+          const waiter = async (blocker: number) => {
+            for (let i = 0; i < 200; i++) {
+              const { rows } = await gate.execute<{ pid: number }>(sql`SELECT pid FROM pg_locks
+                WHERE locktype = 'advisory' AND NOT granted AND ${blocker} = ANY(pg_blocking_pids(pid))`);
+              const row = rows[0];
+              if (row) return row.pid;
+            }
+            throw new Error('Expected a transaction waiting on the subject lock');
+          };
+          const { rows } = await gate.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          const backend = rows[0];
+          if (!backend) throw new Error('Missing gate backend');
+          await gate.execute(sql`SELECT pg_advisory_xact_lock(901051, 243)`);
+          const relink = createOrUpdateUser(
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: user.google_user_name,
+              google_user_image_url: '',
+              hosted_domain: null,
+              provider: 'workos',
+              provider_account_id: subject,
+            },
+            undefined,
+            true
+          );
+          pending.push(relink);
+          const relinkPid = await waiter(backend.pid);
+          const reservation = reserveGuidedSubjects(
+            user.id,
+            randomUUID(),
+            [
+              {
+                provider: 'workos',
+                issuer: 'https://api.workos.com',
+                registration,
+                subject,
+              },
+            ],
+            user.web_session_pepper,
+            async () => ({ ok: true })
+          );
+          pending.push(reservation);
+          await waiter(relinkPid);
+          await gate
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, user.id))
+            .for('no key update', { noWait: true });
+          return { relink, reservation };
+        });
+        await expect(relink).resolves.toMatchObject({
+          success: true,
+          user: { id: user.id },
+        });
+        await expect(reservation).resolves.toBe('stale');
+        expect(
+          await db.query.user_auth_provider.findMany({
+            where: eq(user_auth_provider.kilo_user_id, user.id),
+            columns: { provider_account_id: true },
+          })
+        ).toEqual([{ provider_account_id: subject }]);
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.kilo_user_id, user.id),
+          })
+        ).toBeUndefined();
+      } finally {
+        await Promise.allSettled(pending);
+        jest.restoreAllMocks();
+        await db.execute(sql`DROP TRIGGER test_pause_workos_relink ON public.user_auth_provider`);
+        await db.execute(sql`DROP FUNCTION public.test_pause_workos_relink()`);
+      }
+    });
+
     it('names the sign-in methods an SSO link replaced', async () => {
       const existingUser = await insertTestUser({ google_user_email: 'sso-replace@example.com' });
       const providerRow = (provider: AuthProviderId, providerAccountId: string) => ({
@@ -2672,6 +2819,79 @@ describe('User', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
 
+    it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const id = crypto.randomUUID();
+      await db.insert(cli_session_retirements).values(
+        [user, other].map(owner => ({
+          kilo_user_id: owner.id,
+          session_id: id,
+          erase_root_session_id: id,
+          erase_after: owner.id === user.id ? new Date().toISOString() : null,
+        }))
+      );
+
+      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
+        SoftDeletePreconditionError
+      );
+      expect(
+        await db
+          .select()
+          .from(cli_session_retirements)
+          .where(eq(cli_session_retirements.session_id, id))
+      ).toHaveLength(2);
+      await db
+        .update(cli_session_retirements)
+        .set({ erase_after: null })
+        .where(eq(cli_session_retirements.kilo_user_id, user.id));
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      expect(
+        await db
+          .select({ owner: cli_session_retirements.kilo_user_id })
+          .from(cli_session_retirements)
+          .where(eq(cli_session_retirements.session_id, id))
+      ).toEqual([{ owner: other.id }]);
+    });
+
+    it('replaces queued authority PII with a terminal deletion event', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      });
+      const user = await insertTestUser();
+      try {
+        await withWebAuthorityWriter(tx =>
+          enqueueUserAuthority(
+            tx,
+            user.id,
+            primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
+          )
+        );
+        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        const events = await db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        expect(events).toEqual([
+          expect.objectContaining({
+            kind: 'revoke',
+            body: { actor: 'system:account-deletion', reason: 'account_deleted' },
+          }),
+        ]);
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
     it('waits for an in-flight GitHub identity writer before it locks the user', async () => {
       const user = await insertTestUser();
       let release: () => void = () => {};
@@ -3256,6 +3476,72 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('anonymizes bot consent while retaining its revocation record', async () => {
+      const user = await insertTestUser();
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'slack',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-workspace',
+        provider_account_id: 'test-actor',
+        kilo_user_id: user.id,
+      });
+      try {
+        await softDeleteUser(user.id);
+        const [link] = await db
+          .select()
+          .from(platform_bot_grants)
+          .where(eq(platform_bot_grants.grant_id, grantId));
+        expect(link).toMatchObject({
+          kilo_user_id: null,
+          provider_account_id: null,
+          revoked_at: expect.any(String),
+        });
+      } finally {
+        await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+      }
+    });
+
+    it('anonymizes the deleted account reservation while preserving its ownership fence', async () => {
+      const user = await insertTestUser({ id: `oauth/github:guided-${randomUUID()}` });
+      const other = await insertTestUser();
+      const mine = {
+        subject_digest: randomUUID(),
+        kilo_user_id: user.id,
+        attempt_id: randomUUID(),
+      };
+      const theirs = {
+        subject_digest: randomUUID(),
+        kilo_user_id: other.id,
+        attempt_id: randomUUID(),
+      };
+      await db.insert(uts_guided_subject_reservations).values([mine, theirs]);
+      try {
+        await softDeleteUser(user.id);
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.subject_digest, mine.subject_digest),
+          })
+        ).toMatchObject({ ...mine, kilo_user_id: null, attempt_id: null });
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.subject_digest, theirs.subject_digest),
+          })
+        ).toMatchObject(theirs);
+      } finally {
+        await db
+          .delete(uts_guided_subject_reservations)
+          .where(
+            inArray(uts_guided_subject_reservations.subject_digest, [
+              mine.subject_digest,
+              theirs.subject_digest,
+            ])
+          );
+      }
+    });
+
     it('anonymizes the matching signup settings editor without changing the settings', async () => {
       const editor = await insertTestUser({ id: `oauth/github:signup-settings-${randomUUID()}` });
       const otherUser = await insertTestUser();
@@ -4940,14 +5226,31 @@ describe('User', () => {
       expect(await db.select().from(deleted_user_email_tombstones)).toEqual([tombstone]);
     });
 
-    it('should delete auth providers', async () => {
+    it('deletes auth providers and their stored and staged import proof', async () => {
       const user = await insertTestUser();
+      const proof = {
+        provider: 'google',
+        providerAccountId: `google-${user.id}`,
+        subject: `google-${user.id}`,
+        issuer: 'https://accounts.google.com',
+        clientId: 'local-google-registration',
+        verifiedEmail: user.google_user_email,
+        googleHostedDomain: null,
+        observedAt: new Date().toISOString(),
+      };
       await db.insert(user_auth_provider).values({
         kilo_user_id: user.id,
         provider: 'google',
         provider_account_id: `google-${user.id}`,
         email: user.google_user_email,
         avatar_url: user.google_user_image_url,
+        uts_import_proof: proof,
+      });
+      await db.insert(uts_auth_import_handoffs).values({
+        id: randomUUID(),
+        user_id: user.id,
+        observation: proof,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       });
 
       await softDeleteUser(user.id);
@@ -4957,6 +5260,11 @@ describe('User', () => {
         .from(user_auth_provider)
         .where(eq(user_auth_provider.kilo_user_id, user.id));
       expect(providers).toHaveLength(0);
+      expect(
+        await db.query.uts_auth_import_handoffs.findFirst({
+          where: eq(uts_auth_import_handoffs.user_id, user.id),
+        })
+      ).toBeUndefined();
     });
 
     it('should delete passkey credentials, passkey challenges and sign-in tickets for the user', async () => {
@@ -5593,6 +5901,148 @@ describe('User', () => {
       expect(remainingForOtherUser).toHaveLength(1);
     });
 
+    describe('UTS import erasure', () => {
+      const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+
+      beforeEach(() => {
+        process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+      });
+      afterEach(() => {
+        if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+        else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
+      });
+
+      it('does not read the import relation when scrubbing is unset', async () => {
+        delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+        const neverEnabled = await insertTestUser();
+        const optedIn = await insertTestUser();
+        await db.execute(
+          sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
+        );
+        try {
+          await softDeleteUser(neverEnabled.id);
+          const [deleted] = await db
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, neverEnabled.id));
+          expect(deleted.google_user_name).toBe('Deleted User');
+          process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+          await expect(softDeleteUser(optedIn.id)).rejects.toThrow(
+            'UTS account import cleanup failed'
+          );
+        } finally {
+          await db.execute(
+            sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN disabled_lookup_fixture TO user_id`
+          );
+        }
+      });
+
+      it('scrubs the raw UTS import ID without reopening the deletion fence', async () => {
+        const user = await insertTestUser({ id: `oauth/deletion-fixture-${randomUUID()}` });
+        await enqueueUtsAccountImport(user.id);
+        const [queued] = await db
+          .select()
+          .from(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, user.id));
+        if (!queued) throw new Error('Missing import fixture');
+        const sameFence = eq(uts_account_import_outbox.subject_key, queued.subject_key);
+        try {
+          await softDeleteUser(user.id);
+          await enqueueUtsAccountImport(user.id);
+          const [deleted] = await db.select().from(uts_account_import_outbox).where(sameFence);
+          expect(deleted).toMatchObject({
+            subject_key: queued.subject_key,
+            user_id: null,
+            status: 'deleted',
+            claim_id: null,
+          });
+          expect(
+            await db
+              .select()
+              .from(uts_account_import_outbox)
+              .where(eq(uts_account_import_outbox.user_id, user.id))
+          ).toHaveLength(0);
+        } finally {
+          await db.delete(uts_account_import_outbox).where(sameFence);
+        }
+      });
+
+      it('completes deletion when the optional UTS import relation does not exist', async () => {
+        const user = await insertTestUser();
+        await db.execute(
+          sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
+        );
+        const report = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await softDeleteUser(user.id);
+          const [deleted] = await db
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, user.id));
+          expect(deleted.google_user_name).toBe('Deleted User');
+          expect(report).not.toHaveBeenCalled();
+        } finally {
+          report.mockRestore();
+          await db.execute(
+            sql`ALTER TABLE web_uts_import.uts_import_outbox_fixture RENAME TO uts_account_import_outbox`
+          );
+        }
+      });
+
+      it('skips absent rows and rolls back deletion when an existing row cannot be erased', async () => {
+        const unqueued = await insertTestUser();
+        const queued = await insertTestUser();
+        await enqueueUtsAccountImport(queued.id);
+        await db.execute(sql`
+        CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'fixture dependency is missing' USING ERRCODE = '42P01'; END $$;
+        CREATE TRIGGER reject_scrub_fixture BEFORE UPDATE ON ${uts_account_import_outbox}
+        FOR EACH STATEMENT EXECUTE FUNCTION web_uts_import.reject_scrub_fixture();
+      `);
+        try {
+          await softDeleteUser(unqueued.id);
+          await expect(softDeleteUser(queued.id)).rejects.toThrow(
+            'UTS account import cleanup failed'
+          );
+          const [unchanged] = await db
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, queued.id));
+          expect(unchanged).toMatchObject({
+            google_user_email: queued.google_user_email,
+            blocked_reason: queued.blocked_reason,
+          });
+          expect(
+            await db
+              .select({ status: uts_account_import_outbox.status })
+              .from(uts_account_import_outbox)
+              .where(eq(uts_account_import_outbox.user_id, queued.id))
+          ).toEqual([{ status: 'pending' }]);
+        } finally {
+          await db.execute(
+            sql`DROP TRIGGER reject_scrub_fixture ON ${uts_account_import_outbox}; DROP FUNCTION web_uts_import.reject_scrub_fixture()`
+          );
+        }
+        const [pending] = await db
+          .select({ key: uts_account_import_outbox.subject_key })
+          .from(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, queued.id));
+        if (!pending) throw new Error('Missing rollback fixture');
+        await softDeleteUser(queued.id);
+        const fence = eq(uts_account_import_outbox.subject_key, pending.key);
+        expect(
+          await db
+            .select({
+              status: uts_account_import_outbox.status,
+              userId: uts_account_import_outbox.user_id,
+            })
+            .from(uts_account_import_outbox)
+            .where(fence)
+        ).toEqual([{ status: 'deleted', userId: null }]);
+        await db.delete(uts_account_import_outbox).where(fence);
+      });
+    });
+
     it('should anonymize organization audit logs', async () => {
       const user = await insertTestUser();
       // A second member, so the suite can prove a row about someone else keeps
@@ -5907,96 +6357,6 @@ describe('User', () => {
       expect(retained?.promoterEmail).toBe(otherPromoter.google_user_email);
     });
 
-    it('should nullify user_prompt_prefix and system_prompt_prefix_id in microdollar_usage_metadata for soft-deleted user', async () => {
-      const user1 = await insertTestUser();
-      const user2 = await insertTestUser();
-
-      const [spp] = await db
-        .insert(system_prompt_prefix)
-        .values({ system_prompt_prefix: `Test system prompt prefix ${randomUUID()}` })
-        .returning({ id: system_prompt_prefix.system_prompt_prefix_id });
-      if (!spp) throw new Error('Failed to insert system prompt prefix');
-
-      const user1UsageId = randomUUID();
-      const user2UsageId = randomUUID();
-
-      await db.insert(microdollar_usage).values([
-        {
-          id: user1UsageId,
-          kilo_user_id: user1.id,
-          cost: 1000,
-          input_tokens: 100,
-          output_tokens: 50,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: new Date().toISOString(),
-          provider: 'anthropic',
-          model: 'claude-3-5-sonnet',
-          has_error: false,
-        },
-        {
-          id: user2UsageId,
-          kilo_user_id: user2.id,
-          cost: 2000,
-          input_tokens: 200,
-          output_tokens: 100,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: new Date().toISOString(),
-          provider: 'anthropic',
-          model: 'claude-3-5-sonnet',
-          has_error: false,
-        },
-      ]);
-
-      await db.insert(microdollar_usage_metadata).values([
-        {
-          id: user1UsageId,
-          message_id: 'msg-1',
-          user_prompt_prefix: 'My private user prompt prefix 1',
-          system_prompt_prefix_id: spp.id,
-          system_prompt_length: 500,
-          max_tokens: 4096,
-          latency: 1.25,
-        },
-        {
-          id: user2UsageId,
-          message_id: 'msg-2',
-          user_prompt_prefix: 'My private user prompt prefix 2',
-          system_prompt_prefix_id: spp.id,
-          system_prompt_length: 500,
-          max_tokens: 4096,
-          latency: 2.5,
-        },
-      ]);
-
-      await softDeleteUser(user1.id);
-
-      const [user1Meta] = await db
-        .select()
-        .from(microdollar_usage_metadata)
-        .where(eq(microdollar_usage_metadata.id, user1UsageId));
-      expect(user1Meta).toBeDefined();
-      expect(user1Meta?.user_prompt_prefix).toBeNull();
-      expect(user1Meta?.system_prompt_prefix_id).toBeNull();
-      expect(user1Meta?.max_tokens).toBe(4096);
-      expect(user1Meta?.latency).toBe(1.25);
-
-      const [user2Meta] = await db
-        .select()
-        .from(microdollar_usage_metadata)
-        .where(eq(microdollar_usage_metadata.id, user2UsageId));
-      expect(user2Meta).toBeDefined();
-      expect(user2Meta?.user_prompt_prefix).toBe('My private user prompt prefix 2');
-      expect(user2Meta?.system_prompt_prefix_id).toBe(spp.id);
-
-      const [retainedSpp] = await db
-        .select()
-        .from(system_prompt_prefix)
-        .where(eq(system_prompt_prefix.system_prompt_prefix_id, spp.id));
-      expect(retainedSpp).toBeDefined();
-    });
-
     it('should anonymize kiloclaw admin audit logs where user is target', async () => {
       const targetUser = await insertTestUser();
       const adminUser = await insertTestUser();
@@ -6088,8 +6448,8 @@ describe('User', () => {
     it('should anonymize auth audit logs naming the user or the hash of their email', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();
-      const userEmailHash = authAuditEmailHash(user.google_user_email);
-      const otherEmailHash = authAuditEmailHash(otherUser.google_user_email);
+      const userEmailHash = await authAuditEmailHash(user.google_user_email);
+      const otherEmailHash = await authAuditEmailHash(otherUser.google_user_email);
 
       await db.insert(auth_audit_logs).values([
         {
@@ -6160,7 +6520,7 @@ describe('User', () => {
           outcome: 'failure',
           method: 'github',
           failure_reason: 'account_blocked',
-          subject_email_hash: authAuditEmailHash(providerEmail),
+          subject_email_hash: await authAuditEmailHash(providerEmail),
           metadata: { marker: 'provider-attempt' },
         })
         .returning({ id: auth_audit_logs.id });
@@ -6183,7 +6543,7 @@ describe('User', () => {
       const otherUser = await insertTestUser();
       // The other account signed in with an address the deleted user also holds,
       // e.g. after it changed hands.
-      const sharedHash = authAuditEmailHash(user.google_user_email);
+      const sharedHash = await authAuditEmailHash(user.google_user_email);
       const [inserted] = await db
         .insert(auth_audit_logs)
         .values({

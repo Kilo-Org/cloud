@@ -25,31 +25,36 @@
   // src/lib/notification-history-prune.ts.
   "triggers": { "crons": ["41 3 * * *"] },
   "vars": {
+    // `WORKER_ENV` also fixes where every runtime secret read goes
+    // (src/secrets.ts): `production` reads the STS bundle over the `STS`
+    // binding and never falls back to the Secrets Store; `staging` and
+    // `development` (local `wrangler dev`, through .dev.vars.example) read the
+    // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
+    "GLANCEABLE_SNAPSHOT_SENDER_AUTH": "sts",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // The AI Gateway's low-balance push is its own STS-only contract on
+    // `/internal/v1/dispatch`: the Gateway holds no shared secret for this
+    // route, its registered scope admits `kind: low_balance` only, and the
+    // contract is enabled only by this exact value.
+    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "sts-only",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the
     // client appends `.push-type.liveactivity`. The team and key ids are public
     // identifiers, so they live here; the .p8 itself is a runtime secret, read
-    // from the source SECRETS_SOURCE below selects.
+    // from the STS bundle.
     // Until all four values are present the worker logs "credentials missing"
     // and skips Live Activity delivery.
     "APNS_TOPIC": "com.kilocode.kiloapp",
     "APNS_TEAM_ID": "X96D76J65Z",
     "APNS_KEY_ID": "KRYMZL626P",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store
-    // bindings below) or `sts` (the STS bundle over the `STS` binding). An
-    // absent value means `secrets-store`; any other value refuses every read.
-    // The `sts` source never falls back to the Secrets Store. Local `wrangler
-    // dev` stays on `secrets-store` through .dev.vars.example, so it never
-    // reads a bundle.
-    "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same
-    // bytes, under either source (src/secrets-compare.ts): once per isolate
-    // for the APNs key, the signer and the internal secret after an admitted
-    // request, with Expo on its own line, and once per isolate and route for a
-    // refused credential's own name. Only `true` turns it on, and only when
-    // WORKER_ENV is `production`; it never changes the source or an answer.
-    "SECRETS_COMPARE_ENABLED": "true",
+    // The bearer families the user routes accept. `legacy-and-uts` keeps every
+    // legacy bearer admitted and adds UTS access tokens for the routes whose
+    // contract names a scope (src/auth.ts). The feed binding below is what
+    // verifies them.
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
 
   "routes": [
@@ -103,21 +108,27 @@
     // `props.caller` is what STS authorizes on and must equal this Worker's
     // top-level name. This config deploys only production, so it binds the
     // production `sts`; services/sts/policy/notifications.yaml grants the four
-    // names. Production selects `sts`, so every runtime secret read goes over
-    // this binding.
+    // names. Production reads every runtime secret over this binding.
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "notifications" },
     },
+    // The UTS revocation feed and key set. `props.caller` is the Worker's own
+    // deployed name; services/uts-feed/src/reader.ts admits it in production.
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "notifications" },
+    },
   ],
 
-  // Secrets Store bindings: the `secrets-store` source reads these; under
-  // `sts` only the comparison reads them, never to answer a request. They stay
-  // bound, so a rollback is one redeploy with SECRETS_SOURCE set to
-  // `secrets-store` and SECRETS_COMPARE_ENABLED left `true`: the comparison
-  // runs under either source and never changes an answer.
+  // Secrets Store bindings. Production never reads them (src/secrets.ts);
+  // they stay bound so reverting the change that removed the production
+  // Secrets Store read is one redeploy, and local `wrangler dev` reads its
+  // seeded copies through them.
   "secrets_store_secrets": [
     {
       // The APNs .p8 auth key, stored as one line: `pemToDer()` strips every
@@ -171,7 +182,6 @@
       "vars": {
         "WORKER_ENV": "staging",
         "NOTIFICATIONS_PUSH_ENABLED": "false",
-        "SECRETS_SOURCE": "secrets-store",
       },
       // The staging database, cache disabled; never the production config.
       "hyperdrive": [

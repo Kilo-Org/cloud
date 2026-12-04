@@ -62,7 +62,6 @@ const GUARDRAIL_OPTIONS = (['input', 'output'] as const).map(guardrail => ({
 const COLUMNS = [
   { label: 'Time' },
   { label: 'User' },
-  { label: 'Model' },
   { label: 'Guardrail' },
   { label: 'Decision' },
   { label: 'Detectors fired' },
@@ -121,11 +120,6 @@ function EnkryptUsageTableRow({
       <TableCell className="max-w-48">
         <div className="truncate" title={row.user.email ?? row.user.id}>
           {userLabel(row.user)}
-        </div>
-      </TableCell>
-      <TableCell className="max-w-56">
-        <div className="truncate font-mono text-xs" title={row.model ?? undefined}>
-          {row.model ?? ABSENT_CELL}
         </div>
       </TableCell>
       <TableCell>{GUARDRAIL_LABELS[row.guardrail]}</TableCell>

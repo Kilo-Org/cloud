@@ -464,9 +464,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (تسجيل الدخول عبر ChatGPT)",
         "xiaomi": "Xiaomi (الدفع حسب الاستخدام)",
-        "zai": "Z.ai (الدفع حسب الاستخدام)",
-        "bedrockByok": "Amazon Bedrock (مباشر)",
-        "vertexByok": "Google Vertex AI (مباشر)"
+        "zai": "Z.ai (الدفع حسب الاستخدام)"
       },
       "modelMappings": "تعيينات النماذج",
       "modelMappingsDescription": "وجّه نموذجًا من البوابة إلى اسم نشر مخصص.",
@@ -1481,7 +1479,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ثبّت تطبيق Kilo على GitHub لمزامنة تنبيهات Dependabot تلقائيًا وإدارة النتائج الأمنية في مستودعاتك.",
-      "connectOwnerOnly": "اطلب من مالك المؤسسة أو المشرف ربط {{platform}}.",
       "connectTitle": "اربط GitHub للبدء",
       "couldNotLoad": "تعذّر تحميل وكيل الأمان.",
       "installApp": "تثبيت تطبيق GitHub",
@@ -5361,9 +5358,9 @@
     "topModels": "أكثر النماذج استخدامًا",
     "topFeatures": "أكثر الميزات استخدامًا",
     "emptyTitle": "لا يوجد استخدام في هذه الفترة",
-    "unavailableTitle": "الاستخدام غير متاح",
-    "unavailableDescription": "لم يتم إعداد الاستخدام لمساحة العمل هذه. تواصل مع الدعم إذا كنت تتوقع ظهور الاستخدام هنا.",
     "orgSelfNotice": "أنت تشاهد استخدامك الخاص في هذه المؤسسة.",
+    "historyPartialNotice": "الاستخدام قبل {{date}} غير متاح بعد، لذا قد تكون هذه الإجماليات غير مكتملة.",
+    "historyNotBuiltNotice": "سجل الاستخدام غير متاح بعد.",
     "viewDetails": "عرض تفاصيل الاستخدام",
     "orgSelfEntryTitle": "استخدامك"
   },

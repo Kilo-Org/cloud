@@ -6,6 +6,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import { eq, and, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -20,7 +21,14 @@ import {
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { updateRepositoriesForIntegration } from '@/lib/integrations/db/platform-integrations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
-import { resetCodeReviewConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import {
+  resetCodeReviewConfigForOwner,
+  type AgentConfigOwner,
+} from '@/lib/agent-config/db/agent-configs';
+import {
+  enrollGitLabForgeGrant,
+  gitLabCredentialIssuer,
+} from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -80,6 +88,7 @@ import {
   type StoredProjectTokenRemoval,
 } from '@/lib/integrations/platforms/gitlab/project-token-handles';
 import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
   GitLabPersonalAccessTokenMetadataSchema,
   GitLabProjectAccessTokenMetadataSchema,
 } from '@kilocode/worker-utils/gitlab-credential';
@@ -270,23 +279,33 @@ export async function getValidGitLabToken(
   );
 }
 
-export async function getValidGitLabProjectAccessToken(
+export function getValidGitLabProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor
+): Promise<string> {
+  return readGitLabProjectAccessToken(integration, projectId, actor, false);
+}
+
+async function readGitLabProjectAccessToken(
+  integration: PlatformIntegration,
+  projectId: string | number,
+  actor: GitLabCredentialActor,
+  enrollment: boolean
 ): Promise<string> {
   const metadata = requireMetadataRecord(integration.metadata);
   const expectedInstanceUrl = normalizeInstanceUrl(
     readOptionalMetadataString(metadata, 'gitlab_instance_url')
   );
-  return requireAvailableGitLabCredential(
-    await fetchGitLabCredential(actor, {
-      credential: 'project-exact',
-      integrationId: integration.id,
-      projectId: requireGitLabProjectId(projectId),
-    }),
-    expectedInstanceUrl
-  );
+  const selector = {
+    credential: 'project-exact',
+    integrationId: integration.id,
+    projectId: requireGitLabProjectId(projectId),
+  } as const;
+  const result = enrollment
+    ? await fetchGitLabCredential(actor, selector, 'enrollment')
+    : await fetchGitLabCredential(actor, selector);
+  return requireAvailableGitLabCredential(result, expectedInstanceUrl);
 }
 
 /**
@@ -815,6 +834,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
         'client_id',
         'client_secret',
         'auth_type',
+        GITLAB_FORGE_GRANT_METADATA_KEY,
       ],
     });
     await tx
@@ -988,10 +1008,45 @@ async function validateStoredProjectAccessToken(
  * @param projectId - GitLab project ID
  * @returns The Project Access Token to use for API calls
  */
-export async function getOrCreateProjectAccessToken(
+export function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor
+): Promise<string> {
+  return gitLabCredentialIssuer() === 'uts'
+    ? getValidGitLabProjectAccessToken(integration, projectId, actor)
+    : provisionGitLabProjectAccessToken(integration, projectId, actor, false);
+}
+
+export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {
+  const outcome = await enrollGitLabForgeGrant(owner, userId, (integration, projectId, actor) =>
+    provisionGitLabProjectAccessToken(integration, projectId, actor, true)
+  );
+  if (outcome === 'denied') {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Sign in again before enabling GitLab reviews.',
+    });
+  }
+  if (outcome === 'unavailable') {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'GitLab project authorization is temporarily unavailable.',
+    });
+  }
+  if (outcome === 'connection_changed') {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'GitLab authorization changed. Reload the integration and try again.',
+    });
+  }
+}
+
+async function provisionGitLabProjectAccessToken(
+  integration: PlatformIntegration,
+  projectId: string | number,
+  actor: GitLabCredentialActor,
+  enrollment: boolean
 ): Promise<string> {
   const metadata = integration.metadata as GitLabIntegrationMetadata | null;
   const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
@@ -1032,7 +1087,12 @@ export async function getOrCreateProjectAccessToken(
 
     if (!isExpiringSoon) {
       // Validate the token is still valid on GitLab (might have been manually revoked)
-      const projectToken = await getValidGitLabProjectAccessToken(integration, projectIdStr, actor);
+      const projectToken = await readGitLabProjectAccessToken(
+        integration,
+        projectIdStr,
+        actor,
+        enrollment
+      );
       const validation = await validateStoredProjectAccessToken(projectToken, instanceUrl);
 
       if (validation.status === 'unverified') {
@@ -1416,8 +1476,7 @@ const GITLAB_REPOSITORY_SYNC_WARNING =
 async function cacheConnectedGitLabRepositories(
   integrationId: string,
   token: string,
-  instanceUrl: string,
-  discardOnFailure: boolean
+  instanceUrl: string
 ): Promise<string | undefined> {
   try {
     const repos = await fetchGitLabProjects(token, instanceUrl);
@@ -1431,21 +1490,7 @@ async function cacheConnectedGitLabRepositories(
     logExceptInTest('[connectWithPAT] Repository sync failed after commit', {
       integrationId,
       error: error instanceof Error ? error.message : String(error),
-      discardOnFailure,
     });
-    if (discardOnFailure) {
-      try {
-        await db
-          .update(platform_integrations)
-          .set({ repositories: null, repositories_synced_at: null })
-          .where(eq(platform_integrations.id, integrationId));
-      } catch (clearError) {
-        logExceptInTest('[connectWithPAT] Failed to discard stale repositories', {
-          integrationId,
-          error: clearError instanceof Error ? clearError.message : String(clearError),
-        });
-      }
-    }
     return GITLAB_REPOSITORY_SYNC_WARNING;
   }
 }
@@ -1558,12 +1603,23 @@ export async function connectWithPAT(
 
     await db.transaction(async tx => {
       existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
+      const [currentIntegration] = await tx
+        .select({
+          platform_account_id: platform_integrations.platform_account_id,
+          platform_installation_id: platform_integrations.platform_installation_id,
+        })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, existingIntegration.id))
+        .for('update')
+        .limit(1);
+      const currentAccountId =
+        currentIntegration?.platform_account_id ?? currentIntegration?.platform_installation_id;
       isInstanceChange = storedInstanceUrlChanges(
         readStoredInstanceUrl(existingMetadata),
         normalizedInstanceUrl
       );
       isAccountChange =
-        !isInstanceChange && existingAccountId !== null && existingAccountId !== connectedAccountId;
+        !isInstanceChange && currentAccountId != null && currentAccountId !== connectedAccountId;
       if (!instanceChangeRequested && isInstanceChange) {
         throw new TRPCError({
           code: 'CONFLICT',
@@ -1620,6 +1676,7 @@ export async function connectWithPAT(
           'token_expires_at',
           'client_id',
           'client_secret',
+          GITLAB_FORGE_GRANT_METADATA_KEY,
           ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
         ],
       });
@@ -1636,10 +1693,16 @@ export async function connectWithPAT(
           auth_invalid_at: null,
           auth_invalid_reason: null,
           suspended_at: null,
+          ...(isInstanceChange || isAccountChange
+            ? { repositories: null, repositories_synced_at: null }
+            : {}),
           suspended_by: null,
           updated_at: new Date().toISOString(),
         })
         .where(eq(platform_integrations.id, existingIntegration.id));
+      if (isInstanceChange || isAccountChange) {
+        await fenceInstallationWorkGrants(tx, [existingIntegration.id]);
+      }
 
       if (isInstanceChange) {
         await tx
@@ -1745,8 +1808,7 @@ export async function connectWithPAT(
     const syncWarning = await cacheConnectedGitLabRepositories(
       existingIntegration.id,
       token,
-      normalizedInstanceUrl,
-      isInstanceChange
+      normalizedInstanceUrl
     );
 
     return {
@@ -1842,8 +1904,7 @@ export async function connectWithPAT(
   const syncWarning = await cacheConnectedGitLabRepositories(
     integration.id,
     token,
-    normalizedInstanceUrl,
-    false
+    normalizedInstanceUrl
   );
 
   return {

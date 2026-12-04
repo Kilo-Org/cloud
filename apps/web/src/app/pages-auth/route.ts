@@ -22,8 +22,8 @@ function invalidLink(): NextResponse {
 /**
  * Signs a person in to a Pages deployment with their Kilo session.
  *
- * Pages sends the browser here with its `audience` (`pages` or `pages-dev`) and
- * a `state`. A person without a session signs in first and comes back. The
+ * Pages sends the browser here with its `audience` (`pages-dev`) and a
+ * `state`. A person without a session signs in first and comes back. The
  * browser is then sent to the deployment's fixed callback, which Kilo looks up
  * from the audience, with a short-lived code and the same `state`, and Pages
  * trades the code for who signed in (`/api/pages-auth/exchange`).
@@ -41,8 +41,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   if (
     !audience ||
     !state ||
-    !isPagesAuthAudience(audience) ||
-    !PAGES_AUTH_STATE_PATTERN.test(state)
+    !PAGES_AUTH_STATE_PATTERN.test(state) ||
+    !(await isPagesAuthAudience(audience))
   ) {
     return invalidLink();
   }
@@ -52,8 +52,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     `/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`
   );
 
-  const code = createPagesAuthCode({ userId: user.id, audience, state });
-  const callbackUrl = pagesAuthCallbackUrl(audience, { code, state });
+  const code = await createPagesAuthCode({ userId: user.id, audience, state });
+  const callbackUrl = await pagesAuthCallbackUrl(audience, { code, state });
   if (!callbackUrl) return invalidLink();
   const response = NextResponse.redirect(callbackUrl, 303);
   response.headers.set('Cache-Control', 'no-store');

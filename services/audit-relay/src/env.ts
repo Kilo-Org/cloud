@@ -16,7 +16,7 @@ export type Env = SecretsEnv & {
   AUDIT_VERIFIER: DurableObjectNamespace<VerifierDO>;
   AXIOM_DATASET: string;
   AXIOM_URL: string;
-  /** Test-only override of `VERIFY_SLICE_OBJECTS`; no deployed environment sets it. */
-  AUDIT_VERIFY_SLICE_OBJECTS?: string;
   AUDIT_ENVIRONMENT: AuditEnvironment;
+  CREDENTIAL_ISSUANCE_RECEIPTS?: string;
+  CREDENTIAL_ISSUANCE_WEB_QUEUE?: Pick<Queue<Uint8Array>, 'send'>;
 };

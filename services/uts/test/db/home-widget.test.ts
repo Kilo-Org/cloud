@@ -15,6 +15,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { revokedWidgetGrants } from '../../src/widget-grant-status';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
 
 /**
@@ -614,5 +615,26 @@ describe('the home-widget exchange in an organization', () => {
       revoke_reason: 'member_removed',
     });
     expect((await grantRow(parent.grantId)).status).toBe('active');
+  });
+});
+
+describe('widget grant status reads', () => {
+  it('answers only a non-active widget child grant, never the ordinary app grant', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = ANY($1::uuid[])`,
+      [[widget.grantId, parent.grantId]]
+    );
+    const store = new IdentityStore(app);
+    const answered = await revokedWidgetGrants(store, [widget.grantId, parent.grantId]);
+    expect(answered).toEqual([widget.grantId]);
+  });
+
+  it('does not answer a widget grant that is still active', async () => {
+    const widget = await issuedWidget(await appGrant());
+    const store = new IdentityStore(app);
+    expect(await revokedWidgetGrants(store, [widget.grantId])).toEqual([]);
   });
 });

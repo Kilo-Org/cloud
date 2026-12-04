@@ -3,6 +3,7 @@ import {
   MAX_AUTHORIZATION_LENGTH,
   createVerifier,
   failureResponse,
+  inspectBearerScope,
   type Route,
   type VerifyResult,
 } from '../src/index';
@@ -78,6 +79,24 @@ function table(cases: Case[]): void {
 }
 
 const uts: Partial<Route> = { issuer: 'uts' };
+
+describe('bearer scope inspection', () => {
+  it('binds the reused payload to the authorization bytes, not the hint object', async () => {
+    const authorized = bearer(await sign(h.sts, stsClaims()));
+    const other = bearer(await sign(h.sts, stsClaims({ scope: OTHER_SCOPE })));
+    const inspection = inspectBearerScope(authorized);
+    if (inspection === null) throw new Error('Expected a bearer inspection');
+    const route: Route = { issuer: 'sts', scope: SCOPE };
+
+    expect(inspection.scopeHint).toBe(SCOPE);
+    check(await h.verifier.verify(authorized, route, h.ctx, inspection), OK);
+    check(await h.verifier.verify(other, route, h.ctx, inspection), insufficient('scope_mismatch'));
+    check(
+      await h.verifier.verify(other, route, h.ctx, { scopeHint: SCOPE }),
+      insufficient('scope_mismatch')
+    );
+  });
+});
 
 describe('row 1: algorithm is EdDSA only, and the header names a kid', () => {
   table([
@@ -390,7 +409,7 @@ describe('environment: the env claim equals the environment the verifier runs in
     },
     {
       name: 'a UTS token of another environment is refused',
-      token: h => sign(h.uts, utsClaims({ env: 'development' })),
+      token: h => sign(h.uts, utsClaims({ env: 'staging' })),
       route: uts,
       expected: invalid('environment'),
     },
@@ -401,6 +420,22 @@ describe('environment: the env claim equals the environment the verifier runs in
       expected: OK,
     },
   ]);
+});
+
+describe('environment: a local UTS deployment keeps its development', () => {
+  it('accepts a development UTS token in a verifier that runs development', async () => {
+    const local = await harness({ environment: 'development' });
+    const result = await local.verifier.verify(
+      bearer(await sign(local.uts, utsClaims({ env: 'development' }))),
+      { issuer: 'uts', scope: SCOPE },
+      local.ctx
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      issuerKind: 'uts',
+      claims: { env: 'development' },
+    });
+  });
 });
 
 describe('row 7: sub, jti and client_id present', () => {

@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se z računom ChatGPT)",
         "xiaomi": "Xiaomi (plačilo po porabi)",
-        "zai": "Z.ai (plačilo po porabi)",
-        "bedrockByok": "Amazon Bedrock (neposredno)",
-        "vertexByok": "Google Vertex AI (neposredno)"
+        "zai": "Z.ai (plačilo po porabi)"
       },
       "modelMappings": "Preslikave modelov",
       "modelMappingsDescription": "Preusmeri model prehoda na ime namestitve po meri.",
@@ -2106,7 +2104,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Namesti aplikacijo Kilo za GitHub, da samodejno sinhroniziraš opozorila Dependabot in upravljaš varnostne ugotovitve v svojih skladiščih.",
-      "connectOwnerOnly": "Prosi lastnika organizacije ali skrbnika, da vzpostavi povezavo s {{platform}}.",
       "connectTitle": "Povezava s platformo GitHub",
       "couldNotLoad": "Varnostnega agenta ni bilo mogoče naložiti.",
       "installApp": "Namesti aplikacijo GitHub",
@@ -5173,9 +5170,9 @@
     "topModels": "Najpogostejši modeli",
     "topFeatures": "Najpogostejše funkcije",
     "emptyTitle": "V tem obdobju ni porabe",
-    "unavailableTitle": "Poraba ni na voljo",
-    "unavailableDescription": "Poraba za ta delovni prostor ni nastavljena. Če pričakujete, da boste tukaj videli porabo, se obrnite na podporo.",
     "orgSelfNotice": "Prikazana je vaša lastna poraba v tej organizaciji.",
+    "historyPartialNotice": "Poraba pred {{date}} še ni na voljo, zato so ti seštevki morda nepopolni.",
+    "historyNotBuiltNotice": "Zgodovina porabe še ni na voljo.",
     "viewDetails": "Ogled podrobnosti porabe",
     "orgSelfEntryTitle": "Vaša poraba"
   },

@@ -1,5 +1,6 @@
 import { defineConfig } from 'wxt';
 import tailwindcss from '@tailwindcss/vite';
+import { loadEnv } from 'vite';
 
 import { sbomModulesPlugin } from './scripts/sbom-modules-plugin';
 
@@ -12,7 +13,7 @@ if (posthogApiKey === undefined || posthogApiKey.trim().length === 0) {
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
-  manifest: ({ browser }) => ({
+  manifest: ({ browser, mode }) => ({
     action: {
       default_title: 'Kilo',
     },
@@ -22,7 +23,11 @@ export default defineConfig({
           optional: ['technicalAndInteraction'],
           required: ['personallyIdentifyingInfo'],
         },
-        id: 'browser-agent@kilo.ai',
+        id:
+          browser === 'firefox' &&
+          loadEnv(mode, import.meta.dirname, 'VITE_')['VITE_EXTENSION_UTS_TARGET'] === 'dev'
+            ? 'browser-agent-uts-local@kilo.ai'
+            : 'browser-agent@kilo.ai',
       },
     },
     commands: {
@@ -98,6 +103,7 @@ export default defineConfig({
       'packages/app-shared/src/**',
       'packages/cloud-agent-sdk/src/**',
       'packages/session-ingest-contracts/src/**',
+      'packages/uts-contracts/src/**',
     ],
     sourcesRoot: '../..',
   },

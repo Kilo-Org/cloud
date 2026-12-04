@@ -34,7 +34,7 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { runAfterResponse } from '@/lib/after-response';
 import { IS_IN_AUTOMATED_TEST } from '@kilocode/web-shared/lib/config.server';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   buildAffiliateEventDedupeKey,
   enqueueAffiliateEventForUser,
@@ -561,7 +561,9 @@ async function claimIfAutoIntro(schedule: Stripe.SubscriptionSchedule): Promise<
   const isOrphan = !schedule.metadata?.origin && schedule.phases.length === 1;
   if (!isOrphan) return false;
 
-  await stripe.subscriptionSchedules.update(schedule.id, {
+  await (
+    await getStripeClient()
+  ).subscriptionSchedules.update(schedule.id, {
     metadata: { origin: 'auto-intro' },
   });
   return true;
@@ -613,7 +615,9 @@ async function validateOrRepairAutoIntroSchedule(
     return false;
   }
 
-  await stripe.subscriptionSchedules.update(schedule.id, {
+  await (
+    await getStripeClient()
+  ).subscriptionSchedules.update(schedule.id, {
     phases: [
       {
         items: [{ price: existingPhasePrice }],
@@ -642,6 +646,7 @@ export async function ensureAutoIntroSchedule(
   _userId?: string
 ): Promise<void> {
   if (!isKiloClawPaidHostingAvailable()) return;
+  const stripe = await getStripeClient();
   const liveSub = await stripe.subscriptions.retrieve(stripeSubscriptionId);
 
   const priceId = liveSub.items.data[0]?.price?.id;
@@ -710,6 +715,7 @@ export async function ensureAutoIntroSchedule(
  * between our check and the create call.
  */
 async function createAutoIntroSchedule(stripeSubscriptionId: string): Promise<void> {
+  const stripe = await getStripeClient();
   let newSchedule: Stripe.SubscriptionSchedule;
   try {
     newSchedule = await stripe.subscriptionSchedules.create({
@@ -770,6 +776,7 @@ async function handleAutoIntroCreateRace(
   error: unknown,
   stripeSubscriptionId: string
 ): Promise<void> {
+  const stripe = await getStripeClient();
   const refetched = await stripe.subscriptions.retrieve(stripeSubscriptionId);
   const refetchedScheduleId = resolveScheduleId(refetched.schedule);
   if (!refetchedScheduleId) {
@@ -1784,6 +1791,7 @@ export async function handleKiloClawInvoicePaid(params: {
 
   // Resolve user ID from subscription metadata.
   // We must fetch the subscription from Stripe to read metadata.
+  const stripe = await getStripeClient();
   let stripeSubscription: Stripe.Subscription;
   try {
     stripeSubscription = await stripe.subscriptions.retrieve(stripeSubscriptionId);

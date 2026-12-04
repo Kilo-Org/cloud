@@ -86,7 +86,7 @@ export async function GET(request: NextRequest) {
     const returnTo =
       returnToParam && isSafeGoogleOAuthReturnTo(returnToParam) ? returnToParam : undefined;
 
-    const state = createGoogleOAuthState(
+    const state = await createGoogleOAuthState(
       {
         owner,
         instanceId: instance.id,
@@ -96,7 +96,7 @@ export async function GET(request: NextRequest) {
       user.id
     );
 
-    const oauthUrl = buildGoogleOAuthUrl(state, capabilities);
+    const oauthUrl = await buildGoogleOAuthUrl(state, capabilities);
     return NextResponse.redirect(oauthUrl);
   } catch (error) {
     console.error('Error initiating Google OAuth flow:', error);

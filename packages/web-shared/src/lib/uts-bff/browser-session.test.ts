@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { jwtVerify } from 'jose';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -13,10 +14,12 @@ import {
   browserSessionSetup,
   completeBrowserSignIn,
   endBrowserSession,
+  isAppOriginSubmission,
   isBrowserSessionTouchDue,
   readBrowserSession,
   retiredNextAuthSessionCookies,
   safeReturnPath,
+  startBrowserRecovery,
   startBrowserSignIn,
   touchBrowserSession,
   type BrowserSessionSetup,
@@ -52,8 +55,17 @@ function parseSetCookie(header: string) {
 
 type Pending = { cookieHeader: string; state: string; verifier: string };
 
-function start(returnTo: string | null = '/profile'): Pending & { location: URL } {
-  const { location, setCookie } = startBrowserSignIn(setup, returnTo);
+function start(returnTo: string | null = '/profile') {
+  return pendingOf(startBrowserSignIn(setup, returnTo));
+}
+
+function pendingOf({
+  location,
+  setCookie,
+}: {
+  location: string;
+  setCookie: string;
+}): Pending & { location: URL } {
   const { name, value } = parseSetCookie(setCookie);
   const transaction = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as {
     state: string;
@@ -71,6 +83,23 @@ function callbackUrl(params: Record<string, string>, path = '/api/auth/uts/callb
   return `http://localhost:3000${path}?${new URLSearchParams(params)}`;
 }
 
+/** The callback request a browser sends to `requestUrl` with its cookies. */
+function callbackRequest(input: { requestUrl: string; cookieHeader: string }): Request {
+  return new Request(input.requestUrl, { headers: { cookie: input.cookieHeader } });
+}
+
+const STAGING = 'https://staging-app.kilo.ai';
+
+/** The development setup's client and cookies, on the staging app origin. */
+function stagingSetup(): BrowserSessionSetup {
+  return {
+    ...setup,
+    environment: 'staging',
+    redirectUri: `${STAGING}/api/auth/uts/callback`,
+    appOrigin: STAGING,
+  };
+}
+
 function codeFor(pending: Pending, subject = SUBJECT): string {
   const challenge = createHash('sha256').update(pending.verifier).digest('base64url');
   return uts.issueCode(subject, REDIRECT_URI, challenge);
@@ -80,19 +109,19 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
   const pending = start();
   const outcome = await completeBrowserSignIn(
     setup,
-    {
+    callbackRequest({
       requestUrl: callbackUrl({
         code: codeFor(pending, subject),
         state: pending.state,
         iss: uts.issuer,
       }),
       cookieHeader: [pending.cookieHeader, cookieHeader].filter(Boolean).join('; '),
-    },
+    }),
     admitAll
   );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
   const session = parseSetCookie(outcome.setCookies[0]);
-  return { outcome, sessionCookie: `${session.name}=${session.value}`, session };
+  return { outcome, sessionCookie: `${session.name}=${session.value}`, session, pending };
 }
 
 describe('setup', () => {
@@ -130,6 +159,28 @@ describe('setup', () => {
         VERCEL_TARGET_ENV: 'preview',
       })
     ).toBeNull();
+    expect(
+      browserSessionSetup({ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' })
+    ).toBeNull();
+  });
+
+  test('development accepts a loopback APP_URL_OVERRIDE on localhost or 127.0.0.1 only', () => {
+    const runtime = { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
+    for (const origin of ['http://localhost:3123', 'http://127.0.0.1:3123']) {
+      expect(
+        browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: origin }, uts.fetch)
+      ).toMatchObject({
+        redirectUri: `${origin}/api/auth/uts/callback`,
+        appOrigin: origin,
+      });
+    }
+    for (const override of [
+      'https://localhost:3123',
+      'http://evil.example:3123',
+      'http://0.0.0.0:3123',
+    ]) {
+      expect(browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: override }, uts.fetch)).toBeNull();
+    }
   });
 });
 
@@ -160,6 +211,7 @@ describe('startBrowserSignIn', () => {
       response_type: 'code',
       client_id: 'kilo-web',
       redirect_uri: REDIRECT_URI,
+      dev_handoff: 'signin',
       scope: 'uts:browser-session.read',
       resource: 'http://localhost:8800',
       state: pending.state,
@@ -172,9 +224,9 @@ describe('startBrowserSignIn', () => {
   });
 
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
-    const { setCookie } = startBrowserSignIn(setup, '/profile');
+    const { setCookie, location } = startBrowserSignIn(setup, '/profile');
     expect(parseSetCookie(setCookie)).toMatchObject({
-      name: 'kilo-web-tx',
+      name: `kilo-web-tx-${new URL(location).searchParams.get('state')}`,
       attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax'],
     });
     const production = browserSessionSetup({
@@ -183,8 +235,9 @@ describe('startBrowserSignIn', () => {
       VERCEL_TARGET_ENV: 'production',
     });
     if (production === null) throw new Error('expected a production setup');
-    expect(parseSetCookie(startBrowserSignIn(production, null).setCookie)).toMatchObject({
-      name: '__Host-kilo-web-tx',
+    const deployed = startBrowserSignIn(production, null);
+    expect(parseSetCookie(deployed.setCookie)).toMatchObject({
+      name: `__Host-kilo-web-tx-${new URL(deployed.location).searchParams.get('state')}`,
       attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'Secure', 'SameSite=Lax'],
     });
   });
@@ -193,10 +246,10 @@ describe('startBrowserSignIn', () => {
     const pending = start('//evil.example/x');
     const outcome = await completeBrowserSignIn(
       setup,
-      {
+      callbackRequest({
         requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
         cookieHeader: pending.cookieHeader,
-      },
+      }),
       admitAll
     );
     expect(outcome).toMatchObject({ kind: 'signed_in', location: 'http://localhost:3000/' });
@@ -204,8 +257,51 @@ describe('startBrowserSignIn', () => {
 });
 
 describe('completeBrowserSignIn', () => {
+  test('a recent-sign-in callback cannot replace the session with another account', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const proof = pending.location.searchParams.get('recovery_request');
+    if (proof === null) throw new Error('expected a recovery request object');
+    const checked = await jwtVerify(proof, key.publicKey, {
+      audience: `${uts.issuer}/authorize`,
+      issuer: 'kilo-web',
+    });
+    expect(checked.protectedHeader.typ).toBe('kilo-web-recovery+jwt');
+    expect(checked.payload).toMatchObject({
+      sub: 'kilo-web',
+      state: pending.state,
+      code_challenge: pending.location.searchParams.get('code_challenge'),
+      fresh_after: expect.any(Number),
+    });
+    expect(pending.location.searchParams.has('fresh_after')).toBe(false);
+    expect(pending.location.searchParams.has('login_hint')).toBe(false);
+    expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({
+          code: codeFor(pending, 'different-account'),
+          state: pending.state,
+          iss: uts.issuer,
+        }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      })
+    );
+    expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
-    const { outcome, session } = await signIn();
+    const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');
     expect(outcome.userId).toBe(SUBJECT);
     const [handle, binding] = session.value.split('.');
@@ -217,7 +313,7 @@ describe('completeBrowserSignIn', () => {
     const maxAge = Number(session.attributes.find(a => a.startsWith('Max-Age='))?.slice(8));
     expect(maxAge).toBeGreaterThan(30 * 24 * 3600 - 60);
     expect(parseSetCookie(outcome.setCookies[1])).toMatchObject({
-      name: 'kilo-web-tx',
+      name: `kilo-web-tx-${pending.state}`,
       value: '',
       attributes: expect.arrayContaining(['Max-Age=0']),
     });
@@ -230,7 +326,7 @@ describe('completeBrowserSignIn', () => {
     const code = codeFor(pending);
     const cases: Array<[Record<string, string>, string, string]> = [
       [{ code, state: pending.state, iss: uts.issuer }, '', 'no_transaction'],
-      [{ code, state: 'x'.repeat(43), iss: uts.issuer }, pending.cookieHeader, 'state_mismatch'],
+      [{ code, state: 'x'.repeat(43), iss: uts.issuer }, pending.cookieHeader, 'no_transaction'],
       [{ code, state: pending.state }, pending.cookieHeader, 'issuer_mismatch'],
       [
         { code, state: pending.state, iss: 'https://uts.kiloapps.io' },
@@ -241,13 +337,62 @@ describe('completeBrowserSignIn', () => {
     for (const [params, cookieHeader, reason] of cases) {
       const outcome = await completeBrowserSignIn(
         setup,
-        { requestUrl: callbackUrl(params), cookieHeader },
+        callbackRequest({ requestUrl: callbackUrl(params), cookieHeader }),
         admitAll
       );
       expect(outcome).toEqual({ kind: 'restart', reason, setCookies: [] });
     }
     expect(uts.calls).toEqual([]);
   });
+
+  test.each(['older first', 'older last'])(
+    'overlapping starts, %s, expire only their own attempt',
+    async order => {
+      const old = start('/old');
+      const fresh = start('/fresh');
+      const staleValue = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          state: old.state,
+          verifier: old.verifier,
+          return_to: '/old',
+          exp: Math.floor(Date.now() / 1000) - 1,
+        })
+      ).toString('base64url');
+      const stalePair = `kilo-web-tx-${old.state}=${staleValue}`;
+      const jar = new Map<string, string>();
+      for (const pair of order === 'older first'
+        ? [stalePair, fresh.cookieHeader]
+        : [fresh.cookieHeader, stalePair]) {
+        jar.set(pair.split('=')[0], pair);
+      }
+      const finish = (pending: Pending) =>
+        completeBrowserSignIn(
+          setup,
+          callbackRequest({
+            requestUrl: callbackUrl({
+              code: codeFor(pending),
+              state: pending.state,
+              iss: uts.issuer,
+            }),
+            cookieHeader: [...jar.values()].join('; '),
+          }),
+          admitAll
+        );
+      const expired = await finish(old);
+      expect(expired).toMatchObject({ kind: 'restart', reason: 'transaction_expired' });
+      expect(expired.setCookies.map(cookie => parseSetCookie(cookie).name)).toEqual([
+        `kilo-web-tx-${old.state}`,
+      ]);
+      expect(uts.calls).toEqual([]);
+      jar.delete(parseSetCookie(expired.setCookies[0]).name);
+      expect(await finish(fresh)).toMatchObject({
+        kind: 'signed_in',
+        location: 'http://localhost:3000/fresh',
+      });
+      expect(uts.calls).toEqual([{ path: '/token', status: 200 }]);
+    }
+  );
 
   test('a repeated parameter, another path or two transaction cookies never reach UTS', async () => {
     const pending = start();
@@ -256,34 +401,154 @@ describe('completeBrowserSignIn', () => {
     expect(
       await completeBrowserSignIn(
         setup,
-        { requestUrl: repeated, cookieHeader: pending.cookieHeader },
+        callbackRequest({ requestUrl: repeated, cookieHeader: pending.cookieHeader }),
         admitAll
       )
     ).toMatchObject({ kind: 'restart', reason: 'malformed_callback' });
     expect(
       await completeBrowserSignIn(
         setup,
-        {
+        callbackRequest({
           requestUrl: callbackUrl(
             { code, state: pending.state, iss: uts.issuer },
             '/api/auth/uts/other'
           ),
           cookieHeader: pending.cookieHeader,
-        },
+        }),
         admitAll
       )
     ).toMatchObject({ kind: 'restart', reason: 'malformed_callback' });
     expect(
       await completeBrowserSignIn(
         setup,
-        {
+        callbackRequest({
           requestUrl: callbackUrl({ code, state: pending.state, iss: uts.issuer }),
           cookieHeader: `${pending.cookieHeader}; ${pending.cookieHeader}`,
-        },
+        }),
         admitAll
       )
     ).toMatchObject({ kind: 'restart', reason: 'no_transaction' });
     expect(uts.calls).toEqual([]);
+  });
+
+  test('only the registered scheme, host and port complete a sign-in; others change nothing', async () => {
+    const pending = start();
+    const path = `/api/auth/uts/callback?${new URLSearchParams({
+      code: codeFor(pending),
+      state: pending.state,
+      iss: uts.issuer,
+    })}`;
+    const refused: Array<[string, Record<string, string>]> = [
+      [`https://localhost:3000${path}`, {}],
+      [`http://127.0.0.1:3000${path}`, {}],
+      [`http://localhost:3001${path}`, {}],
+      // The URL names the app; a scheme or host signal names another origin.
+      [`http://localhost:3000${path}`, { 'x-forwarded-proto': 'https' }],
+      [`http://localhost:3000${path}`, { 'x-forwarded-host': 'evil.example' }],
+      [`http://localhost:3000${path}`, { host: 'localhost:3001' }],
+      // The development bind address needs a host signal naming the registered loopback host.
+      [`http://0.0.0.0:3000${path}`, {}],
+      [`http://0.0.0.0:3000${path}`, { host: '127.0.0.1:3000' }],
+      [`http://0.0.0.0:3000${path}`, { host: 'localhost:3000', 'x-forwarded-proto': 'https' }],
+      [`http://0.0.0.0:3001${path}`, { host: 'localhost:3000' }],
+      // A matching host signal never replaces another origin in the URL.
+      [
+        `http://127.0.0.1:3000${path}`,
+        { host: 'localhost:3000', 'x-forwarded-host': 'localhost:3000' },
+      ],
+    ];
+    for (const [url, headers] of refused) {
+      const request = new Request(url, { headers: { cookie: pending.cookieHeader, ...headers } });
+      expect(await completeBrowserSignIn(setup, request, admitAll)).toEqual({
+        kind: 'restart',
+        reason: 'malformed_callback',
+        setCookies: [],
+      });
+    }
+    expect(uts.calls).toEqual([]);
+
+    // The unspent code still completes on the registered origin, as Next forwards it from a
+    // server bound to another address (`0.0.0.0` in local development).
+    const accepted = await completeBrowserSignIn(
+      setup,
+      new Request(`http://0.0.0.0:3000${path}`, {
+        headers: {
+          cookie: pending.cookieHeader,
+          'x-forwarded-proto': 'http',
+          'x-forwarded-host': 'localhost:3000',
+        },
+      }),
+      admitAll
+    );
+    expect(accepted).toMatchObject({
+      kind: 'signed_in',
+      location: 'http://localhost:3000/profile',
+    });
+    expect(uts.calls).toEqual([{ path: '/token', status: 200 }]);
+  });
+
+  test('a deployment completes a sign-in only at its own HTTPS URL, whatever the signals say', async () => {
+    const staging = stagingSetup();
+    const pending = start();
+    const code = uts.issueCode(
+      SUBJECT,
+      staging.redirectUri,
+      createHash('sha256').update(pending.verifier).digest('base64url')
+    );
+    const query = new URLSearchParams({ code, state: pending.state, iss: uts.issuer });
+    const vercel = (origin: string, host: string, proto: string) =>
+      new Request(`${origin}/api/auth/uts/callback?${query}`, {
+        headers: {
+          cookie: pending.cookieHeader,
+          host,
+          'x-forwarded-host': host,
+          'x-forwarded-proto': proto,
+        },
+      });
+
+    for (const request of [
+      vercel(STAGING, 'staging-app.kilo.ai', 'http'),
+      vercel(STAGING, 'cloud-git-main-kilocode.vercel.app', 'https'),
+      // Another origin in the URL is refused even when every signal names the app.
+      vercel('https://cloud-git-main-kilocode.vercel.app', 'staging-app.kilo.ai', 'https'),
+      vercel('http://staging-app.kilo.ai', 'staging-app.kilo.ai', 'https'),
+      vercel('https://0.0.0.0', 'staging-app.kilo.ai', 'https'),
+    ]) {
+      expect(await completeBrowserSignIn(staging, request, admitAll)).toEqual({
+        kind: 'restart',
+        reason: 'malformed_callback',
+        setCookies: [],
+      });
+    }
+    expect(uts.calls).toEqual([]);
+    expect(
+      await completeBrowserSignIn(
+        staging,
+        vercel(STAGING, 'staging-app.kilo.ai', 'https'),
+        admitAll
+      )
+    ).toMatchObject({ kind: 'signed_in', location: `${STAGING}/profile` });
+  });
+
+  test('an end submission needs the app origin in its URL, its signals and its Origin', () => {
+    const staging = stagingSetup();
+    const signals = {
+      host: 'staging-app.kilo.ai',
+      'x-forwarded-host': 'staging-app.kilo.ai',
+      'x-forwarded-proto': 'https',
+      origin: STAGING,
+    };
+    const post = (url: string, headers: Record<string, string>) =>
+      isAppOriginSubmission(staging, new Request(url, { method: 'POST', headers }));
+    const END = '/api/auth/uts/end';
+    expect(post(`${STAGING}${END}`, signals)).toBe(true);
+    expect(post(`https://cloud-git-main-kilocode.vercel.app${END}`, signals)).toBe(false);
+    expect(post(`https://0.0.0.0${END}`, signals)).toBe(false);
+    expect(post(`${STAGING}${END}`, { ...signals, 'x-forwarded-proto': 'http' })).toBe(false);
+    expect(post(`${STAGING}${END}`, { ...signals, host: 'evil.example' })).toBe(false);
+    expect(post(`${STAGING}${END}`, { ...signals, origin: 'http://staging-app.kilo.ai' })).toBe(
+      false
+    );
   });
 
   test('an expired transaction is cleared', async () => {
@@ -299,10 +564,10 @@ describe('completeBrowserSignIn', () => {
     ).toString('base64url');
     const outcome = await completeBrowserSignIn(
       setup,
-      {
+      callbackRequest({
         requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `kilo-web-tx=${stale}`,
-      },
+        cookieHeader: `kilo-web-tx-${pending.state}=${stale}`,
+      }),
       admitAll
     );
     expect(outcome).toMatchObject({ kind: 'restart', reason: 'transaction_expired' });
@@ -313,10 +578,10 @@ describe('completeBrowserSignIn', () => {
     const pending = start();
     const outcome = await completeBrowserSignIn(
       setup,
-      {
+      callbackRequest({
         requestUrl: callbackUrl({ error: 'access_denied', state: pending.state, iss: uts.issuer }),
         cookieHeader: pending.cookieHeader,
-      },
+      }),
       admitAll
     );
     expect(outcome).toMatchObject({
@@ -324,7 +589,9 @@ describe('completeBrowserSignIn', () => {
       reason: 'authorization_refused',
       code: 'access_denied',
     });
-    expect(outcome.setCookies.map(value => parseSetCookie(value).name)).toEqual(['kilo-web-tx']);
+    expect(outcome.setCookies.map(value => parseSetCookie(value).name)).toEqual([
+      `kilo-web-tx-${pending.state}`,
+    ]);
   });
 
   test('a UTS 503 keeps the transaction for a reload; the reload gets the same handle', async () => {
@@ -334,18 +601,18 @@ describe('completeBrowserSignIn', () => {
     expect(
       await completeBrowserSignIn(
         setup,
-        { requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader },
+        callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
         admitAll
       )
     ).toEqual({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: 7, setCookies: [] });
     const first = await completeBrowserSignIn(
       setup,
-      { requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader },
+      callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
       admitAll
     );
     const second = await completeBrowserSignIn(
       setup,
-      { requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader },
+      callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
       admitAll
     );
     if (first.kind !== 'signed_in' || second.kind !== 'signed_in') throw new Error('expected both');
@@ -359,7 +626,7 @@ describe('completeBrowserSignIn', () => {
     expect(
       await completeBrowserSignIn(
         setup,
-        { requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader },
+        callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
         admitAll
       )
     ).toMatchObject({ kind: 'failed', reason: 'exchange_failed', code: 'invalid_grant' });
@@ -367,7 +634,7 @@ describe('completeBrowserSignIn', () => {
     expect(
       await completeBrowserSignIn(
         setup,
-        { requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader },
+        callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
         admitAll
       )
     ).toMatchObject({ kind: 'failed', reason: 'exchange_failed', code: 'malformed_response' });
@@ -383,14 +650,14 @@ describe('completeBrowserSignIn', () => {
     expect(
       await completeBrowserSignIn(
         wrongKey,
-        {
+        callbackRequest({
           requestUrl: callbackUrl({
             code: other.issueCode(SUBJECT, REDIRECT_URI, challenge),
             state: pendingOther.state,
             iss: other.issuer,
           }),
           cookieHeader: pendingOther.cookieHeader,
-        },
+        }),
         admitAll
       )
     ).toMatchObject({ kind: 'failed', reason: 'exchange_failed', code: 'invalid_client' });
@@ -400,10 +667,10 @@ describe('completeBrowserSignIn', () => {
     const pending = start();
     const outcome = await completeBrowserSignIn(
       setup,
-      {
+      callbackRequest({
         requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
         cookieHeader: pending.cookieHeader,
-      },
+      }),
       async () => ({ decision: 'refuse' as const, reason: 'account_blocked' as const })
     );
     expect(outcome).toMatchObject({
@@ -411,7 +678,12 @@ describe('completeBrowserSignIn', () => {
       reason: 'account_refused',
       code: 'account_blocked',
     });
-    expect(outcome.setCookies.map(value => parseSetCookie(value).name)).toEqual(['kilo-web-tx']);
+    const attemptName = parseSetCookie(pending.cookieHeader).name;
+    expect(attemptName).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}$/);
+    const cleared = outcome.setCookies.map(value => parseSetCookie(value));
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]).toMatchObject({ name: attemptName, value: '' });
+    expect(cleared[0].attributes).toContain('Max-Age=0');
     expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
     expect(uts.calls.map(call => call.path)).toEqual(['/token', '/account/browser-sessions/end']);
   });
@@ -422,6 +694,50 @@ describe('completeBrowserSignIn', () => {
     const [firstHandle] = first.session.value.split('.');
     expect(uts.sessions.get(firstHandle)?.ended).toBe(true);
     expect(second.session.value).not.toBe(first.session.value);
+  });
+
+  test.each([
+    [403, { error: 'invalid_client' }],
+    [200, {}],
+  ] as const)('a non-authoritative prior end (%i) withholds all cookies', async (status, body) => {
+    const first = await signIn();
+    const pending = start();
+    uts.failNext('/account/browser-sessions/end', status, body);
+
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${first.sessionCookie}; next-auth.session-token=a`,
+      }),
+      admitAll
+    );
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      reason: 'prior_session_unresolved',
+      retryAfterSeconds: null,
+      setCookies: [],
+    });
+  });
+
+  test('an unconfirmed end of a refused new session withholds all cookies', async () => {
+    const pending = start();
+    uts.failNext('/account/browser-sessions/end', 403, { error: 'invalid_client' });
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: pending.cookieHeader,
+      }),
+      async () => ({ decision: 'refuse' as const, reason: 'account_blocked' as const })
+    );
+    expect(outcome).toEqual({
+      kind: 'retry',
+      reason: 'session_end_unavailable',
+      retryAfterSeconds: null,
+      setCookies: [],
+    });
   });
 
   test('an accepted sign-in retires every NextAuth session cookie of the browser', async () => {
@@ -448,10 +764,10 @@ describe('completeBrowserSignIn', () => {
     uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
     const retried = await completeBrowserSignIn(
       setup,
-      {
+      callbackRequest({
         requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
         cookieHeader: `${pending.cookieHeader}; next-auth.session-token=a`,
-      },
+      }),
       admitAll
     );
     expect(retried).toMatchObject({ kind: 'retry', setCookies: [] });
@@ -463,14 +779,14 @@ describe('completeBrowserSignIn', () => {
     expect(
       await completeBrowserSignIn(
         setup,
-        {
+        callbackRequest({
           requestUrl: callbackUrl({
             code: codeFor(pending),
             state: pending.state,
             iss: uts.issuer,
           }),
           cookieHeader: pending.cookieHeader,
-        },
+        }),
         admitAll
       )
     ).toMatchObject({ kind: 'failed', reason: 'exchange_failed', code: 'malformed_response' });
@@ -498,9 +814,11 @@ describe('readBrowserSession, touch and end', () => {
     });
     expect(await readBrowserSession(setup, `${sessionCookie}; ${sessionCookie}`)).toEqual({
       status: 'ended',
+      wellFormedHandle: true,
     });
     expect(await readBrowserSession(setup, 'kilo-web-session=not-a-handle')).toEqual({
       status: 'ended',
+      wellFormedHandle: false,
     });
     expect(await readBrowserSession(setup, null)).toEqual({ status: 'absent' });
     expect(await readBrowserSession(setup, 'next-auth.session-token=a')).toEqual({
@@ -508,7 +826,10 @@ describe('readBrowserSession, touch and end', () => {
     });
 
     expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
-    expect(await readBrowserSession(setup, sessionCookie)).toEqual({ status: 'ended' });
+    expect(await readBrowserSession(setup, sessionCookie)).toEqual({
+      status: 'ended',
+      wellFormedHandle: true,
+    });
   });
 
   test('the idle clock is due only once the session was last seen 10 minutes ago', async () => {
@@ -547,7 +868,11 @@ describe('readBrowserSession, touch and end', () => {
     ]);
     expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
     expect((await endBrowserSession(setup, browser)).kind).toBe('ended');
-    expect(await endBrowserSession(setup, null)).toEqual({ kind: 'ended', setCookies: [] });
+    expect(await endBrowserSession(setup, null)).toEqual({
+      kind: 'ended',
+      setCookies: [],
+      othersEnded: true,
+    });
   });
 
   test('a duplicate cookie ends every well-formed handle it names', async () => {
@@ -578,5 +903,57 @@ describe('browserSessionResponse', () => {
     expect(response.headers.get('Location')).toBe('http://localhost:3000/');
     expect(response.headers.get('Retry-After')).toBe('3');
     expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+  });
+});
+
+describe('cohort launch subject', () => {
+  type Reserve = NonNullable<Parameters<typeof completeBrowserSignIn>[3]>;
+  const ready =
+    (expectedSubject?: string): Reserve =>
+    async () => ({
+      kind: 'ready',
+      priorCookieHeader: null,
+      ...(expectedSubject === undefined ? {} : { expectedSubject }),
+    });
+
+  async function attempt(subject: string, reserve: Reserve) {
+    const pending = start();
+    return completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({
+          code: codeFor(pending, subject),
+          state: pending.state,
+          iss: uts.issuer,
+        }),
+        cookieHeader: pending.cookieHeader,
+      }),
+      admitAll,
+      reserve
+    );
+  }
+
+  test('ends a mismatched new handle and publishes nothing for another account', async () => {
+    const outcome = await attempt('another-account', ready(SUBJECT));
+    expect(outcome).toMatchObject({
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'launch_subject_mismatch',
+    });
+    if (outcome.kind !== 'failed') throw new Error('expected a refusal');
+    expect(outcome.setCookies).toHaveLength(1);
+    expect(outcome.setCookies.join(' ')).not.toContain('kilo-web-session');
+    expect(uts.calls).toEqual([
+      { path: '/token', status: 200 },
+      { path: '/account/browser-sessions/end', status: 200 },
+    ]);
+  });
+
+  test('signs in when the verified subject is the launched one', async () => {
+    const outcome = await attempt(SUBJECT, ready(SUBJECT));
+    expect(outcome.kind).toBe('signed_in');
+    if (outcome.kind !== 'signed_in') throw new Error('expected a sign-in');
+    expect(outcome.userId).toBe(SUBJECT);
+    expect(uts.calls).toEqual([{ path: '/token', status: 200 }]);
   });
 });

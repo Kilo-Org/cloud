@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { evaluateQueueBacklogAlert } from '../src/alerting/queue-backlog-evaluate';
 import {
   MONITORED_QUEUE_ID,
-  QUEUE_BACKLOG_PAGE_INTERVAL,
+  MONITORED_QUEUE_NAME,
+  MONITORED_QUEUE_RUNBOOK,
   QUEUE_BACKLOG_THRESHOLDS,
   type QueueBacklogMetrics,
 } from '../src/alerting/queue-backlog';
@@ -101,53 +102,54 @@ describe('evaluateQueueBacklogAlert', () => {
     expect(kv.putCount).toBe(0);
   });
 
-  it('pages at 50k and each subsequent 100k escalation interval', async () => {
+  it('pages once at 50k and stays silent as the backlog grows', async () => {
     const kv = makeKv();
     const sentAlerts: AlertPayload[] = [];
     const notify = async (alert: AlertPayload) => {
       sentAlerts.push(alert);
     };
 
-    await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page, notify);
-    await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL - 1, notify);
-    await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL, notify);
-    await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page + 2 * QUEUE_BACKLOG_PAGE_INTERVAL, notify);
+    for (const backlogCount of [50_000, 100_000, 150_000, 250_000]) {
+      await evaluateAt(kv, backlogCount, notify);
+    }
 
-    expect(sentAlerts.map(alert => [alert.severity, alert.thresholdCount])).toEqual([
-      ['page', 50_000],
-      ['page', 150_000],
-      ['page', 250_000],
-    ]);
-  });
-
-  it('sends one page and advances all intervals on a direct jump', async () => {
-    const kv = makeKv();
-    const sentAlerts: AlertPayload[] = [];
-    const notify = async (alert: AlertPayload) => {
-      sentAlerts.push(alert);
-    };
-    const backlogCount = QUEUE_BACKLOG_THRESHOLDS.page + 2 * QUEUE_BACKLOG_PAGE_INTERVAL + 10_000;
-
-    await evaluateAt(kv, backlogCount, notify);
-    await evaluateAt(kv, backlogCount, notify);
-
-    expect(sentAlerts.map(alert => [alert.severity, alert.thresholdCount])).toEqual([
-      ['page', 250_000],
-    ]);
+    expect(sentAlerts).toHaveLength(1);
+    expect(sentAlerts[0]).toMatchObject({
+      severity: 'page',
+      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page,
+    });
     expect(JSON.parse(kv.store.get(STATE_KEY) ?? '')).toEqual({
       ticket: { active: true, consecutiveBelowCount: 0 },
-      page: {
-        active: true,
-        consecutiveBelowCount: 0,
-        nextThresholdCount: 350_000,
-      },
+      page: { active: true, consecutiveBelowCount: 0, nextThresholdCount: 150_000 },
     });
   });
 
-  it('retries an escalation page when notification delivery fails', async () => {
+  it('sends one page for a direct jump past the threshold', async () => {
     const kv = makeKv();
     const sentAlerts: AlertPayload[] = [];
-    let failNext = false;
+    const notify = async (alert: AlertPayload) => {
+      sentAlerts.push(alert);
+    };
+    const backlogCount = 260_000;
+
+    await evaluateAt(kv, backlogCount, notify);
+    await evaluateAt(kv, backlogCount, notify);
+
+    expect(sentAlerts).toHaveLength(1);
+    expect(sentAlerts[0]).toMatchObject({
+      severity: 'page',
+      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page,
+    });
+    expect(JSON.parse(kv.store.get(STATE_KEY) ?? '')).toEqual({
+      ticket: { active: true, consecutiveBelowCount: 0 },
+      page: { active: true, consecutiveBelowCount: 0, nextThresholdCount: 350_000 },
+    });
+  });
+
+  it('retries the page when notification delivery fails', async () => {
+    const kv = makeKv();
+    const sentAlerts: AlertPayload[] = [];
+    let failNext = true;
     const notify = async (alert: AlertPayload) => {
       if (failNext) {
         failNext = false;
@@ -156,16 +158,17 @@ describe('evaluateQueueBacklogAlert', () => {
       sentAlerts.push(alert);
     };
 
+    await expect(evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page, notify)).rejects.toThrow(
+      'Slack unavailable'
+    );
+    expect(kv.putCount).toBe(0);
+
     await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page, notify);
-    failNext = true;
-
-    await expect(
-      evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL, notify)
-    ).rejects.toThrow('Slack unavailable');
-    expect(JSON.parse(kv.store.get(STATE_KEY) ?? '').page.nextThresholdCount).toBe(150_000);
-
-    await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL, notify);
-    expect(sentAlerts.map(alert => alert.thresholdCount)).toEqual([50_000, 150_000]);
+    expect(sentAlerts).toHaveLength(1);
+    expect(sentAlerts[0]).toMatchObject({
+      severity: 'page',
+      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page,
+    });
   });
 
   it('re-arms the initial page only after three consecutive checks below 50k', async () => {
@@ -186,16 +189,22 @@ describe('evaluateQueueBacklogAlert', () => {
     }
 
     await evaluateAt(kv, QUEUE_BACKLOG_THRESHOLDS.page, notify);
-    expect(sentAlerts.map(alert => alert.thresholdCount)).toEqual([50_000, 50_000]);
+    expect(sentAlerts).toHaveLength(2);
+    for (const alert of sentAlerts) {
+      expect(alert).toMatchObject({
+        severity: 'page',
+        thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page,
+      });
+    }
   });
 
-  it('recovers safely from invalid persisted state', async () => {
+  it('recovers from invalid persisted state', async () => {
     const kv = makeKv();
     kv.store.set(
       STATE_KEY,
       JSON.stringify({
         ticket: { active: true, consecutiveBelowCount: 0 },
-        page: { active: true, consecutiveBelowCount: 0 },
+        page: { active: true, consecutiveBelowCount: 9 },
       })
     );
     const sentAlerts: AlertPayload[] = [];
@@ -205,6 +214,64 @@ describe('evaluateQueueBacklogAlert', () => {
     });
 
     expect(sentAlerts.map(alert => alert.severity)).toEqual(['page']);
-    expect(JSON.parse(kv.store.get(STATE_KEY) ?? '').page.nextThresholdCount).toBe(150_000);
+    expect(JSON.parse(kv.store.get(STATE_KEY) ?? '')).toMatchObject({
+      page: { active: true, consecutiveBelowCount: 0 },
+    });
+  });
+
+  it('keeps reading a page episode persisted before the episode rework', async () => {
+    const kv = makeKv();
+    kv.store.set(
+      STATE_KEY,
+      JSON.stringify({
+        ticket: { active: true, consecutiveBelowCount: 0 },
+        page: { active: true, consecutiveBelowCount: 0, nextThresholdCount: 150_000 },
+      })
+    );
+    const sentAlerts: AlertPayload[] = [];
+
+    await evaluateAt(kv, 250_000, async alert => {
+      sentAlerts.push(alert);
+    });
+
+    expect(sentAlerts).toEqual([]);
+    expect(kv.putCount).toBe(0);
+  });
+
+  it('adds the ingest queue metadata to the page payload only', async () => {
+    const sentAlerts: AlertPayload[] = [];
+    const notify = async (alert: AlertPayload) => {
+      sentAlerts.push(alert);
+    };
+    const metadata = {
+      queueName: MONITORED_QUEUE_NAME,
+      runbookUrl: MONITORED_QUEUE_RUNBOOK,
+    };
+    const pageOnlyMetrics = { ...metadata, pageOnlyMetadata: true };
+
+    await evaluateQueueBacklogAlert(
+      makeEnv(makeKv()),
+      async () => ({ ...makeMetrics(QUEUE_BACKLOG_THRESHOLDS.page), ...pageOnlyMetrics }),
+      notify
+    );
+    await evaluateQueueBacklogAlert(
+      makeEnv(makeKv()),
+      async () => ({ ...makeMetrics(QUEUE_BACKLOG_THRESHOLDS.ticket), ...pageOnlyMetrics }),
+      notify
+    );
+
+    expect(sentAlerts).toHaveLength(2);
+    expect(sentAlerts[0]).toMatchObject({ severity: 'page', ...metadata });
+    expect(sentAlerts[1]).toEqual({
+      alertType: 'queue_backlog',
+      severity: 'ticket',
+      provider: 'cloudflare',
+      model: MONITORED_QUEUE_ID,
+      clientName: 'queues',
+      backlogCount: QUEUE_BACKLOG_THRESHOLDS.ticket,
+      backlogBytes: 12_345_678,
+      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.ticket,
+      oldestMessageTimestamp: new Date('2026-06-04T08:00:00.000Z'),
+    });
   });
 });

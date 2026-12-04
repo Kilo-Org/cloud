@@ -11,7 +11,7 @@ import { benchmarkPayerRefusal } from '@kilocode/web-shared/lib/ai-gateway/bench
  * The policy decision is the leaf function the credit gate uses, so this stays a wire test
  * rather than a mock of a status code.
  */
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({ client: {} }));
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({ getStripeClient: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/autoTopUp', () => ({}));
 
 function benchmarkRefusal(reason: 'payment_refused' | 'payer_unavailable'): NextResponse {

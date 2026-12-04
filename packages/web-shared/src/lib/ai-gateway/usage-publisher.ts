@@ -1,10 +1,8 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
-import {
-  USAGE_INGEST_URL,
-  USAGE_INGEST_PUBLISH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
   type EnkryptUsageWriteInput,
@@ -233,13 +231,18 @@ export async function enqueueEnkryptUsage(
 }
 
 /**
- * True when the Exa queue fallback would attempt a publication: under `legacy` the ingest URL
- * maps to the sibling `/exa-usage` path and the publish secret is set; under `sts` the STS
- * destination is valid. Callers use this to avoid reserving invocation time for a publication
- * that cannot happen.
+ * True when the Exa queue fallback is configured: under `legacy` the ingest URL maps to the
+ * sibling `/exa-usage` path and the publish secret is enrolled or set in the environment;
+ * under `sts` the STS destination is valid. This preflight never fetches a credential from STS.
  */
-export function isExaUsagePublicationConfigured(): boolean {
-  return publisherCredential(EXA_USAGE_INGEST_PATH) !== null;
+export async function isExaUsagePublicationConfigured(): Promise<boolean> {
+  const target = publisherTarget(EXA_USAGE_INGEST_PATH);
+  return (
+    target !== null &&
+    (target.kind === 'sts' ||
+      serverSecretFromSts('USAGE_INGEST_PUBLISH_SECRET') ||
+      Boolean(await readServerSecret('USAGE_INGEST_PUBLISH_SECRET')))
+  );
 }
 
 /**
@@ -282,12 +285,12 @@ async function loadUsagePublishToken(budgetMs: number): Promise<UsagePublishToke
   }
 }
 
-/**
- * Where `path` is published and with which credential, decided before any token or request; null
- * when nothing may be sent. Under `sts` the URL is the fixed origin of the deployment's own
- * environment plus `path`, never the configured URL itself, and the secret is never sent.
- */
-function publisherCredential(path: IngestPath): PublisherCredential | null {
+type PublisherTarget =
+  | { kind: 'secret'; url: string }
+  | Extract<PublisherCredential, { kind: 'sts' }>;
+
+/** Resolves the destination without reading any credentials or minting a token. */
+function publisherTarget(path: IngestPath): PublisherTarget | null {
   const auth = usagePublisherAuth(process.env.USAGE_PUBLISHER_AUTH);
   if (auth === null) return null;
   if (auth === 'sts') {
@@ -301,13 +304,17 @@ function publisherCredential(path: IngestPath): PublisherCredential | null {
   }
   const ingestUrl =
     path === USAGE_INGEST_PATH ? USAGE_INGEST_URL : usageIngestSiblingUrl(USAGE_INGEST_URL, path);
-  if (!ingestUrl || !USAGE_INGEST_PUBLISH_SECRET) return null;
   // A URL that is not an absolute http(s) endpoint is configuration, not transport: no
   // request is attempted, so the caller must fall back exactly like a missing publisher.
   const parsedUrl = parseInternalServiceUrl(ingestUrl);
-  return (
-    parsedUrl && { kind: 'secret', url: parsedUrl.toString(), secret: USAGE_INGEST_PUBLISH_SECRET }
-  );
+  return parsedUrl ? { kind: 'secret', url: parsedUrl.toString() } : null;
+}
+
+async function publisherCredential(path: IngestPath): Promise<PublisherCredential | null> {
+  const target = publisherTarget(path);
+  if (!target || target.kind === 'sts') return target;
+  const secret = await readServerSecret('USAGE_INGEST_PUBLISH_SECRET');
+  return secret ? { ...target, secret } : null;
 }
 
 async function publishToUsageIngest(
@@ -316,7 +323,13 @@ async function publishToUsageIngest(
   payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
   { retryTransientFailures }: { retryTransientFailures: boolean }
 ): Promise<UsageEnqueueOutcome> {
-  const credential = publisherCredential(path);
+  let credential: PublisherCredential | null;
+  try {
+    credential = await publisherCredential(path);
+  } catch {
+    // No request was launched, so the caller may take its existing local accounting path.
+    return reportUnavailable(identity, 'publisher_not_configured');
+  }
   if (!credential) return reportUnavailable(identity, 'publisher_not_configured');
 
   let body: string;

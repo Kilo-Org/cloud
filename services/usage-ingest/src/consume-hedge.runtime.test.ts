@@ -51,10 +51,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             // The main local send is fast, so a hedge would only add a timing-dependent copy.
             USAGE_INGEST_HEDGE_MODE: 'off',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
-            USAGE_WRITER_SECRET: 'local-writer',
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
         },
         {
           // Publishes through the same ingress straight into the hedge queue, as a hedge send does.
@@ -63,7 +60,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
             compatibility_date: staging.compatibility_date,
             compatibility_flags: staging.compatibility_flags,
-            vars: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
+            vars: { STS_ENVIRONMENT: 'staging', USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
             queues: { producers: [{ binding: 'USAGE_INGEST_QUEUE', queue: hedgeQueue }] },
           },
         },

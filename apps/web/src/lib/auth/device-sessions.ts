@@ -285,7 +285,11 @@ async function mintSessionCredentials(
   user: User,
   deviceSessionId: string
 ): Promise<SessionCredentialPair> {
-  const token = generateApiToken(user, { deviceSessionId }, { expiresIn: TOKEN_EXPIRY.oneHour });
+  const token = await generateApiToken(
+    user,
+    { deviceSessionId },
+    { expiresIn: TOKEN_EXPIRY.oneHour }
+  );
   const refreshToken = generateRefreshToken();
 
   await executor.insert(device_refresh_tokens).values({

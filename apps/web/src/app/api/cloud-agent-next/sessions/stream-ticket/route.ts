@@ -1,11 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   verifyUserOwnsSessionV2ByCloudAgentId,
   verifyOrgOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import {
+  cloudAgentEntryTicketIssuer,
+  EntryTicketRefusal,
+  mintUtsEntryTicket,
+} from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
@@ -13,7 +20,12 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
 
 const streamTicketSchema = z.object({
   cloudAgentSessionId: z.string().min(1),
-  organizationId: z.string().uuid().optional(),
+  // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
+  organizationId: z
+    .string()
+    .transform(value => value.toLowerCase())
+    .pipe(z.uuid())
+    .optional(),
 });
 
 function handleTRPCError(error: unknown): NextResponse {
@@ -52,7 +64,21 @@ function handleTRPCError(error: unknown): NextResponse {
  */
 async function postStreamTicketHandler(request: Request) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    // A personal grant may act for the session's organization: its ownership check also reads
+    // current membership. A signed organization is the only organization context the gate can
+    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    const signedOrganizationId = await utsSignedOrganizationId(
+      request.headers.get('authorization')
+    );
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+      requestHeaders: request.headers,
+      uts: {
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
+      },
+    });
+    const { user, authFailedResponse, userBearerFamily } = auth;
 
     if (authFailedResponse) {
       return authFailedResponse;
@@ -80,6 +106,16 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;
+    if (
+      userBearerFamily === 'uts' &&
+      signedOrganizationId !== undefined &&
+      signedOrganizationId !== organizationId
+    ) {
+      return NextResponse.json(
+        { error: 'Organization does not match the ticket target' },
+        { status: 403 }
+      );
+    }
 
     const sessionAccess = organizationId
       ? {
@@ -100,8 +136,37 @@ async function postStreamTicketHandler(request: Request) {
       return NextResponse.json({ error: sessionAccess.refusal }, { status: 403 });
     }
 
+    if (cloudAgentEntryTicketIssuer() === 'uts') {
+      try {
+        return NextResponse.json(
+          await mintUtsEntryTicket({
+            headers: request.headers,
+            userId: user.id,
+            organizationId,
+            target: { purpose: 'stream', cloudAgentSessionId },
+            auth,
+          }),
+          { headers: { 'Cache-Control': 'no-store' } }
+        );
+      } catch (error) {
+        if (!(error instanceof EntryTicketRefusal)) throw error;
+        return NextResponse.json(
+          { error: error.message },
+          {
+            status: error.status,
+            headers: {
+              'Cache-Control': 'no-store',
+              ...(error.retryAfterSeconds === null
+                ? {}
+                : { 'Retry-After': String(error.retryAfterSeconds) }),
+            },
+          }
+        );
+      }
+    }
+
     return NextResponse.json(
-      signStreamTicket({
+      await signStreamTicket({
         userId: user.id,
         kiloSessionId: sessionOwnership.kiloSessionId,
         cloudAgentSessionId,

@@ -5,8 +5,10 @@ import type { captureException as CaptureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import type { extractAndUploadAttachments as ExtractAndUploadAttachments } from './attachments';
 
+const mockR2Client = { send: jest.fn() };
+
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  r2Client: { send: jest.fn() },
+  getR2Client: async () => mockR2Client,
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
@@ -95,7 +97,9 @@ describe('extractAndUploadAttachments', () => {
 
     mockRandomUUID = crypto.randomUUID as unknown as jest.MockedFunction<typeof RandomUUID>;
     mockCaptureException = jest.mocked(sentry.captureException);
-    mockSend = r2.r2Client.send as unknown as jest.Mock<(command: unknown) => Promise<unknown>>;
+    mockSend = (await r2.getR2Client()).send as unknown as jest.Mock<
+      (command: unknown) => Promise<unknown>
+    >;
     mockAdmitPendingUpload = jest.mocked(pendingUploads.admitPendingUpload) as unknown as jest.Mock<
       (params: { objectKey: string; byteSize: number }) => Promise<string>
     >;

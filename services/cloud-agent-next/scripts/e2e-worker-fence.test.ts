@@ -74,6 +74,28 @@ describe('deployed e2e Worker fence', () => {
     });
   });
 
+  it('does not inherit production UTS bearer admission or its feed binding', () => {
+    const config = buildE2eWorkerConfig(
+      {
+        ...prepared,
+        vars: { ...prepared.vars, USER_BEARER_ACCEPT: 'legacy-and-uts' },
+        services: [
+          {
+            binding: 'UTS_FEED',
+            service: 'uts-feed',
+            entrypoint: 'FeedReader',
+            props: { caller: 'cloud-agent-next' },
+          },
+        ],
+      },
+      { workerHostname: PROBE_HOST, access, fakeLlmHostname: FAKE_HOST }
+    );
+    expect(config.vars).not.toHaveProperty('USER_BEARER_ACCEPT');
+    expect(config.services ?? []).not.toContainEqual(
+      expect.objectContaining({ binding: 'UTS_FEED' })
+    );
+  });
+
   it('sends model traffic and validation only to the fake-LLM Access hostname', () => {
     expect(render(PROBE_HOST).vars).toMatchObject({
       E2E_FAKE_LLM_URL: `https://${FAKE_HOST}`,

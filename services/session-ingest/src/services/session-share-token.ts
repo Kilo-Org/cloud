@@ -1,5 +1,5 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
@@ -24,10 +24,10 @@ import {
   personalOrInheritedOrganizationCondition,
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 export const SESSION_SHARE_TOKEN_ISSUER = 'kilo-session-ingest';
 export const SESSION_SHARE_TOKEN_AUDIENCE = 'kilo-session-share';
@@ -57,6 +57,7 @@ const currentSessionShareTokenPayloadSchema = z
     include_new_messages: z.boolean(),
     exp: integerSecondsSchema.optional(),
     shared_at: integerMillisecondsSchema,
+    personal_only: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -133,7 +134,11 @@ async function getSessionShareSecret(
 
 export async function signSessionShareToken(
   env: SessionShareTokenEnv,
-  params: { sessionId: string; publicId: string } & Partial<SessionShareOptions>,
+  params: {
+    sessionId: string;
+    publicId: string;
+    personalOnly?: true;
+  } & Partial<SessionShareOptions>,
   options: SessionShareTokenOptions = {},
   ctx?: SecretsExecutionContext
 ): Promise<string> {
@@ -154,6 +159,7 @@ export async function signSessionShareToken(
     jti: params.publicId,
     shared_at: nowMs,
     ...shareOptions,
+    ...(params.personalOnly && { personal_only: true }),
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
@@ -172,6 +178,7 @@ export async function verifySessionShareToken(
   const minimumIat = parseMinimumIat(env.SESSION_SHARE_TOKEN_MIN_IAT);
   const nowMs = getNowMs(options);
 
+  let parsed: SessionShareTokenPayload;
   try {
     const { payload, protectedHeader } = await jwtVerify(token, new TextEncoder().encode(secret), {
       algorithms: ['HS256'],
@@ -184,11 +191,15 @@ export async function verifySessionShareToken(
       return null;
     }
 
-    const parsed = sessionShareTokenPayloadSchema.parse(payload);
-    return parsed.iat >= minimumIat ? parsed : null;
+    parsed = sessionShareTokenPayloadSchema.parse(payload);
   } catch {
     return null;
   }
+
+  if (parsed.iat < minimumIat) {
+    return null;
+  }
+  return parsed;
 }
 
 export async function resolveSessionShareToken(
@@ -233,7 +244,9 @@ export async function resolveSessionShareToken(
         eq(cli_sessions_v2.session_id, payload.sub),
         isNotNull(cli_sessions_v2.public_id),
         eq(cli_sessions_v2.public_id, payload.jti),
-        personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+        payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+          ? isNull(cli_sessions_v2.organization_id)
+          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
       )
     )
     .limit(1);

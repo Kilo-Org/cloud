@@ -1,7 +1,7 @@
 import ReactMarkdown from 'react-markdown';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { generatePromoCreditCategoriesMarkdown } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
-import { promoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import AdminPage from '@/app/admin/components/AdminPage';
 import {
   BreadcrumbItem,
@@ -18,7 +18,7 @@ export default async function CreditCategoriesDocsPage() {
     return <AdminStepUpGate requirement={adminAccess.stepUp} />;
   }
 
-  const markdownContent = generatePromoCreditCategoriesMarkdown(promoCreditCategories);
+  const markdownContent = generatePromoCreditCategoriesMarkdown(await getPromoCreditCategories());
 
   const breadcrumbs = (
     <>

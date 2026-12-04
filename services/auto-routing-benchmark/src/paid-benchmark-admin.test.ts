@@ -9,6 +9,7 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidBillingEnv } from './paid-billing';
 import {
   admitPaidModelRequestStatements,
+  paidModelRequestOutcome,
   selectPaidModelRequestPayerStatements,
   type PaidCaseKey,
 } from './paid-case-store';
@@ -869,7 +870,7 @@ async function seedAdmittingCase() {
         AND rep = 0 AND case_id = 'case-1'`
     )
     .run('2026-11-20T12:00:00.000Z', ENGINE);
-  await db.batch(
+  const selection = await db.batch(
     selectPaidModelRequestPayerStatements(db, {
       key: caseKey(),
       generation: 1,
@@ -880,12 +881,16 @@ async function seedAdmittingCase() {
       usageId: USAGE,
     })
   );
+  const verified = paidModelRequestOutcome(selection);
+  if (!verified) throw new Error('expected a stored selection');
   await db.batch(
     admitPaidModelRequestStatements(db, {
       key: caseKey(),
       generation: 1,
+      runId: 'exec-1',
       modelRequestId: MODEL_REQUEST,
       assignmentId: ASSIGNMENT,
+      verified,
     })
   );
 }

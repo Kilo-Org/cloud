@@ -7,6 +7,7 @@ import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/cla
 import {
   ReasoningDetailsTransform,
   type CustomLlmAwsBedrockCredentials,
+  type CustomLlmProvider,
   type DirectByokModel,
   type ReasoningDetailsTransform as ReasoningDetailsTransformType,
 } from '@kilocode/db/schema-types';
@@ -60,6 +61,13 @@ export const GatewayChatApiKindSchema = z.enum([
   'messages',
 ]) satisfies z.ZodType<GatewayChatApiKind>;
 
+/** The `opencode.ai_sdk_provider` that tells clients to use each API. */
+export const AI_SDK_PROVIDER_FOR_CHAT_API = {
+  chat_completions: undefined,
+  messages: 'anthropic',
+  responses: 'openai',
+} as const satisfies Record<GatewayChatApiKind, CustomLlmProvider | undefined>;
+
 export type ProviderApiUrlOverrides = Readonly<Partial<Record<GatewayChatApiKind, string>>>;
 
 export type ProviderResponseTransforms = ReasoningDetailsTransformType;
@@ -69,6 +77,14 @@ export type SecureProxyRoute = {
   url: string;
   /** Upstream authentication headers, applied by the proxy instead of the API key. */
   upstreamAuthHeaders: Record<string, string>;
+};
+
+/**
+ * A Kilo-owned gateway key, named rather than held: `resolveProviderApiKey` reads it per request,
+ * only on a request that sends it.
+ */
+export type ServerSecretApiKey = {
+  serverSecret: 'OPENROUTER_API_KEY' | 'AI_GATEWAY_PROVIDER_API_KEY';
 };
 
 export type Provider = {
@@ -93,16 +109,25 @@ export type Provider = {
   /** Anthropic's user profile for `claudeBillingOwner`; every billed request names it. */
   claudeBillingUserProfileId?: string;
   claudeBillingConnectedAt?: string;
+  /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
+  directByokKeyLabel?: string;
+  /**
+   * The id model-specific request fixes classify the request by, such as the Claude tool schema
+   * repairs, when the requested id does not name the served model: the upstream id of a private
+   * provider model requested under its private provider id, which the organization names freely.
+   */
+  modelFamilyId?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
-  apiKey: string;
+  /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
+  apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */
   apiKeyHeader: 'x-api-key' | null;
   /**
    * Sends the request through apps/ai-gateway-secure-proxy. `apiUrl` and
    * `disableUrlSuffix` then describe the upstream behind the proxy, and
-   * `apiKey` is the proxy's shared secret.
+   * `apiKey` is unused: the proxy is authenticated with an STS service token.
    */
   secureProxy?: SecureProxyRoute;
   /** Signs each request with AWS SigV4 for Amazon Bedrock; `apiKey` is then unused. */

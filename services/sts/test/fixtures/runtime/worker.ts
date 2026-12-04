@@ -20,7 +20,7 @@ import { IdentityVerifier } from '../../../src/identity/verify';
 import { workloadPolicyHash } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
-import type { FillResult } from '../../../src/types';
+import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
 export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
@@ -36,6 +36,14 @@ export class TokenKeySetDO extends StsTokenKeySetDO {
 }
 
 export class TokenSignerDO extends StsTokenSignerDO {
+  override async mint(...args: Parameters<StsTokenSignerDO['mint']>) {
+    if (vercelMintProbe !== null) {
+      vercelMintProbe.signerCalls += 1;
+      if (vercelMintProbe.signerDelayMs > 0) await scheduler.wait(vercelMintProbe.signerDelayMs);
+    }
+    return await super.mint(...args);
+  }
+
   override async getJwks(): Promise<TokenJwks> {
     keySetCalls.shardGetJwks += 1;
     return await super.getJwks();
@@ -64,7 +72,7 @@ const RUNTIME_AUTHORITY: MintAuthority = {
     {
       'sts-runtime-probe.yaml': `
 workload: sts-runtime-probe
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -86,11 +94,17 @@ const SLOW_CALL_MS = 500;
 /** How long the refresher takes to build a bundle for an empty bundle object. */
 const SLOW_FILL_MS = 1_000;
 
+/**
+ * A delayed mint answers with a real token this long after it starts: 1 s past the 5 s signer
+ * deadline, so the deadline answers first and, without it, the route issues the token.
+ */
+const DELAYED_SIGNER_MS = 6_000;
+
 const FLY_ISSUER = 'https://oidc.fly.io/acme';
 
 const FLY_POLICY = `
 workload: fly-app
-environments: [development]
+environments: [staging]
 identity:
   kind: fly-oidc
   org: acme
@@ -166,7 +180,7 @@ export class RefresherDO extends StsRefresherDO {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
 
-  override async buildBundle(workload: string): Promise<FillResult> {
+  override async buildBundleV2({ workload }: BuildBundleRequest): Promise<VersionedFillResult> {
     await scheduler.wait(SLOW_FILL_MS);
     fillsBuilt += 1;
     return {
@@ -176,7 +190,8 @@ export class RefresherDO extends StsRefresherDO {
         secrets: { AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 3, id: 'id-axiom' } },
         missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
         fetchedAt: new Date().toISOString(),
-        policyHash: await workloadPolicyHash('development', workload),
+        generation: 0,
+        policyHash: await workloadPolicyHash('staging', workload),
         stale: false,
       },
     };
@@ -190,7 +205,7 @@ async function readBundle(env: ProbeEnv): Promise<Response> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await workloadPolicyHash('development', 'o11y'),
+    policyHash: await workloadPolicyHash('staging', 'o11y'),
     stale: false,
   });
   // A caller that never disposes what it received, then keeps working past the broker's timer.
@@ -244,7 +259,7 @@ async function buildIdentity(issuer: string, issuedAt: number): Promise<void> {
   identity = {
     verifier: new IdentityVerifier({
       policies: loadPolicies({ 'fly-app.yaml': FLY_POLICY }).all(),
-      environment: 'development',
+      environment: 'staging',
       audience: issuer,
       fetch: async (input: RequestInfo | URL, init?: RequestInit) =>
         await slowCall(calls.identity, () => local.fetch(input, init)),
@@ -337,6 +352,139 @@ async function coldTokens(env: ProbeEnv): Promise<Response> {
   return Response.json(await Promise.all([keySet(), keySet(), mint(), mint()]));
 }
 
+const VERCEL_ISSUER = 'https://oidc.vercel.com/runtime-team';
+let vercelMintProbe: {
+  authority: MintAuthority;
+  signerCalls: number;
+  signerDelayMs: number;
+} | null = null;
+
+/** Only the provider and optional signer failure are stood in for; SELF uses the actual route. */
+async function probeVercelMint(env: ProbeEnv, fault: string | null): Promise<Response> {
+  const issuer = readConfig(env).issuer;
+  const provider = await createProvider(VERCEL_ISSUER, issuer);
+  const claims = {
+    sub: 'owner:runtime-team:project:probe-web:environment:preview',
+    owner: 'runtime-team',
+    owner_id: 'team_Runtime1',
+    project: 'probe-web',
+    project_id: 'prj_Runtime1',
+    environment: 'preview',
+    act: { aud: 'https://vercel.com/runtime-team' },
+  };
+  const signer = fault === 'bad-signature' ? await createProvider(VERCEL_ISSUER, issuer) : provider;
+  const token = await signToken(signer, claims, {
+    issuer:
+      fault === 'bad-issuer' ? 'https://oidc.vercel.com/runtime-team@bad.invalid' : VERCEL_ISSUER,
+  });
+  // Each probe gets its own policy index and thus a cold route verifier; paired mints share it.
+  const state = {
+    authority: {
+      scopes: RUNTIME_SCOPES,
+      policies: loadPolicies(
+        {
+          'probe-web.yaml': `
+workload: probe-web
+environments: [staging]
+identity:
+  kind: vercel-oidc
+  teamSlug: runtime-team
+  teamId: team_Runtime1
+  projectId: prj_Runtime1
+  projectName: probe-web
+  environments: [preview]
+secrets: []
+environmentGrants:
+  preview:
+    audiences: [runtime-target]
+    scopes: ['runtime-target:probe.read']
+`,
+        },
+        { scopeRegistry: RUNTIME_SCOPES }
+      ),
+    },
+    signerCalls: 0,
+    signerDelayMs: fault === 'signer-timeout' ? DELAYED_SIGNER_MS : 0,
+  };
+  const calls = { discovery: 0, jwks: 0, aborted: 0, other: 0 };
+  const originalFetch = globalThis.fetch;
+  vercelMintProbe = state;
+  // No egress is possible through this probe: unexpected URLs are counted, never forwarded.
+  globalThis.fetch = async (input, init) => {
+    if (input === `${VERCEL_ISSUER}/.well-known/openid-configuration`) {
+      calls.discovery += 1;
+      if (fault === 'discovery-slow') await scheduler.wait(6_000);
+      return new Response(null, { status: 503 });
+    }
+    if (input !== `${VERCEL_ISSUER}/.well-known/jwks` || init?.redirect !== 'manual') {
+      calls.other += 1;
+      return new Response(null, { status: 404 });
+    }
+    calls.jwks += 1;
+    if (fault === 'jwks-503' && calls.jwks === 1) return new Response(null, { status: 503 });
+    if (fault === 'jwks-network-terminal' || (fault === 'jwks-network' && calls.jwks === 1)) {
+      throw new TypeError('fixture network failure');
+    }
+    if (fault === 'jwks-slow-headers' && calls.jwks === 1) {
+      const held = Promise.withResolvers<Response>();
+      init.signal?.addEventListener(
+        'abort',
+        () => {
+          calls.aborted += 1;
+          held.reject(new TypeError('fixture connection aborted'));
+        },
+        { once: true }
+      );
+      return await held.promise;
+    }
+    if (fault === 'jwks-timeout' || (fault === 'jwks-slow-body' && calls.jwks === 1)) {
+      // Give fetch a 200 but leave its body pending until the attempt aborts it.
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            init.signal?.addEventListener(
+              'abort',
+              () => {
+                calls.aborted += 1;
+                controller.error(new TypeError('fixture body aborted'));
+              },
+              { once: true }
+            );
+          },
+        })
+      );
+    }
+    return Response.json(provider.jwks);
+  };
+  try {
+    const mint = async () => {
+      const started = Date.now();
+      const response = await env.SELF.fetch(`${issuer}/v1/token`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          tokens: [{ audience: 'runtime-target', scope: 'runtime-target:probe.read' }],
+        }),
+      });
+      const result: MintResult = await response.json();
+      return {
+        status: response.status,
+        retryAfter: response.headers.get('retry-after'),
+        bodyRetryAfter: result.status === 'unavailable' ? result.retryAfterSeconds : null,
+        result: result.status,
+        issued: result.status === 'ok' && result.tokens[0]?.status === 'issued',
+        elapsedMs: Date.now() - started,
+        calls: { ...calls, signer: state.signerCalls },
+      };
+    };
+    const first = await mint();
+    return Response.json(fault === 'discovery-slow' ? [first, await mint()] : [first]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    vercelMintProbe = null;
+  }
+}
+
 /** Calls the broker's former `mintAuthority()` method through the binding, as any caller could. */
 async function authorityOverRpc(env: ProbeEnv): Promise<Response> {
   const binding = env.MINTER as unknown as { mintAuthority(): Promise<unknown> };
@@ -354,7 +502,9 @@ async function authorityOverRpc(env: ProbeEnv): Promise<Response> {
 export default {
   async fetch(request: Request, env: ProbeEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (url.hostname !== 'probe.test') return await handleRequest(request, env, ctx);
+    if (url.hostname !== 'probe.test') {
+      return await handleRequest(request, env, ctx, vercelMintProbe?.authority);
+    }
     switch (url.pathname) {
       case '/read':
         return await readBundle(env);
@@ -379,6 +529,8 @@ export default {
         return Response.json(keySetCalls);
       case '/cold-tokens':
         return await coldTokens(env);
+      case '/vercel-mint':
+        return await probeVercelMint(env, url.searchParams.get('fault'));
       case '/mint-authority':
         return await authorityOverRpc(env);
       default:

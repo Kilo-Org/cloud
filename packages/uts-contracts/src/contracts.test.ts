@@ -6,7 +6,7 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_MAX_AGE_SECONDS,
@@ -26,12 +26,17 @@ import {
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
 import {
+  AccountCheckAnswerSchema,
+  AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  aaguidOrNull,
   AppUserCreatedEventSchema,
   reasonAllowed,
   SsoDomainSchema,
   SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
+  UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_CHECK_SCOPE,
   UTS_CREATED_ACCOUNT_ID,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
@@ -53,6 +58,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
 } from './revocation';
@@ -65,17 +71,20 @@ import {
   type SignerKeysEntry,
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
+import { BotTokenRequestSchema } from './bot-token';
 import {
   HomeWidgetGrantResponseSchema,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
   UTS_REFRESH_TOKEN_TYPE_URN,
 } from './home-widget';
 import { audienceOfResource, resourceOriginOf } from './oauth';
+import { isKiloWebLoopbackRedirect } from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
 
@@ -84,6 +93,42 @@ const THUMBPRINT = 'A'.repeat(43);
 function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
   return { kty: 'OKP', crv: 'Ed25519', x, kid: tokenKid(signer, x), alg: 'EdDSA', use: 'sig' };
 }
+
+describe('the development web loopback redirect', () => {
+  it.each([
+    'http://localhost:3000/api/auth/uts/callback',
+    'http://127.0.0.1:3000/api/auth/uts/callback',
+    'http://localhost/api/auth/uts/callback',
+    'http://127.0.0.1:4100/api/auth/uts/callback',
+  ])('accepts %s', redirect => {
+    expect(isKiloWebLoopbackRedirect(redirect)).toBe(true);
+  });
+
+  it.each([
+    ['another scheme', 'https://localhost:3000/api/auth/uts/callback'],
+    ['a non-HTTP scheme', 'ftp://localhost/api/auth/uts/callback'],
+    ['another host', 'http://evil.example:3000/api/auth/uts/callback'],
+    ['the wildcard bind address', 'http://0.0.0.0:3000/api/auth/uts/callback'],
+    ['the IPv6 loopback', 'http://[::1]:3000/api/auth/uts/callback'],
+    ['another path', 'http://localhost:3000/api/auth/uts/other'],
+    ['a trailing slash', 'http://localhost:3000/api/auth/uts/callback/'],
+    ['a query', 'http://localhost:3000/api/auth/uts/callback?x=1'],
+    ['a fragment', 'http://localhost:3000/api/auth/uts/callback#x'],
+    ['a non-canonical host', 'http://LOCALHOST:3000/api/auth/uts/callback'],
+    ['a dot segment', 'http://localhost:3000/api/auth/uts/../uts/callback'],
+    ['a relative path', '/api/auth/uts/callback'],
+  ])('rejects %s', (_name, redirect) => {
+    expect(isKiloWebLoopbackRedirect(redirect)).toBe(false);
+  });
+
+  it('rejects synthetic user information in a loopback redirect', () => {
+    const redirect = new URL('http://localhost:3000/api/auth/uts/callback');
+    redirect.username = 'fixture-user';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+    redirect.password = 'fixture-only';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+  });
+});
 
 describe('UTS endpoints', () => {
   it('fixes the issuer and key set URL of each environment', () => {
@@ -114,7 +159,7 @@ describe('UTS endpoints', () => {
 });
 
 describe('the AI gateway resource', () => {
-  it('has one fixed origin per environment, naming kilo-gateway and its one scope', () => {
+  it('has one fixed origin per environment for kilo-gateway', () => {
     const origins = {
       production: 'https://ai-gateway.kilo.ai',
       staging: 'https://staging-ai-gateway.kilo.ai',
@@ -131,6 +176,25 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+});
+
+describe('the account-wide instance roster scope', () => {
+  it('is one explicit, session-bound read of the account roster on Session Ingest', () => {
+    const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
+    expect(entry).toMatchObject({
+      audience: 'session-ingest',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      patEligible: false,
+      delegable: false,
+      thirdPartySafe: false,
+      issuance: 'grant',
+      consentText: null,
+    });
+    expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
   });
 });
 
@@ -459,6 +523,30 @@ describe('revocation feed shapes', () => {
     await expect(sources.jwks(signal)).rejects.toThrow('stub jwks threw');
   });
 
+  it('requires the caller to supply the authenticated HTTPS fetcher', () => {
+    expectTypeOf<typeof httpsFeedSources>().parameters.toEqualTypeOf<[string, FeedFetch]>();
+  });
+
+  it('refuses HTTPS feed reads without a fetcher and makes no anonymous request', async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response('anonymous response')));
+    try {
+      // @ts-expect-error A JavaScript caller can omit the required fetcher.
+      const sources = httpsFeedSources('https://feed.example');
+      const signal = new AbortController().signal;
+      const outcomes = await Promise.allSettled([
+        sources.feed.head(signal),
+        sources.feed.list(THUMBPRINT, signal),
+        sources.bootstrap(signal),
+      ]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(outcomes.map(outcome => outcome.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('read the feed over HTTPS and refuse a non-200 answer', async () => {
     const bytes = new TextEncoder().encode(JSON.stringify(list));
     const requested: string[] = [];
@@ -498,6 +586,34 @@ describe('revocation feed shapes', () => {
     );
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
   });
+
+  it.each([
+    [429, '10', 10],
+    [503, '120', 60],
+    [503, '0', 1],
+    [503, '10.5', undefined],
+    [500, '10', undefined],
+  ])(
+    'propagates a bounded Retry-After from HTTP %s with header %s',
+    async (status, header, seconds) => {
+      const sources = httpsFeedSources(
+        'https://feed.example',
+        async () => new Response('unavailable', { status, headers: { 'Retry-After': header } })
+      );
+      const signal = new AbortController().signal;
+      for (const read of [
+        () => sources.feed.head(signal),
+        () => sources.feed.list(THUMBPRINT, signal),
+        () => sources.bootstrap(signal),
+      ]) {
+        if (seconds === undefined) {
+          await expect(read()).rejects.not.toHaveProperty('retryAfterSeconds');
+        } else {
+          await expect(read()).rejects.toMatchObject({ retryAfterSeconds: seconds });
+        }
+      }
+    }
+  );
 
   it('ask for the head with the last ETag, answer a 304 with the held head, and keep the newest', async () => {
     const sent: Array<string | undefined> = [];
@@ -549,9 +665,8 @@ describe('revocation feed shapes', () => {
   it('name the STS audience, scope and admitted workloads of the HTTPS feed', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
-    // The STS policy's workload names (decision Q84); the gateway's policy is p2's, not yet here.
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: [],
+      production: ['web', 'ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
@@ -627,6 +742,9 @@ describe('subject operation contracts', () => {
     expect(reasonAllowed('unblock', 'access_unblock')).toBe(true);
     expect(reasonAllowed('unblock', 'access_block')).toBe(false);
     expect(reasonAllowed('end-browser-sessions', 'apple_consent_revoked')).toBe(true);
+    expect(reasonAllowed('end-browser-sessions', 'sign_out')).toBe(true);
+    expect(reasonAllowed('end-browser-sessions', 'user_signout')).toBe(false);
+    expect(reasonAllowed('end-device-sessions', 'sign_out')).toBe(false);
     expect(reasonAllowed('end-device-sessions', 'staff_signout')).toBe(false);
     expect(reasonAllowed('revoke-api-credentials', 'staff_api_reset')).toBe(true);
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);
@@ -666,6 +784,56 @@ describe('subject operation contracts', () => {
     ).toBe(false);
     expect(
       AccountImportRequestSchema.safeParse({ ...base, primary_email: 'User@example.com' }).success
+    ).toBe(false);
+  });
+
+  it('keep passkey AAGUID metadata only when it is a strict RFC 9562 UUID', () => {
+    const passkey = {
+      credential_id: 'a'.repeat(22),
+      public_key: 'cHVibGljLWtleQ',
+      sign_count: 3,
+      transports: ['internal'],
+      backup_eligible: true,
+      backed_up: true,
+      aaguid: '2e5f3c1a-9b8d-4e6f-8a7b-1c2d3e4f5a6b' as string | null,
+      name: 'Passkey',
+      user_handle: 'd'.repeat(22),
+      created_at: '2025-01-01T00:00:00Z',
+    };
+    const request = {
+      app_user_id: 'oauth/google:1',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: '1',
+          verified_email: 'user@example.com',
+          workos_connection_id: null,
+          linked_at: '2025-01-01T00:00:00Z',
+        },
+      ],
+      sso_authority: null,
+      passkeys: [passkey],
+      source_version: 1,
+    };
+    // Web stores this metadata as text; enrollment and import both keep only strict RFC values.
+    expect(aaguidOrNull('11111111-1111-1111-1111-111111111111')).toBeNull();
+    expect(aaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
+    expect(aaguidOrNull(null)).toBeNull();
+    expect(AccountImportRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      AccountImportRequestSchema.safeParse({ ...request, passkeys: [{ ...passkey, aaguid: null }] })
+        .success
+    ).toBe(true);
+    // A malformed string never travels: it is nulled while building the snapshot, and an import
+    // body that still carries one is refused rather than stored.
+    expect(aaguidOrNull('not-a-uuid')).toBeNull();
+    expect(
+      AccountImportRequestSchema.safeParse({
+        ...request,
+        passkeys: [{ ...passkey, aaguid: 'not-a-uuid' }],
+      }).success
     ).toBe(false);
   });
 
@@ -808,6 +976,71 @@ describe('the home-widget exchange', () => {
     ];
     for (const body of refused) {
       expect(HomeWidgetGrantResponseSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the bot-token mint request', () => {
+  it('requires one account, one audience and one scope', () => {
+    expect(
+      BotTokenRequestSchema.parse({
+        account: 'bot-internal-benchmark',
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      })
+    ).toEqual({
+      account: 'bot-internal-benchmark',
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
+    for (const body of [
+      { account: 'bot-internal-benchmark', audience: KILO_API_AUDIENCE },
+      { account: 'bot-internal-benchmark', scope: 'kilo-api:auto-routing.read' },
+      { account: 'bot-internal-benchmark', audience: KILO_API_AUDIENCE, scope: '' },
+      {
+        account: 'bot-internal-benchmark',
+        audience: KILO_API_AUDIENCE,
+        scope: 'kilo-api:auto-routing.read',
+        extra: true,
+      },
+    ]) {
+      expect(BotTokenRequestSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the account check contract', () => {
+  it('names the route and its scope exactly', () => {
+    expect(UTS_ACCOUNT_CHECK_PATH).toBe('/internal/accounts/check');
+    expect(UTS_ACCOUNT_CHECK_SCOPE).toBe('uts:accounts.read');
+  });
+
+  it('takes one app user id and nothing else', () => {
+    expect(AccountCheckRequestSchema.parse({ app_user_id: 'oauth/google:1' })).toEqual({
+      app_user_id: 'oauth/google:1',
+    });
+    for (const body of [
+      {},
+      { app_user_id: '' },
+      { app_user_id: 'x'.repeat(256) },
+      { app_user_id: 'oauth/google:1', extra: true },
+      { app_user_id: 7 },
+      { app_user_id: null },
+    ]) {
+      expect(AccountCheckRequestSchema.safeParse(body).success).toBe(false);
+    }
+  });
+
+  it('answers exactly one boolean, never the id', () => {
+    expect(AccountCheckAnswerSchema.parse({ exists: true })).toEqual({ exists: true });
+    expect(AccountCheckAnswerSchema.parse({ exists: false })).toEqual({ exists: false });
+    for (const body of [
+      {},
+      { exists: 'true' },
+      { exists: 1 },
+      { exists: true, app_user_id: 'x' },
+    ]) {
+      expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
     }
   });
 });

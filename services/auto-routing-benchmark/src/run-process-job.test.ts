@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import { TAXONOMY_ROUTE_KEYS, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import { createVerifier } from '@kilocode/verify';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
@@ -14,6 +22,7 @@ import type * as ConfigModule from './config';
 import type * as SchedulerModule from './scheduler';
 import type * as SubscriptionsModule from './subscriptions';
 import type * as EligibilityModule from './probe/eligibility';
+import { serviceClaims, signToken, testSigner } from './test-support/sts-token-fixture';
 
 vi.mock('./subscriptions', () => ({
   PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
@@ -338,6 +347,7 @@ const successfulCliResult = {
 const env = {
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'internal-secret', BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
   KILO_CLI_API_URL: 'http://host.docker.internal:3000',
   KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
   BENCH_RESULT_URL: 'https://bench.test/container/case-result',
@@ -534,6 +544,7 @@ beforeEach(async () => {
   vi.mocked(listLaneFailures).mockResolvedValue([]);
   vi.mocked(recordLaneFailure).mockResolvedValue(undefined);
   vi.mocked(markProfilesFailedForEntries).mockResolvedValue(undefined);
+  vi.mocked(failChunk).mockResolvedValue(true);
   vi.mocked(failScheduledEntry).mockResolvedValue(undefined);
   vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set());
   vi.mocked(getPendingDeciderOutput).mockResolvedValue(null);
@@ -731,6 +742,127 @@ describe('processJob — scheduler-owned execution', () => {
       audience: KILO_GATEWAY_AUDIENCE,
     });
   });
+
+  it.each([true, false])(
+    'uses only the frozen pair when Web approval for it is %s',
+    async frozenApproved => {
+      const snapshot = await getRunWithModels(env.BENCH_DB, runId);
+      const current = await getBenchmarkConfig(env.BENCH_DB, 'efficient');
+      if (!snapshot || !current) throw new Error('Missing benchmark fixture');
+      const frozen = {
+        userId: 'bot-internal-fixture-frozen',
+        organizationId: '00000000-0000-4000-8000-000000000011',
+      };
+      const changed = {
+        userId: 'bot-internal-fixture-current',
+        organizationId: '00000000-0000-4000-8000-000000000012',
+      };
+      vi.mocked(getRunWithModels).mockResolvedValue({
+        ...snapshot,
+        run: {
+          ...snapshot.run,
+          benchmark_user_id: frozen.userId,
+          benchmark_org_id: frozen.organizationId,
+        },
+      });
+      vi.mocked(getBenchmarkConfig).mockResolvedValue({
+        ...current,
+        benchmarkUserId: changed.userId,
+        benchmarkOrgId: changed.organizationId,
+      });
+
+      const signer = await testSigner();
+      const target = STS_WEB_BENCHMARK_BOT_TOKEN_MINT;
+      const token = await signToken(
+        signer,
+        serviceClaims({
+          ...target,
+          issuer: LOCAL_STS_ISSUER,
+          workload: 'auto-routing-benchmark',
+          environment: 'staging',
+        })
+      );
+      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => {
+        expect(request).toEqual({ tokens: [target] });
+        return {
+          status: 'ok',
+          tokens: [
+            {
+              ...target,
+              status: 'issued',
+              token,
+              jti: 'fixture',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            },
+          ],
+        };
+      });
+      const verify = createVerifier({
+        audience: target.audience,
+        environment: 'staging',
+        resourceMetadataUrl:
+          'http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/internal',
+        sts: {
+          issuer: LOCAL_STS_ISSUER,
+          jwks: async () => ({ body: signer.jwks, age: null, oldestAge: null }),
+        },
+      });
+      const legacyGet = vi.fn(async () => 'fixture-legacy-key');
+      const queueEnv = {
+        ...env,
+        BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+        BOT_TOKEN_MINT_SECRET: { get: legacyGet },
+        STS: { ...stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-secret' }), mintTokens },
+      };
+      const approved = frozenApproved ? frozen : changed;
+      const observed: unknown[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(async (input, init) => {
+          const request = new Request(input, init);
+          expect(request.url).toBe('https://app.kilo.ai/api/internal/bot-token');
+          expect(request.headers.get('x-kilo-caller')).toBe('auto-routing-benchmark');
+          const result = await verify.verify(
+            request,
+            { issuer: 'sts', scope: target.scope },
+            { waitUntil: () => undefined }
+          );
+          expect(result).toMatchObject({
+            ok: true,
+            caller: { kind: 'service', workload: 'auto-routing-benchmark' },
+          });
+          const body = (await request.json()) as { userId: string; organizationId: string };
+          observed.push(body);
+          if (body.userId !== approved.userId || body.organizationId !== approved.organizationId) {
+            return new Response(null, { status: 403 });
+          }
+          return Response.json({
+            token: 'fixture-frozen-user-token',
+            expiresAt: '2026-06-16T01:00:00.000Z',
+          });
+        })
+      );
+      mockClaim();
+      await processJob(queueEnv, deciderMessage());
+
+      expect(observed).toEqual([{ ...frozen, audience: KILO_GATEWAY_AUDIENCE }]);
+      expect(legacyGet).not.toHaveBeenCalled();
+      expect(mintTokens).toHaveBeenCalledTimes(1);
+      if (frozenApproved) {
+        expect(warmUpCliContainer).toHaveBeenCalledWith(
+          queueEnv,
+          expect.objectContaining({
+            orgId: frozen.organizationId,
+            kiloToken: 'fixture-frozen-user-token',
+          })
+        );
+      } else {
+        expect(warmUpCliContainer).not.toHaveBeenCalled();
+        expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it('gives the CLI container only the kilo-gateway token', async () => {
     mockClaim();
@@ -1143,10 +1275,11 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       // No container exists on this path, so nothing can deliver the reply later.
-      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-      expect(recordLaneFailure).toHaveBeenCalledWith(
+      expect(failChunk).toHaveBeenCalledWith(
         env.BENCH_DB,
-        expect.objectContaining({ failureClass: 'ambiguous_execution' })
+        'chunk-1',
+        'token-1',
+        'ambiguous_execution'
       );
       expect(upsertCaseResult).not.toHaveBeenCalled();
       expect(deferChunk).not.toHaveBeenCalled();
@@ -1163,7 +1296,12 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(runCancellableProbeCase).not.toHaveBeenCalled();
-      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(failChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        'ambiguous_execution'
+      );
       expect(deferChunk).not.toHaveBeenCalled();
       expect(queueSend).not.toHaveBeenCalledWith(
         expect.objectContaining({ claimId: 'chunk-1' }),
@@ -1491,6 +1629,30 @@ describe('processJob — scheduler-owned execution', () => {
         { delaySeconds: 15 }
       );
       expect(deferThrottledChunk).not.toHaveBeenCalled();
+    });
+
+    it('fails a misconfigured Gateway chunk without retrying or grading it', async () => {
+      vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+        ...successfulCliResult,
+        text: '',
+        exitCode: 1,
+        costUsd: 0,
+        stop: { reason: 'server_misconfigured', status: 500 },
+      });
+
+      await processJob(env, deciderMessage());
+
+      expect(failChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        'server_misconfigured'
+      );
+      expect(deferChunk).not.toHaveBeenCalled();
+      expect(restartPaidCase).not.toHaveBeenCalled();
+      expect(savePendingDeciderOutput).not.toHaveBeenCalled();
+      expect(upsertCaseResult).not.toHaveBeenCalled();
+      expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the ledger and stops without a grade when an infra stop already billed', async () => {
@@ -2125,11 +2287,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     });
     await processJob(env, deciderMessage());
     expect(deferCatalogChunk).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'catalog_load' })
-    );
+    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', 'catalog_load');
   });
 
   it('defers an unbilled gateway model rejection instead of scoring it', async () => {
@@ -2717,10 +2875,11 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     });
     await processJob(env, deciderMessage());
     expect(deferThrottledChunk).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    expect(failChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'provider_unavailable' })
+      'chunk-1',
+      'token-1',
+      'provider_unavailable'
     );
   });
 
@@ -2768,16 +2927,12 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(warmUpCliContainer).not.toHaveBeenCalled();
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(upsertCaseResult).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(env.BENCH_DB, {
-      runId,
-      model,
-      variant: '',
-      rep: 0,
-      chunk: 0,
-      shard: 0,
-      failureClass: 'ambiguous_execution',
-    });
+    expect(failChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      'ambiguous_execution'
+    );
     expect(deferChunk).not.toHaveBeenCalled();
     expect(finishChunk).not.toHaveBeenCalled();
   });
@@ -3613,6 +3768,10 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
     return {
       INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
       BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+      STS: stsBinding({
+        INTERNAL_API_SECRET: 'internal-secret',
+        BOT_TOKEN_MINT_SECRET: 'mint-secret',
+      }),
       KILO_CLI_API_URL: 'http://host.docker.internal:3000',
       KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',

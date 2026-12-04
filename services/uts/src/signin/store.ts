@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { AUTH_METHODS, type WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
+import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 
 /**
  * The sign-in statements (migration `0008_passkeys_device_tickets.sql`): browser sessions,
@@ -144,6 +145,7 @@ export type DeviceCodeCreated =
 
 /** What the approval page shows of a pending device sign-in (design 5.4). */
 export type PendingDevice = {
+  accountEmail: string;
   clientId: string;
   scopes: string[];
   createdAt: Date;
@@ -223,7 +225,11 @@ export type DeviceExchangeResult =
     };
 
 export type SignInStore = {
-  readSession(sessionTokenHash: Uint8Array): Promise<BrowserSession | null>;
+  readSession(
+    sessionTokenHash: Uint8Array,
+    selectedOrganizationId?: string
+  ): Promise<BrowserSession | null>;
+  endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
@@ -261,6 +267,8 @@ const SessionRowSchema = z.object({
   session_auth_time: z.date(),
   session_amr: amr,
 });
+
+const SessionEndRowSchema = z.object({ feed_entries: StatementFeedEntriesSchema });
 
 const ChallengeRowSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -329,6 +337,7 @@ const DeviceCodeCreatedRowSchema = z.discriminatedUnion('outcome', [
 const DeviceCodeReadRowSchema = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('pending'),
+    account_email: z.string(),
     code_client_id: z.string(),
     code_scopes: z.array(z.string()).min(1),
     code_created_at: z.date(),
@@ -397,9 +406,14 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
   }
 
   return {
-    async readSession(sessionTokenHash) {
+    async readSession(sessionTokenHash, selectedOrganizationId) {
       const row = await store.maybeOne(
-        { text: 'SELECT * FROM uts.read_browser_session($1)', values: [sessionTokenHash] },
+        selectedOrganizationId === undefined
+          ? { text: 'SELECT * FROM uts.read_browser_session($1)', values: [sessionTokenHash] }
+          : {
+              text: 'SELECT * FROM uts.read_selected_org_browser_session($1, $2)',
+              values: [sessionTokenHash, selectedOrganizationId],
+            },
         SessionRowSchema
       );
       return row === null
@@ -410,6 +424,15 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
             authTime: row.session_auth_time,
             amr: row.session_amr,
           };
+    },
+
+    async endSession(environment, sessionTokenHash) {
+      const row = await one(
+        'SELECT uts.end_issuer_browser_session($1, $2) AS feed_entries',
+        [environment, sessionTokenHash],
+        SessionEndRowSchema
+      );
+      return row.feed_entries;
     },
 
     async createChallenge(input) {
@@ -567,6 +590,7 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       if (row.outcome !== 'pending') return { outcome: row.outcome };
       return {
         outcome: 'pending',
+        accountEmail: row.account_email,
         clientId: row.code_client_id,
         scopes: row.code_scopes,
         createdAt: row.code_created_at,

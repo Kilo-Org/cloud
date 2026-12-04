@@ -95,7 +95,10 @@ up the deployment's address from the audience and sends the browser back to
 holds no Kilo token. A session lasts 8 hours and is not renewed: the browser
 goes through Kilo again. The account is named `user:kilo:<id>`.
 
-The deployment has no API keys. A bearer that Pages did not issue gets 401
+The deployment has no API keys. A bearer token Kilo minted for one of its
+agents is checked with Kilo, through the same exchange the browser sign-in
+uses: a `delegated-workload` JWT for this deployment, or a UTS `at+jwt` with
+`pages-dev:tools.use`. Any other bearer that Pages did not issue gets 401
 `api_keys_unsupported`, and the Worker makes no outbound request for it.
 
 An email invitation is claimed with a verified address. The exchange answers
@@ -216,6 +219,10 @@ A rollback changes code only:
   document formats a build reads and writes; when a bump changes them, say in
   the pull request whether the previous build can still open the documents.
   The data is people's work: there is no "empty it and deploy again".
+- A document stamped with a schema feature the older build doesn't know
+  (`model/features.json` in the Pages source) opens read-only in that build.
+  When a bump adds a feature that ordinary edits or comments stamp, roll
+  forward with a fix instead of rolling back.
 - Cloudflare refuses a rollback to a version from before a Durable Object
   migration.
 - A version runs with the secret values it was deployed with. Before a
@@ -231,11 +238,24 @@ No secret is in this repository.
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
 | `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Worker secret on `pages-dev` | Session keyring |
 | `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
-| `PAGES_DEV_AUTH_SECRET` | The web app's Vercel environment (`pnpm web:env set`) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
+| `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
-`wrangler deploy` keeps the secrets already on the Worker, so a deploy never
-reads or writes them. Set or rotate one with
-`wrangler secret put NAME --name pages-dev`.
+`wrangler deploy` keeps the secrets already on the Worker: secrets persist across deployments,
+unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatch`, GitHub
+environment `deploy-pages-dev`) reads the selected secrets from the `ci-deploy-pages-dev` STS
+bundle and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version);
+it never uploads code. Choose `all` to sync all four values or `session-keyring` to rotate only
+the session keyring. Secrets outside the selection remain bound to the Worker unchanged.
+The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
+nothing. The protected job uses GitHub OIDC to read its STS bundle, including
+`PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
+token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
+The activation policy marks `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` in `localOnlySecrets`
+so a same-named `/shared` entry cannot supply the token. Leave `PAGES_SECRETS_SOURCE` unset until
+the STS policy grant is deployed, the selected shared Infisical rows and the local token are in
+place, and the GitHub environment `deploy-pages-dev` exists. Configure its deployment branch
+policy to allow only `main` and verify that rule in the environment settings before enabling the
+workflow.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.
@@ -259,4 +279,6 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
 | `NOTEBOOK_CLOUD_OIDC_FLOW` | `server`. Structural: the package names it, and the build checks it |
 | `PAGES_OAUTH_METADATA_EGRESS` | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503 |
+| `PAGES_SEARCH_INDEX` | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages |
+| `PAGES_COMMENT_INBOX` | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set |

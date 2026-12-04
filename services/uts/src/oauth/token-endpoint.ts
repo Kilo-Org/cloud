@@ -1,4 +1,5 @@
 import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_MAX_TOKENS_PER_CALL,
@@ -18,6 +19,7 @@ import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
   type ScopeRegistry,
+  accountOnlyRefusal,
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../scopes/policy';
@@ -81,12 +83,27 @@ export type WebClientGrant = (
 /** The home-widget exchange, which src/home-widget/exchange.ts provides. */
 export type HomeWidgetGrant = (request: Request, params: Params) => Promise<Response>;
 
+type CodeAttempt = { flow: 'authorization_code'; refreshKey: string; attemptId: string };
+type CompletionFlow = CodeAttempt | { flow: 'refresh_token' | 'device_code' };
+
+export type MintObservation =
+  | (CodeAttempt & { status: 'not_prepared' })
+  | (CompletionFlow & {
+      status: 'prepared';
+      scopes: readonly string[];
+      returnedRefresh: boolean;
+      time: string;
+    });
+
+export type RecordMintCompletion = (observation: MintObservation) => Promise<void>;
+
 export type TokenDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
   sign: SignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
+  recordMintCompletion?: RecordMintCompletion;
   /** The device grant, read from the runtime secrets on first use in the request. */
   deviceCodeGrant: () => Promise<DeviceGrantState>;
   /**
@@ -243,7 +260,14 @@ export async function signMinted(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
   client: MintClient,
   grantId: string,
-  minted: Minted
+  minted: Minted,
+  browserSession?: {
+    now: () => number;
+    issuedAtSeconds: number;
+    deadlineSeconds: number;
+    ended: () => Response;
+    cloudSession?: string;
+  }
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -258,28 +282,121 @@ export async function signMinted(
       'the grant names no organization, or another role, for its scopes'
     );
   }
-  const nowMs = Date.now();
+  if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {
+    console.error(JSON.stringify({ event: 'uts.token.account_scope_refused', client: clientId }));
+    return oauthError(
+      'invalid_grant',
+      400,
+      'the grant names an organization for an account-only scope'
+    );
+  }
+  const nowMs = browserSession?.now() ?? Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
-  const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
+  const issuedAtSeconds = browserSession?.issuedAtSeconds ?? nowSeconds;
+  if (
+    browserSession !== undefined &&
+    browserSession.deadlineSeconds <= Math.max(Math.ceil(nowMs / 1000), issuedAtSeconds)
+  ) {
+    return browserSession.ended();
+  }
+  const claims = accessTokenClaims(
+    deps.config,
+    clientId,
+    grantId,
+    minted,
+    issuedAtSeconds,
+    browserSession?.deadlineSeconds
+  );
+  if (browserSession?.cloudSession !== undefined) {
+    claims[0].cloud_session = browserSession.cloudSession;
+  }
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
-  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  if (signed.status === 'misconfigured') {
+    if (browserSession !== undefined && signed.reason === 'already_expired') {
+      return browserSession.ended();
+    }
+    return oauthError('server_error', 500);
+  }
+  if (browserSession !== undefined) {
+    const responseNowMs = browserSession.now();
+    const responseSeconds = Math.ceil(responseNowMs / 1000);
+    if (browserSession.deadlineSeconds <= responseSeconds) return browserSession.ended();
+    if (claims.some(claim => claim.exp <= responseSeconds)) return temporarilyUnavailable();
+    return { claims, tokens: signed.tokens, nowMs: responseNowMs };
+  }
   return { claims, tokens: signed.tokens, nowMs };
+}
+
+async function observeMint(
+  record: RecordMintCompletion,
+  observation: MintObservation
+): Promise<void> {
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(new Error('receipt deadline')), 500);
+  try {
+    await Promise.race([record(observation), deadline.promise]);
+  } catch {
+    console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow: observation.flow }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted | null {
+  const firstRetired = minted.scopes.findIndex(scope => registry(scope) === null);
+  if (firstRetired === -1) return minted;
+
+  const scopes = minted.scopes.slice(0, firstRetired);
+  const tokenIds = minted.tokenIds.slice(0, firstRetired);
+  for (let index = firstRetired + 1; index < minted.scopes.length; index += 1) {
+    const scope = minted.scopes[index];
+    if (registry(scope) === null) continue;
+    scopes.push(scope);
+    tokenIds.push(minted.tokenIds[index]);
+  }
+  return scopes.length === 0 ? null : { ...minted, scopes, tokenIds };
 }
 
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
-  refresh: { token: string; expiresAt: Date } | null
+  refresh: { token: string; expiresAt: Date } | null,
+  flow: CompletionFlow['flow']
 ): Promise<Response> {
-  const signed = await signMinted(deps, client, grantId, minted);
-  if (signed instanceof Response) return signed;
-  return jsonResponse(tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs), 200, {
-    Pragma: 'no-cache',
-  });
+  // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
+  const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
+  if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
+  const signed = await signMinted(deps, client, grantId, current);
+  if (signed instanceof Response) {
+    if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
+      // This is coverage evidence only. No signed response was prepared and no receipt is written.
+      await observeMint(deps.recordMintCompletion, {
+        status: 'not_prepared',
+        flow,
+        refreshKey: grantId,
+        attemptId: minted.tokenIds[0],
+      });
+    }
+    return signed;
+  }
+  const body = tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs);
+  const response = jsonResponse(body, 200, { Pragma: 'no-cache' });
+  if (deps.recordMintCompletion !== undefined) {
+    await observeMint(deps.recordMintCompletion, {
+      status: 'prepared',
+      ...(flow === 'authorization_code'
+        ? { flow, refreshKey: grantId, attemptId: minted.tokenIds[0] }
+        : { flow }),
+      scopes: body.issued_tokens.map(token => token.scope),
+      returnedRefresh: body.refresh_token !== undefined,
+      time: new Date().toISOString(),
+    });
+  }
+  return response;
 }
 
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -368,10 +485,14 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
   }
-  return await completeMint(deps, client, grantId, result, {
-    token: refreshToken,
-    expiresAt: result.refreshExpiresAt,
-  });
+  return await completeMint(
+    deps,
+    client,
+    grantId,
+    result,
+    { token: refreshToken, expiresAt: result.refreshExpiresAt },
+    'authorization_code'
+  );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -399,7 +520,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       })
     );
     if (result.outcome !== 'issued') return grantError(result.outcome);
-    return await completeMint(deps, client, grantId, result, null);
+    return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 
   const refused = refuseThirdPartyProof(request);
@@ -412,6 +533,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       tokenHash: await sha256(token),
       clientId: identity.clientId,
       newTokenHash: await sha256(rotated),
+      selectedMcpEnabled: deps.scopes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) !== null,
       ...selection,
     })
   );
@@ -419,10 +541,14 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     await deps.publish(result.feedEntries);
     return grantError(result.outcome);
   }
-  return await completeMint(deps, client, result.familyId, result, {
-    token: rotated,
-    expiresAt: result.refreshExpiresAt,
-  });
+  return await completeMint(
+    deps,
+    client,
+    result.familyId,
+    result,
+    { token: rotated, expiresAt: result.refreshExpiresAt },
+    'refresh_token'
+  );
 }
 
 export async function handleToken(request: Request, deps: TokenDeps): Promise<Response> {

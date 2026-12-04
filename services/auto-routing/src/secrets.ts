@@ -11,12 +11,12 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET`,
- * `NEXTAUTH_SECRET`, `OPENROUTER_API_KEY` and `O11Y_CF_AE_API_TOKEN` resolve from `/shared`;
- * `AUTO_ROUTING_DECISION_SECRET` from `/workloads/auto-routing`. services/sts/policy/
- * auto-routing.yaml grants all five.
+ * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
+ * All five resolve from `/shared`; services/sts/policy/auto-routing.yaml grants them. Nothing
+ * reads the bindings below: they are the rollback copy the copier table and the policy/reader
+ * name check still track.
  */
-const BINDINGS = {
+export const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
   OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
   O11Y_CF_AE_API_TOKEN: 'O11Y_CF_AE_API_TOKEN',
@@ -26,20 +26,7 @@ const BINDINGS = {
 
 export type AutoRoutingSecretName = keyof typeof BINDINGS;
 
-type BindingName = (typeof BINDINGS)[AutoRoutingSecretName];
-
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
-
-/**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the
- * deployment holds today, `sts` reads the bundle over the `STS` service binding. An absent value
- * means `secrets-store`, so merging this path changes nothing until secrets-cutover flips the
- * variable. The `sts` source never falls back to the legacy binding: a failed bundle read fails
- * the read.
- */
-export type AutoRoutingSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  SECRETS_SOURCE?: string;
+export type AutoRoutingSecretsEnv = {
   /**
    * The one `STS` binding: `service: "sts"`, entrypoint `SecretsBroker`. A Worker that also mints
    * web service tokens types the same handle with that client's RPC surface, so the reader accepts
@@ -47,17 +34,6 @@ export type AutoRoutingSecretsEnv = Partial<Record<BindingName, LegacySecretValu
    */
   STS?: BundleBinding | ServiceTokenBinding;
 };
-
-export type SecretsSource = 'secrets-store' | 'sts';
-
-/** Fails closed: an unrecognised value refuses every read instead of guessing a source. */
-export function secretsSource(env: Pick<AutoRoutingSecretsEnv, 'SECRETS_SOURCE'>): SecretsSource {
-  const source = env.SECRETS_SOURCE ?? 'secrets-store';
-  if (source !== 'secrets-store' && source !== 'sts') {
-    throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
-  }
-  return source;
-}
 
 /** One client per binding keeps one bundle per isolate across requests. */
 const stsClients = new WeakMap<BundleBinding, Secrets>();
@@ -78,32 +54,26 @@ export function requestContext(c: {
 }
 
 /**
- * Reads one secret from the selected source and returns it as stored, empty included, so every
- * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
- * Worker request or the usage-writer Durable Object): a bundle revalidation it starts runs under
- * that invocation's `waitUntil`.
+ * Reads one secret from the bundle and returns it as stored, empty included, so every caller keeps
+ * its own empty-value handling. `ctx` belongs to the invocation doing the read (the Worker request
+ * or the usage-writer Durable Object): a bundle revalidation it starts runs under that invocation's
+ * `waitUntil`.
  */
 export async function readAutoRoutingSecret(
   env: AutoRoutingSecretsEnv,
   name: AutoRoutingSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (secretsSource(env) === 'sts') {
-    const binding = env.STS as BundleBinding | undefined;
-    if (binding === undefined) {
-      throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
-    }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
+  const binding = env.STS;
+  if (binding === undefined) {
+    throw new Error('the STS service binding is missing');
   }
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
+  // Both shapes name the one `SecretsBroker` binding; the bundle surface is the one read here.
+  const bundleBinding = binding as BundleBinding;
+  let client = stsClients.get(bundleBinding);
+  if (client === undefined) {
+    client = createWorkerSecrets(bundleBinding);
+    stsClients.set(bundleBinding, client);
   }
-  return typeof value === 'string' ? value : value.get();
+  return client.get(name, ctx);
 }

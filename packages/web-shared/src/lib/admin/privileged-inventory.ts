@@ -126,6 +126,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   userDataExports: { read: 'support_read', write: 'support_write', target: 'user' },
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,
+  utsAccount: sensitiveWrite,
   vercelModelIdOverrides: platform,
   webhookTriggers: platform,
 };
@@ -171,6 +172,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
   ...Object.entries(adminAreaPolicies).map(([area, policy]) =>
     adminEntry(`trpc.admin.${area}`, `admin.${area}.*`, policy)
   ),
+  {
+    id: 'trpc.admin.utsAccount.checkAccount',
+    surface: 'trpc',
+    route: 'admin.utsAccount.checkAccount',
+    write: 'platform_read',
+    target: 'user',
+  },
   {
     id: 'trpc.stepUp.getStatus',
     surface: 'trpc',
@@ -593,6 +601,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    id: 'rest.appShell.handoffStart',
+    surface: 'rest',
+    route: '/app-shell/handoff/start',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.payments.topup',
     surface: 'rest',
     route: '/payments/topup*',
@@ -776,6 +792,19 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'sensitive_write',
     surface: 'rest',
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+  },
+  {
+    id: 'internal.botUsers.ensureCiBot',
+    file: 'apps/web/src/lib/bot-users/bot-user-service.ts',
+    actionClass: 'sensitive_write',
+    surface: 'trpc',
+    reads: [
+      {
+        snippet:
+          "if(botType==='ci'&&(!botUser.is_bot||botUser.is_admin||isBlockedBotUser(botUser)||botUser.google_user_email!==generateBotUserEmail(organizationId,botType)))",
+        use: 'target_metadata',
+      },
+    ],
   },
   {
     id: 'internal.admin.actionAudit',
@@ -1058,7 +1087,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         // Owner authority for staff below owner: the awaited owner-role check
         // admits them only through the organization's staff admission.
         snippet:
-          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner']))==='owner')",
+          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner'],actorRoles))==='owner')",
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
         through: {
@@ -1318,12 +1347,12 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
-    route: '/api/claw/openclaw-export',
-    method: 'POST',
+    route: '/app-shell/handoff/start',
+    method: 'GET',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
-    route: '/api/cloud-agent/sessions/stream-ticket',
+    route: '/api/claw/openclaw-export',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
@@ -1458,7 +1487,9 @@ const ACCOUNT_AREA_ID_FIELD = 'userId';
 export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> = {
   'admin.users.addNote': 'kilo_user_id',
   'admin.users.deleteNote': 'note_id',
+  'admin.utsAccount.importAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
+  'admin.internalBotUsers.ensureCiBot': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Iniciar sesión con ChatGPT)",
         "xiaomi": "Xiaomi (pago por uso)",
-        "zai": "Z.ai (pago por uso)",
-        "bedrockByok": "Amazon Bedrock (directo)",
-        "vertexByok": "Google Vertex AI (directo)"
+        "zai": "Z.ai (pago por uso)"
       },
       "modelMappings": "Correspondencias de modelos",
       "modelMappingsDescription": "Envía un modelo da pasarela a un nome de despregamento personalizado.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instala a aplicación de Kilo en GitHub para sincronizar automaticamente os avisos de Dependabot e xestionar os achados de seguridade nos teus repositorios.",
-      "connectOwnerOnly": "Pídelle a un propietario ou administrador da organización que conecte {{platform}}.",
       "connectTitle": "Conecta GitHub para comezar",
       "couldNotLoad": "Non se puido cargar o axente de seguridade.",
       "installApp": "Instalar a aplicación de GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Modelos principais",
     "topFeatures": "Funcións principais",
     "emptyTitle": "Sen uso neste período",
-    "unavailableTitle": "Uso non dispoñible",
-    "unavailableDescription": "O uso non está configurado para este espazo de traballo. Contacta co servizo de asistencia se esperas ver aquí datos de uso.",
     "orgSelfNotice": "Estás a ver o teu propio uso nesta organización.",
+    "historyPartialNotice": "O uso anterior ao {{date}} aínda non está dispoñible, polo que estes totais poden estar incompletos.",
+    "historyNotBuiltNotice": "O historial de uso aínda non está dispoñible.",
     "viewDetails": "Ver detalles do uso",
     "orgSelfEntryTitle": "O teu uso"
   },

@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  readKiloChatSecret,
-  secretsSource,
-  type KiloChatSecretName,
-  type KiloChatSecretsEnv,
-} from './secrets';
+import { readKiloChatSecret, type KiloChatSecretName } from './secrets';
 
 const NAMES: KiloChatSecretName[] = [
   'NEXTAUTH_SECRET',
@@ -14,14 +9,6 @@ const NAMES: KiloChatSecretName[] = [
   'R2_SECRET_ACCESS_KEY',
   'INTERNAL_API_SECRET',
 ];
-/** The binding each bundle name reads today, repeated so a loop can place it in the env. */
-const BINDING: Record<KiloChatSecretName, string> = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  GATEWAY_TOKEN_SECRET: 'GATEWAY_TOKEN_SECRET',
-  R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
-  R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
-};
 const ETAG = '"0123456789abcdef"';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
@@ -45,103 +32,29 @@ function stsBinding(bundle = okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' })) {
   return { binding: { getBundle } satisfies BundleBinding, getBundle };
 }
 
-function storeSecret(value: string) {
-  const get = vi.fn(async () => value);
-  return { secret: { get }, get };
-}
-
-/** Places the legacy binding under the name this Worker reads today. */
-function legacyEnv(
-  name: KiloChatSecretName,
-  secret: { get(): Promise<string> }
-): KiloChatSecretsEnv {
-  return { [BINDING[name]]: secret };
-}
-
-describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
-  });
-
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
-  });
-});
-
 describe('readKiloChatSecret', () => {
-  it.each(NAMES)(
-    'reads %s from its binding by default and from the bundle under sts',
-    async name => {
-      const store = storeSecret('legacy-value');
-      const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-      const env = { ...legacyEnv(name, store.secret), STS: sts.binding };
-
-      expect(await readKiloChatSecret(env, name)).toBe('legacy-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
-
-      expect(await readKiloChatSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe(
-        'bundle-value'
-      );
-      expect(store.get).toHaveBeenCalledOnce();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-
-      // Flipping the variable back reads the legacy binding again.
-      expect(await readKiloChatSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)).toBe(
-        'legacy-value'
-      );
-      expect(store.get).toHaveBeenCalledTimes(2);
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-    }
-  );
-
-  it('reads a plain Worker secret, which arrives as a string', async () => {
-    expect(await readKiloChatSecret({ NEXTAUTH_SECRET: 'plain-value' }, 'NEXTAUTH_SECRET')).toBe(
-      'plain-value'
-    );
+  it.each(NAMES)('reads %s from the bundle', async name => {
+    const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
+    expect(await readKiloChatSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
-  it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
-    const store = storeSecret('legacy-value');
+  it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
-    const env = {
-      ...legacyEnv('NEXTAUTH_SECRET', store.secret),
-      STS: sts.binding,
-      SECRETS_SOURCE: 'sts',
-    };
-
-    await expect(readKiloChatSecret(env, 'NEXTAUTH_SECRET')).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
-    expect(store.get).not.toHaveBeenCalled();
-  });
-
-  it('refuses every read without the STS binding or on an unknown source', async () => {
-    const store = storeSecret('legacy-value');
-    const env = { ...legacyEnv('NEXTAUTH_SECRET', store.secret), SECRETS_SOURCE: 'sts' };
-
-    await expect(readKiloChatSecret(env, 'NEXTAUTH_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
     await expect(
-      readKiloChatSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'NEXTAUTH_SECRET')
-    ).rejects.toThrow(/SECRETS_SOURCE/);
-    expect(store.get).not.toHaveBeenCalled();
+      readKiloChatSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
-    await expect(readKiloChatSecret({}, 'NEXTAUTH_SECRET')).rejects.toThrow(
-      /NEXTAUTH_SECRET is not configured/
-    );
+  it('fails closed without the STS binding', async () => {
+    await expect(
+      readKiloChatSecret({ NEXTAUTH_SECRET: 'unused-local-value' }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/STS service binding is missing/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' }));
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
-
+    const env = { STS: sts.binding };
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();

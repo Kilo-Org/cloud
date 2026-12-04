@@ -1,7 +1,7 @@
 import '@/lib/load-env';
 
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { kiloclaw_subscriptions } from '@kilocode/db/schema';
 import { and, inArray, isNotNull } from 'drizzle-orm';
 import { getStripePriceIdForClawPlan } from '@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server';
@@ -56,6 +56,7 @@ async function getLiveSubscriptions(): Promise<LiveSubscriptionRow[]> {
 }
 
 async function run() {
+  const stripe = await getStripeClient();
   const newPriceIds = parsePriceOverrides();
   const subscriptions = await getLiveSubscriptions();
 

@@ -53,6 +53,9 @@ const ReplicaSweepBindingsSchema = z
   .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
   .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
 
+/** The non-empty JWS `kid` of the key that signs `/.well-known/jwks-snapshot`. */
+export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+
 /** Every plain var STS reads; each deployed block of `wrangler.jsonc` sets all of them (repo check). */
 export const EnvVarsSchema = z.object({
   STS_ENVIRONMENT: StsEnvironmentSchema,
@@ -75,6 +78,13 @@ export const EnvVarsSchema = z.object({
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
   MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
+  /** Empty or absent: this environment serves no signed key-set snapshot. */
+  JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
+  JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
+  JWKS_SNAPSHOT_PUBLIC_KEY: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .optional(),
 });
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
@@ -110,6 +120,13 @@ export type StsConfig = {
   cloudflareDeployAccountId: string | null;
   /** The Hyperdrive binding names of the replicas the lease object sweeps; empty for none. */
   replicaSweepBindings: readonly string[];
+  /**
+   * The JWS `kid` of the dedicated key that signs the key-set snapshot, or null when this
+   * environment serves no snapshot (the route answers 404).
+   */
+  jwksSnapshotKeyVersion: string | null;
+  jwksSnapshotSigner: 'worker' | 'key-set';
+  jwksSnapshotPublicKey: string | undefined;
 };
 
 export type Env = {
@@ -125,6 +142,11 @@ export type Env = {
   MIGRATION_PROXY_AUDIENCE: string;
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
+  JWKS_SNAPSHOT_KEY_VERSION?: string;
+  JWKS_SNAPSHOT_SIGNER?: string;
+  JWKS_SNAPSHOT_PUBLIC_KEY?: string;
+  /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
+  JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
   STS_SIGNER_DO: DurableObjectNamespace<SignerDO>;
@@ -167,5 +189,11 @@ export function readConfig(env: Env): StsConfig {
       vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
     replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
+    jwksSnapshotKeyVersion:
+      vars.JWKS_SNAPSHOT_KEY_VERSION === undefined || vars.JWKS_SNAPSHOT_KEY_VERSION === ''
+        ? null
+        : vars.JWKS_SNAPSHOT_KEY_VERSION,
+    jwksSnapshotSigner: vars.JWKS_SNAPSHOT_SIGNER,
+    jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
   };
 }

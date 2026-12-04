@@ -93,7 +93,7 @@ export const agentBriefingRouter = createTRPCRouter({
             code: 'BAD_REQUEST',
             message: 'Review the cost estimate before enabling scheduled summaries',
           });
-        verifyBriefingEstimate(input.estimateToken, {
+        await verifyBriefingEstimate(input.estimateToken, {
           userId: ctx.user.id,
           context: current.context.id,
           model,

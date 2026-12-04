@@ -34,18 +34,18 @@ afterEach(() => {
 it.each([
   ['CLOUD_AGENT_RESOURCE_TOKENS_ENABLED', true, false],
   ['WORKFLOW_GATEWAY_RESOURCE_TOKENS_ENABLED', false, true],
-] as const)('real issuer integration isolates %s', (flag, cloudModern, gatewayModern) => {
+] as const)('real issuer integration isolates %s', async (flag, cloudModern, gatewayModern) => {
   process.env[master] = 'true';
   process.env[flag] = 'true';
   const user = { id: 'oauth/family-test', api_token_pepper: 'family-test-pepper' } as User;
   const cloud = jwt.decode(
-    generateCloudAgentWorkflowToken(user, {
+    await generateCloudAgentWorkflowToken(user, {
       expiresIn: 7200,
       tokenSource: 'reviewer',
     })
   ) as jwt.JwtPayload;
   const gateway = jwt.decode(
-    generateWorkflowGatewayToken(user, {
+    await generateWorkflowGatewayToken(user, {
       tokenSource: 'reviewer',
     })
   ) as jwt.JwtPayload;
@@ -68,7 +68,7 @@ it.each([
   [true, 5 * 365 * 24 * 60 * 60, 3600],
 ] as const)(
   'bounds the gateway token lifetime to one hour (modern: %s, %s -> %s)',
-  (modern, requestedExpiresIn, expectedLifetime) => {
+  async (modern, requestedExpiresIn, expectedLifetime) => {
     if (modern) {
       process.env[master] = 'true';
       process.env[families['workflow-gateway']] = 'true';
@@ -76,7 +76,7 @@ it.each([
     expect(isResourceTokenIssuanceEnabled('workflow-gateway')).toBe(modern);
     const user = { id: 'oauth/bounded', api_token_pepper: 'bounded-pepper' } as User;
     const gateway = jwt.decode(
-      generateWorkflowGatewayToken(user, {
+      await generateWorkflowGatewayToken(user, {
         organizationId: 'organization-id',
         tokenSource: 'reviewer',
         expiresIn: requestedExpiresIn,
@@ -91,7 +91,7 @@ it.each([
 
 it.each([false, true])(
   'rejects a nonpositive gateway lifetime in both issuance modes (modern: %s)',
-  modern => {
+  async modern => {
     if (modern) {
       process.env[master] = 'true';
       process.env[families['workflow-gateway']] = 'true';
@@ -99,9 +99,9 @@ it.each([false, true])(
     expect(isResourceTokenIssuanceEnabled('workflow-gateway')).toBe(modern);
     const user = { id: 'oauth/nonpositive', api_token_pepper: 'nonpositive-pepper' } as User;
     for (const expiresIn of [0, -60]) {
-      expect(() =>
+      await expect(
         generateWorkflowGatewayToken(user, { tokenSource: 'reviewer', expiresIn })
-      ).toThrow('Workflow gateway token expiry must be positive');
+      ).rejects.toThrow('Workflow gateway token expiry must be positive');
     }
   }
 );
@@ -115,7 +115,7 @@ it.each([
   [true, 5 * 365 * 24 * 60 * 60, 3600],
 ] as const)(
   'bounds the Cloud Agent workflow token lifetime to one hour (modern: %s, %s -> %s)',
-  (modern, requestedExpiresIn, expectedLifetime) => {
+  async (modern, requestedExpiresIn, expectedLifetime) => {
     if (modern) {
       process.env[master] = 'true';
       process.env[families['cloud-agent-next']] = 'true';
@@ -123,7 +123,7 @@ it.each([
     expect(isResourceTokenIssuanceEnabled('cloud-agent-next')).toBe(modern);
     const user = { id: 'oauth/cloud-bounded', api_token_pepper: 'cloud-bounded-pepper' } as User;
     const cloud = jwt.decode(
-      generateCloudAgentWorkflowToken(user, {
+      await generateCloudAgentWorkflowToken(user, {
         organizationId: 'organization-id',
         tokenSource: 'reviewer',
         expiresIn: requestedExpiresIn,
@@ -138,7 +138,7 @@ it.each([
 
 it.each([false, true])(
   'rejects a nonpositive Cloud Agent workflow lifetime in both issuance modes (modern: %s)',
-  modern => {
+  async modern => {
     if (modern) {
       process.env[master] = 'true';
       process.env[families['cloud-agent-next']] = 'true';
@@ -146,9 +146,9 @@ it.each([false, true])(
     expect(isResourceTokenIssuanceEnabled('cloud-agent-next')).toBe(modern);
     const user = { id: 'oauth/cloud-nonpositive', api_token_pepper: 'nonpositive-pepper' } as User;
     for (const expiresIn of [0, -60]) {
-      expect(() =>
+      await expect(
         generateCloudAgentWorkflowToken(user, { tokenSource: 'reviewer', expiresIn })
-      ).toThrow('Workflow control token expiry must be positive');
+      ).rejects.toThrow('Workflow control token expiry must be positive');
     }
   }
 );

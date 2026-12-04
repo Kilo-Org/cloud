@@ -11,4 +11,9 @@ export {
   createServiceTokens,
 } from './client';
 export type { MintTransport, ServiceTokensOptions } from './client';
-export type { ServiceTokenRequest, ServiceTokens, ServiceTokensExecutionContext } from './types';
+export type {
+  InvalidatableServiceTokens,
+  ServiceTokenRequest,
+  ServiceTokens,
+  ServiceTokensExecutionContext,
+} from './types';

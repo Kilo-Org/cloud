@@ -33,7 +33,7 @@ jobs:
     # workflow_dispatch, and it posts issue comments via GITHUB_TOKEN. Only
     # the canonical repo needs this smoke test.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
 
     env:
@@ -136,7 +136,7 @@ jobs:
       - name: Wait for web app
         run: |
           for _ in {1..60}; do
-            if curl -fsSL http://localhost:3000/users/sign_in >/dev/null; then
+            if curl -fsS -o /dev/null http://localhost:3000/users/sign_in; then
               exit 0
             fi
 

@@ -32,13 +32,25 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
+import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
+import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import Link from 'next/link';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
-  const kiloToken = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-  const params = await searchParams;
+  const issuer = credentialIssuer('pat');
+  const sessionRef = issuer === 'legacy' ? null : await getCredentialCardReference(user.id);
+  const selectedParams = issuer === 'legacy' ? undefined : await searchParams;
+  const legacyApiKey = selectedParams?.legacyApiKey === '1';
+  const kiloToken =
+    issuer === 'legacy' || legacyApiKey
+      ? await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+      : undefined;
+  const params = selectedParams ?? (await searchParams);
   const customerInfo = await getCustomerInfo(user, params);
 
   const oauthDisplayNames = await getOAuthDisplayNames(user.id);
@@ -118,7 +130,13 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       <CustomRoutersCard />
 
       {params.source && (
-        <SupportCard kiloToken={kiloToken} ideName={ideName} logoSrc={logoSrc} isProminent={true} />
+        <SupportCard
+          kiloToken={kiloToken}
+          ideName={ideName}
+          logoSrc={logoSrc}
+          isProminent={true}
+          {...(legacyApiKey ? { legacyApiKey: true } : {})}
+        />
       )}
 
       <SurveyCredits {...customerInfo} />
@@ -131,7 +149,30 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           ideName={ideName}
           logoSrc={logoSrc}
           isProminent={false}
+          {...(legacyApiKey ? { legacyApiKey: true } : {})}
         />
+      )}
+
+      {issuer !== 'legacy' && (
+        <>
+          <AccountCredentialsCard
+            key={sessionRef ?? 'sign-in'}
+            sessionRef={sessionRef}
+            canSignIn={utsBrowserSessionEnvironment() !== null}
+            utsSetupAllowed
+            freshSetupPath="/api/auth/uts/start"
+            allowCreate={issuer === 'uts'}
+          />
+          {!legacyApiKey && (
+            <Link
+              className="text-muted-foreground text-sm underline"
+              href="/profile?legacyApiKey=1"
+              prefetch={false}
+            >
+              Show legacy API key for older Kilo clients
+            </Link>
+          )}
+        </>
       )}
 
       {!user.personal_account_disabled && (

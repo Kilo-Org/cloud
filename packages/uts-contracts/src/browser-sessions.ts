@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
+import { TicketResponseSchema } from './signin';
 
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
@@ -28,6 +29,30 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * `access_denied`. The token's `sub` is always the session's subject.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
+/**
+ * `POST <issuer>/account/browser-sessions/tickets`: one 60-second single-use ticket for the one
+ * purpose and audience the scope's mapping fixes (contract C3).
+ */
+export const UTS_BROWSER_SESSION_TICKET_PATH = '/account/browser-sessions/tickets';
+/** `tickets` (200): the ticket and the purpose and audience it opens. */
+export const BrowserSessionTicketSchema = TicketResponseSchema;
+export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
+
+export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
+
+/** The recent-sign-in window of the Tier B credential gate. */
+export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
+
+export const UTS_BROWSER_RECOVERY_REQUEST_PARAM = 'recovery_request';
+export const UTS_BROWSER_RECOVERY_GRANT_TYPE = 'urn:kilo:oauth:grant-type:web-recovery';
+export const KILO_WEB_RECOVERY_REQUEST_TYP = 'kilo-web-recovery+jwt';
+
+export const BrowserRecoveryBindingSchema = z.strictObject({
+  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  subject: z.string().min(1).max(255),
+});
+export type BrowserRecoveryBinding = z.infer<typeof BrowserRecoveryBindingSchema>;
+
 /** `POST <issuer>/account/browser-sessions/end`: ends this browser session only. */
 export const UTS_BROWSER_SESSION_END_PATH = '/account/browser-sessions/end';
 /** `POST <issuer>/account/browser-sessions/end-all`: ends every browser session of the subject. */
@@ -63,6 +88,23 @@ export const UTS_ACCESS_TOKEN_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:acc
 
 /** The sign-in method of a session the legacy bridge created; never a fresh sign-in. */
 export const LEGACY_SESSION_AMR = 'legacy_session';
+
+const INTERACTIVE_BROWSER_AMR = {
+  oauth: true,
+  sso: true,
+  email_link: true,
+  email_code: true,
+  passkey: true,
+  access_code: true,
+};
+
+export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined): boolean {
+  return (
+    amr !== undefined &&
+    !amr.includes(LEGACY_SESSION_AMR) &&
+    amr.some(method => Object.hasOwn(INTERACTIVE_BROWSER_AMR, method))
+  );
+}
 
 const Base64urlKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
@@ -128,7 +170,11 @@ const SessionShape = {
   expires_at: EpochSeconds,
 };
 
-type SsoFields = { amr: string[]; sso_connection?: string; sso_organization?: string };
+type SsoFields = {
+  amr: string[];
+  sso_connection?: string | undefined;
+  sso_organization?: string | undefined;
+};
 const ssoOnlyWithSso = (fields: SsoFields) =>
   fields.amr.includes('sso') ||
   (fields.sso_connection === undefined && fields.sso_organization === undefined);
@@ -174,11 +220,12 @@ export const BrowserSessionReadSchema = z
   .refine(ssoOnlyWithSso, SSO_RULE);
 export type BrowserSessionRead = z.infer<typeof BrowserSessionReadSchema>;
 
-/** `token` (200): one access token for one scope, no refresh members. */
+/** `token` (200) when `include_session_deadline=true`: the effective deadline is in Unix seconds. */
 export const BrowserSessionTokenSchema = z.strictObject({
   access_token: z.string().min(1),
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive(),
+  session_deadline: EpochSeconds,
   scope: UtsScopeSchema,
 });
 export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;

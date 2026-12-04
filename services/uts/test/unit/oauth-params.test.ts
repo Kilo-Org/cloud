@@ -1,7 +1,10 @@
 import {
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
   audienceOfResource,
+  isKiloExtensionRedirect,
+  isKiloExtensionReleaseRedirect,
   protectedResourceMetadataFor,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -155,6 +158,7 @@ describe('request parameters', () => {
   );
 
   it.each([
+    ['https://auto-routing.kiloapps.io', 'auto-routing'],
     ['https://ai-attribution.kiloapps.io', 'ai-attribution'],
     ['https://session-sync.kiloapps.io', 'session-sync'],
     ['https://notifications.kiloapps.io', 'notifications'],
@@ -173,6 +177,7 @@ describe('request parameters', () => {
   it.each([
     ['http://localhost:3000', 'kilo-api'],
     ['http://localhost:8800', 'uts'],
+    ['http://localhost:8810', 'auto-routing'],
     ['http://localhost:8787', 'ai-attribution'],
     ['http://localhost:8817', 'session-sync'],
     ['http://localhost:8804', 'notifications'],
@@ -225,6 +230,7 @@ describe('request parameters', () => {
       production: {
         'https://app.kilo.ai': 'kilo-api',
         'https://uts.kiloapps.io': 'uts',
+        'https://auto-routing.kiloapps.io': 'auto-routing',
         'https://ai-attribution.kiloapps.io': 'ai-attribution',
         'https://session-sync.kiloapps.io': 'session-sync',
         'https://notifications.kiloapps.io': 'notifications',
@@ -247,6 +253,7 @@ describe('request parameters', () => {
         'http://localhost:3000': 'kilo-api',
         'http://localhost:3010': 'kilo-gateway',
         'http://localhost:8800': 'uts',
+        'http://localhost:8810': 'auto-routing',
         'http://localhost:8787': 'ai-attribution',
         'http://localhost:8817': 'session-sync',
         'http://localhost:8804': 'notifications',
@@ -318,7 +325,11 @@ describe('request parameters', () => {
     expect(protectedResourceMetadataFor('production', 'kilo-mcp', 'Kilo MCP')).toEqual({
       resource: 'https://mcp.kiloapps.io/mcp',
       authorization_servers: ['https://uts.kiloapps.io'],
-      scopes_supported: ['kilo-mcp:catalog.read'],
+      scopes_supported: [
+        'kilo-mcp:catalog.read',
+        'kilo-mcp:catalog.invoke',
+        'kilo-mcp:cloud-agent.pending-interactions.read',
+      ],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo MCP',
     });
@@ -382,6 +393,80 @@ describe('clients', () => {
     expect(allowed('http://127.0.0.1:4100/callback')).toBe(false);
   });
 
+  it('admits only enrolled extension callbacks and only in development', () => {
+    const identity = identifyClient('kilo-extension');
+    if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
+    const chrome = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const firefox =
+      'https://0123456789abcdef0123456789abcdef01234567.extensions.allizom.org/kilo-account';
+    const extensionRedirectUris = [chrome, firefox];
+    const config = {
+      environment: 'development' as const,
+      extensionRedirectUris,
+      extensionReleaseClient: false,
+    };
+    expect(identity.client).toMatchObject({ clientClass: 'desktop', deviceGrant: false });
+    for (const redirect of extensionRedirectUris) {
+      expect(isRegisteredRedirect(identity.client, redirect, config)).toBe(true);
+      expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
+      expect(
+        isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'staging' })
+      ).toBe(false);
+      expect(
+        isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'production' })
+      ).toBe(false);
+      expect(isRegisteredRedirect(identity.client, `${redirect}/`, config)).toBe(false);
+      expect(isRegisteredRedirect(identity.client, `${redirect}?x=1`, config)).toBe(false);
+    }
+    expect(isRegisteredRedirect(identity.client, chrome.replace('abcd', 'bbbb'), config)).toBe(
+      false
+    );
+  });
+
+  it('registers the released extension builds only in production, behind the default-off switch', () => {
+    const identity = identifyClient('kilo-extension');
+    if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
+    expect(KILO_EXTENSION_RELEASE_REDIRECT_URIS).toHaveLength(2);
+    for (const redirect of KILO_EXTENSION_RELEASE_REDIRECT_URIS) {
+      expect(isKiloExtensionRedirect(redirect)).toBe(true);
+      expect(isKiloExtensionReleaseRedirect(redirect)).toBe(true);
+      expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
+      for (const environment of ['production', 'staging', 'development'] as const) {
+        expect(
+          isRegisteredRedirect(identity.client, redirect, {
+            environment,
+            extensionReleaseClient: false,
+          })
+        ).toBe(false);
+        expect(
+          isRegisteredRedirect(identity.client, redirect, {
+            environment,
+            extensionReleaseClient: true,
+          })
+        ).toBe(environment === 'production');
+        // The local identity is separate: enrolling the released callback never admits it.
+        expect(
+          isRegisteredRedirect(identity.client, redirect, {
+            environment,
+            extensionReleaseClient: false,
+            extensionRedirectUris: KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+          })
+        ).toBe(false);
+      }
+    }
+    const [release] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
+    if (release === undefined) throw new Error('a released Chrome callback is pinned');
+    expect(isKiloExtensionRedirect(`${release}/`)).toBe(false);
+    for (const near of [`${release}/`, `${release}?x=1`, release.replace('kilo-account', 'x')]) {
+      expect(
+        isRegisteredRedirect(identity.client, near, {
+          environment: 'production',
+          extensionReleaseClient: true,
+        })
+      ).toBe(false);
+    }
+  });
+
   it('serve the mobile app, which needs device attestation, only where the policy allows it', () => {
     const mobile = identifyClient('kilo-mobile');
     const cli = identifyClient('kilo-cli');
@@ -404,6 +489,9 @@ describe('credentials', () => {
     // 22 base64url characters that are not the canonical encoding of 16 bytes.
     const noncanonical = `kilo_rt_${'_'.repeat(22)}${'A'.repeat(43)}`;
     expect(grantIdOfFirstPartyRefreshToken(noncanonical)).toBeNull();
+    const noncanonicalSecret = `${token.slice(0, -1)}B`;
+    expect(grantIdOfFirstPartyRefreshToken(noncanonicalSecret)).toBeNull();
+    expect(() => firstPartyRefreshToken(grantId, 'B'.repeat(43))).toThrow();
   });
 
   it('make 32-byte random values that do not repeat', () => {

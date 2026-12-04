@@ -3,6 +3,7 @@ import {
   readStoredMetadata,
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { FAILURE_BACKOFF_MS } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
@@ -94,7 +95,9 @@ export const openAiServedModelsMetadataSource: MetadataSource<Set<string>> = {
   url: MODELS_URL,
   // The same trimmed read the gate uses, so a whitespace-padded value cannot
   // pass the gate and then be sent as a broken bearer credential.
-  headers: () => ({ authorization: `Bearer ${readOpenAiChatGptPartnerKey() ?? ''}` }),
+  headers: async () => ({
+    authorization: providerApiKeyHeaderValue((await readOpenAiChatGptPartnerKey()) ?? '', 'bearer'),
+  }),
   parse: parseServedModelIds,
 };
 
@@ -127,7 +130,7 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
  * only request path.
  */
 export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
-  if (readOpenAiChatGptPartnerKey() === null) return true;
+  if ((await readOpenAiChatGptPartnerKey()) === null) return true;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {
     // A recent failure already answered "unknown": fail open without another

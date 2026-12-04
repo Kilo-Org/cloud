@@ -18,6 +18,7 @@ import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
+import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
 /** What a mint is checked against: the policy files and the scope registry. */
@@ -35,6 +36,7 @@ export type MintCaller = {
   workload: string;
   /** `worker-binding`, or the provider the token came from. */
   identity: string;
+  vercelTarget?: string;
   /** The attestation's `exp` in seconds; null for a worker binding, which has none. */
   attestationExp: number | null;
   /** Stable claims for a denial row (the provider, never the token). */
@@ -49,14 +51,12 @@ type Decision = { audience: string; scope: string; reason: MintDeniedReason | nu
  * default deny).
  */
 function decide(
-  authority: MintAuthority,
-  environment: StsConfig['environment'],
-  workload: string,
+  policy: Policy | null,
+  scopes: StsScopeRegistry,
   entry: { audience: string; scope: string }
 ): MintDeniedReason | null {
-  const policy = authority.policies.get(environment, workload);
   if (policy === null) return 'unknown_workload';
-  if (!isRegisteredStsScope(entry.audience, entry.scope, authority.scopes)) return 'unknown_scope';
+  if (!isRegisteredStsScope(entry.audience, entry.scope, scopes)) return 'unknown_scope';
   if (!policy.audiences.includes(entry.audience)) return 'audience_not_allowed';
   if (!policy.scopes.includes(entry.scope)) return 'scope_not_allowed';
   return null;
@@ -91,17 +91,20 @@ export async function serveMint(
   );
   if (oversized) return { status: 'invalid_request' };
 
+  const policy = authority.policies.get(config.environment, caller.workload, caller.vercelTarget);
   const expiring =
     caller.attestationExp !== null &&
     caller.attestationExp - Math.floor(Date.now() / 1000) < MIN_TOKEN_LIFETIME_SECONDS;
   const decisions: Decision[] = parsed.data.tokens.map(entry => {
-    const reason = decide(authority, config.environment, caller.workload, entry);
+    const reason = decide(policy, authority.scopes, entry);
     return { ...entry, reason: reason ?? (expiring ? 'attestation_expiring' : null) };
   });
   const allowed = decisions.filter(decision => decision.reason === null);
 
   let signed = new Map<string, IssuedToken>();
+  let signerElapsedMs = 0;
   if (allowed.length > 0) {
+    const started = performance.now();
     const outcome = await callWithDeadline(
       async () =>
         await getTokenSignerStub(env, config, pickTokenSignerShard()).mint({
@@ -113,14 +116,14 @@ export async function serveMint(
         }),
       TOKEN_SIGNER_DEADLINE_MS
     );
+    signerElapsedMs = Math.round(performance.now() - started);
     if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
       console.error('sts: token signer call failed; no token is returned', {
+        stage: 'signer',
         workload: caller.workload,
         outcome: outcome.status === 'answered' ? 'unavailable' : outcome.status,
-        reason:
-          outcome.status === 'failed' && outcome.error instanceof Error
-            ? outcome.error.name
-            : 'none',
+        elapsedMs: signerElapsedMs,
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
       });
       recordRefusals(env, config, caller, decisions, waitUntil);
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
@@ -143,7 +146,13 @@ export async function serveMint(
     const issued = signed.get(audience);
     // The signer answers one token per allowed entry; anything else returns no token at all.
     if (issued === undefined) {
-      console.error('sts: token signer answered without a requested token', { audience });
+      console.error('sts: token signer answered without a requested token', {
+        stage: 'signer',
+        workload: caller.workload,
+        outcome: 'incomplete',
+        elapsedMs: signerElapsedMs,
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
     }
     tokens.push(issued);

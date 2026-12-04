@@ -1,0 +1,72 @@
+name: Publish PR catalog results
+
+on:
+  # The publisher checks out only main's workflow revision and treats PR artifacts as bounded data.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Kilo MCP catalog]
+    types: [completed]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  commit-catalog:
+    if: >-
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout trusted publisher
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: '/scripts/catalog-pr-publish.py'
+
+      - name: Commit catalog and skill to PR branch
+        env:
+          CATALOG_PUBLISH_MODE: commit
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/catalog-pr-publish.py
+
+  comment-on-fork:
+    if: >-
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.id != github.event.repository.id
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted publisher
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: '/scripts/catalog-pr-publish.py'
+
+      - name: Comment on fork PR
+        env:
+          CATALOG_PUBLISH_MODE: comment
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/catalog-pr-publish.py

@@ -5,12 +5,17 @@ import type { JWTInput } from 'google-auth-library';
 import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
 
 const ANDROID_PUBLISHER_SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 
 const GOOGLE_PLAY_CREDENTIALS_INVALID = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid';
+
+const GOOGLE_PLAY_PUBLISHER_SECRET_NAME = 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
+const GOOGLE_PLAY_PUBLISHER_ENV_NAME = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
 
 const GooglePlayServiceAccountSchema = z.looseObject({
   client_email: z.string().min(1),
@@ -39,11 +44,20 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
   return parsed.data;
 }
 
-export function createGooglePlayAndroidPublisherClient(): androidpublisher_v3.Androidpublisher {
-  const serviceAccountJson = requireEnv(
-    'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-    getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
-  );
+export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
+  let serviceAccountJson: string;
+  if (isConfirmedProductionRuntime()) {
+    // Production reads only the enrolled STS name; no environment value of either spelling may
+    // stand in for it.
+    serviceAccountJson = serverSecretFromSts(GOOGLE_PLAY_PUBLISHER_SECRET_NAME)
+      ? await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () => '')
+      : '';
+  } else {
+    serviceAccountJson = await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () =>
+      getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
+    );
+  }
+  requireEnv(GOOGLE_PLAY_PUBLISHER_ENV_NAME, serviceAccountJson);
   if (cachedPublisherClient?.key === serviceAccountJson) {
     return cachedPublisherClient.value;
   }
@@ -62,7 +76,7 @@ export async function getGooglePlayProductPurchase(
   productId: string,
   purchaseToken: string
 ): Promise<androidpublisher_v3.Schema$ProductPurchase> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   const response = await client.purchases.products.get({
     packageName: GOOGLE_PLAY_PACKAGE_NAME,
     productId,
@@ -75,7 +89,7 @@ export async function consumeGooglePlayProductPurchase(
   productId: string,
   purchaseToken: string
 ): Promise<void> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   try {
     await client.purchases.products.consume({
       packageName: GOOGLE_PLAY_PACKAGE_NAME,
@@ -93,7 +107,7 @@ export async function consumeGooglePlayProductPurchase(
 export async function getGooglePlayOrder(
   orderId: string
 ): Promise<androidpublisher_v3.Schema$Order> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   const response = await client.orders.get({
     packageName: GOOGLE_PLAY_PACKAGE_NAME,
     orderId,

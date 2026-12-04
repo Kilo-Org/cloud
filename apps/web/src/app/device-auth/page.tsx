@@ -54,7 +54,7 @@ export default async function DeviceAuthPage({ searchParams }: PageProps) {
     `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`
   );
 
-  const viewerToken = createDeviceAuthViewerToken(code, user.id);
+  const viewerToken = await createDeviceAuthViewerToken(code, user.id);
   const requestingClient = await loadRequestingClient(code);
   const pendingLink = await getDeviceAuthPendingLink(code);
 

@@ -179,7 +179,7 @@ describe('POST /api/auth/pending-link/verify audit', () => {
         outcome: 'failure',
         method: 'github',
         failure_reason: 'invalid_code',
-        subject_email_hash: authAuditEmailHash('account@example.com'),
+        subject_email_hash: await authAuditEmailHash('account@example.com'),
       }),
     ]);
     expect(JSON.stringify(events)).not.toContain('123456');

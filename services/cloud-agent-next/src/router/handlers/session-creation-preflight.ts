@@ -34,6 +34,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { assertKiloModelAvailable } from '../../model-validation.js';
 import { SessionProfileBundleSchema } from '../../persistence/schemas.js';
 import type { SessionProfileBundle } from '../../session-profile.js';
@@ -57,11 +58,12 @@ import {
 } from '../../cloud-agent-authority.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
-import { timingSafeEqual } from '@kilocode/encryption';
+import { observeCodeReviewBinding } from '../../internal-caller-auth.js';
+import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
+import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
-import { readCloudAgentNextSecret } from '../../secrets.js';
 
 const WEB_ORIGIN = 'cloud-agent-web';
 
@@ -573,9 +575,17 @@ export type SessionCreationPolicyOptions = {
 
 type SessionCreationContext = Pick<
   TRPCContext,
-  'env' | 'userId' | 'authToken' | 'cloudAgentAuthority' | 'executionCtx'
+  | 'env'
+  | 'userId'
+  | 'authToken'
+  | 'botWorkGrant'
+  | 'cloudAgentAuthority'
+  | 'executionCtx'
+  | 'internalServiceWorkload'
+  | 'codeReviewBindingAction'
+  | 'hostedTenant'
 > &
-  Partial<Pick<TRPCContext, 'request'>>;
+  Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
 
 /**
@@ -696,19 +706,33 @@ export async function preflightSessionCreation(
       ...request.options,
       createdOnPlatform: parentCreatedOnPlatform,
     };
-    const internalApiKey = ctx.request?.headers.get('x-internal-api-key');
-    const expectedInternalApiSecret = await readCloudAgentNextSecret(
-      ctx.env,
-      'INTERNAL_API_SECRET',
-      ctx.executionCtx
-    ).catch(() => undefined);
-    const skipBalance =
-      ctx.request?.headers.get('x-skip-balance-check') === 'true' &&
-      typeof expectedInternalApiSecret === 'string' &&
-      expectedInternalApiSecret.length > 0 &&
-      internalApiKey !== undefined &&
-      internalApiKey !== null &&
-      timingSafeEqual(internalApiKey, expectedInternalApiSecret);
+    let skipBalance = false;
+    if (ctx.request?.headers.get(SKIP_BALANCE_CHECK_HEADER) === 'true') {
+      if (procedure === 'prepareSession' && ctx.codeReviewBindingAction === 'prepareSession') {
+        observeCodeReviewBinding('authority_balance_bypass');
+        skipBalance = true;
+      } else {
+        const bypass = await decideBalanceBypass({
+          site: 'authority_preflight',
+          request: ctx.request,
+          env: ctx.env,
+          executionCtx: ctx.executionCtx,
+          userId: ctx.userId,
+          authToken: ctx.authToken,
+          delegatedAuthority: true,
+          actionWorkload: ctx.internalServiceWorkload,
+        });
+        if (bypass.kind === 'sts') {
+          observeInternalAuth(
+            'cloud-agent-next',
+            'authority_balance_bypass',
+            'sts',
+            callerLabel(bypass.workload)
+          );
+        }
+        skipBalance = bypass.kind === 'sts' || (bypass.kind === 'legacy' && bypass.admitted);
+      }
+    }
     if (!skipBalance) {
       const balance = await validateBalanceOnly(
         token,
@@ -724,6 +748,7 @@ export async function preflightSessionCreation(
     }
   }
   const organizationId = request.options?.kilocodeOrganizationId;
+  assertHostedTenant(ctx.hostedTenant, organizationId);
   let db: WorkerDb | undefined;
   if (organizationId) {
     db = getPgDb(ctx.env);
@@ -821,7 +846,12 @@ export async function preflightSessionCreation(
   // authorization exists. The AI gateway enforces the same requirement for the
   // session at inference time (`resolveProviderAndPolicy` ->
   // `getEffectiveModelDecision`).
-  if (resolvedRequest.initialTurn?.type === 'prompt' && !isPolicyBearingAuthToken(ctx.authToken)) {
+  if (
+    resolvedRequest.initialTurn?.type === 'prompt' &&
+    !ctx.utsPrepareBearer &&
+    !ctx.botWorkGrant &&
+    !isPolicyBearingAuthToken(ctx.authToken)
+  ) {
     await assertKiloModelAvailable({
       env: ctx.env,
       ctx: ctx.executionCtx,

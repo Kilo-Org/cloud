@@ -1,13 +1,20 @@
+# O11Y_KILO_GATEWAY_CLIENT_SECRET stays for the previous deployment's rollback: the admin routes
+# became STS-only (#13678), and the reader no longer asks STS for it.
 workload: o11y
 environments:
-  - development
   - staging
   - production
 identity:
   kind: worker-binding
 secrets:
   - O11Y_KILO_GATEWAY_CLIENT_SECRET
-  - O11Y_CF_AE_API_TOKEN
   - O11Y_SLACK_WEBHOOK_PAGE
   - O11Y_SLACK_WEBHOOK_TICKET
   - O11Y_CF_CONTAINERS_API_TOKEN
+environmentGrants:
+  staging:
+    secrets:
+      - O11Y_CF_AE_API_TOKEN
+  production:
+    secrets:
+      - CF_ANALYTICS_ENGINE_TOKEN

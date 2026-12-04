@@ -28,7 +28,7 @@ const row: RequestLogRow = {
 const request: RequestLogDetails['request'] = {
   model: 'claude-haiku-5-5',
   requested_model: 'anthropic/claude-haiku-5.5',
-  provider: 'bedrock-byok',
+  provider: 'private-a1b2c3d4e5',
   inference_provider: 'Amazon Bedrock',
   cache_write_tokens: 944,
   status_code: 200,
@@ -40,6 +40,9 @@ const request: RequestLogDetails['request'] = {
   editor_name: 'Visual Studio Code 1.145.2',
   mode: 'code',
   inference_region: null,
+  reasoning_setting: null,
+  parent_session_id: null,
+  auto_routing: null,
 };
 
 const directByokDetails: RequestLogDetails = {
@@ -58,13 +61,13 @@ const directByokDetails: RequestLogDetails = {
           step: 'byok-key',
           outcome: 'selected',
           route: 'direct-byok',
-          provider_id: 'bedrock-byok',
+          provider_id: 'private-a1b2c3d4e5',
         },
       ],
       byok_candidates: [
         {
           route: 'direct-byok',
-          provider_id: 'bedrock-byok',
+          provider_id: 'private-a1b2c3d4e5',
           priority: 1,
           default_rank: 0,
           route_order: 0,
@@ -83,7 +86,7 @@ const directByokDetails: RequestLogDetails = {
         kind: 'provider',
         route: 'direct-byok',
         provider_type: 'direct-byok',
-        byok_provider_ids: ['bedrock-byok'],
+        byok_provider_ids: ['private-a1b2c3d4e5'],
         payer: 'owner-byok-key',
         is_free: false,
       },

@@ -30,13 +30,13 @@ import { waitUntil } from '@vercel/functions';
  * without a token and is not latency-critical. Release and the inline usage event also wait 250 ms
  * (after the response, never counted toward the breaker); outbox deliveries never wait. A call
  * waits on a cold instance too, and a wait that runs out before the deployment's exchanged Vercel
- * token is held counts as `exchange_pending`, not as a timeout. A call without a token is still
- * sent, with no credential, and Bouncer refuses it. While the breaker is closed, admission waits
- * that run out with the exchange held count at most once per budget, so
- * `BOUNCER_BREAKER_THRESHOLD` counts take about 2.5 s of continuous decide timeouts; a token that
- * arrives within a wait resets the count. An open breaker sets the wait to 0 until any mint
- * succeeds. Every refusal of a call that carried a token is counted under its reason; nothing is
- * held back, because a call without the token is a certain refusal.
+ * token is held counts as `exchange_pending`, not as a timeout. A call without a token fails
+ * locally, without sending. While the breaker is closed, admission waits that run out with the
+ * exchange held count at most once per budget, so `BOUNCER_BREAKER_THRESHOLD` counts take about
+ * 2.5 s of continuous decide timeouts; a token that arrives within a wait resets the count. An
+ * open breaker sets the wait to 0 until any mint succeeds. Every refusal received from Bouncer is
+ * counted under its reason; nothing is held back, because the client never sends a call without
+ * the token.
  *
  * This module stays light: the token client, the Vercel OIDC exchange and the Runtime Cache load
  * in the background at install, and again on the next call if that load failed
@@ -101,8 +101,8 @@ export const BOUNCER_SIGNUP_WAIT: BouncerTokenWait = {
   admission: true,
 };
 /**
- * Release and the inline best-effort usage event, both sent after the response: a call without its
- * token is refused and nothing retries it durably, so they wait 250 ms.
+ * Release and the inline best-effort usage event, both sent after the response: a missing token
+ * fails locally and nothing retries it durably, so they wait 250 ms.
  */
 export const BOUNCER_AFTER_RESPONSE_WAIT: BouncerTokenWait = {
   ms: BOUNCER_TOKEN_WAIT_MS,
@@ -359,7 +359,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       if (wait.ms <= 0) return miss('not_held', scope);
       if (breakerOpen()) return miss('breaker_open', scope);
 
-      // A call without the token is refused, so a call waits for the mint even on a cold
+      // A call without the token is never sent, so a call waits for the mint even on a cold
       // instance, within its budget and deadline, and an admission call's mint skips the 0 to 2 s
       // first-mint jitter, which would outlast the wait. Readiness runs beside that wait only to
       // tell a cold start from a slow mint.

@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Wọlé pẹ̀lú ChatGPT)",
         "xiaomi": "Xiaomi (sanwó ní ìbámu pẹ̀lú ìlò)",
-        "zai": "Z.ai (sanwó ní ìbámu pẹ̀lú ìlò)",
-        "bedrockByok": "Amazon Bedrock (tààrà)",
-        "vertexByok": "Google Vertex AI (tààrà)"
+        "zai": "Z.ai (sanwó ní ìbámu pẹ̀lú ìlò)"
       },
       "modelMappings": "Àwọn ìsopọ̀ àwòṣe",
       "modelMappingsDescription": "Darí àwòṣe gateway kan sí orúkọ deployment àdáni.",
@@ -1982,7 +1980,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Fi ohun èlò Kilo fún GitHub sí ẹ̀rọ láti mú àwọn ìkìlọ̀ Dependabot ṣiṣẹ́pọ̀ láìfọwọ́ṣe àti láti ṣàkóso àwọn àbùkù ààbò nínú àwọn ibi ìpamọ́ rẹ.",
-      "connectOwnerOnly": "Bẹ̀ ẹni tó ni àjọ tàbí alákòóso kan láti so {{platform}} pọ̀.",
       "connectTitle": "So GitHub pọ̀ láti bẹ̀rẹ̀",
       "couldNotLoad": "A kò lè gbé Aṣojú ààbò wọlé.",
       "installApp": "Fi ohun èlò GitHub sí ẹ̀rọ",
@@ -4905,9 +4902,9 @@
     "topModels": "Àwọn àwòṣe tó ga jù",
     "topFeatures": "Àwọn ẹ̀yà tó ga jù",
     "emptyTitle": "Kò sí ìlò ní sáà yìí",
-    "unavailableTitle": "Ìlò kò ṣeé rí",
-    "unavailableDescription": "A kò tíì ṣètò ìlò fún ibi-iṣẹ́ yìí. Kàn sí ẹgbẹ́ àtìlẹ́yìn tí o bá ń retí láti rí ìlò níbí.",
     "orgSelfNotice": "Ìlò tìrẹ nínú àjọ yìí ni ò ń rí.",
+    "historyPartialNotice": "Ìlò ṣáájú {{date}} kò tíì wà, nítorí náà àwọn àpapọ̀ wọ̀nyí lè jẹ́ àìpé.",
+    "historyNotBuiltNotice": "Ìtàn ìlò kò tíì wà.",
     "viewDetails": "Wo àlàyé ìlò",
     "orgSelfEntryTitle": "Ìlò tìrẹ"
   },

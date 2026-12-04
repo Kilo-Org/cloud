@@ -50,7 +50,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.DOLTHUB,
             state,
             `error=${encodeURIComponent(error)}`
@@ -69,13 +69,17 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.DOLTHUB, state, 'error=missing_code'),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.DOLTHUB,
+            state,
+            'error=missing_code'
+          ),
           APP_URL
         )
       );
     }
 
-    const verified = verifyOAuthState(state);
+    const verified = await verifyOAuthState(state);
     if (!verified) {
       captureMessage('DoltHub callback invalid or tampered state signature', {
         level: 'warning',
@@ -146,7 +150,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
     if (denialCode) {
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.DOLTHUB,
             state,
             `error=${denialCode}`
@@ -166,7 +170,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.DOLTHUB,
           state,
           'error=installation_failed'

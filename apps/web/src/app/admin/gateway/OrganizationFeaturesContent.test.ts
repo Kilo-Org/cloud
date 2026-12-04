@@ -9,7 +9,7 @@ const activeId = 'aaaaaaaa-1111-4111-8111-111111111111';
 const deletedId = 'bbbbbbbb-2222-4222-8222-222222222222';
 const unknownId = 'cccccccc-3333-4333-8333-333333333333';
 const emptyFeatures: OrganizationFeatures = {
-  experimental_byok: [],
+  byok_private_providers: [],
   enkrypt_output_guardrail: [],
   gateway_settings: [],
   org_permission_policy: [],
@@ -78,7 +78,7 @@ describe('OrganizationFeaturesContent', () => {
     jest.clearAllMocks();
     Object.assign(mockConfigQuery, {
       data: {
-        experimental_byok: [activeId],
+        byok_private_providers: [activeId],
         enkrypt_output_guardrail: [],
         gateway_settings: [],
         org_permission_policy: [],
@@ -152,7 +152,7 @@ describe('OrganizationFeaturesContent', () => {
 
   it('shows organization names, IDs and admin links with deleted and unknown labels per feature', () => {
     mockConfigQuery.data = {
-      experimental_byok: [activeId, unknownId],
+      byok_private_providers: [activeId, unknownId],
       enkrypt_output_guardrail: [activeId],
       gateway_settings: [deletedId, activeId],
       org_permission_policy: [activeId],
@@ -165,7 +165,7 @@ describe('OrganizationFeaturesContent', () => {
     );
     const sections = Array.from(container.querySelectorAll('section'));
     expect(sections.map(section => section.querySelector('h3')?.textContent)).toEqual([
-      'Direct Amazon Bedrock and Google Vertex AI BYOK (2)',
+      'BYOK private providers (2)',
       'Enkrypt output guardrails (1)',
       'Advanced policies (2)',
       'Organization permission policy (1)',
@@ -200,13 +200,13 @@ describe('OrganizationFeaturesContent', () => {
   it('previews unsaved textarea edits with trimmed, lowercase and deduplicated query input', () => {
     render();
     mockPreviewQuery.data = [{ id: deletedId, name: 'New organization', isDeleted: false }];
-    edit('experimental_byok', ` ${deletedId.toUpperCase()} \n\n${deletedId}\n `);
+    edit('byok_private_providers', ` ${deletedId.toUpperCase()} \n\n${deletedId}\n `);
     edit('enkrypt_output_guardrail', deletedId);
     edit('gateway_settings', ` ${deletedId.toUpperCase()} \n${deletedId}\n`);
     edit('org_permission_policy', deletedId);
 
     const input = {
-      experimental_byok: [deletedId],
+      byok_private_providers: [deletedId],
       enkrypt_output_guardrail: [deletedId],
       gateway_settings: [deletedId],
       org_permission_policy: [deletedId],
@@ -279,7 +279,7 @@ describe('OrganizationFeaturesContent', () => {
     mockConfigQuery.data = emptyFeatures;
     Object.assign(mockPreviewQuery, { data: undefined, isPending: true });
     render();
-    edit('experimental_byok', ' \n\t\n ');
+    edit('byok_private_providers', ' \n\t\n ');
 
     expect(mockPreviewOptions.mock.calls.every(([, options]) => !options.enabled)).toBe(true);
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(emptyFeatures, {
@@ -298,7 +298,7 @@ describe('OrganizationFeaturesContent', () => {
   ])('disables preview lookup for %s and removes stale names', (_label, value) => {
     render();
     mockPreviewOptions.mockClear();
-    edit('experimental_byok', value);
+    edit('byok_private_providers', value);
 
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(emptyFeatures, {
       enabled: false,

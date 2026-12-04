@@ -1,7 +1,6 @@
 /**
- * Canonical JSON: object keys sorted with no insignificant whitespace. The audit chain hash and
- * the checkpoint signature are stable only while every writer and verifier serialises alike, so
- * this function is the single definition and must not change without a chain migration.
+ * Canonical JSON: object keys sorted with no insignificant whitespace. Changing this format
+ * would change content-addressed keys and must not happen without an archive migration.
  */
 export function canonicalJson(value: unknown): string {
   if (value === null) return 'null';

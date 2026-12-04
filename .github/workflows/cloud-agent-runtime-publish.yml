@@ -14,6 +14,11 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: cloud-agent-runtime-publisher
+  queue: max
+  cancel-in-progress: false
+
 permissions:
   contents: read
   actions: read
@@ -24,11 +29,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
       github.event_name == 'workflow_dispatch'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    # 10 not 5: the Blacksmith checkout's mirror refresh took ~400 s (3 x 120 s
-    # fetch attempts plus waits) in a slowdown, and that post step had no room in
-    # a 5 minute budget, which cancelled this publication gate.
-    # The actions/checkout below drops the mirror refresh.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     outputs:
       source_sha: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
@@ -36,8 +37,10 @@ jobs:
     steps:
       # Admission code comes from trusted main, never the triggering PR. The
       # scripts read that commit's files only, so the default depth suffices.
-      # actions/checkout has no Blacksmith mirror to refresh.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # Direct checkout leaves out the Blacksmith mirror's post step.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: refs/heads/main
           # Nothing here pushes, and the repository is public.
@@ -64,25 +67,23 @@ jobs:
           SOURCE_SHA: ${{ steps.admit.outputs.source_sha }}
         run: node services/cloud-agent-next/scripts/runtime-publication-need.mjs
 
-  # The repository variable DEPLOY_TOKEN_SOURCE picks `publish` (unset or `secret`: the stored
-  # CLOUDFLARE_API_TOKEN and CLOUD_AGENT_RUNTIME_R2_* secrets) or `publish-sts` (`sts`: a token STS
-  # mints for the job over GitHub OIDC, policy ci-deploy-cloud-runtime, and temporary R2
-  # credentials from it). scripts/deployment-workflows.test.mjs holds the twin to this job.
+  # DEPLOY_TOKEN_SOURCE_RUNTIME selects the publisher independently of Worker deployments.
+  # Unset or `secret` uses the GitHub Cloudflare and R2 secrets; `sts` mints a scoped token
+  # (ci-deploy-cloud-runtime) and exchanges it for temporary R2 write credentials.
   publish:
     needs: admit
     # Automatic runs need a downloaded catalog target; manual runs are explicit operator actions.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      vars.DEPLOY_TOKEN_SOURCE != 'sts'
+      (vars.DEPLOY_TOKEN_SOURCE_RUNTIME) != 'sts'
     environment: cloud-agent-runtime-publication
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
-    concurrency:
-      group: cloud-agent-runtime-publisher-${{ needs.admit.outputs.source_sha }}
-      cancel-in-progress: false
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ needs.admit.outputs.source_sha }}
           persist-credentials: false
@@ -117,29 +118,37 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      vars.DEPLOY_TOKEN_SOURCE == 'sts'
+      (vars.DEPLOY_TOKEN_SOURCE_RUNTIME) == 'sts'
     environment: cloud-agent-runtime-publication
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
-    concurrency:
-      group: cloud-agent-runtime-publisher-${{ needs.admit.outputs.source_sha }}
-      cancel-in-progress: false
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_RUNTIME }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
-            echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
+            echo "::error::DEPLOY_TOKEN_SOURCE_RUNTIME must be unset, secret or sts"
             exit 1
           fi
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ needs.admit.outputs.source_sha }}
+          persist-credentials: false
+      - name: Checkout publisher tooling from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-publisher-workflow
+          sparse-checkout: scripts/ci
           persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
@@ -154,13 +163,13 @@ jobs:
       # Only the publisher and wrapper dependency graphs; the full workspace install pulls
       # thousands of unrelated packages and fails publication when the registry is slow.
       - run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
-      # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # No fallback to stored credentials. Only a confirmed active-slot refusal is retryable.
       - name: Get a deploy token from STS
         id: sts
         env:
           STS_ENVIRONMENT: production
-        run: bash scripts/ci/sts-deploy-token.sh mint
+          STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT: '1'
+        run: bash "$GITHUB_WORKSPACE/.wrangler/runtime-publisher-workflow/scripts/ci/sts-deploy-token.sh" mint
       # Temporary R2 credentials for the runtime bucket, from the deploy token: this job never
       # reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.
       - name: Get temporary R2 credentials
@@ -192,4 +201,4 @@ jobs:
         env:
           STS_ENVIRONMENT: production
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+        run: bash "$GITHUB_WORKSPACE/.wrangler/runtime-publisher-workflow/scripts/ci/sts-deploy-token.sh" revoke "$TOKEN_ID"

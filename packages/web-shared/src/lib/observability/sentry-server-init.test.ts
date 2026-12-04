@@ -40,6 +40,56 @@ describe('server Sentry beforeSend', () => {
     expectScrubbedServerEvent(beforeSend(leakyServerEvent(), {}));
   });
 
+  test.each(['literal', 'encoded'])('templates an org denial with a %s UUID path', spelling => {
+    const orgId = '0F8FAD5B-D9CB-469F-A165-70867728950E';
+    const segment = spelling === 'literal' ? orgId : orgId.replaceAll('-', '%2D');
+    const path = `/api/organizations/${segment}/browser-policy`;
+    const template = '/api/organizations/[id]/browser-policy';
+    const origin = 'https://app.example.test';
+    const query = 'view=summary&state=fixture-state';
+    const message = 'UTS bearer refused: no qualifying organization membership';
+    const result = beforeSend(
+      errorEvent({
+        message,
+        level: 'warning',
+        tags: { source: 'org_auth' },
+        request: {
+          method: 'GET',
+          url: `${origin}${path}?${query}`,
+          query_string: query,
+          headers: {
+            'x-pathname': path,
+            referer: `${origin}${path}?${query}`,
+            'x-matched-path': template,
+            'x-request-id': 'req_fixture',
+          },
+        },
+        contexts: { nextjs: { request_path: `${path}?${query}` } },
+      }),
+      {}
+    );
+
+    expect(result?.message).toBe(message);
+    expect(result?.level).toBe('warning');
+    expect(result?.tags).toEqual({ source: 'org_auth' });
+    expect(result?.request).toEqual({
+      method: 'GET',
+      url: `${origin}${template}?view=summary`,
+      query_string: 'view=summary',
+      headers: {
+        'x-pathname': template,
+        referer: `${origin}${template}`,
+        'x-matched-path': template,
+        'x-request-id': 'req_fixture',
+      },
+    });
+    expect(result?.contexts?.nextjs?.request_path).toBe(`${template}?view=summary`);
+    const serialized = JSON.stringify(result).toLowerCase();
+    expect(serialized).not.toContain(orgId.toLowerCase());
+    expect(serialized).not.toContain(segment.toLowerCase());
+    expect(serialized).not.toContain('fixture-state');
+  });
+
   test('scrubs sentryLogger arguments sent in extra.args', () => {
     jest.mocked(captureMessage).mockClear();
 

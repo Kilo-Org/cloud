@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Skrá sig inn með ChatGPT)",
         "xiaomi": "Xiaomi (greiða eftir notkun)",
-        "zai": "Z.ai (greiða eftir notkun)",
-        "bedrockByok": "Amazon Bedrock (beint)",
-        "vertexByok": "Google Vertex AI (beint)"
+        "zai": "Z.ai (greiða eftir notkun)"
       },
       "modelMappings": "Líkanavarpanir",
       "modelMappingsDescription": "Beina gáttarlíkani á sérsniðið heiti uppsetningar.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Settu upp GitHub-forrit Kilo til að samstilla Dependabot-viðvaranir sjálfkrafa og stjórna öryggisfrávikum í geymslunum þínum.",
-      "connectOwnerOnly": "Biddu eiganda fyrirtækisins eða stjórnanda um að tengja {{platform}}.",
       "connectTitle": "Tengdu GitHub til að byrja",
       "couldNotLoad": "Ekki tókst að hlaða öryggiserindrekanum.",
       "installApp": "Setja upp GitHub-forrit",
@@ -4985,9 +4982,9 @@
     "topModels": "Mest notuðu líkön",
     "topFeatures": "Mest notaðir eiginleikar",
     "emptyTitle": "Engin notkun á þessu tímabili",
-    "unavailableTitle": "Notkun ekki tiltæk",
-    "unavailableDescription": "Notkun hefur ekki verið sett upp fyrir þetta vinnusvæði. Hafðu samband við þjónustuver ef þú átt von á að sjá notkun hér.",
     "orgSelfNotice": "Þú sérð þína eigin notkun í þessu fyrirtæki.",
+    "historyPartialNotice": "Notkun fyrir {{date}} er ekki tiltæk enn, svo þessar heildartölur gætu verið ófullkomnar.",
+    "historyNotBuiltNotice": "Notkunarsaga er ekki tiltæk enn.",
     "viewDetails": "Skoða upplýsingar um notkun",
     "orgSelfEntryTitle": "Notkun þín"
   },

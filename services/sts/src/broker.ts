@@ -55,8 +55,13 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    return await serveWorkerCall(this.env, config, props.data.caller, request, promise =>
-      this.ctx.waitUntil(promise)
+    return await serveWorkerCall(
+      this.env,
+      config,
+      props.data.caller,
+      request,
+      promise => this.ctx.waitUntil(promise),
+      (this.constructor as typeof SecretsBroker).mintAuthority.policies
     );
   }
 
@@ -211,9 +216,10 @@ export async function serveWorkerCall(
   config: StsConfig,
   caller: string,
   request: BundleRequest,
-  waitUntil: WaitUntil
+  waitUntil: WaitUntil,
+  policies = policyIndex
 ): Promise<BundleResult> {
-  const reason = workerRefusal(policyIndex, config, caller);
+  const reason = workerRefusal(policies, config, caller);
   if (reason !== null) {
     const hop = recordDenial(env, config, {
       channel: 'worker-binding',
@@ -243,7 +249,7 @@ export async function serveBundle(
   config: StsConfig,
   workload: string,
   request: BundleRequest,
-  options: { deadlineMs?: number; run?: GithubRun | null } = {}
+  options: { deadlineMs?: number; run?: GithubRun | null; vercelTarget?: string } = {}
 ): Promise<BundleResult> {
   const parsed = BundleRequestSchema.parse(request);
   const outcome = await callWithDeadline(
@@ -252,7 +258,8 @@ export async function serveBundle(
         workload,
         config.environment,
         parsed,
-        options.run ?? null
+        options.run ?? null,
+        options.vercelTarget
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

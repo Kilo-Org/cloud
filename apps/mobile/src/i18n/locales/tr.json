@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ile oturum aç)",
         "xiaomi": "Xiaomi (kullandıkça öde)",
-        "zai": "Z.ai (kullandıkça öde)",
-        "bedrockByok": "Amazon Bedrock (doğrudan)",
-        "vertexByok": "Google Vertex AI (doğrudan)"
+        "zai": "Z.ai (kullandıkça öde)"
       },
       "modelMappings": "Model eşlemeleri",
       "modelMappingsDescription": "Bir gateway modelini özel bir dağıtım adına yönlendir.",
@@ -1413,7 +1411,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot uyarılarını otomatik olarak eşitlemek ve depolarındaki güvenlik bulgularını yönetmek için Kilo GitHub uygulamasını yükle.",
-      "connectOwnerOnly": "Bir kuruluş sahibi veya yöneticisinden {{platform}} bağlamasını iste.",
       "connectTitle": "Başlamak için GitHub'ı bağla",
       "couldNotLoad": "Güvenlik ajanı yüklenemedi.",
       "installApp": "GitHub uygulamasını yükle",
@@ -4985,9 +4982,9 @@
     "topModels": "En çok kullanılan modeller",
     "topFeatures": "En çok kullanılan özellikler",
     "emptyTitle": "Bu dönemde kullanım yok",
-    "unavailableTitle": "Kullanım kullanılamıyor",
-    "unavailableDescription": "Bu çalışma alanı için kullanım ayarlanmamış. Burada kullanım görmeyi bekliyorsanız destek ekibiyle iletişime geçin.",
     "orgSelfNotice": "Bu organizasyondaki kendi kullanımınızı görüyorsunuz.",
+    "historyPartialNotice": "{{date}} tarihinden önceki kullanım henüz kullanılamıyor, bu nedenle bu toplamlar eksik olabilir.",
+    "historyNotBuiltNotice": "Kullanım geçmişi henüz kullanılamıyor.",
     "viewDetails": "Kullanım ayrıntılarını görüntüle",
     "orgSelfEntryTitle": "Sizin kullanımınız"
   },

@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prihlásiť sa cez ChatGPT)",
         "xiaomi": "Xiaomi (platba podľa spotreby)",
-        "zai": "Z.ai (platba podľa spotreby)",
-        "bedrockByok": "Amazon Bedrock (priame účtovanie)",
-        "vertexByok": "Google Vertex AI (priame účtovanie)"
+        "zai": "Z.ai (platba podľa spotreby)"
       },
       "modelMappings": "Mapovania modelov",
       "modelMappingsDescription": "Presmeruj model brány na vlastný názov nasadenia.",
@@ -2106,7 +2104,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Nainštalujte aplikáciu Kilo na platforme GitHub na automatickú synchronizáciu upozornení zo služby Dependabot a správu bezpečnostných nálezov vo vašich repozitároch.",
-      "connectOwnerOnly": "Požiadajte vlastníka organizácie alebo správcu, aby pripojil {{platform}}.",
       "connectTitle": "Pripojte GitHub a začnite",
       "couldNotLoad": "Bezpečnostného agenta sa nepodarilo načítať.",
       "installApp": "Nainštalovať aplikáciu GitHub",
@@ -5173,9 +5170,9 @@
     "topModels": "Najpoužívanejšie modely",
     "topFeatures": "Najpoužívanejšie funkcie",
     "emptyTitle": "V tomto období žiadne využitie",
-    "unavailableTitle": "Využitie nie je k dispozícii",
-    "unavailableDescription": "Využitie nie je pre tento pracovný priestor nastavené. Ak očakávate, že sa tu využitie zobrazí, kontaktujte podporu.",
     "orgSelfNotice": "Vidíte svoje vlastné využitie v tejto organizácii.",
+    "historyPartialNotice": "Využitie pred {{date}} zatiaľ nie je k dispozícii, preto môžu byť tieto súčty neúplné.",
+    "historyNotBuiltNotice": "História využitia zatiaľ nie je k dispozícii.",
     "viewDetails": "Zobraziť podrobnosti o využití",
     "orgSelfEntryTitle": "Vaše využitie"
   },

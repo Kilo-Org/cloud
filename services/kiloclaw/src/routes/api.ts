@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { isValidImageTag } from '../lib/image-tag-validation';
@@ -169,7 +170,7 @@ let cachedForPrivateKey: string | null = null;
 // The google-setup container fetches this to encrypt Google OAuth credentials.
 adminApi.get('/public-key', c =>
   instrumented(c, 'GET /api/admin/public-key', async () => {
-    const privateKeyPem = c.env.AGENT_ENV_VARS_PRIVATE_KEY;
+    const privateKeyPem = await readProviderSecret(c.env, 'AGENT_ENV_VARS_PRIVATE_KEY');
     if (!privateKeyPem) {
       return c.json({ error: 'Encryption not configured' }, 503);
     }

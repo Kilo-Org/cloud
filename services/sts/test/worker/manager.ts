@@ -25,9 +25,11 @@ export type ManagerMock = {
     folder: string;
     url: URL;
     ifNoneMatch: string | null;
+    notModified: boolean;
     authorization: string | null;
   }>;
   setSecrets: (secrets: MockSecret[]) => void;
+  setFolderSecrets: (folder: Folder, secrets: MockSecret[]) => void;
   setReadStatus: (status: number, headers?: Record<string, string>) => void;
   /** Answers this status to reads of one folder only; 200 restores it. */
   setFolderStatus: (folder: Folder, status: number) => void;
@@ -52,21 +54,28 @@ export function installManager(options: {
   latencyMs?: number;
 }): ManagerMock {
   let secrets = options.secrets;
-  let generation = 1;
+  const generations = { '/workloads': 1, '/shared': 1, '/ci': 1 };
   let loginStatus = options.loginStatus ?? 200;
   let readStatus = options.readStatus ?? 200;
   let readHeaders: Record<string, string> = {};
   const absent = new Set<Folder>();
   const folderStatus = new Map<string, number>();
 
-  const etagFor = (folder: string): string => `"${folder.slice(1)}-${generation}"`;
+  const inFolder = (entry: MockSecret, folder: string) =>
+    entry.path === folder || entry.path.startsWith(`${folder}/`);
 
   const mock: ManagerMock = {
     loginBodies: [],
     reads: [],
     setSecrets: next => {
       secrets = next;
-      generation += 1;
+      generations['/workloads'] += 1;
+      generations['/shared'] += 1;
+      generations['/ci'] += 1;
+    },
+    setFolderSecrets: (folder, next) => {
+      secrets = [...secrets.filter(entry => !inFolder(entry, folder)), ...next];
+      generations[folder] += 1;
     },
     setReadStatus: (status, headers) => {
       readStatus = status;
@@ -80,7 +89,7 @@ export function installManager(options: {
     },
     removeFolder: folder => {
       absent.add(folder);
-      generation += 1;
+      generations[folder] += 1;
     },
   };
 
@@ -104,7 +113,14 @@ export function installManager(options: {
       const headers = new Headers(init?.headers);
       const folder = url.searchParams.get('secretPath') ?? '/';
       const ifNoneMatch = headers.get('if-none-match');
-      mock.reads.push({ folder, url, ifNoneMatch, authorization: headers.get('authorization') });
+      const read = {
+        folder,
+        url,
+        ifNoneMatch,
+        notModified: false,
+        authorization: headers.get('authorization'),
+      };
+      mock.reads.push(read);
       const status = folderStatus.get(folder) ?? readStatus;
       if (status !== 200) {
         return new Response('read failed', { status, headers: readHeaders });
@@ -120,15 +136,22 @@ export function installManager(options: {
           { status: 404 }
         );
       }
-      const etag = etagFor(folder);
-      if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: { etag } });
+      const generation =
+        folder === '/ci' || folder === '/shared' || folder === '/workloads'
+          ? generations[folder]
+          : 1;
+      const etag = `"${folder.slice(1)}-${generation}"`;
+      if (ifNoneMatch === etag) {
+        read.notModified = true;
+        return new Response(null, { status: 304, headers: { etag } });
+      }
       const listed = secrets
-        .filter(entry => entry.path === folder || entry.path.startsWith(`${folder}/`))
+        .filter(entry => inFolder(entry, folder))
         .map(entry => ({
           id: entry.id,
           _id: entry.id,
           workspace: 'test-project-id',
-          environment: 'development',
+          environment: 'staging',
           version: entry.version,
           type: 'shared',
           secretKey: entry.name,

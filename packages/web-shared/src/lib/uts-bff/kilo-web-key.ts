@@ -1,5 +1,12 @@
 import 'server-only';
-import { KILO_WEB_CLIENT_ID, type UtsEnvironment } from '@kilocode/uts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  KILO_WEB_RECOVERY_REQUEST_TYP,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  type BrowserRecoveryBinding,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint } from 'jose';
 import { z } from 'zod';
 import {
@@ -17,7 +24,7 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
  * stages the next key until its public half reaches UTS; this module never reads it. Production and
  * staging read the bundle only. Local development reads the same name from its environment, unless
- * `SECRETS_SOURCE=sts`.
+ * `STS_URL` names the local STS.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';
 
@@ -97,10 +104,11 @@ export async function importKiloWebSigningKey(value: string): Promise<KiloWebSig
  */
 export async function signClientAssertion(
   key: KiloWebSigningKey,
-  endpointUrl: string
+  endpointUrl: string,
+  recovery?: BrowserRecoveryBinding
 ): Promise<string> {
   const issuedAt = Math.floor(Date.now() / 1000);
-  return await new SignJWT({})
+  return await new SignJWT(recovery === undefined ? {} : { recovery })
     .setProtectedHeader({ alg: 'EdDSA', kid: key.kid })
     .setIssuer(KILO_WEB_CLIENT_ID)
     .setSubject(KILO_WEB_CLIENT_ID)
@@ -108,6 +116,27 @@ export async function signClientAssertion(
     .setIssuedAt(issuedAt)
     .setExpirationTime(issuedAt + CLIENT_ASSERTION_LIFETIME_SECONDS)
     .setJti(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'))
+    .sign(key.privateKey);
+}
+
+/** This request object can resume the same authorization page, not authenticate a token call. */
+export function signBrowserRecoveryRequest(
+  key: KiloWebSigningKey,
+  authorizationUrl: string,
+  input: { state: string; codeChallenge: string; freshAfterMs: number }
+): Promise<string> {
+  const issuedAt = Math.floor(input.freshAfterMs / 1000);
+  return new SignJWT({
+    state: input.state,
+    code_challenge: input.codeChallenge,
+    fresh_after: input.freshAfterMs,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', kid: key.kid, typ: KILO_WEB_RECOVERY_REQUEST_TYP })
+    .setIssuer(KILO_WEB_CLIENT_ID)
+    .setSubject(KILO_WEB_CLIENT_ID)
+    .setAudience(authorizationUrl)
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS)
     .sign(key.privateKey);
 }
 
@@ -148,7 +177,7 @@ export function kiloWebSigningKeyProvider(
     if (
       environment === 'development' &&
       runtime.VERCEL === undefined &&
-      runtime.SECRETS_SOURCE !== 'sts'
+      runtime.STS_URL !== LOCAL_STS_ISSUER
     ) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
       return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };

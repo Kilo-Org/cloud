@@ -77,9 +77,9 @@ afterEach(() => {
 });
 
 describe('validateAuthorizationHeader admission observation', () => {
-  it('reports an admitted kilo-api call of a bot cohort without raw identifiers', () => {
+  it('reports an admitted kilo-api call of a bot cohort without raw identifiers', async () => {
     const token = signed(botClaims);
-    const result = validateAuthorizationHeader(
+    const result = await validateAuthorizationHeader(
       headers(token, {
         'x-kilocode-editorname': 'Kilo CLI 7.1.0',
         'x-forwarded-for': '203.0.113.9',
@@ -109,8 +109,8 @@ describe('validateAuthorizationHeader admission observation', () => {
     }
   });
 
-  it('reports a signed gateway-only bot token that kilo-api refuses', () => {
-    const result = validateAuthorizationHeader(
+  it('reports a signed gateway-only bot token that kilo-api refuses', async () => {
+    const result = await validateAuthorizationHeader(
       headers(
         signed({ ...botClaims, kiloUserId: DEFAULT_BENCHMARK_USER_ID, aud: 'kilo-gateway' }),
         {
@@ -132,8 +132,8 @@ describe('validateAuthorizationHeader admission observation', () => {
     ]);
   });
 
-  it('reports an outdated-version bot token with its refusal reason', () => {
-    validateAuthorizationHeader(headers(signed({ ...botClaims, version: 2 })), {
+  it('reports an outdated-version bot token with its refusal reason', async () => {
+    await validateAuthorizationHeader(headers(signed({ ...botClaims, version: 2 })), {
       observeAdmission: true,
     });
 
@@ -146,8 +146,8 @@ describe('validateAuthorizationHeader admission observation', () => {
     ]);
   });
 
-  it('reports an accepted multi-audience token of any holder', () => {
-    validateAuthorizationHeader(
+  it('reports an accepted multi-audience token of any holder', async () => {
+    await validateAuthorizationHeader(
       headers(signed({ kiloUserId: 'human-user', aud: ['kilo-api', 'kilo-gateway'] })),
       { observeAdmission: true }
     );
@@ -162,8 +162,8 @@ describe('validateAuthorizationHeader admission observation', () => {
     ]);
   });
 
-  it('marks a refused repeated-name array as multi although aud_set shows one name', () => {
-    const result = validateAuthorizationHeader(
+  it('marks a refused repeated-name array as multi although aud_set shows one name', async () => {
+    const result = await validateAuthorizationHeader(
       headers(signed({ kiloUserId: 'human-user', aud: ['kilo-api', 'kilo-api'] })),
       { observeAdmission: true }
     );
@@ -188,8 +188,8 @@ describe('validateAuthorizationHeader admission observation', () => {
       undefined,
       true,
     ],
-  ])('writes nothing for %s', (_label, token, expectedAudience, observeAdmission) => {
-    const result = validateAuthorizationHeader(headers(token), {
+  ])('writes nothing for %s', async (_label, token, expectedAudience, observeAdmission) => {
+    const result = await validateAuthorizationHeader(headers(token), {
       expectedAudience,
       observeAdmission,
     });
@@ -204,17 +204,17 @@ describe('validateAuthorizationHeader admission observation', () => {
       signed({ ...botClaims, aud: 'kilo-gateway' }, { secret: 'forged-secret-for-admission-test' }),
     ],
     ['an expired token', signed({ ...botClaims, aud: 'kilo-gateway' }, { expiresIn: -60 })],
-  ])('writes nothing for %s', (_label, token) => {
-    const result = validateAuthorizationHeader(headers(token), { observeAdmission: true });
+  ])('writes nothing for %s', async (_label, token) => {
+    const result = await validateAuthorizationHeader(headers(token), { observeAdmission: true });
 
     expect(result.reason).toBe('invalid_token');
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('writes nothing while the flag is off', () => {
+  it('writes nothing while the flag is off', async () => {
     delete process.env[KILO_TOKEN_ADMISSION_OBSERVATION_FLAG];
 
-    validateAuthorizationHeader(
+    await validateAuthorizationHeader(
       headers(signed({ ...botClaims, aud: ['kilo-api', 'kilo-gateway'] })),
       { observeAdmission: true }
     );
@@ -222,15 +222,17 @@ describe('validateAuthorizationHeader admission observation', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('labels a bot unlisted under a refused cohort list without changing the verdict', () => {
+  it('labels a bot unlisted under a refused cohort list without changing the verdict', async () => {
     const token = signed({ ...botClaims, aud: 'kilo-gateway' });
     delete process.env[KILO_TOKEN_ADMISSION_OBSERVATION_FLAG];
-    const unobserved = validateAuthorizationHeader(headers(token), { observeAdmission: true });
+    const unobserved = await validateAuthorizationHeader(headers(token), {
+      observeAdmission: true,
+    });
     process.env[KILO_TOKEN_ADMISSION_OBSERVATION_FLAG] = 'true';
     process.env[KILO_TOKEN_ADMISSION_COHORTS_VARIABLE] =
       `bouncer_watch=${BOUNCER_WATCH},kwf_other=${BOUNCER_WATCH}`;
 
-    const observed = validateAuthorizationHeader(headers(token), { observeAdmission: true });
+    const observed = await validateAuthorizationHeader(headers(token), { observeAdmission: true });
 
     expect(observed.reason).toBe('audience_not_allowed');
     expect({ ...observed, error: undefined }).toEqual({ ...unobserved, error: undefined });
@@ -250,8 +252,8 @@ describe('web bearer control subject', () => {
     process.env[KILO_TOKEN_ADMISSION_CONTROL_SUBJECT] = CONTROL;
   });
 
-  it('marks an admitted control token without writing its subject', () => {
-    const result = validateAuthorizationHeader(headers(signed({ kiloUserId: CONTROL })), {
+  it('marks an admitted control token without writing its subject', async () => {
+    const result = await validateAuthorizationHeader(headers(signed({ kiloUserId: CONTROL })), {
       observeAdmission: true,
     });
 
@@ -267,8 +269,8 @@ describe('web bearer control subject', () => {
     expect(log.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(CONTROL);
   });
 
-  it('writes nothing for a refused control token', () => {
-    const result = validateAuthorizationHeader(
+  it('writes nothing for a refused control token', async () => {
+    const result = await validateAuthorizationHeader(
       headers(signed({ kiloUserId: CONTROL, aud: 'kilo-gateway' })),
       { observeAdmission: true }
     );
@@ -277,8 +279,8 @@ describe('web bearer control subject', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('keeps a multi-audience control token a multi line', () => {
-    validateAuthorizationHeader(
+  it('keeps a multi-audience control token a multi line', async () => {
+    await validateAuthorizationHeader(
       headers(signed({ kiloUserId: CONTROL, aud: ['kilo-api', 'kilo-gateway'] })),
       { observeAdmission: true }
     );
@@ -286,10 +288,10 @@ describe('web bearer control subject', () => {
     expect(lines()).toEqual([expect.objectContaining({ multi: true, control: false })]);
   });
 
-  it('keeps an internal bot token of the control subject in its cohort, not control', () => {
+  it('keeps an internal bot token of the control subject in its cohort, not control', async () => {
     process.env[KILO_TOKEN_ADMISSION_CONTROL_SUBJECT] = BOUNCER_WATCH;
 
-    validateAuthorizationHeader(headers(signed(botClaims)), { observeAdmission: true });
+    await validateAuthorizationHeader(headers(signed(botClaims)), { observeAdmission: true });
 
     expect(lines()).toEqual([expect.objectContaining({ cohort: 'bouncer_watch', control: false })]);
   });

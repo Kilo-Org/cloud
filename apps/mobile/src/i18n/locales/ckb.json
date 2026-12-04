@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (بە ChatGPT بچۆ ژوورەوە)",
         "xiaomi": "Xiaomi (بەپێی بەکارهێنان)",
-        "zai": "Z.ai (بەپێی بەکارهێنان)",
-        "bedrockByok": "Amazon Bedrock (ڕاستەوخۆ)",
-        "vertexByok": "Google Vertex AI (ڕاستەوخۆ)"
+        "zai": "Z.ai (بەپێی بەکارهێنان)"
       },
       "modelMappings": "بەستنەوەکانی مۆدێل",
       "modelMappingsDescription": "مۆدێلێکی gateway بنێرە بۆ deployment nameێکی تایبەت.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ئەپی Kilo لە GitHub دابمەزرێنە بۆ هاوکاتکردنی خۆکاری ئاگادارکردنەوەکانی Dependabot و بەڕێوەبردنی دۆزینەوەکانی ئاسایش لە کۆگاکانتدا.",
-      "connectOwnerOnly": "داوا لە خاوەنی ڕێکخراوێک یان بەڕێوەبەرێک بکە {{platform}} ببەستێت.",
       "connectTitle": "بۆ دەستپێکردن پەیوەندی بە GitHub بکە",
       "couldNotLoad": "نەتوانرا بریکاری ئاسایش بار بکرێت.",
       "installApp": "ئەپی GitHub دابمەزرێنە",
@@ -4985,9 +4982,9 @@
     "topModels": "مۆدێلە سەرەکییەکان",
     "topFeatures": "تایبەتمەندییە سەرەکییەکان",
     "emptyTitle": "لەم ماوەیەدا هیچ بەکارهێنانێک نییە",
-    "unavailableTitle": "بەکارهێنان بەردەست نییە",
-    "unavailableDescription": "بەکارهێنان بۆ ئەم بۆشایی کارە ڕێکنەخراوە. ئەگەر چاوەڕوانی ئەوەیت بەکارهێنان لێرە ببینیت، پەیوەندی بە پشتگیرییەوە بکە.",
     "orgSelfNotice": "تۆ بەکارهێنانی خۆت لەم ڕێکخراوەدا دەبینیت.",
+    "historyPartialNotice": "بەکارهێنانی پێش {{date}} هێشتا بەردەست نییە، بۆیە ئەم کۆکراوانە لەوانەیە تەواو نەبن.",
+    "historyNotBuiltNotice": "مێژووی بەکارهێنان هێشتا بەردەست نییە.",
     "viewDetails": "بینینی وردەکاریی بەکارهێنان",
     "orgSelfEntryTitle": "بەکارهێنانی خۆت"
   },

@@ -7,6 +7,7 @@ import {
 } from '@kilocode/usage-contracts';
 import { withDORetry } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
 import {
   recordLlmUsage,
   type LlmUsageWriteOutcome,
@@ -28,6 +29,7 @@ export type ClassifierUsageIdentity = {
   classifierModel: string;
   contentHash: string;
   kind: ClassifierCallKind;
+  // `<epoch ms>:<performance.now()>`, minted once per decision by `runDecision`.
   requestStart: string;
   // The auto model the request named: a platform router or a custom router model ID.
   requestedModel: string;
@@ -40,6 +42,14 @@ type ClassifierUsageEnv = Pick<
 
 function clean(value: string | null): string | null {
   return value?.replaceAll('\u0000', '') ?? null;
+}
+
+function requestStartMilliseconds(requestStart: string): number {
+  const milliseconds = /^(\d+):/.exec(requestStart)?.[1];
+  if (milliseconds === undefined) {
+    throw new Error('Classifier requestStart must start with epoch milliseconds');
+  }
+  return Number(milliseconds);
 }
 
 export async function buildClassifierUsage(
@@ -58,7 +68,7 @@ export async function buildClassifierUsage(
       identity.requestStart,
     ])
   );
-  const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-${((parseInt(hash[16] ?? '0', 16) & 3) | 8).toString(16)}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  const id = deterministicUuidV7(requestStartMilliseconds(identity.requestStart), hash);
   return UsageRecordRequestSchema.parse({
     core: {
       id,
@@ -72,9 +82,7 @@ export async function buildClassifierUsage(
       provider: 'openrouter',
       model: 'auto-routing/classifier',
       requested_model: clean(identity.requestedModel.toLowerCase()),
-      cache_discount: null,
       has_error: false,
-      abuse_classification: 0,
       organization_id: payload.organizationId ?? null,
       inference_provider: null,
       project_id: null,
@@ -86,18 +94,13 @@ export async function buildClassifierUsage(
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,
       http_x_vercel_ip_country: null,
-      http_x_vercel_ip_latitude: null,
-      http_x_vercel_ip_longitude: null,
       http_x_vercel_ja4_digest: null,
       system_prompt_length: 0,
       http_user_agent: clean(payload.userAgent),
       max_tokens: null,
-      has_middle_out_transform: null,
       status_code: 200,
-      upstream_id: null,
       finish_reason: null,
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       is_byok: false,
       is_user_byok: false,
@@ -107,8 +110,9 @@ export async function buildClassifierUsage(
       api_kind: payload.input.apiKind,
       has_tools: false,
       machine_id: clean(payload.machineId),
-      feature: null,
+      feature: clean(payload.feature ?? null),
       session_id: clean(payload.sessionId),
+      parent_session_id: clean(payload.parentSessionId ?? null),
       mode: clean(payload.mode),
       auto_model: clean(identity.requestedModel.toLowerCase()),
       reasoning_setting: null,

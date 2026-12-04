@@ -470,8 +470,13 @@ owner -c 'create table public.migrated (id int)' >/dev/null
 RR5=$(role_name rr)
 RR5_PW=$(secret)
 create_replica "$RR5" "$RR5_PW" "$(expires_in 300)"
-[ "$(sql "$RR5" "$RR5_PW" -c 'select count(*) from public.migrated')" = 0 ] || fail 'replica lease reads a table created after setup'
-pass 'a replica lease reads a table a migration created after setup (default privileges)'
+if sql "$RR5" "$RR5_PW" -c 'select count(*) from public.migrated' >"$TMP/migrated.out" 2>"$TMP/migrated.err"; then
+  fail 'a replica lease reads a future table without an explicit grant'
+fi
+grep -qF 'permission denied for table migrated' "$TMP/migrated.err" || fail 'future-table probe did not fail on the table ACL'
+owner -c 'grant select on table public.migrated to kilo_lease_replica_read' >/dev/null
+[ "$(sql "$RR5" "$RR5_PW" -c 'select count(*) from public.migrated')" = 0 ] || fail 'an explicit grant did not make the future table readable'
+pass 'a future table remains private until explicitly granted to replica leases'
 revoke_replica "$RR5"
 
 # Why revocation ends sessions before DROP ROLE: the drop succeeds with a session open, the session

@@ -90,7 +90,11 @@ describe('flow values', () => {
     expect(returnPathOf('/authorize?client_id=kilo-cli&state=x')).toBe(
       '/authorize?client_id=kilo-cli&state=x'
     );
-    expect(returnPathOf('/device?user_code=ABCD-EFGH')).toBe('/device?user_code=ABCD-EFGH');
+    // Only an authorization request keeps its query: a device code never rides in a return path.
+    for (const value of ['/device?user_code=ABCD-EFGH', '/device?continuation=x', '/device#a']) {
+      expect(returnPathOf(value)).toBe('/device');
+    }
+    expect(returnPathOf('/signin/done?x=1')).toBe('/signin/done');
     for (const value of [
       null,
       'https://evil.example.com/authorize',
@@ -118,6 +122,7 @@ describe('configuration', () => {
         SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
         SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
         SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: 'TEAM',
       }),
@@ -171,6 +176,7 @@ describe('configuration', () => {
     expect(blank.providers.github).toEqual({ status: 'off' });
     const partial = readSignInConfig(
       signInInput({
+        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: '  ',
         SIGNIN_APPLE_KEY_ID: 'KEY',
@@ -367,6 +373,7 @@ describe('OpenID Connect identity', () => {
         status: 'ok',
         identity: {
           subject: 'user-1',
+          issuer: ISSUER,
           email,
           emailProven: proven,
           workosConnectionId: null,

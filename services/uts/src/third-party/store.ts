@@ -1,4 +1,7 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -48,6 +51,7 @@ export type FindConsentInput = {
   clientId: string;
   orgId: string | null;
   scopes: readonly string[];
+  selectedOrganizationBrowser?: { sessionId: string; authTime: Date };
 };
 
 export type ConsentListing = {
@@ -194,6 +198,24 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
     },
 
     async findConsent(input) {
+      if (input.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+        const browser = input.selectedOrganizationBrowser;
+        if (input.scopes.length !== 1 || input.orgId === null || browser === undefined) return null;
+        const row = await store.maybeOne(
+          {
+            text: 'SELECT id FROM uts.find_selected_org_mcp_consent($1, $2, $3, $4, $5)',
+            values: [
+              browser.sessionId,
+              input.accountId,
+              input.clientId,
+              input.orgId,
+              browser.authTime,
+            ],
+          },
+          ConsentIdRowSchema
+        );
+        return row?.id ?? null;
+      }
       const row = await store.maybeOne(
         {
           text: `SELECT consent.id FROM uts.third_party_consents AS consent

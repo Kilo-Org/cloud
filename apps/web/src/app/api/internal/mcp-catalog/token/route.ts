@@ -7,10 +7,10 @@
  * workflows (`.github/workflows/kilo-app-release.yml` for a new build and
  * `.github/workflows/kilo-app-changelog-history.yml` for the one-time rewrite),
  * which ask the gateway for reader-facing release notes. The CLI and the notes
- * script authenticate against the gateway with a user API token. The workflows
- * hold `MCP_CATALOG_TOKEN_SECRET`, a shared secret whose only purpose is this
- * mint, and exchange it for a token that belongs to the benchmarking service
- * account instead of a maintainer's personal login.
+ * script authenticate against the gateway with a user API token for the benchmarking
+ * service account, not a maintainer's login. The mint accepts the legacy shared secret
+ * or, with `MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual`, the scoped STS bearer of one of the
+ * three trusted CI jobs.
  *
  * The minted token is a full user API token (includes `apiTokenPepper`) so the
  * gateway accepts it as a real user token. It expires in 1 hour — one catalog
@@ -46,12 +46,13 @@ import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { getBenchmarkConfig } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
-import { MCP_CATALOG_TOKEN_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   internalBotAccountIssue,
   isInternalBotOrganizationRole,
   type InternalBotAccountIssue,
 } from '@/lib/bot-users/eligibility';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
 
@@ -98,9 +99,12 @@ async function resolveCatalogServiceAccount(): Promise<
   }
 }
 
-export async function POST(req: NextRequest) {
+async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   const secret = extractBearerToken(req.headers.get('authorization'));
-  if (!MCP_CATALOG_TOKEN_SECRET || !secret || !timingSafeEqual(secret, MCP_CATALOG_TOKEN_SECRET)) {
+  const catalogSecret = secret
+    ? await readServerSecret('MCP_CATALOG_TOKEN_SECRET').catch(() => '')
+    : '';
+  if (!catalogSecret || !secret || !timingSafeEqual(secret, catalogSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   observeInternalAuth(
@@ -109,6 +113,17 @@ export async function POST(req: NextRequest) {
     'legacy_shared_secret',
     callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
   );
+  return null;
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await authorizeInternalServiceRequest(
+    req,
+    'mcp_catalog_token',
+    'mcp_catalog_token',
+    () => authorizeLegacy(req)
+  );
+  if (auth instanceof Response) return auth;
 
   const account = await resolveCatalogServiceAccount();
   if (!account.ok) {
@@ -169,7 +184,7 @@ export async function POST(req: NextRequest) {
   }
 
   const organizationRole = membership.role;
-  const apiToken = generateApiToken(
+  const apiToken = await generateApiToken(
     user,
     {
       tokenSource: 'mcp-catalog',

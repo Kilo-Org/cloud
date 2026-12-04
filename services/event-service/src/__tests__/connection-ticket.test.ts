@@ -1,12 +1,27 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { selectAccountRows } from './setup';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const ACCEPTED_PROTOCOL = 'kilo.events.v1';
+
+/** The pool's `STS` binding (the stub), restored after each test replaces it. */
+const stubSts = Object.getOwnPropertyDescriptor(env, 'STS');
+
+/**
+ * The pool runs production, which reads NEXTAUTH_SECRET only over `STS`. Each test gets a fresh
+ * binding, since the reader keeps one bundle per binding for the isolate.
+ */
+function serveBundle(getBundle: BundleBinding['getBundle']): void {
+  const binding: BundleBinding = { getBundle };
+  Object.defineProperty(env, 'STS', { configurable: true, value: binding });
+}
 
 function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
   return (env as unknown as { CONNECTION_TICKET_DO: DurableObjectNamespace<ConnectionTicketDO> })
@@ -64,10 +79,27 @@ async function connect(ticket: string): Promise<Response> {
   });
 }
 
+const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
+  status: 'ok',
+  workload: 'event-service',
+  environment: 'production',
+  etag: '"0123456789abcdef"',
+  stale: false,
+  fetchedAt: '2026-11-27T00:00:00.000Z',
+  secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+  missing: [],
+}));
+
 describe('event-service WebSocket connection tickets', () => {
   beforeEach(() => {
     clearSecretCacheForTest();
-    vi.spyOn(env.NEXTAUTH_SECRET, 'get').mockResolvedValue(TEST_JWT_SECRET);
+    readBundle.mockClear();
+    serveBundle(readBundle);
+  });
+
+  afterEach(() => {
+    if (stubSts === undefined) Reflect.deleteProperty(env, 'STS');
+    else Object.defineProperty(env, 'STS', stubSts);
   });
 
   it('allows local web origin preflight for connect-ticket authorization', async () => {
@@ -104,6 +136,163 @@ describe('event-service WebSocket connection tickets', () => {
 
     const replay = await connect(ticket);
     expect(replay.status).toBe(401);
+  });
+
+  it('mints dual-reader tickets for the authenticated user and serves their stream', async () => {
+    const userId = 'user-uts-ticket';
+    const otherId = 'other-uts-ticket';
+    const fixture = await createUtsFixture('production');
+    const scope = 'event-service:events.subscribe';
+    const claims = { aud: 'event-service', scope, sub: userId };
+    const valid = await fixture.mint(claims);
+    const legacy = await chatToken(userId);
+    const post = (token: string) =>
+      SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+    const metadata = () => SELF.fetch('https://events.test/.well-known/oauth-protected-resource');
+    const realNow = Date.now;
+    let advanceMs = 0;
+    const clock = vi.spyOn(Date, 'now');
+    const mode = Object.getOwnPropertyDescriptor(env, 'USER_BEARER_ACCEPT');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    const mint = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const refusal = async (label: string, token: string, status: number) => {
+      const allocations = mint.mock.calls.length;
+      const response = await post(token);
+      expect(response.status, label).toBe(status);
+      expect(mint, label).toHaveBeenCalledTimes(allocations);
+      return response;
+    };
+    try {
+      // Sign an old head without aging the token or waiting for bootstrap retries in real time.
+      clock.mockImplementation(() => realNow() - 86_400_000);
+      const staleBootstrap = fixture.feed.bootstrap();
+      clock.mockImplementation(() => realNow() + advanceMs);
+      const bootstrap = vi
+        .fn(fixture.feed.bootstrap)
+        .mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 5 })
+        .mockResolvedValueOnce(await staleBootstrap);
+      const calls = { ...fixture.calls };
+      const testFeed = { ...fixture.feed, bootstrap };
+      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: undefined });
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
+      expect((await metadata()).status).toBe(404);
+      expect((await post(legacy)).status).toBe(200);
+      await refusal('unset mode rejects UTS', valid, 401);
+      expect(fixture.calls).toEqual(calls);
+      expect(bootstrap).not.toHaveBeenCalled();
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(readBundle).toHaveBeenCalledTimes(1);
+      readBundle.mockClear();
+      clearSecretCacheForTest();
+      serveBundle(readBundle);
+
+      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: 'disabled' });
+      await refusal('disabled mode rejects UTS', valid, 401);
+      await refusal('disabled mode rejects legacy', legacy, 401);
+      expect((await metadata()).status).toBe(404);
+      expect(bootstrap).not.toHaveBeenCalled();
+
+      Object.defineProperty(env, 'USER_BEARER_ACCEPT', {
+        configurable: true,
+        value: 'legacy-and-uts',
+      });
+      Reflect.deleteProperty(env, 'UTS_FEED');
+      await refusal('missing feed binding', valid, 500);
+      expect((await metadata()).status).toBe(404);
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
+      const resource = await metadata();
+      expect(resource.status).toBe(200);
+      await expect(resource.json()).resolves.toEqual({
+        resource: 'https://events.kiloapps.io',
+        authorization_servers: [fixture.issuer],
+        bearer_methods_supported: ['header'],
+        scopes_supported: [scope],
+      });
+      expect(fixture.calls).toEqual(calls);
+      expect(bootstrap).not.toHaveBeenCalled();
+
+      for (const [index, reason] of ['unavailable feed', 'stale signed head'].entries()) {
+        const response = await refusal(reason, valid, 503);
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        expect(retryAfter, reason).toBeGreaterThan(0);
+        expect(bootstrap, reason).toHaveBeenCalledTimes(index + 1);
+        expect(readBundle, reason).not.toHaveBeenCalled();
+        advanceMs += retryAfter * 1_000 + 1;
+      }
+
+      for (const [label, token, status] of [
+        ['audience', await fixture.mint({ ...claims, aud: 'kilo-chat' }), 403],
+        ['scope', await fixture.mint({ ...claims, scope: 'event-service:events.publish' }), 403],
+        ['expiry', await fixture.mint({ ...claims, iat: 1_000, exp: 1_600 }), 401],
+        ['revocation', await fixture.mint({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }), 401],
+        ['organization', await fixture.mint({ ...claims, org: 'fixture-org' }), 403],
+        ['environment', await fixture.mint({ ...claims, env: 'development' }), 401],
+        ['STS issuer', await fixture.mint({ ...claims, iss: 'https://sts.kiloapps.io' }), 401],
+        ['PAT', `kilo_pat_${'A'.repeat(49)}`, 401],
+        ['delegated actor', await fixture.mint({ ...claims, act: { sub: otherId } }), 403],
+      ] as const) {
+        await refusal(label, token, status);
+        expect(readBundle, label).not.toHaveBeenCalled();
+      }
+
+      selectAccountRows.mockResolvedValueOnce([
+        { api_token_pepper: null, blocked_at: null, blocked_reason: 'fixture block' },
+      ]);
+      await refusal('blocked account', valid, 401);
+      selectAccountRows.mockResolvedValueOnce([]);
+      await refusal('missing account', valid, 401);
+      expect(readBundle).not.toHaveBeenCalled();
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(bootstrap).toHaveBeenCalledTimes(3);
+      expect(fixture.calls).toEqual({ ...calls, bootstrap: calls.bootstrap + 1 });
+
+      expect((await post(legacy)).status).toBe(200);
+      const response = await post(valid);
+      expect(response.status).toBe(200);
+      expect(bootstrap).toHaveBeenCalledTimes(3);
+      expect(fixture.calls).toEqual({ ...calls, bootstrap: calls.bootstrap + 1 });
+      expect(mint).toHaveBeenCalledTimes(3);
+
+      const { ticket } = await response.json<{ ticket: string }>();
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      expect(upgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
+      const ws = upgrade.webSocket;
+      if (ws === null) throw new Error('expected an upgraded WebSocket');
+      ws.accept();
+      try {
+        const context = 'fixture:uts-ticket';
+        const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+        const other = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(otherId));
+        const { promise: message, resolve } = Promise.withResolvers<MessageEvent>();
+        ws.addEventListener('message', resolve, { once: true });
+        ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));
+        await expect.poll(() => user.hasContext(context)).toBe(true);
+        await expect(other.pushEvent(context, 'sample', { expected: false })).resolves.toBe(false);
+        await expect(user.pushEvent(context, 'sample', { expected: true })).resolves.toBe(true);
+        expect(JSON.parse((await message).data)).toEqual({
+          type: 'event',
+          context,
+          event: 'sample',
+          payload: { expected: true },
+          seq: 1,
+        });
+        expect((await connect(ticket)).status).toBe(401);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      clock.mockRestore();
+      selectAccountRows.mockReset();
+      mint.mockRestore();
+      if (mode === undefined) Reflect.deleteProperty(env, 'USER_BEARER_ACCEPT');
+      else Object.defineProperty(env, 'USER_BEARER_ACCEPT', mode);
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
   });
 
   it('rejects invalid tickets', async () => {
@@ -263,6 +452,29 @@ describe('event-service WebSocket connection tickets', () => {
     await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
   });
 
+  it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {
+    const token = await chatToken('user-ticket-auth-failure');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    selectAccountRows.mockRejectedValueOnce(new Error('private account query detail'));
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(allocate).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"auth_failed","stage":"legacy_auth"')
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private account query detail');
+    } finally {
+      allocate.mockRestore();
+      log.mockRestore();
+    }
+  });
+
   it('answers 500 when the object itself rejects the mint', async () => {
     // The object answered, so the failure is not transient: reporting it as
     // retryable would hide a real defect behind an infinite reconnect loop.
@@ -278,44 +490,70 @@ describe('event-service WebSocket connection tickets', () => {
         : realGet(id, options)
     );
     const token = await chatToken('user-ticket-rejected-mint');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     let res: Response;
     try {
       res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
       });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
+      );
     } finally {
       get.mockRestore();
+      log.mockRestore();
     }
 
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
   });
 
-  it('answers the retryable mint failure when the auth read never settles', async () => {
-    // Stall the first unbounded hop: authenticateToken reads the signing
-    // secret before it verifies the bearer, so a secret read that never
-    // resolves hangs the auth read. The budget must resolve the route instead
-    // of letting it hang past the client's control-plane deadline.
-    vi.spyOn(env.NEXTAUTH_SECRET, 'get').mockImplementation(() => new Promise<string>(() => {}));
-    const token = await chatToken('user-ticket-hanging-auth');
-    const startedAt = Date.now();
+  it.each(['legacy_auth', 'do_mint'] as const)(
+    'answers 503 when the ticket deadline expires in %s',
+    async stage => {
+      const released = Promise.withResolvers<void>();
+      const namespace = ticketNamespace();
+      const get = vi.spyOn(namespace, 'get');
+      if (stage === 'legacy_auth') {
+        serveBundle(() =>
+          released.promise.then(() => ({ status: 'denied', reason: 'unknown_workload' }) as const)
+        );
+      } else {
+        get.mockReturnValue({
+          mint: () => released.promise,
+        } as unknown as DurableObjectStub<ConnectionTicketDO>);
+      }
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const token = await chatToken('user-ticket-stalled');
+      const startedAt = Date.now();
 
-    const res = await SELF.fetch('https://events.test/connect-ticket', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}` },
-    });
+      try {
+        const res = await SELF.fetch('https://events.test/connect-ticket', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+        });
 
-    const elapsed = Date.now() - startedAt;
-    // A stalled hop is not a fault here, so the route answers the retryable
-    // status the client's reconnect-and-retry path already handles.
-    expect(res.status).toBe(503);
-    await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
-    // It waited for the budget rather than returning early, and stayed inside
-    // the client's deadline, so the client never sees the gateway's 504.
-    expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
-    expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
-  }, 20_000);
+        const elapsed = Date.now() - startedAt;
+        expect(res.status).toBe(503);
+        await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `"outcome":"timeout","stage":"${stage}","budget":"event_service_ticket_mint"`
+          )
+        );
+        expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
+        expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+      } finally {
+        released.resolve();
+        get.mockRestore();
+        error.mockRestore();
+        log.mockRestore();
+      }
+    },
+    20_000
+  );
 
   it('emits one allow-listed duration line per mint, stripped of query and identity', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

@@ -41,7 +41,7 @@ const authority: MintAuthority = {
       `  environment: production
   jobWorkflowRefs: [${DEPLOY_WORKFLOW}]
   events: [workflow_run, schedule, workflow_dispatch]
-environments: [development]
+environments: [staging]
 secrets: []
 dynamic:
   - grant: migration-run
@@ -52,7 +52,7 @@ dynamic:
       `  environment: production
   jobWorkflowRefs: [${OTHER_WORKFLOW}]
   events: [workflow_dispatch]
-environments: [development]
+environments: [staging]
 secrets: []
 `
     ),
@@ -61,7 +61,7 @@ secrets: []
       `  environment: staging
   jobWorkflowRefs: [${STAGING_WORKFLOW}]
   events: [workflow_dispatch]
-environments: [staging]
+environments: [production]
 secrets: []
 dynamic:
   - grant: migration-run
@@ -99,7 +99,7 @@ function broker(caller: string): TestBroker {
   return new TestBroker(ctx as unknown as ExecutionContext, env);
 }
 
-/** The broker as production STS runs it (the test pool's own environment is development). */
+/** The broker as production STS runs it (the test pool's own environment is staging). */
 function productionBroker(): TestBroker {
   const ctx = {
     props: { caller: 'migration-proxy' },

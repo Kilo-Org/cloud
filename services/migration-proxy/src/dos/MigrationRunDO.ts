@@ -1,5 +1,14 @@
 import { createWorkerSecrets, type Secrets } from '@kilocode/secrets-client';
-import { migrationProxyAuditStream, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  createWorkerServiceTokens,
+  type InvalidatableServiceTokens,
+} from '@kilocode/service-token-client';
+import {
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+  migrationProxyAuditStream,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { and, asc, desc, eq, gt, inArray, lt } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -166,6 +175,7 @@ export class MigrationRunDO extends DurableObject<Env> {
   private readonly audit: AuditLog;
   private secrets: Secrets | null = null;
   private githubClient: { key: string; client: GithubClient } | null = null;
+  private serviceTokens: InvalidatableServiceTokens | null = null;
   /** Run creation and samples run one at a time (§3, §6). */
   private chain: Promise<unknown> = Promise.resolve();
   /** A step finished a phase: the next alarm comes at once instead of after the 15 s tick. */
@@ -174,17 +184,13 @@ export class MigrationRunDO extends DurableObject<Env> {
   private prunedAt = 0;
   /** Consecutive failed audit relays; the retry backs off from 5 s to 5 minutes. */
   private relayFailures = 0;
+  private containerTimeoutRestored = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage);
     this.audit = new AuditLog(this.db, env.AUDIT_QUEUE);
-    void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.db, migrations);
-      // A restarted object re-applies the container's timeout before any alarm or request.
-      const container = ctx.container;
-      if (container?.running === true) await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
-    });
+    void ctx.blockConcurrencyWhile(() => migrate(this.db, migrations));
   }
 
   // ---- RPC ----
@@ -238,6 +244,12 @@ export class MigrationRunDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    // Restore the timeout before this instance touches a surviving container, not before RPCs.
+    if (!this.containerTimeoutRestored) {
+      const container = this.ctx.container;
+      if (container?.running === true) await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+      this.containerTimeoutRestored = true;
+    }
     const now = Date.now();
     const config = readConfig(this.env);
     const stream = config.ok ? migrationProxyAuditStream(config.config.environment) : null;
@@ -923,7 +935,7 @@ export class MigrationRunDO extends DurableObject<Env> {
     // runs on whatever Docker gives it.
     container.start({
       image,
-      ...(config.environment === 'development' ? {} : { instance: 'basic' as const }),
+      ...(config.local ? {} : { instance: 'basic' as const }),
       enableInternet: true,
     });
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
@@ -1159,7 +1171,7 @@ export class MigrationRunDO extends DurableObject<Env> {
 
   private environment(): StsEnvironment | null {
     const value = this.env.MIGRATION_PROXY_ENVIRONMENT;
-    return value === 'production' || value === 'staging' || value === 'development' ? value : null;
+    return value === 'production' || value === 'staging' ? value : null;
   }
 
   private secret(name: string): Promise<string> {
@@ -1168,22 +1180,41 @@ export class MigrationRunDO extends DurableObject<Env> {
   }
 
   private github(config: ProxyConfig): GithubClient {
-    const key = `${config.github.appId}:${config.github.installationId}:${config.github.apiUrl}`;
+    const { appId, installationId, apiUrl, relayUrl, relayMint } = config.github;
+    const key = `${appId}:${installationId}:${apiUrl}:${relayUrl ?? ''}:${relayMint}`;
     if (this.githubClient?.key !== key) {
       this.githubClient = {
         key,
         client: createGithubClient(
           {
-            appId: config.github.appId,
-            installationId: config.github.installationId,
-            apiUrl: config.github.apiUrl,
+            appId,
+            installationId,
+            apiUrl,
             privateKey: () => this.secret(GITHUB_APP_KEY),
+            ...(relayUrl === null ? {} : { relay: this.githubRelay(relayUrl, relayMint) }),
           },
           (url, init) => fetch(url, init)
         ),
       };
     }
     return this.githubClient.client;
+  }
+
+  private githubRelay(url: string, mint: boolean) {
+    const tokens = (this.serviceTokens ??= createWorkerServiceTokens(this.env.STS));
+    const authorization = (
+      target:
+        | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_READ
+        | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
+    ) => ({
+      token: () => tokens.get(target, { waitUntil: promise => this.ctx.waitUntil(promise) }),
+      invalidate: (token: string) => tokens.invalidate(target, token),
+    });
+    return {
+      url,
+      ...authorization(STS_GITHUB_RELAY_MIGRATION_PROXY_READ),
+      ...(mint ? { mint: authorization(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT) } : {}),
+    };
   }
 
   private view(row: RunRow): RunView {

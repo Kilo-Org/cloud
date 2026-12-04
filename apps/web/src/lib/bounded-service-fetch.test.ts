@@ -59,7 +59,10 @@ describe('fetchWithinBudget', () => {
 
     const error = await outcome;
     expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
-    expect((error as ServiceFetchTimeoutError).budgetMs).toBe(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    expect(error).toMatchObject({
+      budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+      stage: 'fetch_headers',
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -229,8 +232,7 @@ describe('readJsonWithinBudget', () => {
 
     const error = await outcome;
     expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
-    expect((error as ServiceFetchTimeoutError).budgetMs).toBe(120);
-    expect((error as ServiceFetchTimeoutError).totalBudgetMs).toBe(4_500);
+    expect(error).toMatchObject({ budgetMs: 120, totalBudgetMs: 4_500, stage: 'response_body' });
     expect((error as ServiceFetchTimeoutError).message).toContain('4500ms');
   });
 

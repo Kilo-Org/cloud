@@ -1,27 +1,87 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { claude_billing_connections } from '@kilocode/db/schema';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import {
+  JWKS_PATH,
+  LOCAL_STS_ISSUER,
+  STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
+} from '@kilocode/sts-contracts';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { POST } from './route';
 
-function request(owner: unknown, authorized = true) {
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  STS_URL: jest.requireActual<{ LOCAL_STS_ISSUER: string }>('@kilocode/sts-contracts')
+    .LOCAL_STS_ISSUER,
+}));
+
+let authorization: string;
+const vercelEnv = process.env.VERCEL_ENV;
+const vercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+
+beforeAll(async () => {
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
+  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+  const kid = 'payer-state-test';
+  const jwk = { ...(await exportJWK(publicKey)), kid, alg: 'EdDSA' };
+  const { audience, scope } = STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ;
+  const jwt = await new SignJWT({
+    client_id: 'ai-gateway',
+    req: 'ai-gateway',
+    env: 'staging',
+    scope,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .setIssuer(LOCAL_STS_ISSUER)
+    .setSubject('service:ai-gateway')
+    .setAudience(audience)
+    .setJti(crypto.randomUUID())
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .sign(privateKey);
+  authorization = `Bearer ${jwt}`;
+  const fetch = globalThis.fetch;
+  jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${LOCAL_STS_ISSUER}${JWKS_PATH}`) {
+      return Promise.resolve(Response.json({ keys: [jwk] }));
+    }
+    return fetch(input, init);
+  });
+});
+
+afterAll(() => {
+  jest.restoreAllMocks();
+  if (vercelEnv === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = vercelEnv;
+  if (vercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = vercelTargetEnv;
+});
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
+function request(owner: unknown, headers: Record<string, string> = { authorization }) {
   return new Request('http://localhost/api/internal/claude-billing/payer-state', {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-internal-api-key': authorized ? INTERNAL_API_SECRET : 'incorrect-secret',
-    },
+    headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(owner),
   });
 }
 
 describe('Authoritative Claude payer state', () => {
-  it('requires internal authentication before disclosing a connection', async () => {
-    const response = await POST(request({ kind: 'personal', kiloUserId: 'private-owner' }, false));
+  it('rejects the former shared credential before disclosing a connection', async () => {
+    const response = await POST(
+      request(
+        { kind: 'personal', kiloUserId: 'private-owner' },
+        { 'x-internal-api-key': internalApiSecret }
+      )
+    );
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'Unauthorized' });
   });

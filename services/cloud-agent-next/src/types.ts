@@ -1,8 +1,13 @@
+import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
+import type { WorktreeChatAdmission } from './worktree-chat-admission.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
+import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import type { BotWorkGrant } from './bot-work-grant.js';
+import type { WebhookRuntimeAdmissionBinding } from '@kilocode/uts-contracts';
 import type {
   GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
@@ -30,10 +35,13 @@ import type {
 import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
 import { findReservedEnvVarName, RESERVED_ENV_VARS_MESSAGE } from './shared/runtime-environment.js';
+import type { HostedTenant } from './hosted-tenant.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
@@ -442,6 +450,7 @@ export type GitTokenService = {
     params: ManagedGitHubAuthParams & {
       outboundContainerId: string;
       permissionScope?: 'repository';
+      repositoryId?: number;
     }
   ): Promise<IssueGitHubSessionCapabilityResult>;
   redeemGitHubSessionCapability(params: {
@@ -449,6 +458,8 @@ export type GitTokenService = {
     outboundContainerId: string;
     requestMethod: string;
     requestUrl: string;
+    requestContentType?: string;
+    requestBody?: Uint8Array;
   }): Promise<RedeemGitHubSessionCapabilityResult>;
   getGitLabToken(params: {
     userId: string;
@@ -502,10 +513,49 @@ export type Env = {
    * production with the top-level config and development with `env.dev`.
    */
   ENVIRONMENT?: string;
+  /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
+  USER_BEARER_ACCEPT?: string;
+  /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
+  UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
+  /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
+  UTS_KILO_API_WRITE_ACCEPT?: string;
+  /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
+  UTS_PREPARATION_READ_ACCEPT?: string;
+  UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getMessageResult into the personal message-result read. */
+  UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
+  UTS_SESSION_HISTORY_HYDRATE_ACCEPT?: string;
+  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
+  UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
+  UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
+  UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  UTS_BOT_WORK_GRANT_ACCEPT?: string;
+  UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   /**
-   * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
-   * bundle over the `STS` binding). Absent means `secrets-store`; see secrets.ts. Never read the
-   * credential fields below directly.
+   * `on`: a session whose runtime lease recorded a Session Ingest parent
+   * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
+   * backing session token. Unset or anything else changes nothing.
+   */
+  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
+  UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
+  UTS_SESSION_DELETE_ACCEPT?: string;
+  UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
+  UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
+  /** Opts only `POST /trpc/createWorktreeChat` into the exact browser worktree-chat scope. */
+  UTS_WORKTREE_CHAT_ACCEPT?: string;
+  UTS_FEED?: UtsFeedBinding;
+  /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
+  UTS_ENTRY_TICKET_ACCEPT?: string;
+  /** UTS `TicketRedeemer` entrypoint, `props.caller` = this Worker's name. */
+  UTS_TICKET_REDEEMER?: UtsTicketRedeemerBinding;
+  /**
+   * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
+   * or `sts` (the bundle over the `STS` binding). Absent means `secrets-store`. Production ignores
+   * it and always reads STS; see secrets.ts. Never read the credential fields below directly.
    */
   SECRETS_SOURCE?: string;
   /**
@@ -514,6 +564,10 @@ export type Env = {
    * callbacks/callback-auth.ts). Absent until the deployment binds it.
    */
   STS?: BundleBinding & MintBinding;
+  RUNTIME_HANDLE_ISSUER?: string;
+  PREVIEW_SESSION_ISSUER?: string;
+  /** `uts` serves sandbox-scoped destinations from a UTS sandbox grant (contract C5). */
+  SANDBOX_GRANT_ISSUER?: string;
   /**
    * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
    * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and
@@ -537,6 +591,8 @@ export type Env = {
   ENVIRONMENT_BUILD: DurableObjectNamespace<EnvironmentBuild>;
   /** One preview tunnel per sandbox allocation, named `<sandboxId>:<allocationId>`. */
   PREVIEW_TUNNEL: DurableObjectNamespace<PreviewTunnel>;
+  /** One egress authority per AWS stack, named by its installation ID. */
+  AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy>;
   /** Durable Object namespace for per-user Kilo SDK facade coordination */
   USER_KILO_FACADE: DurableObjectNamespace<UserKiloFacade>;
   /** Durable Object namespace for one-time stream/terminal ticket nonce consumption */
@@ -546,6 +602,8 @@ export type Env = {
   /** Service binding for the session ingest worker */
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
+  WEBHOOK_AGENT_INGEST?: Fetcher;
+  SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
@@ -558,13 +616,15 @@ export type Env = {
   /**
    * Outbound credential switches (`@kilocode/worker-utils/sts-sender`, ENVIRONMENT.md): unset,
    * empty or `legacy` sends the shared credential, `sts` only an STS token for the receiver.
-   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes, `PR_REFRESH_SENDER_AUTH` the
-   * hosted-workspace pull request refresh, and each `CALLBACK_SENDER_AUTH_*` one callback receiver
-   * (callbacks/callback-auth.ts).
+   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes and `PR_REFRESH_SENDER_AUTH` the
+   * hosted-workspace pull request refresh; production always sends STS for both
+   * (web-internal-auth.ts), so their values apply only outside production. Each
+   * `CALLBACK_SENDER_AUTH_*` switches one callback receiver (callbacks/callback-auth.ts).
    */
   BYOC_LOOKUP_SENDER_AUTH?: string;
   PR_REFRESH_SENDER_AUTH?: string;
   CALLBACK_SENDER_AUTH_WEB?: string;
+  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */
@@ -618,6 +678,19 @@ export type Env = {
    * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
    */
   INTERNAL_API_SECRET?: string;
+  /** Native Code Review admission on its tRPC edges; unset retains header credentials only. */
+  INTERNAL_API_CALLER_ACCEPT?: string;
+  /**
+   * Credentials the tRPC internal guard and both balance bypasses accept (internal-service-auth.ts):
+   * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
+   */
+  INTERNAL_CREDENTIAL_ACCEPT?: string;
+  /** Credential mode for the Hono `/internal/*` routes outside production. */
+  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
+  /** The one STS environment (`env` claim and issuer) service tokens must carry. */
+  STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */
@@ -641,6 +714,10 @@ export type Env = {
   /** Bootstrap principal credentials. Its only permission is assuming the fixed Kilo role. */
   AWS_BYOC_CREDENTIALS?: string;
   AWS_BYOC_KILO_ROLE_ARN?: string;
+  /** Pinned operator release and preauthorized customer accounts for AWS onboarding. */
+  AWS_EC2_BYOC_RELEASE?: string;
+  /** Approved Kilo EC2 host images in the AWS BYOC region. */
+  AWS_EC2_HOST_AMI_IDS?: string;
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;
   /**
@@ -658,6 +735,12 @@ export type Env = {
   VERCEL_SANDBOX_EXTEND_DURATION_MS?: string;
   /** Comma-separated user or organization IDs allowed workspace snapshots; `*` includes everyone. */
   WORKSPACE_SNAPSHOT_IDS?: string;
+  /**
+   * Comma-separated user or paying organization IDs whose sandboxes require the runtime proxy
+   * origin proof. `*` includes all owners on providers whose egress adds the proof.
+   * Empty or unset enforces nothing.
+   */
+  RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
   /** R2 read-only access key ID for downloading image attachments */
@@ -687,17 +770,50 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 /** tRPC context passed to all procedures */
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  botWorkGrant?: BotWorkGrant;
+  utsSessionReaderUserId?: string;
+  /** The organization a scoped UTS read named; absent for a personal read. */
+  utsSessionReaderOrganizationId?: string;
+  utsOrgPendingInteractionsOrganizationId?: string;
+  /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
+  utsWriteBearer?: string;
+  /** The verified write grant that prepared a session whose runtime custody is being established. */
+  utsPrepareBearer?: string;
+  utsAdmittedModelId?: string;
+  /** The scoped browser-session actor of a personal environment-build read. */
+  utsEnvironmentBuildReadUserId?: string;
+  /** Set only by the opted-in organization-scoped allocation-offers read. */
+  utsAllocationOffersUserId?: string;
+  /** The organization that scope names; `null` never reaches this procedure. */
+  utsAllocationOffersOrganizationId?: string;
+  utsSoleWorktreeDeleteUserId?: string;
+  /** The in-process browser admission of one worktree chat create; it carries no credential. */
+  worktreeChatAdmission?: WorktreeChatAdmission;
+  personalRuntimeControl?: PersonalRuntimeControlAuthority;
+  utsSessionDeleteUserId?: string;
+  utsHostedWorkspaceDeleteUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`
    * (see secrets.ts). Absent only where a test calls the router outside a Worker invocation.
    */
   executionCtx?: SecretsExecutionContext;
+  /** Set only for a tRPC action admitted by the native Code Review binding gate. */
+  codeReviewBindingAction?: 'prepareSession' | 'updateSession';
   userId: string;
   request: Request;
   authToken: string;
+  /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+  legacyTokenOrganizationId?: string;
   botId?: string;
+  /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
+  hostedTenant?: HostedTenant;
   validatedSessionAccess?: ValidatedSessionAccess;
+  /**
+   * The verified STS workload whose service token admitted this internal procedure; set only by
+   * `internalApiProtectedProcedure`, never from `Authorization` and never a user identity.
+   */
+  internalServiceWorkload?: string;
 };
 
 export type SystemSandboxUsageEvent = {

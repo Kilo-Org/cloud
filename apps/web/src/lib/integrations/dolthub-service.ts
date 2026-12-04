@@ -8,10 +8,8 @@ import { eq, and, isNull, sql } from 'drizzle-orm';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import {
-  DOLTHUB_APP_CLIENT_ID,
-  DOLTHUB_APP_CLIENT_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { DOLTHUB_APP_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const DOLTHUB_TOKEN_URL = 'https://www.dolthub.com/api/oauth/access_token';
 const DOLTHUB_AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize';
@@ -92,20 +90,23 @@ export async function exchangeDoltHubOAuthCode(code: string): Promise<DoltHubTok
     redirect_uri: DOLTHUB_REDIRECT_URI,
   });
 
+  const clientSecret = await readServerSecret('DOLTHUB_APP_CLIENT_SECRET');
   const response = await fetch(DOLTHUB_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${DOLTHUB_APP_CLIENT_SECRET}`)}`,
+      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`,
     },
     body: body.toString(),
+  }).catch(() => {
+    throw new Error('DoltHub token exchange request failed');
   });
 
   if (!response.ok) {
-    throw new Error(`DoltHub token exchange failed: ${response.status} ${response.statusText}`);
+    throw new Error(`DoltHub token exchange failed: ${response.status}`);
   }
 
-  return parseDoltHubTokenPayload(await response.json(), 'exchange');
+  return parseDoltHubTokenPayload(await response.json().catch(() => null), 'exchange');
 }
 
 export async function refreshDoltHubAccessToken(
@@ -117,20 +118,23 @@ export async function refreshDoltHubAccessToken(
     redirect_uri: DOLTHUB_REDIRECT_URI,
   });
 
+  const clientSecret = await readServerSecret('DOLTHUB_APP_CLIENT_SECRET');
   const response = await fetch(DOLTHUB_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${DOLTHUB_APP_CLIENT_SECRET}`)}`,
+      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`,
     },
     body: body.toString(),
+  }).catch(() => {
+    throw new Error('DoltHub token refresh request failed');
   });
 
   if (!response.ok) {
-    throw new Error(`DoltHub token refresh failed: ${response.status} ${response.statusText}`);
+    throw new Error(`DoltHub token refresh failed: ${response.status}`);
   }
 
-  return parseDoltHubTokenPayload(await response.json(), 'refresh');
+  return parseDoltHubTokenPayload(await response.json().catch(() => null), 'refresh');
 }
 
 export async function getInstallation(owner: Owner): Promise<PlatformIntegration | null> {
@@ -331,14 +335,13 @@ export async function getDoltHubUser(
     response = await fetch(`${DOLTHUB_API_BASE}/user`, {
       headers: { authorization: `token ${token}` },
     });
-  } catch (err) {
+  } catch {
     // Transport-level failure — DoltHub down, DNS issue, etc. Surface to
     // Sentry so we notice if onboarding starts silently degrading, but
     // return null to let callers fall back to manual username entry.
     captureMessage('DoltHub /user lookup failed (transport)', {
       level: 'warning',
       tags: { source: 'dolthub_resolve_username' },
-      extra: { message: err instanceof Error ? err.message : String(err) },
     });
     return null;
   }
@@ -412,6 +415,8 @@ function buildProbeUrl(upstream: string, branch?: string): string {
 async function runProbe(url: string, token: string | null) {
   const response = await fetch(url, {
     headers: token ? { authorization: `token ${token}` } : {},
+  }).catch(() => {
+    throw new Error('DoltHub repository probe request failed');
   });
   const parsed = DoltHubRepoProbeResponse.safeParse(await response.json().catch(() => null));
   return { response, parsed };
@@ -440,9 +445,7 @@ export async function verifyDoltHubUpstreamExists(
   if (!token) {
     return {
       exists: false,
-      reason:
-        stage1Data.query_execution_message?.trim() ||
-        `Repository not found (HTTP ${stage1.response.status})`,
+      reason: `Repository not found (HTTP ${stage1.response.status})`,
     };
   }
 
@@ -472,9 +475,7 @@ export async function verifyDoltHubUpstreamExists(
 
   return {
     exists: false,
-    reason:
-      stage2Data.query_execution_message?.trim() ||
-      `Repository not found (HTTP ${stage2.response.status})`,
+    reason: `Repository not found (HTTP ${stage2.response.status})`,
   };
 }
 

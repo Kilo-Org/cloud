@@ -16,4 +16,8 @@ describe('apps/web/vercel.json schedules', () => {
 
     expect(paths.filter((path, index) => paths.indexOf(path) !== index)).toEqual([]);
   });
+
+  it('does not schedule dormant UTS account import', () => {
+    expect(schedules.map(schedule => schedule.path)).not.toContain('/api/cron/uts-account-import');
+  });
 });

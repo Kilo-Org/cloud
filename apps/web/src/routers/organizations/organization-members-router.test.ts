@@ -250,6 +250,49 @@ describe('organizations members trpc router', () => {
     });
   });
 
+  describe('search procedure', () => {
+    it('answers a member with names and avatars only', async () => {
+      const memberCaller = await createCallerForUser(memberUser.id);
+
+      const result = await memberCaller.organizations.members.search({
+        organizationId: testOrganization.id,
+        query: 'regular',
+      });
+
+      expect(result).toEqual({
+        members: [
+          {
+            id: regularUser.id,
+            name: 'Regular Members User',
+            image_url: regularUser.google_user_image_url,
+          },
+        ],
+      });
+    });
+
+    it('refuses a Kilo admin who holds no membership of their own', async () => {
+      const kiloAdminCaller = await createCallerForUser(adminUser.id);
+
+      await expect(
+        kiloAdminCaller.organizations.members.search({
+          organizationId: testOrganization.id,
+          query: 'regular',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('refuses a query shorter than two characters', async () => {
+      const memberCaller = await createCallerForUser(memberUser.id);
+
+      await expect(
+        memberCaller.organizations.members.search({
+          organizationId: testOrganization.id,
+          query: ' r ',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+  });
+
   describe('Kilo admin elevated writes', () => {
     async function elevatedAudits(actorId: string, organizationId: string) {
       return db
@@ -672,6 +715,99 @@ describe('organizations members trpc router', () => {
       });
 
       expect(result).toEqual({ success: true, updated: 'role and limit' });
+    });
+
+    it('does not let an administrator change a target promoted after admission', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const real = jest.requireActual<{
+        updateUserRoleInOrganization: typeof updateUserRoleInOrganization;
+      }>('@kilocode/web-shared/lib/organizations/organizations');
+      jest.mocked(updateUserRoleInOrganization).mockImplementationOnce(async (...args) => {
+        await real.updateUserRoleInOrganization(testOrganization.id, target.id, 'owner');
+        return real.updateUserRoleInOrganization(...args);
+      });
+      await expect(
+        caller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+          role: 'admin',
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, testOrganization.id),
+            eq(organization_memberships.kilo_user_id, target.id)
+          )
+        );
+      expect(membership?.role).toBe('owner');
+    });
+
+    it('waits for a concurrent parent deletion before admitting inherited owner authority', async () => {
+      const actor = await insertTestUser();
+      const target = await insertTestUser();
+      const parent = crypto.randomUUID();
+      const child = crypto.randomUUID();
+      await db.insert(organizations).values({ id: parent, name: 'Parent authority' });
+      await db
+        .insert(organizations)
+        .values({ id: child, name: 'Child authority', parent_organization_id: parent });
+      await db.insert(organization_memberships).values([
+        { organization_id: parent, kilo_user_id: actor.id, role: 'owner' },
+        { organization_id: child, kilo_user_id: target.id, role: 'member' },
+      ]);
+      const caller = await createCallerForUser(actor.id);
+      const real = jest.requireActual<{
+        updateUserRoleInOrganization: typeof updateUserRoleInOrganization;
+      }>('@kilocode/web-shared/lib/organizations/organizations');
+      jest.mocked(updateUserRoleInOrganization).mockImplementationOnce(async (...args) => {
+        let pending: Promise<unknown> | undefined;
+        try {
+          await db.transaction(async tx => {
+            await tx
+              .update(organizations)
+              .set({ deleted_at: new Date().toISOString() })
+              .where(eq(organizations.id, parent));
+            const {
+              rows: [{ pid }],
+            } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+            let complete = false;
+            const update = real.updateUserRoleInOrganization(...args).finally(() => {
+              complete = true;
+            });
+            pending = update;
+            void update.catch(() => undefined);
+            let waiting = false;
+            for (let attempt = 0; attempt < 2000 && !waiting && !complete; attempt++) {
+              const result = await db.execute(
+                sql`SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))`
+              );
+              waiting = result.rows.length > 0;
+            }
+            expect(waiting).toBe(true);
+          });
+          await pending;
+          throw new Error('Deleted parent must not authorize a role write');
+        } finally {
+          await pending?.catch(() => undefined);
+        }
+      });
+      await expect(
+        caller.organizations.members.update({
+          organizationId: child,
+          memberId: target.id,
+          role: 'owner',
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      const [member] = await db
+        .select()
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, target.id));
+      expect(member.role).toBe('member');
     });
 
     it('rejects an organization admin granting the owner role', async () => {
@@ -1799,7 +1935,7 @@ describe('organizations members trpc router', () => {
         const rollbackError = new Error('Demotion rolled back');
         const demotion = db
           .transaction(async tx => {
-            await updateUserRoleInOrganization(child.id, memberUser.id, 'member', tx);
+            await updateUserRoleInOrganization(child.id, memberUser.id, 'member', { tx });
             const result = await tx.execute<{ pid: number }>(
               sql`SELECT pg_backend_pid()::int AS pid`
             );

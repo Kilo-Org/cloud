@@ -49,9 +49,7 @@ export const MANAGER_FETCH_TIMEOUT_MS = 8_000;
  * attempt as failed after 5 s, but the attempt keeps running while the request that started it
  * lives and readers wait inside the client's 25-second first-load window, so a fill that succeeds
  * within this deadline still lands; an `unavailable` answer to an attempt the client already
- * counted as failed changes nothing. A fill that needs a second attempt (`withDORetry` in BundleDO
- * reruns it after a Durable Object error) can run past the deadline; that fill still finishes
- * inside the bundle object and serves the next read.
+ * counted as failed changes nothing. Bundle delivery itself is not replayed.
  */
 export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 
@@ -64,8 +62,19 @@ export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 /** A bundle object asks the refresher to confirm its alarm at most this often. */
 export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
 
-/** A delivery's audit row is relayed this long after the append. */
-export const RELAY_DELAY_MS = 5_000;
+/**
+ * An audit row is relayed this long after the append, and an object with unsent rows relays
+ * again this often; every audit-writing object (bundle, token signer, denial, refresher, lease,
+ * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages, so the
+ * audit relay's main consumer, one active delivery at a time, keeps up. Each message still holds
+ * at most 500 events and 60 KB: `relayAudit` reads at most 20 batches of 500 rows per alarm
+ * (10,000 rows, about 330 rows a second per object) and splits a batch over 60 KB into more
+ * sends. A row reaches the queue within about 30 s of its append (about 90 s when that relay
+ * fails), then the archive and Axiom once the consumer takes it. Must not return to 5 s while the
+ * relay's `max_concurrency` is 1: roll back the relay's concurrency first
+ * (services/audit-relay/README.md, "Rollback").
+ */
+export const RELAY_DELAY_MS = 30_000;
 
 /** Retry delay after a failed relay. */
 export const RELAY_RETRY_MS = 60 * 1000;
@@ -84,6 +93,9 @@ export const AUDIT_RETRY_AFTER_SECONDS = 30;
 
 /** No bundle and no manager: the caller keeps its last copy and retries after this. */
 export const MANAGER_RETRY_AFTER_SECONDS = 60;
+
+/** An interrupted cold fill can be followed by a new read within the client's first-load window. */
+export const COLD_FILL_RETRY_AFTER_SECONDS = 1;
 
 /** A provider key set or discovery document is unreachable: the caller retries after this. */
 export const VERIFIER_RETRY_AFTER_SECONDS = 30;
@@ -235,8 +247,8 @@ export const LEASE_REPLICA_SWEEP_STEP_TIMEOUT_MS = 5_000;
 export const LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR = 15;
 
 /**
- * The manager folder that holds the token-minting credentials (design 4.4). Only the deploy-token
- * object reads it, with a read of its own; the refresher drops it from its `/ci` copy, and no
+ * The manager folder that holds token-minting credentials. Only the mint paths read it
+ * directly; the refresher drops it from its `/ci` copy, and no
  * policy may name a secret in `MINTING_SECRET_NAMES`, so no bundle can carry one.
  */
 export const MINTING_FOLDER = '/ci/minting';
@@ -271,19 +283,18 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
  * - `forbiddenGroupIds`: the groups that create or edit API tokens or manage members, roles or
  *   account settings, whose holder could make a credential that outlives the 1-hour bound.
  * - `allowedGroups`: the only groups a grant may list, each with its scope (the deploy groups:
- *   Workers Scripts Write and Containers Write on the account, Workers Routes Write on a zone;
- *   for Kilo-Org/cloud's own deploys also Queues, D1, R2 Storage, Vectorize Write and Workers AI
- *   Read on the account).
+ *   Workers Scripts Write and Containers Write on the account, Workers Routes Write and Zone Read
+ *   on a zone; for Kilo-Org/cloud's deploys also Queues, D1, R2 Storage, Vectorize Write and
+ *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
- *   Staging and production deploy to the one `kiloapps.io` zone, so it is in both lists and the
- *   zone check cannot separate them; it keeps every other zone out.
+ *   `kiloapps.io` is shared; the remaining zones are in production only.
  * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
  * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
  */
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
-  allowedZones: Readonly<Record<'development' | 'staging' | 'production', readonly string[]>>;
+  allowedZones: Readonly<Record<'staging' | 'production', readonly string[]>>;
 };
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
@@ -304,6 +315,8 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: 'e086da7e2179491d91ee5f35b3ca210a', scope: 'account' }, // Workers Scripts Write
     { id: 'bdbcd690c763475a985e8641dddc09f7', scope: 'account' }, // Workers Containers Write
     { id: '28f4b596e7d643029c524985477ae49a', scope: 'zone' }, // Workers Routes Write
+    { id: '2072033d694d415a936eaeb94e6405b8', scope: 'zone' }, // Workers Routes Read
+    { id: 'c8fed203ed3043cba015a93ad1616f1f', scope: 'zone' }, // Zone Read
     // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
     // 2026-11-27 from Cloudflare's global permission-group list as published in
     // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
@@ -313,14 +326,18 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: '09b2857d1c31407795e75e3fed8617a1', scope: 'account' }, // D1 Write
     { id: 'bf7481a1826f439697cb59a20b22293e', scope: 'account' }, // Workers R2 Storage Write
     { id: '64156ba5be47441096c83c7fc17c488b', scope: 'account' }, // Vectorize Write
+    { id: '1799edaae5db489294430e20d9b519e0', scope: 'account' }, // Vectorize Read
     { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read
+    { id: 'bacc64e0f6c34fc0883a1223f938a104', scope: 'account' }, // Workers AI Write
   ],
   allowedZones: {
-    development: [],
     staging: ['9f7103cbcadbe93a052c120f231e8507'], // kiloapps.io
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
       '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
+      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
+      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
+      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],
   },
 };

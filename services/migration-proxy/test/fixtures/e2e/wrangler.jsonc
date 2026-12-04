@@ -28,7 +28,8 @@
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-migration-proxy-local" }],
   },
   "vars": {
-    "MIGRATION_PROXY_ENVIRONMENT": "development",
+    "MIGRATION_PROXY_ENVIRONMENT": "staging",
+    "MIGRATION_PROXY_LOCAL": "1",
     "MIGRATION_DB_TARGET": "",
     "MIGRATION_DB_USER": "kilo_migration_proxy",
     "MIGRATION_DB_LOGIN_MODE": "member",

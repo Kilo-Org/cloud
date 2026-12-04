@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { modelValidationAudience } from '../model-validation-audience.js';
@@ -45,22 +46,37 @@ async function assertModelFromStoredContext(
   metadata: CloudAgentSessionState,
   submittedModel: string | undefined
 ): Promise<void> {
+  // The stored UTS delegation permits inference only. Its gateway checks model policy on every
+  // inference; it must never be presented to the model-catalog authorization path.
+  if (metadata.auth.runtimeCredentialKind === 'uts-inference') return;
   let token = metadata.auth.kilocodeToken;
   if (hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
-    const runtimeToken = await withDORetry(
+    const outcome = await withDORetry(
       () => getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId),
-      stub => stub.getRuntimeToken(destination),
+      async stub => stub.getRuntimeToken(destination, 'return-revoked'),
       'getRuntimeTokenForModelPreflight'
-    );
-    if (!runtimeToken) {
+    ).catch((error: unknown) => {
+      const isOpaquePlatformError =
+        error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
+      if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Could not check model availability for this session',
+        cause: error,
+      });
+    });
+    if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: 'Model catalog authentication unavailable',
+        message:
+          typeof outcome === 'object' && outcome?.type === 'revoked'
+            ? 'Runtime authorization denied'
+            : 'Model catalog authentication unavailable',
       });
     }
-    token = runtimeToken;
+    token = outcome;
   }
   await assertKiloModelAvailable({
     env: input.env,

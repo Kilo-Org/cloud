@@ -1,13 +1,9 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
 import { readFileSync } from 'node:fs';
 import Stripe from 'stripe';
 import { captureMessage } from '@sentry/nextjs';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
-const stripeSecretKey = getEnvVariable('STRIPE_SECRET_KEY');
-if (!stripeSecretKey) {
-  throw new Error('STRIPE_SECRET_KEY environment variable is not set');
-}
 const skipStripeApi =
   process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
 
@@ -18,10 +14,32 @@ const skipStripeApi =
 // so 4 retries stretch the window to roughly 4-7.5s while staying bounded.
 const STRIPE_MAX_NETWORK_RETRIES = 4;
 
-export const client: Stripe = new Stripe(stripeSecretKey, {
-  apiVersion: '2026-09-30.endive',
-  maxNetworkRetries: STRIPE_MAX_NETWORK_RETRIES,
-});
+/** One client per key value: a rotated key builds a new client on the next call. */
+let cachedStripeClient: { secretKey: string; stripe: Stripe } | undefined;
+
+function stripeClientFor(secretKey: string): Stripe {
+  if (cachedStripeClient?.secretKey === secretKey) return cachedStripeClient.stripe;
+  const stripe = new Stripe(secretKey, {
+    apiVersion: '2026-09-30.endive',
+    maxNetworkRetries: STRIPE_MAX_NETWORK_RETRIES,
+  });
+  if (fixtureInvoicesPath) answerInvoiceListsFromFixture(stripe);
+  cachedStripeClient = { secretKey, stripe };
+  return stripe;
+}
+
+/**
+ * The Stripe client, with `STRIPE_SECRET_KEY` read for this call. Call it in the request that talks
+ * to Stripe, never at module load. An unset key throws here, at first use, rather than when the
+ * module loads; a failed read of the enrolled name rejects.
+ */
+export async function getStripeClient(): Promise<Stripe> {
+  const secretKey = await readServerSecret('STRIPE_SECRET_KEY');
+  if (!secretKey) {
+    throw new Error('STRIPE_SECRET_KEY environment variable is not set');
+  }
+  return stripeClientFor(secretKey);
+}
 
 /**
  * A dev-only fixture client for reads a local E2E cannot reach any other way.
@@ -87,12 +105,12 @@ function fixtureInvoicesFor(subscription: string): Stripe.Invoice[] {
   })) as unknown as Stripe.Invoice[];
 }
 
-if (fixtureInvoicesPath) {
+function answerInvoiceListsFromFixture(stripe: Stripe): void {
   // Stripe declares each resource's methods on its class prototype, so replacing
-  // `client.invoices` wholesale would drop every other method and break the local
+  // `stripe.invoices` wholesale would drop every other method and break the local
   // Stripe calls that use it. The cast is needed because the SDK types `list` on
   // the concrete resource class, and only this one read is replaced.
-  client.invoices.list = (async (params: {
+  stripe.invoices.list = (async (params: {
     subscription?: string;
     limit?: number;
     starting_after?: string;
@@ -115,7 +133,7 @@ if (fixtureInvoicesPath) {
       total_count: all.length,
       url: '/v1/invoices',
     };
-  }) as unknown as typeof client.invoices.list;
+  }) as unknown as typeof stripe.invoices.list;
 }
 
 // The profile page asks whether a customer has a card on every render, and the
@@ -193,13 +211,13 @@ export async function createStripeCustomer(
     return { id: `cus_local_${metadataId}` };
   }
 
-  return client.customers.create(customer);
+  return (await getStripeClient()).customers.create(customer);
 }
 
 export async function deleteStripeCustomer(stripeCustomerId: string) {
   if (skipStripeApi) return;
 
-  await client.customers.del(stripeCustomerId);
+  await (await getStripeClient()).customers.del(stripeCustomerId);
 }
 
 /**
@@ -242,8 +260,9 @@ export async function hasPaymentMethodInStripe({
   if (cached !== undefined) return cached;
 
   // This function may become redundant if our in-db administration is accurate.
+  const stripe = await getStripeClient();
   try {
-    const paymentMethods = await client.paymentMethods.list({
+    const paymentMethods = await stripe.paymentMethods.list({
       customer: stripeCustomerId,
       type: 'card',
     });

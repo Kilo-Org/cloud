@@ -21,19 +21,13 @@
   "vars": {
     // Base URL for OIDC audience construction — the worker appends /push/user/<userId>
     "OIDC_AUDIENCE_BASE": "https://kiloclaw-gmail.kiloapps.io",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store. Local
-    // `wrangler dev` reads the `.dev.vars` that .dev.vars.example pins to `secrets-store`; without
-    // it, the `STS` binding (no `remote` flag) reaches only an `sts` in the local dev registry,
-    // never the deployed broker.
-    "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same INTERNAL_API_SECRET
-    // bytes, under either source (src/secrets-compare.ts): once per isolate, only after KiloClaw
-    // accepted the key (and, on the push route, the push's OIDC token verified). Only `true` turns
-    // it on; it never changes the source, a response or a queue message. Off while `sts` serves:
-    // the first served value logs `gmail_push_secret_source_read` instead (src/secrets.ts).
-    "SECRETS_COMPARE_ENABLED": "false",
+    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads only the
+    // bundle over the `STS` binding, with no fallback to the Secrets Store; the first served value
+    // logs `gmail_push_secret_source_read`. Local `wrangler dev` reads the `.dev.vars` that
+    // .dev.vars.example pins to `development`, which reads the Secrets Store binding; without it,
+    // the `STS` binding (no `remote` flag) reaches only an `sts` in the local dev registry, never
+    // the deployed broker. Any other value refuses every read.
+    "WORKER_ENV": "production",
   },
   "services": [
     {
@@ -42,9 +36,9 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET. SECRETS_SOURCE `sts` serves every
-    // read from it. The Secrets Store binding below stays bound and unread, so reverting this
-    // switch restores the `secrets-store` source with no binding change.
+    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET. WORKER_ENV `production` serves every
+    // read from it. The Secrets Store binding below stays bound for local development, which reads
+    // it, and production never does.
     {
       "binding": "STS",
       "service": "sts",

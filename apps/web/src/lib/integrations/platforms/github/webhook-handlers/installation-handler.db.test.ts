@@ -20,7 +20,10 @@ jest.mock('../adapter', () => ({
   fetchGitHubRepositories: jest.fn(async () => []),
 }));
 jest.mock('@/lib/bot', () => ({
-  bot: { initialize: jest.fn(async () => undefined), getState: jest.fn(() => ({})) },
+  getBot: async () => ({
+    initialize: jest.fn(async () => undefined),
+    getState: jest.fn(() => ({})),
+  }),
 }));
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(async () => undefined),

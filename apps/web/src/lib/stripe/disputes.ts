@@ -3,6 +3,7 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { addDays } from 'date-fns';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   auto_top_up_configs,
   coding_plan_subscriptions,
@@ -37,7 +38,7 @@ import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refun
 import { createKiloClawAdminAuditLog } from '@/lib/kiloclaw/admin-audit-log';
 import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { blockUser } from '@/lib/user/block';
@@ -501,7 +502,7 @@ async function blockUserForAcceptedDispute(params: {
 
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
   let didBlock = false;
-  await db.transaction(async tx => {
+  await withWebAuthorityWriter(async tx => {
     const [user] = await tx
       .select({ blocked_reason: kilocode_users.blocked_reason })
       .from(kilocode_users)
@@ -637,7 +638,7 @@ async function cancelKiloPassForAcceptedDispute(params: {
 
   const result = await cancelAndRefundKiloPassForUser({
     db,
-    stripe: client,
+    stripe: await getStripeClient(),
     userId,
     adminKiloUserId: params.actor.id,
     reason: `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`,
@@ -667,6 +668,7 @@ async function releaseKiloClawScheduleIfPresent(scheduleId: string | null): Prom
     return false;
   }
 
+  const client = await getStripeClient();
   try {
     await client.subscriptionSchedules.release(scheduleId);
     return true;
@@ -689,6 +691,7 @@ async function cancelStripeSubscriptionIfPresent(subscriptionId: string | null):
     return false;
   }
 
+  const client = await getStripeClient();
   try {
     await client.subscriptions.cancel(subscriptionId, {
       invoice_now: false,
@@ -711,6 +714,7 @@ async function cancelStripeSubscriptionIfPresent(subscriptionId: string | null):
 async function releaseAttachedSubscriptionScheduleIfPresent(
   subscriptionId: string
 ): Promise<boolean> {
+  const client = await getStripeClient();
   const subscription = await client.subscriptions.retrieve(subscriptionId, {
     expand: ['schedule'],
   });
@@ -1130,6 +1134,7 @@ async function closeStripeDispute(caseRow: StripeDisputeCase): Promise<void> {
     actionType: StripeDisputeActionType.StripeAcceptance,
     targetKey: `stripe_dispute:${caseRow.stripe_dispute_id}`,
     run: async () => {
+      const client = await getStripeClient();
       let dispute: Stripe.Dispute | null = null;
       try {
         dispute = await client.disputes.close(caseRow.stripe_dispute_id);

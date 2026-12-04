@@ -2,7 +2,7 @@ import 'server-only';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { PASSKEY_ENROLLMENT_CODE_LENGTH } from '@/lib/auth/passkey-enrollment-codes';
 
@@ -83,8 +83,8 @@ export class PasskeyEnrollmentCodeRefusedError extends Error {
  * The hash binds the user and the browser session. It is keyed by the server
  * secret, so a database leak does not let a person test codes offline.
  */
-function hashCode(binding: PasskeyEnrollmentCodeBinding, code: string): string {
-  return createHmac('sha256', NEXTAUTH_SECRET)
+async function hashCode(binding: PasskeyEnrollmentCodeBinding, code: string): Promise<string> {
+  return createHmac('sha256', await readNextAuthSecret())
     .update(JSON.stringify([CODE_PURPOSE, binding.userId, binding.webSessionId, code]))
     .digest('hex');
 }
@@ -224,7 +224,7 @@ export async function createPasskeyEnrollmentCode(
       .set({ expires_at: sql`NOW()` })
       .where(and(accountFilter(binding.email), sql`${magic_link_tokens.expires_at} > NOW()`));
     await tx.insert(magic_link_tokens).values({
-      token_hash: hashCode(binding, code),
+      token_hash: await hashCode(binding, code),
       email: binding.email,
       expires_at: new Date(Date.now() + expiresInSeconds * 1000).toISOString(),
       purpose: CODE_PURPOSE,
@@ -273,7 +273,7 @@ async function checkCode(
     return { status: 'expired' };
   }
 
-  if (!codeHashesMatch(row.token_hash, hashCode(binding, code))) {
+  if (!codeHashesMatch(row.token_hash, await hashCode(binding, code))) {
     await tx
       .update(magic_link_tokens)
       .set({ attempts: sql`${magic_link_tokens.attempts} + 1` })

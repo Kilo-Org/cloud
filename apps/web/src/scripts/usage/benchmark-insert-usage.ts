@@ -1,14 +1,17 @@
 import { cpus } from 'os';
-import { randomInt as secureRandomInt, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { Worker } from 'worker_threads';
 import path from 'path';
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sql } from 'drizzle-orm';
-import type { UsageMetaData } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import type { MicrodollarUsage } from '@kilocode/db/schema';
+import type {
+  CoreUsage,
+  UsageMetaData,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import stats from './stats.json';
-import { GatewayApiKindSchema } from '@kilocode/usage-contracts';
+import { GatewayApiKindSchema, RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 
 const TOTAL_RECORDS = 100_000;
 
@@ -39,10 +42,6 @@ function randomInt(avg: number, min = 0, max = avg * 3): number {
   return Math.max(min, Math.min(max, Math.round(avg + (Math.random() - 0.5) * (max - min))));
 }
 
-function randomCoordinate(min: number, max: number): number {
-  return min + (secureRandomInt(0, 1_000_000) / 1_000_000) * (max - min);
-}
-
 function pickRandom<T>(arr: T[], rand: number): T {
   return arr[Math.floor(rand * arr.length)];
 }
@@ -59,13 +58,13 @@ type UniquePools = {
 function generateRandomRecord(
   stats: Stats,
   uniquePools: UniquePools
-): { core: MicrodollarUsage; metadata: UsageMetaData } {
-  const id = randomUUID();
+): { core: CoreUsage; metadata: UsageMetaData } {
+  const id = createUsageId();
   const created_at = new Date().toISOString();
   const usageStats = stats.microdollar_usage;
   const metaStats = stats.microdollar_usage_metadata;
 
-  const core: MicrodollarUsage = {
+  const core: CoreUsage = {
     id,
     kilo_user_id: pickRandom(uniquePools.userIds, Math.random()),
     organization_id: maybeNull(randomUUID(), usageStats.organization_id_null_pct),
@@ -95,9 +94,7 @@ function generateRandomRecord(
       ),
       usageStats.requested_model_null_pct
     ),
-    cache_discount: maybeNull(randomInt(1000), usageStats.cache_discount_null_pct),
     has_error: Math.random() < 0.01,
-    abuse_classification: 0,
     inference_provider: maybeNull(
       randomString(
         usageStats.inference_provider_avg_len,
@@ -117,6 +114,7 @@ function generateRandomRecord(
   };
 
   const metadata: UsageMetaData = {
+    ...RoutingUsageMetadataSchema.parse({}),
     id,
     message_id: randomString(
       metaStats.message_id_avg_len,
@@ -140,14 +138,6 @@ function generateRandomRecord(
       pickRandom(uniquePools.cities, Math.random()),
       metaStats.vercel_ip_city_id_null_pct
     ),
-    http_x_vercel_ip_latitude: maybeNull(
-      randomCoordinate(-90, 90),
-      metaStats.vercel_ip_latitude_null_pct
-    ),
-    http_x_vercel_ip_longitude: maybeNull(
-      randomCoordinate(-180, 180),
-      metaStats.vercel_ip_longitude_null_pct
-    ),
     http_x_vercel_ja4_digest: maybeNull(
       pickRandom(uniquePools.ja4Digests, Math.random()),
       metaStats.ja4_digest_id_null_pct
@@ -161,15 +151,9 @@ function generateRandomRecord(
       metaStats.system_prompt_length_null_pct
     ),
     max_tokens: maybeNull(randomInt(metaStats.max_tokens_avg), metaStats.max_tokens_null_pct),
-    has_middle_out_transform: maybeNull(
-      Math.random() < 0.5,
-      metaStats.has_middle_out_transform_null_pct
-    ),
     status_code: maybeNull(200, 10),
-    upstream_id: maybeNull(randomString(20, 10, 30), 50),
     finish_reason: maybeNull('stop', 20),
     latency: maybeNull(Math.random() * 5000, 30),
-    moderation_latency: maybeNull(Math.random() * 100, 50),
     generation_time: maybeNull(Math.random() * 3000, 30),
     is_byok: maybeNull(Math.random() < 0.1, 20),
     is_user_byok: Math.random() < 0.05,
@@ -255,7 +239,7 @@ async function createTestUsers(count: number): Promise<string[]> {
   return userIds;
 }
 
-type RecordPair = { core: MicrodollarUsage; metadata: UsageMetaData };
+type RecordPair = { core: CoreUsage; metadata: UsageMetaData };
 
 type WorkerResult = { inserted: number; elapsedMs: number };
 

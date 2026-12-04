@@ -1,9 +1,13 @@
 import {
   DeviceAuthorizationResponseSchema,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
+  UTS_DEVICE_SIGN_OUT_PATH,
+  UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
+import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -17,7 +21,7 @@ import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/pass
 import type { BrowserSession, DeviceCodeRead, DeviceExchangeResult } from '../../src/signin/store';
 import type { ConsentStep } from '../../src/third-party/consent';
 import { TICKET_REDEEMERS, handleTicketIssue, redeemTicket } from '../../src/tickets/routes';
-import { firstPartyRefreshToken, randomCredential } from '../../src/token/credentials';
+import { firstPartyRefreshToken, randomCredential, sha256 } from '../../src/token/credentials';
 import { signerAccess } from '../../src/token/mint';
 import {
   dpopKey,
@@ -26,6 +30,7 @@ import {
   fakeGrants,
   formRequest,
   oauthDeps,
+  recordingPublisher,
   storeFailure,
   testScopes,
 } from './oauth-support';
@@ -70,6 +75,16 @@ function withCookie(url: string): Request {
   return new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } });
 }
 
+const personalCliScopes = Object.entries(UTS_SCOPE_REGISTRY)
+  .filter(
+    ([, entry]) =>
+      entry.issuance === 'grant' &&
+      entry.allowedClients.includes('kilo-cli') &&
+      !entry.requiresOrgClaim
+  )
+  .map(([scope]) => scope)
+  .sort();
+
 describe('sign-in hand-off', () => {
   const authorizeUrl = `${config.endpoints.issuer}/authorize`;
 
@@ -88,14 +103,72 @@ describe('sign-in hand-off', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('preserves every authorized scope in an email sign-in continuation or refuses it explicitly', async () => {
+    const store = fakeSignIn();
+    const handoff = signInHandoff(
+      {
+        ...store.deps,
+        methods: {
+          ...store.deps.methods,
+          email: {
+            status: 'on',
+            hashKey: new Uint8Array(32),
+            delivery: { kind: 'recording', mailer: async () => 'sent' },
+          },
+        },
+      },
+      null
+    );
+    expect(personalCliScopes.length).toBeGreaterThan(8);
+    const cli = { ...pending(), scopes: personalCliScopes };
+    const query = new URLSearchParams({
+      client_id: 'kilo-cli',
+      redirect_uri: cli.redirectUri,
+      response_type: 'code',
+      code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+      code_challenge_method: 'S256',
+      dpop_jkt: Buffer.alloc(32, 2).toString('base64url'),
+      scope: personalCliScopes.join(' '),
+    });
+    const url = new URL(authorizeUrl);
+    url.search = query.toString();
+    const continued = await handoff(new Request(url), cli);
+    if (continued.status !== 'interaction') throw new Error('expected the sign-in page');
+    const path = `${url.pathname}${url.search}`;
+    expect(continued.response.status).toBe(200);
+    expect(await continued.response.text()).toContain(
+      `name="return_to" value="${path.replaceAll('&', '&amp;')}"`
+    );
+
+    // The authorization state is under its character cap but too long when URL-encoded.
+    url.searchParams.set('state', 'é'.repeat(900));
+    const refused = await handoff(new Request(url), cli);
+    if (refused.status !== 'interaction') throw new Error('expected the refusal page');
+    expect(refused.response.status).toBe(400);
+    const body = await refused.response.text();
+    expect(body).toContain('Sign-in request too long');
+    expect(body).not.toContain('name="return_to"');
+    expect(store.calls).toEqual([]);
+  });
+
   it('shows a first-party loopback request the confirm page on GET, then approves its same-origin POST for the session, whatever its sign-in age (RFC 8252 section 8.6)', async () => {
     const live = session(60);
     const store = fakeSignIn({ readSession: async () => live });
     const handoff = signInHandoff(store.deps, null);
-    const cli = { ...pending(), orgHint: '0e6b1f0c-8d6d-4a51-9d63-1f7a4d2b9c11' };
+    const cli = {
+      ...pending(),
+      scopes: personalCliScopes,
+      orgHint: '0e6b1f0c-8d6d-4a51-9d63-1f7a4d2b9c11',
+    };
     const shown = await handoff(withCookie(authorizeUrl), cli);
     if (shown.status !== 'interaction') throw new Error('expected the confirm page, not a code');
-    expect(await shown.response.text()).toContain('id="confirm-app"');
+    const body = await shown.response.text();
+    const confirmButton = body.indexOf('id="confirm-app"');
+    expect(confirmButton).toBeGreaterThan(0);
+    const beforeConfirm = body.slice(0, confirmButton);
+    for (const scope of cli.scopes) {
+      expect(beforeConfirm).toContain(`<li><code>${scope}</code></li>`);
+    }
     // `form-action` names the loopback origin itself, not every `http:` target.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:4100;"
@@ -161,6 +234,40 @@ describe('sign-in hand-off', () => {
       },
     });
   });
+
+  it.each(['oauth', 'email_code', 'passkey'] as const)(
+    'prompts for browser recovery despite an already-recent issuer account and accepts a new %s sign-in on the same URL',
+    async method => {
+      const cutoff = Date.now() - 1_000;
+      const url = `${authorizeUrl}?max_age=600&fresh_after=${cutoff}`;
+      let live: BrowserSession = {
+        ...session(0),
+        accountId: 'oauth/other-account',
+        authTime: new Date(cutoff - 1),
+      };
+      const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+      const web: PendingAuthorization = {
+        ...pending(),
+        client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo web app' },
+        redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+        scopes: ['uts:browser-session.read'],
+        audiences: ['uts'],
+        freshAfterMs: cutoff,
+      };
+      const input = withCookie(url);
+      const shown = await handoff(input, web);
+      if (shown.status !== 'interaction') throw new Error('expected an interactive sign-in');
+      const html = await shown.response.text();
+      expect(html).toContain('Sign in with a passkey');
+      expect(html).not.toContain(live.accountId);
+
+      live = { ...session(0), amr: [method], authTime: new Date(cutoff + 1) };
+      expect(await handoff(withCookie(url), web)).toMatchObject({
+        status: 'approved',
+        approval: { accountId: live.accountId, amr: [method] },
+      });
+    }
+  );
 
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {
     const store = fakeSignIn();
@@ -394,8 +501,9 @@ describe('device authorization', () => {
     const body = DeviceAuthorizationResponseSchema.parse(await response.json());
     expect(body.user_code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
     expect(body.verification_uri).toBe(`${config.endpoints.issuer}/device`);
+    // The code rides in the fragment, which the browser never sends (RFC 8628 section 3.3.1).
     expect(body.verification_uri_complete).toBe(
-      `${body.verification_uri}?user_code=${body.user_code}`
+      `${body.verification_uri}#user_code=${body.user_code}`
     );
     expect(body.interval).toBe(5);
     expect(body.expires_in).toBeGreaterThan(595);
@@ -421,6 +529,39 @@ describe('device authorization', () => {
       )
     ).toBe('invalid_scope');
     expect(store.calls).toEqual([]);
+  });
+
+  it('stores more than eight registered personal scopes but refuses unknown, org and oversized sets', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const scopes = personalCliScopes;
+    expect(scopes.length).toBeGreaterThan(8);
+    const deps = deviceDeps(store.deps);
+    for (const refused of [
+      'gateway:unknown.read',
+      'kilo-api:organizations.write',
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+      Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
+    ]) {
+      const response = await handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: refused }),
+        deps
+      );
+      expect(await errorOf(response)).toBe('invalid_scope');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleDeviceAuthorization(
+      request({ client_id: 'kilo-cli', scope: scopes.join(' ') }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0].input[0]).toMatchObject({ scopes });
   });
 
   it('draws another user code when one is taken, and gives up after three', async () => {
@@ -477,6 +618,7 @@ describe('device verification page', () => {
     `${config.endpoints.issuer}/device${code === undefined ? '' : `?user_code=${code}`}`;
   const pendingDevice: DeviceCodeRead = {
     outcome: 'pending',
+    accountEmail: 'issuer-account@example.test',
     clientId: 'kilo-cli',
     scopes: ['gateway:models.read'],
     createdAt: new Date('2026-11-26T10:00:00Z'),
@@ -485,38 +627,173 @@ describe('device verification page', () => {
     country: 'DE',
     city: 'Berlin',
   };
+  const approvalPageHtml = async (cookie: string) => {
+    const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
+    const page = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie }),
+      deviceDeps(store.deps)
+    );
+    return await page.text();
+  };
+  const approvalSessionOf = async (cookie: string) => {
+    const binding = /data-approval-session="([^"]+)"/.exec(await approvalPageHtml(cookie))?.[1];
+    if (binding === undefined) throw new Error('expected an approval session');
+    return binding;
+  };
+  const signOutFormOf = async (cookie: string): Promise<Record<string, string>> => {
+    const binding = /name="approval_session" value="([^"]+)"/.exec(
+      await approvalPageHtml(cookie)
+    )?.[1];
+    return binding === undefined ? {} : { approval_session: binding };
+  };
   const EntryInputSchema = z.object({
     userCodeHash: z.instanceof(Uint8Array),
     sessionTokenHash: z.instanceof(Uint8Array),
     clientIp: z.string().nullable(),
   });
 
-  it('shows the sign-in page without a session cookie', async () => {
-    const store = fakeSignIn();
-    const response = await handleDevicePage(
-      new Request(pageUrl('BCDF-GHJK')),
-      deviceDeps(store.deps)
+  const CONTINUATION =
+    /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
+  const ended = (flow: string) =>
+    `__Host-uts_device_${flow}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+  const withCookies = (url: string, cookies: string) =>
+    new Request(url, { headers: { Cookie: cookies } });
+  const navigation = (url: string, site: string | null, cookies = '') => {
+    const headers = new Headers();
+    if (site !== null) headers.set('Sec-Fetch-Site', site);
+    if (cookies !== '') headers.set('Cookie', cookies);
+    return new Request(url, { headers });
+  };
+  /** The continuation a query link's 303 starts: its page URL, cookie pair and id. */
+  const followQueryLink = async (code: string) => {
+    const redirect = await handleDevicePage(
+      navigation(pageUrl(code), 'none'),
+      deviceDeps(fakeSignIn().deps)
     );
-    expect(await response.text()).toContain('Sign in with a passkey');
-    expect(store.calls).toEqual([]);
+    const setCookie = redirect.headers.get('Set-Cookie') ?? '';
+    const flow = /^__Host-uts_device_([0-9a-f]{32})=/.exec(setCookie)?.[1] ?? '';
+    return {
+      location: redirect.headers.get('Location') ?? '',
+      pair: setCookie.split(';')[0],
+      flow,
+    };
+  };
+
+  it('takes a query link code out of the URL with a 303 and a per-flow cookie, before any statement', async () => {
+    for (const site of ['none', 'same-origin']) {
+      for (const cookies of ['', `__Host-uts_session=${COOKIE}`]) {
+        const store = fakeSignIn();
+        const response = await handleDevicePage(
+          navigation(pageUrl('bcdf ghjk'), site, cookies),
+          deviceDeps(store.deps)
+        );
+        expect(response.status).toBe(303);
+        // The next request, its return path and any `Referer` hold no code.
+        const flow = CONTINUATION.exec(response.headers.get('Set-Cookie') ?? '')?.[1];
+        expect(flow).toMatch(/^[0-9a-f]{32}$/);
+        expect(response.headers.get('Location')).toBe(`${pageUrl()}?flow=${flow}`);
+        expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        expect(await response.text()).toBe('');
+        expect(store.calls).toEqual([]);
+      }
+    }
   });
 
-  it('only fills in a code from the URL: GET reads the session, never the code', async () => {
+  it('gives a query link from another site, or with a malformed code, no code to fill', async () => {
+    for (const [code, site] of [
+      ['BCDF-GHJK', 'cross-site'],
+      ['BCDF-GHJK', 'same-site'],
+      ['BCDF-GHJK', null],
+      ['AAAA-1111', 'none'],
+    ] as const) {
+      const store = fakeSignIn();
+      const response = await handleDevicePage(
+        navigation(pageUrl(code), site),
+        deviceDeps(store.deps)
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.get('Location')).toBe(pageUrl());
+      expect(response.headers.get('Set-Cookie')).toBeNull();
+      expect(store.calls).toEqual([]);
+    }
+  });
+
+  it('hands a continuation code to the tab once: the page ends its cookie', async () => {
+    const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
     const store = fakeSignIn({ readSession: async () => session() });
-    const html = await (
-      await handleDevicePage(withCookie(pageUrl('bcdf ghjk')), deviceDeps(store.deps))
-    ).text();
-    expect(html).toContain('<form method="post" action="/device">');
-    expect(html).toContain('name="linked_code" value="BCDF-GHJK"');
-    expect(html).toContain('name="user_code" value="BCDF-GHJK"');
+    const response = await handleDevicePage(
+      withCookies(location, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(store.deps)
+    );
+    const html = await response.text();
+    expect(html).toContain('data-page="device-entry"');
+    expect(html).toContain('<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>');
+    // The server fills nothing itself; the script fills the field from the tab's code.
+    expect(html).toContain('name="user_code" value=""');
+    expect(html).toContain('id="linked-code" name="linked_code" value=""');
+    expect(response.headers.get('Set-Cookie')).toBe(ended(flow));
     expect(store.calls.map(call => call.method)).toEqual(['readSession']);
 
-    const malformed = fakeSignIn({ readSession: async () => session() });
-    const empty = await (
-      await handleDevicePage(withCookie(pageUrl('AAAA-1111')), deviceDeps(malformed.deps))
-    ).text();
-    expect(empty).not.toContain('linked_code');
-    expect(empty).toContain('name="user_code" value=""');
+    // Without its cookie (ended, repeated, malformed) the id hands nothing over.
+    for (const cookies of [
+      `__Host-uts_session=${COOKIE}`,
+      `__Host-uts_session=${COOKIE}; __Host-uts_device_${flow}=AAAA1111`,
+      `__Host-uts_session=${COOKIE}; ${pair}; __Host-uts_device_${flow}=BCDFGHJL`,
+    ]) {
+      const other = fakeSignIn({ readSession: async () => session() });
+      const empty = await (
+        await handleDevicePage(withCookies(location, cookies), deviceDeps(other.deps))
+      ).text();
+      expect(empty).not.toContain('device-code-handoff');
+    }
+    // An id of another shape names no cookie, and the response ends none.
+    const malformed = await handleDevicePage(
+      withCookies(`${pageUrl()}?flow=XYZ`, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+    );
+    expect(await malformed.text()).not.toContain('device-code-handoff');
+    expect(malformed.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('keeps two continuations apart: each page hands over and ends only its own', async () => {
+    const first = await followQueryLink('BCDF-GHJK');
+    const second = await followQueryLink('ZXWV-TSRQ');
+    expect(first.flow).not.toBe(second.flow);
+    const both = `__Host-uts_session=${COOKIE}; ${first.pair}; ${second.pair}`;
+    for (const [flow, location, code] of [
+      [first.flow, first.location, 'BCDF-GHJK'],
+      [second.flow, second.location, 'ZXWV-TSRQ'],
+    ]) {
+      const store = fakeSignIn({ readSession: async () => session() });
+      const response = await handleDevicePage(withCookies(location, both), deviceDeps(store.deps));
+      expect(await response.text()).toContain(`data-code="${code}"`);
+      expect(response.headers.get('Set-Cookie')).toBe(ended(flow));
+    }
+  });
+
+  it('shows the sign-in page without a session, and hands the continuation code to the tab', async () => {
+    const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
+    const store = fakeSignIn();
+    const response = await handleDevicePage(withCookies(location, pair), deviceDeps(store.deps));
+    const html = await response.text();
+    expect(html).toContain('Sign in with a passkey');
+    expect(html).toContain('<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>');
+    expect(response.headers.get('Set-Cookie')).toBe(ended(flow));
+    expect(store.calls).toEqual([]);
+
+    // A store failure keeps the continuation for the retry.
+    const failing = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const unavailable = await handleDevicePage(
+      withCookies(location, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(failing.deps)
+    );
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('Set-Cookie')).toBeNull();
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {
@@ -536,11 +813,21 @@ describe('device verification page', () => {
     // A user without a passkey goes to the empty entry page: a typed code passes on the sign-in.
     expect(html).toContain('No passkey? <a id="type-code" href="/device">Type the code');
     expect(html).toContain('Kilo CLI');
+    expect(html).toContain('Signed in as <strong>issuer-account@example.test</strong>');
+    expect(html).toContain(
+      '<form method="post" action="/device/sign-out" id="device-sign-out-form">'
+    );
+    expect(html).toContain('<button type="submit" id="device-sign-out">Not you? Sign out</button>');
+    expect(html).toContain('<div class="actions" id="device-actions">');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(html).toContain('Berlin, DE');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<script>alert');
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceCode']);
     expect(EntryInputSchema.parse(store.calls[0].input[0]).clientIp).toBe('198.51.100.7');
+    // The page after a lookup ends the tab's code (src/signin/script.ts).
+    expect(html).toContain('data-page="device-approval"');
+    expect(response.headers.get('Set-Cookie')).toBeNull();
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {
@@ -588,13 +875,17 @@ describe('device verification page', () => {
       deviceDeps(ended.deps)
     );
     expect(redirected.status).toBe(303);
+    // The sign-in that follows keeps the linked code.
+    expect(redirected.headers.get('Set-Cookie')).toBeNull();
   });
 
   it('answers an unknown code with the entry page, too many with 429, and a store failure with 503', async () => {
     const post = (deps: DeviceDeps, code = 'BCDF-GHJK') =>
       handleDevicePage(pageForm('/device', { user_code: code }, { cookie: COOKIE }), deps);
     const unknown = fakeSignIn({ readDeviceCode: async () => ({ outcome: 'unknown_code' }) });
-    expect(await (await post(deviceDeps(unknown.deps))).text()).toContain('unknown or has expired');
+    const unknownPage = await (await post(deviceDeps(unknown.deps))).text();
+    expect(unknownPage).toContain('unknown or has expired');
+    expect(unknownPage).toContain('data-page="device-retry"');
     const limited = fakeSignIn({ readDeviceCode: async () => ({ outcome: 'too_many_attempts' }) });
     expect((await post(deviceDeps(limited.deps))).status).toBe(429);
     const malformed = fakeSignIn();
@@ -610,7 +901,112 @@ describe('device verification page', () => {
     expect((await post(deviceDeps(failing.deps))).status).toBe(503);
   });
 
+  it('ends the issuer session, publishes its revocation and redirects to the plain device page', async () => {
+    const now = Date.now();
+    const entries = [
+      {
+        kind: 'session' as const,
+        id: crypto.randomUUID(),
+        revokedBefore: null,
+        revokedAt: now,
+        expiresAt: now + 60_000,
+      },
+    ];
+    const store = fakeSignIn({ endSession: async () => entries });
+    const { publish, batches } = recordingPublisher();
+    const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      deps
+    );
+    expect(response?.status).toBe(303);
+    expect(response?.headers.get('Location')).toBe(pageUrl());
+    expect(response?.headers.get('Cache-Control')).toBe('no-store');
+    expect(response?.headers.get('Set-Cookie')).toBe(
+      '__Host-uts_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax'
+    );
+    expect(store.calls).toEqual([
+      { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
+    ]);
+    expect(batches).toEqual([entries]);
+  });
+
+  it('does not sign out a different issuer session from a stale approval page', async () => {
+    const store = fakeSignIn({ endSession: async () => [] });
+    const { publish, batches } = recordingPublisher();
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), {
+        cookie: randomCredential(),
+      }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      oauthDeps(fakeGrants().access, { signIn: store.deps, publish })
+    );
+    expect({
+      status: response?.status,
+      location: response?.headers.get('Location'),
+      setCookie: response?.headers.get('Set-Cookie'),
+      calls: store.calls.map(call => call.method),
+      published: batches.length,
+    }).toEqual({ status: 303, location: pageUrl(), setCookie: null, calls: [], published: 0 });
+  });
+
+  it('does not sign out on a GET or a cross-origin POST', async () => {
+    const store = fakeSignIn();
+    const { publish, batches } = recordingPublisher();
+    const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
+    const get = await handleOAuthRequest(
+      withCookie(`${config.endpoints.issuer}${UTS_DEVICE_SIGN_OUT_PATH}`),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      deps
+    );
+    expect(get?.status).toBe(405);
+    const crossOrigin = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, {}, { cookie: COOKIE, origin: 'https://other.example' }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      deps
+    );
+    expect(crossOrigin?.status).toBe(403);
+    expect(crossOrigin?.headers.get('Set-Cookie')).toBeNull();
+    expect(store.calls).toEqual([]);
+    expect(batches).toEqual([]);
+  });
+
+  it('does not clear the cookie when sign-out publication fails, so the user can retry', async () => {
+    const store = fakeSignIn({ endSession: async () => [] });
+    const { publish } = recordingPublisher('unpublished');
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      oauthDeps(fakeGrants().access, { signIn: store.deps, publish })
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('refuses a decision from an approval page showing a different session', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const store = fakeSignIn();
+    const response = await handleDeviceDecision(
+      pageJson(
+        '/device/decision',
+        {
+          user_code: 'BCDF-GHJK',
+          source: 'typed',
+          approval_session: binding,
+          approve: true,
+        },
+        { cookie: randomCredential() }
+      ),
+      deviceDeps(store.deps)
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'session_changed' });
+    expect(store.calls).toEqual([]);
+  });
+
   it('answers each decision outcome with its status, and passes the code source on', async () => {
+    const binding = await approvalSessionOf(COOKIE);
     for (const [outcome, status] of [
       ['approved', 200],
       ['denied', 200],
@@ -623,7 +1019,7 @@ describe('device verification page', () => {
       const response = await handleDeviceDecision(
         pageJson(
           '/device/decision',
-          { user_code: 'BCDF-GHJK', source: 'link', approve: true },
+          { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
           { cookie: COOKIE }
         ),
         deviceDeps(store.deps)
@@ -635,7 +1031,7 @@ describe('device verification page', () => {
     const refused = await handleDeviceDecision(
       pageJson(
         '/device/decision',
-        { user_code: 'BCDF-GHJK', source: 'typed', approve: true },
+        { user_code: 'BCDF-GHJK', source: 'typed', approval_session: binding, approve: true },
         { cookie: COOKIE, origin: 'https://evil.example' }
       ),
       deviceDeps(crossOrigin.deps)
@@ -643,7 +1039,11 @@ describe('device verification page', () => {
     expect(refused.status).toBe(403);
     const sourceless = fakeSignIn();
     const invalid = await handleDeviceDecision(
-      pageJson('/device/decision', { user_code: 'BCDF-GHJK', approve: true }, { cookie: COOKIE }),
+      pageJson(
+        '/device/decision',
+        { user_code: 'BCDF-GHJK', approval_session: binding, approve: true },
+        { cookie: COOKIE }
+      ),
       deviceDeps(sourceless.deps)
     );
     expect(invalid.status).toBe(400);
@@ -763,6 +1163,34 @@ describe('one-time tickets', () => {
     });
   });
 
+  it('passes only an exact role-bound Session Sync resource to the issue statement', async () => {
+    const store = fakeTickets({
+      issue: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const resource = 'urn:kilo:service:session-sync-live';
+    const marker = await sessionSyncRelayResource('viewer', 'ses_東京');
+    for (const [resource_id, purpose] of [
+      ['presence', 'stream'],
+      ['notifications:runner', 'stream'],
+      ['relay:viewer:short', 'stream'],
+      [marker, 'terminal'],
+    ]) {
+      const request = await issueRequest({ resource, resource_id, purpose });
+      expect(await errorOf(await handleTicketIssue(request, store.deps))).toBe('invalid_request');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleTicketIssue(
+      await issueRequest({ resource, resource_id: marker }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'session-sync-live',
+      purpose: 'stream',
+      resource: marker,
+    });
+  });
+
   it('refuse a sign-in ticket, another resource form, a token proof and a missing proof', async () => {
     const store = fakeTickets();
     expect(
@@ -802,6 +1230,82 @@ describe('one-time tickets', () => {
       const store = fakeTickets({ issue: async () => ({ outcome }) });
       expect(await errorOf(await handleTicketIssue(await issueRequest(), store.deps))).toBe(error);
     }
+  });
+
+  it('mint a stream ticket for a listed client under its session read scope and organization, capped at the stored expiry', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 20_500) }),
+    });
+    const stream = {
+      client_id: 'kilo-mobile',
+      resource: 'urn:kilo:service:cloud-agent-stream',
+      resource_id: 'stream:session-1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...stream, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 20,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-stream',
+      purpose: 'stream',
+      resource: 'stream:session-1',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      orgId,
+    });
+
+    const refusals = fakeTickets({ issueForScope: async () => ({ outcome: 'org_denied' }) });
+    const denied = await handleTicketIssue(await issueRequest(stream), refusals.deps);
+    expect(denied.status).toBe(403);
+    expect(await errorOf(denied)).toBe('access_denied');
+
+    const none = fakeTickets();
+    const refused: Record<string, string>[] = [
+      { ...stream, purpose: 'terminal' },
+      { ...stream, org: 'not-an-org' },
+      { org: orgId },
+    ];
+    for (const fields of refused) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_request'
+      );
+    }
+    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
+    // grant: no statement runs.
+    const unlisted: Record<string, string>[] = [
+      { ...stream, client_id: 'kilo-cli' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
+    ];
+    for (const fields of unlisted) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_target'
+      );
+    }
+    expect(none.calls).toEqual([]);
+
+    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
+    const staging = {
+      ...none.deps,
+      config: { ...none.deps.config, environment: 'staging' as const },
+    };
+    const absent = await handleTicketIssue(await issueRequest(stream), staging);
+    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
+    expect(none.calls).toEqual([]);
+
+    const elapsed = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
   });
 
   const redeemedStore = () =>
@@ -876,16 +1380,86 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('refuse every caller in production and staging, whose redeemer lists are empty', async () => {
+  it('list cloud-agent-next in production and staging and Session Sync in production, for their own audiences', async () => {
+    const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
+    expect(TICKET_REDEEMERS.production).toEqual({
+      'cloud-agent-next': audiences,
+      'session-sync': ['session-sync-live'],
+    });
+    expect(TICKET_REDEEMERS.staging).toEqual({ 'cloud-agent-next': audiences });
     for (const environment of ['production', 'staging'] as const) {
-      expect(TICKET_REDEEMERS[environment]).toEqual({});
-      const store = fakeTickets();
-      const deps = { ...store.deps, config: { ...config, environment } };
+      const refused = fakeTickets();
+      const deps = { ...refused.deps, config: { ...config, environment } };
+      for (const [caller, audience] of [
+        ['uts-ticket-test', 'kilo-chat'],
+        ['cloud-agent-next', 'kilo-chat'],
+        ['uts-ticket-test', 'cloud-agent-stream'],
+      ] as const) {
+        expect(
+          await redeemTicket(deps, caller, randomCredential(), audience, 'stream', null)
+        ).toEqual({ status: 'refused' });
+      }
+      expect(refused.calls).toEqual([]);
+
+      const listed = fakeTickets({
+        redeem: async () => ({
+          outcome: 'redeemed',
+          accountId: 'oauth/runtime-user',
+          purpose: 'stream',
+          resource: 'stream:session-1',
+          orgId: null,
+          grantId,
+          clientId: 'kilo-web',
+        }),
+      });
       expect(
-        await redeemTicket(deps, 'uts-ticket-test', randomCredential(), 'kilo-chat', 'stream', null)
-      ).toEqual({ status: 'refused' });
-      expect(store.calls).toEqual([]);
+        await redeemTicket(
+          { ...listed.deps, config: { ...config, environment } },
+          'cloud-agent-next',
+          randomCredential(),
+          'cloud-agent-stream',
+          'stream',
+          'stream:session-1'
+        )
+      ).toMatchObject({ status: 'redeemed' });
+      expect(listed.calls).toHaveLength(1);
     }
+  });
+
+  it('admit Session Sync for its own live audience in production', async () => {
+    const store = fakeTickets({
+      redeem: async () => ({
+        outcome: 'redeemed',
+        accountId: 'oauth/runtime-user',
+        purpose: 'stream',
+        resource: 'presence:viewer',
+        orgId: null,
+        grantId,
+        clientId: 'kilo-cli',
+      }),
+    });
+    const deps = { ...store.deps, config: { ...config, environment: 'production' as const } };
+    const result = await redeemTicket(
+      deps,
+      'session-sync',
+      randomCredential(),
+      'session-sync-live',
+      'stream',
+      'presence:viewer'
+    );
+    expect(result.status).toBe('redeemed');
+    expect(store.calls).toEqual([
+      {
+        method: 'redeem',
+        input: [
+          'production',
+          expect.any(Uint8Array),
+          'session-sync-live',
+          'stream',
+          'presence:viewer',
+        ],
+      },
+    ]);
   });
 
   it('answer invalid_ticket alike for a malformed or unknown ticket, and 503-style failures by class', async () => {

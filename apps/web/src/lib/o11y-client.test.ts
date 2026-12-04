@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { z } from 'zod';
 import {
+  LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
 } from '@kilocode/sts-contracts';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { O11yAlertingMethod } from './o11y-alerting-sts';
 import { resolveO11yAlertingSender } from './o11y-client';
 import type * as O11yClient from './o11y-client';
@@ -36,7 +38,7 @@ const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const LOCAL = {};
 const PRODUCTION_URL = 'https://o11y.kiloapps.io';
-const LOCAL_URL = 'http://localhost:8801';
+const LOCAL_URL = 'http://localhost:8829';
 const SECRET = 'legacy-o11y-secret';
 const TOKEN = 'sts-service-token';
 
@@ -63,13 +65,18 @@ async function loadClient(config: {
   secret?: string;
   url?: string;
   runtime?: Runtime;
+  stsUrl?: string;
 }) {
   setRuntime(config.runtime ?? PRODUCTION);
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
+  });
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_ALERTING_SENDER_AUTH: config.auth ?? '',
+    STS_URL: config.stsUrl ?? '',
   }));
   const client = await import('./o11y-client');
   const { ServiceTokenError } = await import('@kilocode/service-token-client');
@@ -115,8 +122,8 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  setRuntime(savedRuntime);
   jest.restoreAllMocks();
+  setRuntime(savedRuntime);
 });
 
 describe('O11Y_ALERTING_SENDER_AUTH', () => {
@@ -125,10 +132,9 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       resolveO11yAlertingSender({
         auth,
         serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
         runtime: PRODUCTION,
       })
-    ).toEqual({ kind: 'legacy', secret: SECRET });
+    ).toEqual({ kind: 'legacy' });
   });
 
   test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
@@ -138,7 +144,6 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
         resolveO11yAlertingSender({
           auth,
           serviceUrl: PRODUCTION_URL,
-          secret: SECRET,
           runtime: PRODUCTION,
         })
       ).toEqual({ kind: 'refused', reason: 'invalid_auth' });
@@ -150,7 +155,6 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       resolveO11yAlertingSender({
         auth: 'sts',
         serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
         runtime: PRODUCTION,
       })
     ).toEqual({ kind: 'sts', environment: 'production' });
@@ -160,9 +164,10 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       LOCAL_URL,
       '',
     ]) {
-      expect(
-        resolveO11yAlertingSender({ auth: 'sts', serviceUrl, secret: '', runtime: PRODUCTION })
-      ).toEqual({ kind: 'refused', reason: 'origin_mismatch' });
+      expect(resolveO11yAlertingSender({ auth: 'sts', serviceUrl, runtime: PRODUCTION })).toEqual({
+        kind: 'refused',
+        reason: 'origin_mismatch',
+      });
     }
   });
 
@@ -175,16 +180,15 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       resolveO11yAlertingSender({
         auth: 'sts',
         serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
         runtime,
       })
     ).toEqual({ kind: 'refused', reason: 'sts_production_only' });
   });
 
-  test('a process outside Vercel maps to development STS and the local o11y origin', () => {
+  test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
     expect(
-      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, secret: '', runtime: LOCAL })
-    ).toEqual({ kind: 'sts', environment: 'development' });
+      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, runtime: LOCAL })
+    ).toEqual({ kind: 'sts', environment: 'staging' });
   });
 });
 
@@ -221,6 +225,61 @@ describe('o11y alerting client, legacy', () => {
     await send(client, 'GET');
     expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({ 'X-O11Y-ADMIN-TOKEN': '' });
   });
+
+  test('rejects a malformed selected raw credential before dispatch', async () => {
+    const { client } = await loadClient({});
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-secret\r\ninvalid', {
+        fromSts: (name: string) => name === 'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+      })
+    );
+    try {
+      await expect(send(client, 'GET')).rejects.toHaveProperty(
+        'message',
+        'Invalid provider credential header'
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+  });
+
+  test('returns a fixed transport error while retaining the upstream HTTP status when received', async () => {
+    const { client } = await loadClient({});
+    mockFetch.mockRejectedValueOnce(new Error(`transport exposed ${SECRET}`));
+    await expect(send(client, 'GET')).rejects.toMatchObject({
+      status: 502,
+      message: 'o11y alerting request failed',
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ error: 'synthetic-o11y-response-marker' }, { status: 403 })
+    );
+    await expect(send(client, 'GET')).rejects.toMatchObject({ status: 403, message: 'Failed' });
+  });
+
+  test('loads the legacy secret for each request rather than when the client is imported', async () => {
+    const { client } = await loadClient({});
+    process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = 'rotated-fixture';
+
+    await send(client, 'GET');
+    expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({
+      'X-O11Y-ADMIN-TOKEN': 'rotated-fixture',
+    });
+  });
+
+  test.each(['synthetic-o11y-json-marker', '{"success":"synthetic-o11y-schema-marker"}'])(
+    'reports a fixed 502 on malformed successful responses',
+    async body => {
+      const { client } = await loadClient({});
+      mockFetch.mockResolvedValueOnce(new Response(body));
+
+      const result = send(client, 'GET');
+      await expect(result).rejects.toMatchObject({ status: 502, message: 'Invalid' });
+      await expect(result).rejects.not.toHaveProperty('cause');
+    }
+  );
 });
 
 describe('o11y alerting client, sts', () => {
@@ -232,7 +291,7 @@ describe('o11y alerting client, sts', () => {
     '%s sends only a %o token from production STS, never the secret',
     async (method, scope) => {
       mockTokenGet.mockResolvedValue(TOKEN);
-      const { client } = await loadClient({ auth: 'sts' });
+      const { client } = await loadClient({ auth: 'sts', stsUrl: STS_ISSUERS.production });
       await expect(send(client, method)).resolves.toEqual({ success: true });
 
       expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
@@ -250,12 +309,50 @@ describe('o11y alerting client, sts', () => {
     }
   );
 
-  test('a process outside Vercel mints from development STS for the local o11y', async () => {
+  test('a local process naming the sts-local issuer mints from it for the local o11y', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    await send(client, 'GET');
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('a local process naming staging STS keeps minting from staging', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: STS_ISSUERS.staging,
+    });
+    await send(client, 'GET');
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     await send(client, 'GET');
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.development);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('Vercel production never mints from the loopback issuer', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({
+      auth: 'sts',
+      runtime: PRODUCTION,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    await send(client, 'GET');
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${PRODUCTION_URL}/alerting/config`);
   });
 
   test.each([

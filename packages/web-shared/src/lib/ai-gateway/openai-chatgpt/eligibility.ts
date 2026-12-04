@@ -1,3 +1,4 @@
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER, withTraceabilityMetadata } from './routing';
 import { isOpenAiModelServed } from './served-models';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
@@ -54,7 +55,7 @@ const PROBE_TIMEOUT_MS = 5_000;
  * check in the gateway still catches a refusal later.
  */
 export async function probeOpenAiChatGptEligibility(accessToken: string): Promise<boolean> {
-  const apiKey = readOpenAiChatGptPartnerKey();
+  const apiKey = await readOpenAiChatGptPartnerKey();
   if (apiKey === null) return true;
 
   try {
@@ -63,7 +64,7 @@ export async function probeOpenAiChatGptEligibility(accessToken: string): Promis
     const response = await fetch(`${OPENAI_CHATGPT_API_URL}/responses`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
         [OPENAI_ON_BEHALF_OF_TOKEN_HEADER]: accessToken,
         'Content-Type': 'application/json',
       },

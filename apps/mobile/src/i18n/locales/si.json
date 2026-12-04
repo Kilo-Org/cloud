@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT හරහා පිවිසෙන්න)",
         "xiaomi": "Xiaomi (භාවිතය අනුව ගෙවන්න)",
-        "zai": "Z.ai (භාවිතය අනුව ගෙවන්න)",
-        "bedrockByok": "Amazon Bedrock (සෘජු)",
-        "vertexByok": "Google Vertex AI (සෘජු)"
+        "zai": "Z.ai (භාවිතය අනුව ගෙවන්න)"
       },
       "modelMappings": "මාදිලි සිතියම්ගත කිරීම්",
       "modelMappingsDescription": "Gateway මාදිලියක් අභිරුචි deployment නාමයකට යවන්න.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ඇඟවීම් ස්වයංක්‍රීයව සමමුහුර්ත කිරීමට සහ ඔබේ ගබඩාවල ආරක්ෂක සොයාගැනීම් කළමනාකරණය කිරීමට Kilo GitHub යෙදුම ස්ථාපනය කරන්න.",
-      "connectOwnerOnly": "සංවිධාන හිමිකරුවෙකුගෙන් හෝ පරිපාලකවරයෙකුගෙන් {{platform}} සම්බන්ධ කරන ලෙස ඉල්ලන්න.",
       "connectTitle": "ආරම්භ කිරීමට GitHub සම්බන්ධ කරන්න",
       "couldNotLoad": "ආරක්ෂක නියෝජිතයා පූරණය කළ නොහැකි විය.",
       "installApp": "GitHub යෙදුම ස්ථාපනය කරන්න",
@@ -4985,9 +4982,9 @@
     "topModels": "ප්‍රමුඛ ආකෘති",
     "topFeatures": "ප්‍රමුඛ විශේෂාංග",
     "emptyTitle": "මෙම කාලය තුළ භාවිතයක් නැත",
-    "unavailableTitle": "භාවිතය ලබා ගත නොහැක",
-    "unavailableDescription": "මෙම වර්ක්ස්පේස් සඳහා භාවිතය සකසා නැත. මෙහි භාවිතය දැකීමට ඔබ අපේක්ෂා කරන්නේ නම් සහාය අමතන්න.",
     "orgSelfNotice": "ඔබ දකින්නේ මෙම සංවිධානයේ ඔබගේම භාවිතයයි.",
+    "historyPartialNotice": "{{date}} ට පෙර භාවිතය තවම ලබා ගත නොහැක, එබැවින් මෙම එකතු කිරීම් අසම්පූර්ණ විය හැක.",
+    "historyNotBuiltNotice": "භාවිත ඉතිහාසය තවම ලබා ගත නොහැක.",
     "viewDetails": "භාවිත විස්තර බලන්න",
     "orgSelfEntryTitle": "ඔබගේ භාවිතය"
   },

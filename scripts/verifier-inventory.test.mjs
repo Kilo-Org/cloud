@@ -1,5 +1,5 @@
 // Phase 4 surface inventory. SURFACES below is design section 9.6 (decision Q1,
-// updated 2026-11-26), in its order: 25 entries, without the retired
+// updated 2026-11-28), in its order: 26 entries, without the retired
 // `services/images-mcp` and `services/db-proxy`. The scan (verifier-inventory.mjs)
 // reads the tracked production source of every workspace; a credential check outside the
 // listed surfaces fails the test until a decision lists it or an exact file
@@ -65,7 +65,7 @@ const SURFACES = [
   {
     entry: 'apps/ai-gateway-secure-proxy',
     dir: 'apps/ai-gateway-secure-proxy',
-    evidence: [['apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts', 'primitive']],
+    evidence: [['apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts', 'verify-library']],
   },
   {
     entry: 'services/ai-attribution',
@@ -93,13 +93,26 @@ const SURFACES = [
     dir: 'services/cloud-agent-next',
     evidence: [
       ['services/cloud-agent-next/src/validate-kilo-token.ts', 'helper-call'],
-      ['services/cloud-agent-next/src/server.ts', 'primitive'],
+      // The internal shared-secret comparison and the STS service-token verifier of every
+      // `/internal/*` route, the internal tRPC procedures and the balance bypass.
+      ['services/cloud-agent-next/src/internal-service-auth.ts', 'primitive'],
+      ['services/cloud-agent-next/src/internal-service-auth.ts', 'verify-library'],
     ],
   },
   {
     entry: 'services/git-token-service',
     dir: 'services/git-token-service',
     evidence: [['services/git-token-service/src/index.ts', 'helper-call']],
+  },
+  {
+    entry: 'services/github-relay',
+    dir: 'services/github-relay',
+    // Verifies the migration proxy's STS service token for the github-relay
+    // audience (its only caller); it holds no GitHub credential of its own.
+    evidence: [
+      ['services/github-relay/src/main.ts', 'verify-library'],
+      ['services/github-relay/src/relay.ts', 'verify-library'],
+    ],
   },
   {
     entry: 'services/kilo-chat',
@@ -127,6 +140,7 @@ const SURFACES = [
     dir: 'services/session-sync',
     evidence: [
       ['services/session-sync/src/auth.ts', 'helper-call'],
+      // The erase route admits only scoped STS tokens.
       ['services/session-sync/src/internal.ts', 'primitive'],
     ],
   },
@@ -151,7 +165,7 @@ const SURFACES = [
   {
     entry: 'services/o11y',
     dir: 'services/o11y',
-    evidence: [['services/o11y/src/admin-middleware.ts', 'primitive']],
+    evidence: [['services/o11y/src/admin-middleware.ts', 'verify-library']],
   },
   {
     entry: 'services/pages',
@@ -185,11 +199,13 @@ const SURFACES = [
   {
     entry: 'services/model-eval-ingest',
     dir: 'services/model-eval-ingest',
+    // The sync route calls the strict STS receiver.
     evidence: [['services/model-eval-ingest/src/index.ts', 'primitive']],
   },
   {
     entry: 'services/security-sync',
     dir: 'services/security-sync',
+    // Both Web control routes use the strict STS receiver.
     evidence: [['services/security-sync/src/index.ts', 'primitive']],
   },
   {
@@ -276,48 +292,51 @@ const EXCEPTIONS = {
     signals: { 'helper-call': 1, 'helper-import': 1 },
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/auto-routing-denied-models.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
+    reason: `${sharedWeb}: checks the legacy bearer or constructs the scoped Auto Routing STS verifier`,
+    signals: { primitive: 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
+    reason: `${sharedWeb}: checks the legacy bearer or verifies the scoped benchmark workload`,
+    signals: { primitive: 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {
     reason: sharedWeb,
     signals: { primitive: 1 },
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/bot-catalog-auth.ts': {
+    reason: `${sharedWeb}: admits the exact bots at their respective catalog scopes`,
+    signals: { 'verify-library': 1 },
+    pins: [
+      'KILO_API_BENCHMARK_CATALOG_SCOPE',
+      'KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE',
+      'KILO_API_WATCH_CATALOG_SCOPE',
+    ],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
+    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
+    signals: { 'helper-call': 4, 'auth-library-import': 1, 'helper-import': 2 },
+    pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
+    reason: `${sharedWeb}: inspects a bearer's scope hint and calls the injected Gateway UTS verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/model-validation.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
+    reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS verifier and checks the internal proxy proof for automation inference`,
+    signals: { 'verify-library': 1, 'helper-call': 1, 'helper-import': 1 },
+    pins: ["'@kilocode/verify'", "'@kilocode/worker-utils/runtime-proxy-attestation'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/transcription-models.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
-  },
-  'packages/web-shared/src/lib/ai-gateway/handlers/usage-endpoint-pipeline.ts': {
-    reason: sharedWeb,
-    signals: { 'helper-call': 1, 'helper-import': 1 },
+  'packages/web-shared/src/lib/ai-gateway/handlers/organization-models.ts': {
+    reason: `${sharedWeb}: bounds the bearer read for dispatch in Gateway and calls the existing exact runtime verifier`,
+    signals: { 'verify-library': 1 },
+    pins: [
+      '@kilocode/verify/limits',
+      'KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE',
+      'getUserFromRuntimeUtsBearer',
+    ],
   },
   'packages/web-shared/src/lib/ai-gateway/typesafe/handler.ts': {
     reason: sharedWeb,
@@ -331,9 +350,24 @@ const EXCEPTIONS = {
     reason: sharedWeb,
     signals: { 'helper-call': 1, 'helper-import': 1 },
   },
+  'packages/web-shared/src/lib/user/kilo-api-bearer-family.ts': {
+    reason: `${sharedWeb}: reads a bearer's family from its header and the PAT prefix only`,
+    signals: { 'verify-library': 2 },
+    pins: ["'@kilocode/verify/limits'", "'@kilocode/verify/pat-format'"],
+  },
+  'packages/web-shared/src/lib/user/kilo-api-uts-transport.ts': {
+    reason: `${sharedWeb}: constructs the scoped kilo-api UTS bearer verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
+  },
   'packages/web-shared/src/lib/user/server.ts': {
     reason: sharedWeb,
     signals: { 'helper-call': 6, 'helper-import': 3, 'auth-library-import': 1 },
+  },
+  'packages/web-shared/src/lib/user/uts-environment-transport.ts': {
+    reason: `${sharedWeb}: supplies environment-pinned UTS key-set and authenticated feed ports`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/uts-bff/browser-session-config.ts': {
     reason: `${sharedWeb}: the kilo-web BFF compares its own session cookie's pepper binding with the account's current pepper in constant time; no inbound token`,
@@ -348,8 +382,13 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       'function sameValue(received: string, expected: string): boolean {',
-      "if (state === null || !sameValue(state, transaction.state)) return restart('state_mismatch');",
+      "if (!sameValue(state, transaction.state)) return restart('state_mismatch');",
     ],
+  },
+  'packages/web-shared/src/lib/uts-bff/credential-management.ts': {
+    reason: `${sharedWeb}: the BFF checks the format and checksum of a newly issued outbound PAT before disclosing it; it does not admit an inbound bearer`,
+    signals: { 'verify-library': 1 },
+    pins: ["import { parsePat } from '@kilocode/verify';", 'parsePat(parsed.data.token).ok'],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
@@ -366,6 +405,27 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/callback-token.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
+  },
+  'packages/worker-utils/src/git-token-assertion.ts': {
+    reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
+    signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
+    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+  },
+  'packages/worker-utils/src/export-dispatch-target.ts': {
+    reason:
+      'Definition of the export dispatch target binding: the listed apps/web producer mints it and the listed user-data-export surface verifies it against the same secret; the receiver also matches the bearer jti, export and generation.',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['export async function verifyExportDispatchTarget('],
+  },
+  'packages/worker-utils/src/internal-service-receiver.ts': {
+    reason:
+      'The shared internal-route STS receiver and bearer-scope hint use @kilocode/verify; the hint only selects a receiver, and that receiver verifies the token. Adopting Workers are the verification surfaces.',
+    signals: { 'verify-library': 2 },
+    pins: [
+      'export function createInternalServiceReceiver(',
+      'INTERNAL_CREDENTIAL_ACCEPT_MODES',
+      "export { inspectBearerScope, type BearerInspection } from '@kilocode/verify'",
+    ],
   },
   'packages/worker-utils/src/kilo-token-auth.ts': {
     reason: sharedWorker,
@@ -397,15 +457,20 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
   },
-  'services/audit-relay/src/relay/signing.ts': {
-    reason: 'Audit relay: Ed25519 signature of its own checkpoints, not a request credential',
-    signals: { primitive: 1 },
-    pins: ['export async function verifyEd25519('],
+  'services/audit-relay/src/credential-issuance-ingress.ts': {
+    reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "'@kilocode/verify'",
+      'const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;',
+      "{ issuer: 'sts', scope }",
+      "result.caller.kind !== 'service' || result.caller.workload !== 'web'",
+    ],
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
-      'Outside decision Q1: the review routes take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware (moved here from src/index.ts), or an STS service token for the code-review audience under BACKEND_CREDENTIAL_ACCEPT; recorded for a decision',
-    signals: { 'helper-call': 1, 'helper-import': 1, primitive: 1, 'verify-library': 1 },
+      'Outside decision Q1: `/health` and unmatched paths take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware; the review routes take an STS service token for the code-review audience only; recorded for a decision',
+    signals: { 'helper-call': 1, 'helper-import': 1, 'verify-library': 1 },
     pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
   },
   'services/gmail-push/src/auth/oidc.ts': {
@@ -417,6 +482,24 @@ const EXCEPTIONS = {
     reason: 'Third party: Cloudflare Access JWT of the team domain',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
+  },
+  'services/sts/src/dos/TokenKeySetDO.ts': {
+    reason:
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'const proof = await new CompactSign(new TextEncoder().encode(version))',
+      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+    ],
+  },
+  'services/sts/src/dos/TokenKeySetDO.ts': {
+    reason:
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'const proof = await new CompactSign(new TextEncoder().encode(version))',
+      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+    ],
   },
   'services/sts/src/identity/verify.ts': {
     reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
@@ -431,6 +514,21 @@ const EXCEPTIONS = {
     reason: 'STS: Infisical webhook signature',
     signals: { primitive: 1 },
     pins: ['x-infisical-signature'],
+  },
+  'services/sts/src/local.ts': {
+    reason: 'Local STS entrypoint checks a generated development workload identity',
+    signals: { primitive: 1 },
+    pins: ['url.origin !== LOCAL_STS_ISSUER', 'env.STS_ISSUER !== LOCAL_STS_ISSUER'],
+  },
+  'services/uts/src/dev.ts': {
+    reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
+    signals: { primitive: 1 },
+    pins: [
+      "config.environment !== 'development'",
+      "env.UTS_DEV_REAL_STS === 'true'",
+      'url.origin !== config.endpoints.issuer',
+      'kilo_dev_fixture.active_account_matches',
+    ],
   },
   'services/sts/proof/vercel-exchange/lib/exchange.ts': {
     reason:
@@ -472,7 +570,7 @@ const EXCEPTIONS = {
     reason:
       'UTS development entry only (src/dev.ts): stand-in check of STS caller tokens from the local fake STS signer for the local end-to-end run',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ["const DEVELOPMENT_STS_ISSUER = 'http://localhost:8825';", 'DEV_STS_JWKS_URL'],
+    pins: ["const DEV_STS_ISSUER = 'http://localhost:8825';", 'DEV_STS_JWKS_URL'],
   },
   'services/uts/src/sts-callers.ts': {
     reason:

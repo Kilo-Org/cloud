@@ -10,8 +10,7 @@ alignment checks belong in web-shared
 fields, safe integer limits, ISO timestamps, optional bouncer data, and unknown-key
 stripping when changing the contract. The safe-integer rule covers every
 microdollar and token-count field in `UsageRecordRequest` and its metadata,
-including `market_cost`, `non_inference_cost`, `cache_discount`, and
-`prior_microdollar_usage`.
+including `market_cost`, `non_inference_cost`, and `prior_microdollar_usage`.
 
 Non-LLM usage messages are tagged envelopes built by the single
 `taggedQueueMessageSchema` factory in `queue-envelope.ts`:

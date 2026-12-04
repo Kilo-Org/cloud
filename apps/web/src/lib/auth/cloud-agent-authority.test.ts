@@ -39,10 +39,9 @@ jest.mock('next-auth', () => ({
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'fixture-only-web-cloud-agent-secret',
+  NEXTAUTH_URL: 'http://localhost:3000',
   isResourceTokenIssuanceEnabled: () => resourceMigrationEnabled,
 }));
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({ getEnvVariable: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUser(...args),
 }));
@@ -177,6 +176,7 @@ function context(authority: CloudAgentAuthority | undefined = scope): TRPCContex
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: secret });
   jest.clearAllMocks();
   resourceMigrationEnabled = true;
   mockHeaders.mockResolvedValue(bearer());
@@ -287,9 +287,10 @@ describe('verified scoped web authentication', () => {
     );
     expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
     expect(await (await getIdentity()).json()).toEqual(toClientUser(user));
-    mockHeaders.mockResolvedValue(new Headers());
-    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-    expect(mockGetServerSession).toHaveBeenCalled();
+    // A browser that holds only the retired NextAuth credential is not signed in here.
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
+    expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
   it('rejects scoped general credential exchange and missing trusted path in lower-level validation', async () => {
     expect(
@@ -297,7 +298,10 @@ describe('verified scoped web authentication', () => {
     ).toBeNull();
     const headers = bearer();
     headers.set('x-pathname', '/api/user');
-    expect(validateAuthorizationHeader(headers).reason).toBe('cloud_agent_authority_denied');
+    await expect(validateAuthorizationHeader(headers)).resolves.toHaveProperty(
+      'reason',
+      'cloud_agent_authority_denied'
+    );
   });
 });
 

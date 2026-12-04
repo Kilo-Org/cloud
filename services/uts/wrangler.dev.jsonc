@@ -23,6 +23,7 @@
     "logs": { "enabled": true, "invocation_logs": true },
     "traces": { "enabled": false },
   },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "vars": {
     "UTS_ENVIRONMENT": "development",
     // workerd enforces no data residency, so local development keeps objects unscoped.
@@ -31,6 +32,11 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // The Web sign-in cutover, as the local Web app runs it (`UTS_BROWSER_SESSIONS=on` there too).
+    "UTS_BROWSER_SESSIONS": "on",
+    "UTS_GUIDED_WEB_ORIGIN": "http://localhost:3000",
+    // Local migrations always include the runtime delegation tables.
+    "UTS_RUNTIME_DELEGATION_MODE": "on",
   },
   "durable_objects": {
     "bindings": [
@@ -40,6 +46,10 @@
       { "name": "UTS_AUDIT_RELAY_DO", "class_name": "UtsAuditRelayDO" },
       { "name": "UTS_MANAGER_AUTH_DO", "class_name": "UtsManagerAuthDO" },
       { "name": "UTS_LOGIN_ROTATION_DO", "class_name": "UtsLoginRotationDO" },
+      {
+        "name": "CREDENTIAL_ISSUANCE_FIXTURE_OUTBOX",
+        "class_name": "CredentialIssuanceFixtureOutbox",
+      },
     ],
   },
   "migrations": [
@@ -49,6 +59,7 @@
     { "tag": "v4", "new_sqlite_classes": ["UtsAuditRelayDO"] },
     { "tag": "v5", "new_sqlite_classes": ["UtsManagerAuthDO"] },
     { "tag": "v6", "new_sqlite_classes": ["UtsLoginRotationDO"] },
+    { "tag": "v7", "new_sqlite_classes": ["CredentialIssuanceFixtureOutbox"] },
   ],
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts-local" }] },
   // No schedule locally; run the cron by hand with `wrangler dev --test-scheduled` and

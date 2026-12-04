@@ -1,9 +1,15 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { GITLAB_CREDENTIAL_BROKER_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
+import {
+  gitLabCredentialIssuer,
+  gitLabForgeBearer,
+  type GitLabCredentialActor,
+} from './forge-grant';
+
+export type { GitLabCredentialActor };
 
 const GITLAB_CREDENTIAL_RESPONSE_MAX_BYTES = 16_384;
 const GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS = 30_000;
@@ -39,10 +45,6 @@ export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status',
   z.object({ status: z.literal('temporarily_unavailable') }).strict(),
 ]);
 
-export type GitLabCredentialActor = {
-  userId: string;
-  organizationId?: string;
-};
 export type GitLabCredentialSelector = z.infer<typeof GitLabCredentialSelectorSchema>;
 export type GitLabCredentialBrokerResult = z.infer<typeof GitLabCredentialBrokerResultSchema>;
 
@@ -93,38 +95,58 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 
 export async function fetchGitLabCredential(
   actor: GitLabCredentialActor,
-  selector: GitLabCredentialSelector
+  selector: GitLabCredentialSelector,
+  purpose: 'runtime' | 'enrollment' = 'runtime'
 ): Promise<GitLabCredentialBrokerResult> {
   const parsedSelector = GitLabCredentialSelectorSchema.safeParse(selector);
   if (!parsedSelector.success) return { status: 'invalid_request' };
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
-
-  let serviceToken: string;
-  try {
-    serviceToken = generateBoundedInternalServiceToken(actor.userId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-      organizationId: actor.organizationId,
-    });
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
+  const path = '/internal/gitlab/credentials';
+  const body = JSON.stringify(parsedSelector.data);
 
   let response: Response;
+  let utsBearer: string | undefined;
   try {
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}/internal/gitlab/credentials`, {
+    let sender = actor;
+    if (
+      purpose === 'runtime' &&
+      parsedSelector.data.credential === 'project-exact' &&
+      gitLabCredentialIssuer() === 'uts'
+    ) {
+      const bearer = await gitLabForgeBearer(
+        actor,
+        parsedSelector.data.integrationId,
+        parsedSelector.data.projectId
+      );
+      if (bearer.kind === 'refused') return { status: 'reconnect_required' };
+      if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
+      sender = bearer.actor;
+      utsBearer = bearer.token;
+    }
+    const { headers } = await gitTokenServiceAuth(
+      path,
+      sender.userId,
+      sender.organizationId,
+      body,
+      utsBearer
+    );
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
+        ...headers,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(parsedSelector.data),
+      body,
       redirect: 'error',
       signal: AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS),
     });
   } catch {
     return { status: 'temporarily_unavailable' };
+  }
+  // A refused workflow token (revoked grant, wrong tenant, project or account) is final.
+  if (utsBearer !== undefined && (response.status === 401 || response.status === 403)) {
+    return { status: 'reconnect_required' };
   }
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
 

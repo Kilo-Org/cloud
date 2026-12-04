@@ -2,16 +2,20 @@ import { blacklisted_domains_settings } from '@kilocode/db/schema';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
 import { findUserByNormalizedEmail } from '@/lib/user';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
 
 jest.mock('@vercel/firewall', () => ({ checkRateLimit: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(), set: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(), set: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/blacklist-domains-config'),
   isEmailBlacklisted: jest.fn(),

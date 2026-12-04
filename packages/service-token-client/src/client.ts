@@ -10,7 +10,11 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokenDeniedReason } from './errors';
-import type { ServiceTokenRequest, ServiceTokens, ServiceTokensExecutionContext } from './types';
+import type {
+  InvalidatableServiceTokens,
+  ServiceTokenRequest,
+  ServiceTokensExecutionContext,
+} from './types';
 
 /** Sends one mint request and returns the result; a transport error rejects. */
 export type MintTransport = (request: MintRequest) => Promise<MintResult>;
@@ -148,7 +152,7 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
 export function createServiceTokens(
   transport: MintTransport,
   options: ServiceTokensOptions
-): ServiceTokens {
+): InvalidatableServiceTokens {
   const { attemptTimeoutMs } = options;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
   const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
@@ -370,6 +374,10 @@ export function createServiceTokens(
           for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
         }
       }
+    },
+    invalidate(target, rejectedToken) {
+      const entry = entries.get(`${target.audience} ${target.scope}`);
+      if (entry?.held?.token === rejectedToken) entry.held = null;
     },
   };
 }

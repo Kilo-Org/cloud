@@ -2,7 +2,7 @@
   "name": "cloudflare-session-ingest",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --var KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED:false",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy --minify",
     "cf-typegen": "wrangler types --include-runtime=false --env-interface CloudflareBindings",
     "test": "vitest run",
@@ -21,7 +21,9 @@
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@streamparser/json": "0.0.22",
     "drizzle-orm": "catalog:",

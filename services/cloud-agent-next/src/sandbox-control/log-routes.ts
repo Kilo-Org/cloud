@@ -7,6 +7,7 @@ import {
   CONTROL_LOG_MAX_BATCH_BYTES,
   controlLogBatchSchema,
   controlLogWrapperIdSchema,
+  isAgentBoardStartupDiagnostic,
   isUnreapedOwnedProcessDiagnostic,
   OWNED_PROCESS_CLEANUP_UNREAPED,
   type ControlLogBatch,
@@ -24,7 +25,7 @@ function reportUnreapedOwnedProcessCleanup(
   batch: ControlLogBatch
 ): void {
   for (const record of batch.records) {
-    if (!isUnreapedOwnedProcessDiagnostic(record)) continue;
+    if (record.event !== 'session.task' || !isUnreapedOwnedProcessDiagnostic(record)) continue;
     logger
       .withFields({
         logTag: 'owned_process_unreaped',
@@ -35,10 +36,40 @@ function reportUnreapedOwnedProcessCleanup(
   }
 }
 
+function reportTerminalFailures(batch: ControlLogBatch): void {
+  for (const record of batch.records) {
+    if (record.event !== 'control.terminal') continue;
+    const { terminalFailureCode, statusCode } = record.fields;
+    logger
+      .withTags({ path: 'control-log-upload' })
+      .withFields({
+        code: terminalFailureCode,
+        ...(statusCode === undefined ? {} : { statusCode }),
+      })
+      .warn('cloud_agent_terminal_wrapper_failure');
+  }
+}
+
 function archivePrefix(identity: ControlLogIdentity): string {
   return `logs/control/${[identity.sandboxId, identity.allocationId, identity.wrapperInstanceId]
     .map(encodeURIComponent)
     .join('/')}/`;
+}
+
+function reportAgentBoardStartup(identity: ControlLogIdentity, batch: ControlLogBatch): void {
+  for (const record of batch.records) {
+    if (record.event !== 'control.request' || !isAgentBoardStartupDiagnostic(record)) continue;
+    const { boardRead, elapsedMs, sessionId } = record.fields;
+    const log = logger.withFields({
+      logTag: 'agent_board_startup',
+      boardRead,
+      elapsedMs,
+      sessionId,
+      sandboxId: identity.sandboxId,
+    });
+    const level = boardRead === 'startup_retry' || boardRead === 'recovered' ? 'info' : 'warn';
+    log[level]('Agent board startup read');
+  }
 }
 
 function registerAt(app: Hono<HonoContext>, base: string, identityPath: string): void {
@@ -113,7 +144,11 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     } catch {
       return c.text('Log storage unavailable', 503);
     }
-    if (stored) reportUnreapedOwnedProcessCleanup(authorized.identity, batch.data);
+    if (stored) {
+      reportUnreapedOwnedProcessCleanup(authorized.identity, batch.data);
+      reportAgentBoardStartup(authorized.identity, batch.data);
+      reportTerminalFailures(batch.data);
+    }
     return c.body(null, 204);
   });
 }

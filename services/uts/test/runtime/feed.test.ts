@@ -6,6 +6,7 @@ import {
 import { FeedReadsHeadSchema, FeedReadsListSchema, feedOfFeedKid } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
+import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_UNBOUND_ALARM_INTERVAL_MS,
@@ -101,14 +102,38 @@ describe('feed objects', () => {
     expect(await stub.list('not a hash')).toEqual({ status: 'not_found' });
   });
 
+  it('repairs an expedited backfill alarm when a published batch is replayed', async () => {
+    await runInDurableObject(feedStub(1), async (instance, state) => {
+      const regularAlarm = Date.now() + 60_000;
+      await state.storage.setAlarm(regularAlarm);
+      const wanted = regularAlarm - 50_000;
+      // Model a prior head claim; the real ledger still decides whether this batch is a duplicate.
+      const backfill = vi.spyOn(FeedLedger.prototype, 'backfillWantedAt').mockReturnValue(wanted);
+      const fail = vi
+        .spyOn(state.storage, 'setAlarm')
+        .mockRejectedValueOnce(new Error('alarm write failed'));
+      try {
+        const batch = [grantEntry()];
+        await expect(instance.publish(batch)).rejects.toThrow('alarm write failed');
+        expect(await state.storage.getAlarm()).toBe(regularAlarm);
+        expect(await instance.publish(batch)).toEqual({ status: 'stored', vouching: false });
+        expect(await state.storage.getAlarm()).toBe(wanted);
+      } finally {
+        fail.mockRestore();
+        backfill.mockRestore();
+        await state.storage.setAlarm(Date.now() + FEED_ALARM_INTERVAL_MS);
+      }
+    });
+  });
+
   it('refuse to load under another name and answer every call misconfigured', async () => {
     const namespace = env.UTS_FEED_DO;
-    const stray = namespace.get(namespace.idFromName('development:feed:7'));
+    const stray = namespace.getByName('development:feed:7');
     expect(feedOfObjectName('development', 'development:feed:7')).toBeNull();
     expect(await stray.publicKeys()).toMatchObject({ status: 'misconfigured' });
     expect(await stray.head()).toEqual({ status: 'misconfigured' });
     expect(await stray.publish([grantEntry()])).toMatchObject({ status: 'misconfigured' });
-    const staging = namespace.get(namespace.idFromName('staging:feed:0'));
+    const staging = namespace.getByName('staging:feed:0');
     expect(await staging.publicKeys()).toMatchObject({ status: 'misconfigured' });
   });
 

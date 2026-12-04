@@ -15,6 +15,14 @@
       "persist": true,
       "invocation_logs": false,
     },
+    // Traces stay off: a trace records outbound URLs and Durable Object SQL
+    // bindings, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts). `env.dev` inherits this
+    // block. Cloudflare records no traces without `traces.enabled: true`, so
+    // this pins the current setting.
+    "traces": {
+      "enabled": false,
+    },
   },
   "logpush": true,
   "routes": [
@@ -33,12 +41,10 @@
     "ENVIRONMENT": "production",
     "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
     "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the notification dispatch to
-    // `/api/internal/security-agent/notifications` sends `INTERNAL_API_SECRET` as
-    // `X-Internal-Secret`. `"sts"` sends a `web:security-notifications.dispatch` STS service token
-    // over the `STS` binding instead; set it only once the Worker has that binding, STS grants the
-    // scope and the route accepts STS. Removing it is the rollback.
+    "WEB_INTERNAL_AUTH": "sts",
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
   },
@@ -86,7 +92,16 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
+    // The production runtime reads INTERNAL_API_SECRET over this binding. The same binding
+    // also serves scoped Web service tokens when the sender is configured to use them.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloudflare-security-sync" },
+    },
   ],
+  // Retain this binding for rollback; production no longer reads it.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET",
@@ -111,6 +126,12 @@
         "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
         "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
       },
+      // No schedule outside production: a config that binds STS runs none
+      // (services/sts/test/repo/worker-configs.ts).
+      // `wrangler dev` never runs crons by itself and uses the local
+      // connection string; trigger a handler by hand, for example
+      // `curl "http://127.0.0.1:8812/cdn-cgi/local/scheduled?cron=15+*+*+*+*"`
+      // for the notification sweep or `cron=0+*%2F6+*+*+*` for the dispatch.
       "triggers": {
         "crons": [],
       },

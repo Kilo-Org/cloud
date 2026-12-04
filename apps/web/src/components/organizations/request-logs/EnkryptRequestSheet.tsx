@@ -27,9 +27,14 @@ import { ABSENT, formatDurationMs, formatMicrodollarsAsUsd, formatRequestTime } 
 import { RoutingSections, copyableItem, userLabel } from './RequestLogDetailsSheet';
 import { RequestSheetFrame } from './RequestSheetFrame';
 
-function requestedModel(call: EnkryptUsageRow, details: EnkryptRequestDetails | undefined) {
+function requestedModel(details: EnkryptRequestDetails | undefined) {
   const routing = details?.metadata.status === 'available' ? details.metadata.routing : null;
-  return call.model ?? routing?.requested_model ?? null;
+  return (
+    details?.inference?.requested_model ??
+    details?.inference?.model ??
+    routing?.requested_model ??
+    null
+  );
 }
 
 function RequestSection({
@@ -51,7 +56,7 @@ function RequestSection({
     >
       <DetailGrid
         items={[
-          copyableItem('Requested model', requestedModel(call, details)),
+          copyableItem('Requested model', requestedModel(details)),
           copyableItem('Served model', inference?.model),
           { label: 'Provider', value: inference?.provider ?? ABSENT },
           {
@@ -173,7 +178,7 @@ export function EnkryptRequestSheet({
       onOpenChange={onOpenChange}
       content={
         call && {
-          title: requestedModel(call, details) ?? 'Request',
+          title: requestedModel(details) ?? 'Request',
           description: (
             <>
               {formatRequestTime(call.created_at)} · {userLabel(call.user)}

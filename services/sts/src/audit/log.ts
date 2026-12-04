@@ -39,6 +39,18 @@ export class AuditLog {
   /** Appends one event to `stream`, or throws; the caller's action fails with it (design 8.1). */
   async append(stream: string, event: AuditEvent): Promise<void> {
     await assertRelayable(stream, event);
+    this.insert(event);
+  }
+
+  /** Prepares audit inserts for the caller to commit with its state in a synchronous transaction. */
+  async prepareAppend(stream: string, events: readonly AuditEvent[]): Promise<() => void> {
+    await Promise.all(events.map(event => assertRelayable(stream, event)));
+    return () => {
+      for (const event of events) this.insert(event);
+    };
+  }
+
+  private insert(event: AuditEvent): void {
     this.db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
   }
 

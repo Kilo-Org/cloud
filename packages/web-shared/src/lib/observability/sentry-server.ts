@@ -4,12 +4,18 @@
 // https://docs.sentry.io/platforms/javascript/guides/nextjs/opentelemetry/custom-setup/
 
 import { httpIntegration, init } from '@sentry/nextjs';
+import type { Event } from '@sentry/nextjs';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import {
   dropTraceTransactionName,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
 } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+import {
+  getUtsOrgMembershipDenialTags,
+  UTS_ORG_AUTH_DENIAL_MESSAGE,
+} from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
 export { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observability/sentry-request-data';
 
@@ -106,6 +112,36 @@ function isTRPC4xxError(error: unknown): boolean {
   );
 }
 
+const CLOUD_AGENT_READ_PROCEDURES = new Set([
+  'cloudAgentNext.getAgentBoard',
+  'cloudAgentNext.getBackgroundActivity',
+  'organizations.cloudAgentNext.getAgentBoard',
+  'organizations.cloudAgentNext.getBackgroundActivity',
+]);
+
+function groupCloudAgentWorkerError(event: Event, error: unknown): void {
+  const path = event.contexts?.trpc?.procedure_path;
+  if (event.fingerprint || typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
+    return;
+  }
+
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+    return;
+  }
+
+  const data = cause.data;
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    'code' in data &&
+    typeof data.code === 'string' &&
+    Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, data.code)
+  ) {
+    event.fingerprint = ['cloud-agent-trpc', path, data.code];
+  }
+}
+
 export function initServerSentry(): void {
   if (process.env.NODE_ENV === 'development') {
     return;
@@ -150,6 +186,20 @@ export function initServerSentry(): void {
     beforeSend(event, hint) {
       if (isTRPC4xxError(hint.originalException)) {
         return null;
+      }
+
+      const denialTags = getUtsOrgMembershipDenialTags(hint);
+      if (denialTags) {
+        // Attachments are inherited through the SDK hint and sent outside the event payload.
+        delete hint.attachments;
+        return {
+          type: undefined,
+          event_id: event.event_id,
+          timestamp: event.timestamp,
+          message: UTS_ORG_AUTH_DENIAL_MESSAGE,
+          level: 'warning',
+          tags: denialTags,
+        };
       }
 
       // Drizzle wraps query errors with a `Failed query: <SQL>\nparams: <values>`
@@ -199,6 +249,8 @@ export function initServerSentry(): void {
             values: [primaryException],
           };
         }
+      } else {
+        groupCloudAgentWorkerError(event, hint.originalException);
       }
 
       return scrubSentryEvent(event);

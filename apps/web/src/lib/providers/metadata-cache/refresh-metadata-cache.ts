@@ -15,7 +15,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { openRouterEmbeddingModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { openAiServedModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
-import { readOpenAiChatGptPartnerKey } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/upstream';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
@@ -62,7 +63,10 @@ function catalogSources(): MetadataSource<unknown>[] {
     modelsDevCatalogSource,
     ...directByokMetadataSources,
   ];
-  if (readOpenAiChatGptPartnerKey() !== null) {
+  if (
+    serverSecretFromSts('OPENAI_CHATGPT_API_KEY') ||
+    getEnvVariable('OPENAI_CHATGPT_API_KEY').trim()
+  ) {
     sources.push(openAiServedModelsMetadataSource);
   }
   return [...new Map(sources.map(source => [source.url, source])).values()];
@@ -97,10 +101,13 @@ async function refreshSource(
     ({ raw } = await fetchMetadata(source, { signal }));
     // jsonb rejects NUL characters, so such a payload would fail the write on every run.
     if (ESCAPED_NUL_PATTERN.test(JSON.stringify(raw))) {
-      throw new Error(`${source.url} returned a NUL character, which jsonb cannot store`);
+      console.error(
+        `[refresh-metadata-cache] ${source.url} returned a NUL character, which jsonb cannot store`
+      );
+      return false;
     }
-  } catch (error) {
-    console.error(`[refresh-metadata-cache] refreshing ${source.url} failed`, error);
+  } catch {
+    console.error(`[refresh-metadata-cache] refreshing ${source.url} failed`);
     return false;
   }
   await db

@@ -29,10 +29,26 @@ export const STS_SECURE_PROXY_FORWARD = {
   scope: 'ai-gateway-secure-proxy:request.forward',
 } as const;
 
+export const STS_BYOK_KMS_CREATE = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.create',
+} as const;
+
+export const STS_BYOK_KMS_DECRYPT = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.decrypt',
+} as const;
+
 /** A publisher (the AI Gateway or the web app) sends usage to Usage Ingest's publisher routes. */
 export const STS_USAGE_PUBLISH = {
   audience: 'usage-ingest',
   scope: 'usage-ingest:usage.publish',
+} as const;
+
+/** Web publishes completion receipts through the audit relay's dedicated HTTPS ingress. */
+export const STS_CREDENTIAL_ISSUANCE_PUBLISH = {
+  audience: 'audit-relay',
+  scope: 'audit-relay:credential-issuance.publish',
 } as const;
 
 /** Usage Ingest's queue consumer records usage at the web app's private record routes. */
@@ -49,6 +65,25 @@ export const STS_O11Y_ALERTING_READ = { audience: 'o11y', scope: 'o11y:alerting.
 
 /** The web app's admin alerts router changes O11y's alerting configuration and baselines. */
 export const STS_O11Y_ALERTING_WRITE = { audience: 'o11y', scope: 'o11y:alerting.write' } as const;
+
+/**
+ * The web app's AI attribution debug page reads one file's attribution events and debug data
+ * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
+ * (`apps/web/src/lib/ai-attribution-service.ts`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_READ = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.read',
+} as const;
+
+/**
+ * The same debug page deletes one attribution and its line records
+ * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_WRITE = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.write',
+} as const;
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = {
@@ -72,6 +107,25 @@ export const STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH = {
 } as const;
 
 /**
+ * The migration proxy reads Kilo-Org/cloud through the GitHub relay, whose fixed address is on the
+ * Kilo-Org IP allow list (services/github-relay). Each relay caller has a scope of its own.
+ */
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.read',
+} as const;
+
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint',
+} as const;
+
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint-proof',
+} as const;
+
+/**
  * The web app and the AI gateway call Bouncer (repo Kilo-Org/bouncer) for verdicts: `decide`,
  * `charge-decide` and `release`. Bouncer's `ROUTE_SCOPES` (`src/api-auth.ts`) names the scope of
  * each route; the four Bouncer pairs here match it.
@@ -88,12 +142,6 @@ export const STS_BOUNCER_USAGE_WRITE = {
 export const STS_BOUNCER_SIGNUP_DECIDE = {
   audience: 'bouncer',
   scope: 'bouncer:signup.decide',
-} as const;
-
-/** The signup-history import job writes signup history to Bouncer; no app holds this scope. */
-export const STS_BOUNCER_SIGNUP_HISTORY = {
-  audience: 'bouncer',
-  scope: 'bouncer:signup.history',
 } as const;
 
 /**
@@ -181,8 +229,8 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
 } as const;
 
 /**
- * The AI gateway in the US region reads a Claude payer state from the Frankfurt web app's primary
- * (`/api/internal/claude-billing/payer-state`). Only the `ai-gateway` workload may send it.
+ * Authorizes the web app's `/api/internal/claude-billing/payer-state` route. Only the `ai-gateway`
+ * workload may send it.
  */
 export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
   audience: 'web',
@@ -318,6 +366,56 @@ export const STS_CODE_REVIEW_RETRY_FRESH = {
   scope: 'code-review:review.retry-fresh',
 } as const;
 
+/** The web app dispatches a user data export; the user assertion is verified separately. */
+export const STS_USER_DATA_EXPORT_DISPATCH = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.dispatch',
+} as const;
+
+/** The web app requests a download URL for a user data export. */
+export const STS_USER_DATA_EXPORT_DOWNLOAD = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.download',
+} as const;
+
+/** These scopes authenticate Web as the caller, not the user or organization it acts for. */
+export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
+
+export const STS_GIT_TOKEN_SERVICE_ROUTES = {
+  '/internal/github-user-authorizations/disconnect': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.disconnect',
+  },
+  '/internal/github-user-authorizations/token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.token',
+  },
+  '/internal/gitlab/credentials': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:gitlab-credentials.resolve',
+  },
+  '/internal/bitbucket/repositories': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.repositories.read',
+  },
+  '/internal/bitbucket/workspace-access-token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.workspace-access-token',
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.pull-request.read',
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.ensure',
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.delete',
+  },
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -328,6 +426,30 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-access.invalidate',
 } as const;
+
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
+} as const;
+
+/** Web reads the active-session list; the user assertion is verified separately. */
+export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:active-sessions.read',
+} as const;
+
+/** Web notifies a CLI connection of a rename; the user assertion is verified separately. */
+export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:session-rename.notify',
+} as const;
+
+export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:security-analysis.result.read',
+} as const;
+
+export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
@@ -385,9 +507,9 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
  * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
  * `sendOrganizationLowBalanceAlert` in
  * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
- * minimum balance. At cutover the receiver must accept it for kind `low_balance` only; today the
- * route checks only `X-Internal-Secret`. The web app's own low-balance dispatches stay under
- * `notifications:internal.call`.
+ * minimum balance. The receiver admits it on its own STS-only contract, for kind `low_balance`
+ * only, with exactly the `ai-gateway` workload. The web app's own low-balance dispatches stay
+ * under `notifications:internal.call`.
  */
 export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
   audience: 'notifications',
@@ -428,6 +550,18 @@ export const STS_AUTO_ROUTING_DECIDE = {
   scope: 'auto-routing:decide',
 } as const;
 
+/** Auto Routing reads the gateway's organization model policy for a member. */
+export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
+/** A persisted benchmark assignment forwarded by the Benchmark Worker. */
+export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:benchmark-case.inference',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -440,6 +574,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:routing-tables.read',
+} as const;
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
 } as const;
 
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
@@ -458,13 +598,19 @@ export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = {
 } as const;
 
 /**
+ * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
+ * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
+ * different route and is not an STS token.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:case-inference',
+} as const;
+
+/**
  * Prepares a Cloud Agent session through the internal `prepareSession` tRPC procedure
- * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). Only the `web` and
- * `kilo-code-review-worker` workloads may send it: the web app's `CloudAgentNextClient`
- * (`apps/web/src/lib/cloud-agent-next/cloud-agent-client.ts`) and the Code Review Worker's
- * `CodeReviewOrchestrator` (`services/code-review-infra/src/code-review-orchestrator.ts`).
- * Security Auto Analysis and Webhook Agent Ingest reach the procedure over a service binding,
- * outside STS.
+ * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). The receiver admits web,
+ * Code Review, and Webhook Agent Ingest. Security Auto Analysis still uses its existing path.
  */
 export const STS_CLOUD_AGENT_NEXT_SESSION_PREPARE = {
   audience: 'cloud-agent-next',
@@ -501,9 +647,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = {
  * Skips Cloud Agent's balance check (`x-skip-balance-check`). The caller asserts that the session
  * does not bill the Kilo balance, an authority separate from the action's own. The scope is not
  * tied to a session or an owner: it names only the calling workload. STS policy decides which
- * workloads can mint it; today `web` and `kilo-code-review-worker`. Under STS (decisions M243 and
- * M246), the token grants no new authority: it only replaces the legacy internal key as the proof
- * where a bypass exists today.
+ * workloads can mint it. The token grants no new authority: it replaces the legacy internal key
+ * as the proof where the legacy path permits a bypass.
  * - (1) In a request with an STS action token, which today means only `session.prepare` through
  *   the authority preflight, the bypass token's workload must equal the action token's workload.
  *   `updateSession` never reads `x-skip-balance-check`, so a bypass sent with `session.update`
@@ -523,7 +668,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = {
  *   `router/handlers/session-creation-preflight.ts`. The two public Kilo prompt mutations in
  *   `kilo-facade/user-kilo-facade.ts` always refuse `x-skip-balance-check` with a 400 (M246), for
  *   every caller, a valid bypass token included; they are not token-check points.
- * Webhook Agent Ingest sends the bypass over a service binding, outside STS.
+ * Webhook Agent Ingest's token is accepted only for a single, non-batched
+ * `initiateFromKilocodeSessionV2` with customer authorization.
  */
 export const STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS = {
   audience: 'cloud-agent-next',
@@ -613,6 +759,11 @@ export const STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ = {
   scope: 'cloud-agent-next:widget-approval-key.read',
 } as const;
 
+export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:org-pending-interactions.forward',
+} as const;
+
 /**
  * A GitHub Actions job asks the web app to mint the one-hour catalog API token
  * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
@@ -622,9 +773,27 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+export const STS_WEB_MODELS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:models-health.read',
+} as const;
+
+export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
+
+/** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
+export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.watch.mint',
+} as const;
+
+/** Lets Auto Routing Benchmark request its approved bot's existing token from Web. */
+export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.benchmark.mint',
+} as const;
+
 /**
- * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
- * sync a new upstream opencode release (`POST /api/opencode/sync`).
+ * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
 export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
   audience: 'community-contributions-dashboard',
@@ -632,17 +801,113 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
 } as const;
 
 /**
+ * The web app imports one explicitly approved app account into UTS
+ * (`POST /internal/accounts/import`, `packages/uts-contracts` `UTS_ACCOUNT_IMPORT_SCOPE`). Only
+ * the production `web` workload is granted it (D151); UTS checks the workload again.
+ */
+export const STS_UTS_ACCOUNTS_IMPORT = {
+  audience: 'uts',
+  scope: 'uts:accounts.import',
+} as const;
+
+/**
+ * The web app asks UTS whether one app account exists (`POST /internal/accounts/check`), the
+ * read beside the import. Only the production `web` workload is granted it (D151).
+ */
+export const STS_UTS_ACCOUNTS_READ = {
+  audience: 'uts',
+  scope: 'uts:accounts.read',
+} as const;
+
+/**
+ * The notifications Worker asks UTS which mobile delivery registrations' grants are live
+ * (`POST /internal/grants/live`) before it sends to one, and the web app asks before a
+ * registration replaces another account's row. Only the production `notifications` and `web`
+ * workloads are granted it; UTS checks the workload again.
+ */
+export const STS_UTS_GRANTS_LIVE_READ = {
+  audience: 'uts',
+  scope: 'uts:grants.live.read',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_START = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.start',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.claim',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.resume',
+} as const;
+
+/** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+
+export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
+  audience: 'uts',
+  scope: 'uts:selected-organization-grants.current',
+} as const;
+
+/**
+ * The Cloud Agent workload issues one sandbox grant at launch
+ * (`POST /internal/sandbox-grants`, `packages/uts-contracts` `UTS_SANDBOX_GRANT_ISSUE_SCOPE`).
+ * Registered so a policy can grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_GRANT_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:sandbox-grant.issue',
+} as const;
+
+/**
+ * The same workload's sandbox broker mints one token per destination scope
+ * (`POST /internal/sandbox-tokens`, `UTS_SANDBOX_TOKEN_MINT_SCOPE`). Registered so a policy can
+ * grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_TOKEN_MINT = {
+  audience: 'uts',
+  scope: 'uts:sandbox-token.mint',
+} as const;
+
+export const STS_UTS_RUNTIME_HANDLE_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.issue',
+} as const;
+
+export const STS_UTS_RUNTIME_HANDLE_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.verify',
+} as const;
+
+export const STS_UTS_PREVIEW_SESSION_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:preview-session.issue',
+} as const;
+
+export const STS_UTS_PREVIEW_SESSION_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:preview-session.verify',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
  * app reads the revocation feed and ends or revokes a subject's sessions and credentials;
- * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange. The service-only scopes of
- * phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the usage publish to Usage
- * Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app (`STS_USAGE_RECORD`), O11y's
+ * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange; `uts:accounts.import` and
+ * `uts:accounts.read` are the web app's one-account import and its existence read (D151). The
+ * service-only scopes of phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the
+ * usage publish to Usage Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app
+ * (`STS_USAGE_RECORD`), O11y's
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
- * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), and the Bouncer scopes (`STS_BOUNCER_*`). The CI
- * scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
+ * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), the Bouncer scopes (`STS_BOUNCER_*`) and the
+ * migration proxy's reads through the GitHub relay (`STS_GITHUB_RELAY_MIGRATION_PROXY_READ`). The
+ * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
  * community contributions dashboard's opencode sync
  * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`).
  * The phase 2 C1 scopes are each one sender's call to the web app (the other `STS_WEB_*` pairs),
@@ -652,8 +917,8 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
  * the AI gateway's low-balance dispatch to the Notifications Worker
  * (`STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH`) and the web app's post-as-user call to Kilo Chat
  * (`STS_KILO_CHAT_MESSAGES_POST_AS_USER`).
- * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are the web app's and the Code Review
- * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action.
+ * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are calls to Cloud Agent's internal routes
+ * and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
  */
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
@@ -678,24 +943,59 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
+      'web:cloud-agent-bot.authorize',
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
+      'web:security-analysis.principal.resolve',
+      'web:work-grant-link.validate',
+      'web:cloud-agent-automation.authorize',
+      'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_MODELS_HEALTH_READ.scope,
+      STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
+      STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
+  [STS_CREDENTIAL_ISSUANCE_PUBLISH.audience]: { scopes: [STS_CREDENTIAL_ISSUANCE_PUBLISH.scope] },
   [STS_DENIED_PROBE.audience]: { scopes: [STS_DENIED_PROBE.scope] },
   'uts-feed': { scopes: ['uts-feed:revocation.read'] },
   uts: {
     scopes: [
+      'uts:authority.sync',
       'uts:subjects.revoke',
       'uts:browser-sessions.end',
+      'uts:device-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:delegation-renew',
+      'uts:bot-token.mint',
+      'uts:ci-bot-account.provision',
+      'uts:workflow-token.mint',
+      'uts:work-grant.revoke',
+      'uts:work-grant.derive',
+      'uts:work-grant.runtime',
+      STS_UTS_ACCOUNTS_IMPORT.scope,
+      STS_UTS_ACCOUNTS_READ.scope,
+      STS_UTS_ACCOUNTS_GUIDED_START.scope,
+      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
+      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
+      STS_UTS_GRANTS_LIVE_READ.scope,
+      STS_UTS_SANDBOX_GRANT_ISSUE.scope,
+      STS_UTS_SANDBOX_TOKEN_MINT.scope,
+      STS_UTS_RUNTIME_HANDLE_ISSUE.scope,
+      STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
+      STS_UTS_PREVIEW_SESSION_ISSUE.scope,
+      STS_UTS_PREVIEW_SESSION_VERIFY.scope,
+      STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
+  [STS_BYOK_KMS_CREATE.audience]: {
+    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
+  },
   o11y: {
     scopes: [
       STS_O11Y_API_METRICS_WRITE.scope,
@@ -703,15 +1003,24 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_O11Y_ALERTING_WRITE.scope,
     ],
   },
+  'ai-attribution': {
+    scopes: [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope],
+  },
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
+  },
+  [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
+    scopes: [
+      STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
+    ],
   },
   [STS_BOUNCER_DECIDE.audience]: {
     scopes: [
       STS_BOUNCER_DECIDE.scope,
       STS_BOUNCER_USAGE_WRITE.scope,
       STS_BOUNCER_SIGNUP_DECIDE.scope,
-      STS_BOUNCER_SIGNUP_HISTORY.scope,
     ],
   },
   'webhook-agent-ingest': {
@@ -735,8 +1044,20 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CODE_REVIEW_RETRY_FRESH.scope,
     ],
   },
+  'user-data-export': {
+    scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  },
+  [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
+    scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
+  },
   'session-ingest': {
-    scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
+    scopes: [
+      STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
+    ],
   },
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
@@ -753,13 +1074,19 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  // `auto-routing-benchmark:case-inference` and `:gateway-assignment` live in
-  // packages/auto-routing-contracts/src/benchmark-inference.ts.
+  'ai-gateway': {
+    scopes: [
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope,
+      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope,
+    ],
+  },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {
@@ -776,6 +1103,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
+      STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
   },
   'community-contributions-dashboard': {

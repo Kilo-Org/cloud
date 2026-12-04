@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -54,6 +55,7 @@ import {
   revokeDeviceSession,
   type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import {
   isNativeTokenAddressRateLimited,
   isNativeTokenUserRateLimited,
@@ -218,19 +220,20 @@ async function checkExistingProviderAccount(
  * refresh pair. The response shape stays the same, and the credential carries
  * the device session resolved by the caller.
  */
-function legacyTokenResponse(params: {
+async function legacyTokenResponse(params: {
   user: User;
   deviceSessionId: string;
   created: boolean;
   pendingLink?: PendingLinkResult;
 }) {
   captureMessage('native_token_legacy_long_lived_count: 1');
-  const token = generateApiToken(
+  const token = await generateApiToken(
     params.user,
     { deviceSessionId: params.deviceSessionId },
     { expiresIn: TOKEN_EXPIRY.thirtyDays }
   );
-  return NextResponse.json(
+  // The session is committed and the 30-day key signed before this response exists.
+  const response = NextResponse.json(
     {
       token,
       created: params.created,
@@ -238,6 +241,11 @@ function legacyTokenResponse(params: {
     },
     { status: 200 }
   );
+  const record = credentialIssuanceRecorder();
+  if (record) {
+    await record({ route: 'native_token', returnedRefresh: false });
+  }
+  return response;
 }
 
 const pendingLinkTokenSchema = z.string().trim().min(1).max(512).optional();
@@ -344,6 +352,12 @@ async function runNativeTokenExchange(
   telemetry: NativeTokenTelemetry,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) {
+    telemetry.requestRejected('legacy_credential_issuance_retired');
+    return refusal;
+  }
+
   // A body that did not parse is a transport error; a body that parsed but did
   // not match the schema is a request error. They stay separate so neither is
   // reported as an admission stage.
@@ -481,7 +495,8 @@ async function runNativeTokenExchange(
         const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
         await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-        return NextResponse.json(
+        // The ticket redemption and the session pair committed before this response exists.
+        const response = NextResponse.json(
           {
             token: credentials.token,
             refreshToken: credentials.refreshToken,
@@ -491,6 +506,11 @@ async function runNativeTokenExchange(
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
       const session = await createDeviceSession({
@@ -505,7 +525,7 @@ async function runNativeTokenExchange(
       const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
       await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user,
         deviceSessionId: sessionId,
         created: false,
@@ -784,7 +804,8 @@ async function runNativeTokenExchange(
       await checkNativeSignIn(request, result.user, 'email', admissionVerification);
 
       if (preparedCredentials) {
-        return NextResponse.json(
+        // The sign-in code is committed and the pair signed before this response exists.
+        const response = NextResponse.json(
           {
             token: preparedCredentials.token,
             refreshToken: preparedCredentials.refreshToken,
@@ -794,9 +815,14 @@ async function runNativeTokenExchange(
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user: result.user,
         deviceSessionId: preparedSessionId,
         created: result.isNew,
@@ -914,7 +940,8 @@ async function runNativeTokenExchange(
 
     if (refreshCredentials) {
       await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-      return NextResponse.json(
+      // The attested session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: refreshCredentials.token,
           refreshToken: refreshCredentials.refreshToken,
@@ -924,6 +951,11 @@ async function runNativeTokenExchange(
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_token', returnedRefresh: true });
+      }
+      return response;
     }
 
     if (data.supportsRefresh) {
@@ -934,7 +966,8 @@ async function runNativeTokenExchange(
       });
       sessionId = credentials.sessionId;
       await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-      return NextResponse.json(
+      // The device session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: credentials.token,
           refreshToken: credentials.refreshToken,
@@ -944,6 +977,11 @@ async function runNativeTokenExchange(
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_token', returnedRefresh: true });
+      }
+      return response;
     }
 
     sessionId ??= await createDeviceSession({
@@ -951,7 +989,7 @@ async function runNativeTokenExchange(
       userAgent: request.headers.get('user-agent') ?? undefined,
     });
     await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-    return legacyTokenResponse({
+    return await legacyTokenResponse({
       user: result.user,
       deviceSessionId: sessionId,
       created: result.isNew,

@@ -1,3 +1,4 @@
+import { readProviderSecret } from './secrets';
 /**
  * KiloClaw - Multi-tenant OpenClaw runtimes
  *
@@ -23,6 +24,7 @@ import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
 import { accessGatewayRoutes, publicRoutes, api, kiloclaw, platform, controller } from './routes';
 import { handleSnapshotRestoreQueue } from './queue/snapshot-restore';
 import { runScheduledActionNoticesSweep } from './scheduled/scheduled-action-notices';
+import { compareScheduledSecrets } from './secrets-compare';
 import { redactSensitiveParams } from './utils/logging';
 import { authMiddleware, internalApiMiddleware } from './auth';
 import { deriveGatewayToken } from './auth/gateway-token';
@@ -48,6 +50,10 @@ import { KILOCLAW_ACTIVE_INSTANCE_COOKIE } from './config';
 import { timingMiddleware } from './middleware/analytics';
 import type { RegistryEntry } from './durable-objects/kiloclaw-registry';
 import type { ProviderRoutingTarget } from './providers/types';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 // Export DOs (match wrangler.jsonc class_name bindings)
 export { KiloClawInstance } from './durable-objects/kiloclaw-instance';
@@ -136,15 +142,19 @@ function validateRequiredEnv(env: KiloClawEnv): string[] {
   return missing;
 }
 
-function missingGoogleBrokerEnv(env: KiloClawEnv): string[] {
+async function missingGoogleBrokerEnv(env: KiloClawEnv): Promise<string[]> {
   const missing: string[] = [];
-  if (!env.GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY) {
+  const [encryptionKey, clientSecret] = await Promise.all([
+    readProviderSecret(env, 'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'),
+    readProviderSecret(env, 'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET'),
+  ]);
+  if (!encryptionKey) {
     missing.push('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY');
   }
   if (!env.GOOGLE_WORKSPACE_OAUTH_CLIENT_ID) {
     missing.push('GOOGLE_WORKSPACE_OAUTH_CLIENT_ID');
   }
-  if (!env.GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET) {
+  if (!clientSecret) {
     missing.push('GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET');
   }
   return missing;
@@ -352,9 +362,13 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
 }
 
 async function requireControllerGoogleEnvVars(c: Context<AppEnv>, next: Next) {
-  const missing = missingGoogleBrokerEnv(c.env);
-  if (missing.length > 0) {
-    console.error('[CONFIG] Controller Google route missing bindings:', missing.join(', '));
+  const missing = await missingGoogleBrokerEnv(c.env).catch(() => null);
+  if (missing === null || missing.length > 0) {
+    if (missing === null) {
+      console.error('[CONFIG] Controller Google route could not read broker credentials');
+    } else {
+      console.error('[CONFIG] Controller Google route missing bindings:', missing.join(', '));
+    }
     return c.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }
@@ -1082,8 +1096,16 @@ app.all('*', async c => {
 
 export default class extends WorkerEntrypoint<KiloClawEnv> {
   fetch(request: Request) {
-    if (!didLogGoogleBrokerConfig) {
-      const missing = missingGoogleBrokerEnv(this.env);
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return this.#serve(request);
+    return exportSecrets(request, this.env, 'workers/kiloclaw').then(
+      response => response ?? this.#serve(request)
+    );
+  }
+
+  // A true private method: not exposed over RPC like the entrypoint's public methods.
+  async #serve(request: Request) {
+    if (!didLogGoogleBrokerConfig && (this.env.PROVIDER_SECRETS_SOURCE ?? 'legacy') === 'legacy') {
+      const missing = await missingGoogleBrokerEnv(this.env);
       if (missing.length > 0) {
         console.warn('[CONFIG] Google OAuth broker env incomplete:', missing.join(', '));
       } else {
@@ -1124,6 +1146,7 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
    * crons or any other handler running on this entrypoint.
    */
   async scheduled(_event: ScheduledController): Promise<void> {
+    compareScheduledSecrets(this.env, this.ctx);
     try {
       const result = await runScheduledActionNoticesSweep(this.env);
       if (result.processed > 0 || result.recovered > 0 || result.voidedStale > 0) {

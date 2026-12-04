@@ -1,11 +1,5 @@
 const mockHeaders = jest.fn();
-const mockSession = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockSession(...args),
-}));
 
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
@@ -21,8 +15,9 @@ import {
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   canIssueLegacyOrganizationToken,
   createControlTokenForRequest,
@@ -62,7 +57,6 @@ beforeEach(async () => {
     kilo_user_id: user.id,
     role: 'member',
   });
-  mockSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: user.web_session_pepper });
 });
 
 afterEach(async () => {
@@ -110,7 +104,11 @@ function bearer(token: string) {
   return new Headers({ authorization: `Bearer ${token}` });
 }
 
-function signedClaims(extra: Record<string, unknown>, secret = NEXTAUTH_SECRET) {
+async function sessionHeaders() {
+  return new Headers({ cookie: await scopedWebSessionCookie(user) });
+}
+
+function signedClaims(extra: Record<string, unknown>, secret = getEnvVariable('NEXTAUTH_SECRET')) {
   const now = Math.floor(Date.now() / 1000);
   return jwt.sign(
     {
@@ -148,13 +146,16 @@ for (const enabled of [false, true]) {
         };
         const headers =
           auth === 'cookie'
-            ? new Headers({ cookie: 'next-auth.session-token=test-session' })
+            ? await sessionHeaders()
             : bearer(signedClaims({ exp: Math.floor(Date.now() / 1000) + legacyLifetimes[auth] }));
         for (const body of [undefined, '', '{', '{}']) {
           const response = await request(headers, body);
           expect(response.status).toBe(200);
           const result = await response.json();
-          const claims = jwt.verify(result.token, NEXTAUTH_SECRET) as jwt.JwtPayload;
+          const claims = jwt.verify(
+            result.token,
+            getEnvVariable('NEXTAUTH_SECRET')
+          ) as jwt.JwtPayload;
           expect(claims).toMatchObject({
             kiloUserId: user.id,
             organizationId: orgId,
@@ -180,7 +181,7 @@ for (const enabled of [false, true]) {
     );
 
     test('rejects an empty Authorization header even with a valid session cookie', async () => {
-      const headers = new Headers({ cookie: 'next-auth.session-token=test-session' });
+      const headers = await sessionHeaders();
       headers.set('authorization', '');
 
       for (const body of [undefined, '', '{', '{}']) {
@@ -195,10 +196,14 @@ for (const enabled of [false, true]) {
       'preserves legacy human tokens with deviceAuthRequestCode and %s-second lifetime',
       async expiresIn => {
         const response = await request(
-          bearer(generateApiToken(user, { deviceAuthRequestCode: 'legacy-login' }, { expiresIn }))
+          bearer(
+            await generateApiToken(user, { deviceAuthRequestCode: 'legacy-login' }, { expiresIn })
+          )
         );
         expect(response.status).toBe(200);
-        expect(jwt.verify((await response.json()).token, NEXTAUTH_SECRET)).toMatchObject({
+        expect(
+          jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'))
+        ).toMatchObject({
           organizationId: orgId,
         });
       }
@@ -222,7 +227,7 @@ for (const enabled of [false, true]) {
           })
           .returning();
         const headers = bearer(
-          generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 })
+          await generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 })
         );
         await expect(canIssueLegacyOrganizationToken(headers, user)).resolves.toBe(
           state === 'active'
@@ -240,7 +245,7 @@ for (const enabled of [false, true]) {
         .where(eq(kilocode_users.id, user.id));
       user = { ...user, api_token_pepper: null };
       const response = await request(
-        bearer(generateApiToken(user, undefined, { expiresIn: 3600 }))
+        bearer(await generateApiToken(user, undefined, { expiresIn: 3600 }))
       );
       expect(response.status).toBe(200);
       const stored = await db.query.kilocode_users.findFirst({
@@ -257,10 +262,10 @@ for (const enabled of [false, true]) {
           .set({ role })
           .where(eq(organization_memberships.organization_id, orgId));
         const response = await request(
-          bearer(generateApiToken(user, undefined, { expiresIn: 3600 }))
+          bearer(await generateApiToken(user, undefined, { expiresIn: 3600 }))
         );
         expect(response.status).toBe(200);
-        const claims = jwt.verify((await response.json()).token, NEXTAUTH_SECRET);
+        const claims = jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'));
         expect(claims).toMatchObject({ organizationRole: role });
       }
     );
@@ -304,7 +309,7 @@ for (const enabled of [false, true]) {
       const token = signedClaims(extras[kind]);
       if (kind !== 'exchange-only') {
         await expect(
-          verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+          verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
             audience: 'kilo-api',
             mode: 'allow-legacy',
           })
@@ -333,7 +338,7 @@ for (const enabled of [false, true]) {
       if (kind === 'wrong-user') {
         const other = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
         userIds.push(other.id);
-        token = generateApiToken(other, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+        token = await generateApiToken(other, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
       }
       if (kind === 'revoked-pepper') {
         const pepper = crypto.randomUUID();
@@ -360,7 +365,9 @@ for (const enabled of [false, true]) {
         expect(
           (
             await request(
-              bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+              bearer(
+                await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+              ),
               body
             )
           ).status
@@ -371,13 +378,13 @@ for (const enabled of [false, true]) {
 
     test('keeps explicit delegation gated and separate from legacy issuance', async () => {
       const response = await request(
-        bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
         '{"resource":"api"}'
       );
       expect(response.status).toBe(enabled ? 200 : 503);
       const result = await response.json();
       if (enabled) {
-        expect(jwt.verify(result.token, NEXTAUTH_SECRET)).toMatchObject({
+        expect(jwt.verify(result.token, getEnvVariable('NEXTAUTH_SECRET'))).toMatchObject({
           aud: 'kilo-api',
           tokenPurpose: 'delegated-workload',
           credentialExchange: false,
@@ -417,12 +424,15 @@ describe('explicit organization access', () => {
     async role => {
       await inherited(role);
       for (const headers of [
-        new Headers(),
-        bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        await sessionHeaders(),
+        bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
       ]) {
         const response = await request(headers, '{"resource":"api"}');
         expect(response.status).toBe(200);
-        const claims = jwt.verify((await response.json()).token, NEXTAUTH_SECRET) as jwt.JwtPayload;
+        const claims = jwt.verify(
+          (await response.json()).token,
+          getEnvVariable('NEXTAUTH_SECRET')
+        ) as jwt.JwtPayload;
         expect(claims).toMatchObject({
           organizationId: orgId,
           organizationRole: role,
@@ -440,7 +450,7 @@ describe('explicit organization access', () => {
     'denies inherited %s explicit issuance',
     async role => {
       await inherited(role);
-      const response = await request(new Headers(), '{"resource":"api"}');
+      const response = await request(await sessionHeaders(), '{"resource":"api"}');
       expect(response.status).toBe(role === 'member' ? 404 : 403);
       expect(await auditLogs()).toEqual([]);
     }
@@ -453,7 +463,7 @@ describe('explicit organization access', () => {
     expect(
       (
         await request(
-          bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+          bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
           '{"resource":"api"}'
         )
       ).status
@@ -471,7 +481,7 @@ describe('explicit organization access', () => {
       .update(organizations)
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, orgId));
-    expect((await request(new Headers(), '{"resource":"api"}')).status).toBe(404);
+    expect((await request(await sessionHeaders(), '{"resource":"api"}')).status).toBe(404);
     expect(await auditLogs()).toEqual([]);
   });
 
@@ -482,8 +492,8 @@ describe('explicit organization access', () => {
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
     for (const body of ['{"resource":"api"}', undefined]) {
       for (const headers of [
-        new Headers(),
-        bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        await sessionHeaders(),
+        bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
       ]) {
         const response = await request(headers, body);
         expect(response.status).toBe(404);
@@ -496,7 +506,7 @@ describe('explicit organization access', () => {
   test('keeps a global admin to the real organization role', async () => {
     await inherited('billing_manager');
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
-    const response = await request(new Headers(), '{"resource":"api"}');
+    const response = await request(await sessionHeaders(), '{"resource":"api"}');
     expect(response.status).toBe(403);
     expect(await response.json()).not.toHaveProperty('token');
     expect(await auditLogs()).toEqual([]);
@@ -505,9 +515,11 @@ describe('explicit organization access', () => {
   test('issues to a global admin who is a real organization owner', async () => {
     await inherited('owner');
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
-    const response = await request(new Headers(), '{"resource":"api"}');
+    const response = await request(await sessionHeaders(), '{"resource":"api"}');
     expect(response.status).toBe(200);
-    expect(jwt.verify((await response.json()).token, NEXTAUTH_SECRET)).toMatchObject({
+    expect(
+      jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'))
+    ).toMatchObject({
       organizationRole: 'owner',
     });
     expect(await auditLogs()).toHaveLength(1);
@@ -517,15 +529,17 @@ describe('explicit organization access', () => {
     'preserves inherited %s attribution policy',
     async role => {
       await inherited(role);
-      const response = await request(new Headers(), '{"resource":"attribution"}');
+      const response = await request(await sessionHeaders(), '{"resource":"attribution"}');
       expect(response.status).toBe(role === 'owner' ? 200 : 403);
       if (role === 'owner') {
         const { token } = await response.json();
-        expect(jwt.verify(token, NEXTAUTH_SECRET)).toMatchObject({
+        expect(jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'))).toMatchObject({
           organizationRole: 'owner',
           aud: 'ai-attribution',
         });
-        expect(await validateKiloToken(`Bearer ${token}`, NEXTAUTH_SECRET)).toMatchObject({
+        expect(
+          await validateKiloToken(`Bearer ${token}`, getEnvVariable('NEXTAUTH_SECRET'))
+        ).toMatchObject({
           success: true,
           organizationId: orgId,
           organizationRole: 'owner',
@@ -538,7 +552,9 @@ describe('explicit organization access', () => {
     await inherited('owner');
     await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', {
-        headers: bearer(generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
+        headers: bearer(
+          await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+        ),
         organizationId: orgId,
       })
     ).rejects.toThrow('Unauthorized resource delegation request');

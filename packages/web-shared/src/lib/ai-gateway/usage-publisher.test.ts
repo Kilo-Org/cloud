@@ -1,6 +1,6 @@
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -38,32 +38,26 @@ const payload: LlmUsageQueueMessage = {
     provider: 'openrouter',
     model: 'synthetic-model',
     requested_model: 'synthetic-model',
-    cache_discount: null,
     has_error: false,
-    abuse_classification: 0,
     organization_id: null,
     inference_provider: null,
     project_id: null,
   },
   metadata: {
+    ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
     message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
     http_x_vercel_ja4_digest: null,
     system_prompt_length: null,
     http_user_agent: null,
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
-    upstream_id: null,
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     is_byok: null,
     is_user_byok: false,
@@ -90,18 +84,20 @@ const payload: LlmUsageQueueMessage = {
 
 const config = jest.requireMock<{
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 }>('@kilocode/web-shared/lib/config.server');
 const mockFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
-const originalRegion = process.env.VERCEL_REGION;
 let warn: jest.SpiedFunction<typeof console.warn>;
 let info: jest.SpiedFunction<typeof console.info>;
 
 beforeEach(() => {
-  delete process.env.VERCEL_REGION;
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-publisher-secret';
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_REGION: undefined,
+    USAGE_PUBLISHER_AUTH: 'legacy',
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
+  });
   mockFetch.mockReset();
   jest.mocked(captureException).mockClear();
   jest.spyOn(globalThis, 'fetch').mockImplementation(mockFetch);
@@ -110,8 +106,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalRegion === undefined) delete process.env.VERCEL_REGION;
-  else process.env.VERCEL_REGION = originalRegion;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -121,7 +115,7 @@ function expectUnavailableWarning(
   duplicatePossible = false,
   configured: { url?: string; secret?: string } = {
     url: config.USAGE_INGEST_URL,
-    secret: config.USAGE_INGEST_PUBLISH_SECRET,
+    secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
   }
 ) {
   expect(warn.mock.calls).toEqual([
@@ -205,10 +199,11 @@ describe('enqueueUsage', () => {
       redirect: 'manual',
     });
     expect(JSON.parse(mockFetch.mock.calls[0][1]?.body as string).metadata).toMatchObject({
-      user_prompt_prefix: null,
-      system_prompt_prefix: null,
-      abuse_delay: null,
-      abuse_downgraded_from: null,
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
     });
     expect(timeout).toHaveBeenCalledWith(USAGE_ENQUEUE_TIMEOUT_MS);
     expect(read).not.toHaveBeenCalled();
@@ -218,7 +213,8 @@ describe('enqueueUsage', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'reports publisher_not_configured without %s and makes no network call',
     async key => {
-      config[key] = '';
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload)).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -384,8 +380,12 @@ describe('enqueueUsage transient retries', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'does not attempt or retry missing %s',
     async key => {
-      const configured = { ...config };
-      config[key] = '';
+      const configured = {
+        url: config.USAGE_INGEST_URL,
+        secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
+      };
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -393,11 +393,8 @@ describe('enqueueUsage transient retries', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       // Check the value that is still set; the emptied one would match any string.
       expectUnavailableWarning('publisher_not_configured', false, {
-        url: key === 'USAGE_INGEST_URL' ? undefined : configured.USAGE_INGEST_URL,
-        secret:
-          key === 'USAGE_INGEST_PUBLISH_SECRET'
-            ? undefined
-            : configured.USAGE_INGEST_PUBLISH_SECRET,
+        url: key === 'USAGE_INGEST_URL' ? undefined : configured.url,
+        secret: key === 'USAGE_INGEST_PUBLISH_SECRET' ? undefined : configured.secret,
       });
     }
   );
@@ -475,7 +472,7 @@ describe('enqueueUsage transient retries', () => {
         expect(received).toEqual([
           {
             method: 'POST',
-            authorization: `Bearer ${config.USAGE_INGEST_PUBLISH_SECRET}`,
+            authorization: `Bearer ${process.env.USAGE_INGEST_PUBLISH_SECRET}`,
             body: JSON.stringify(wirePayload),
           },
         ]);

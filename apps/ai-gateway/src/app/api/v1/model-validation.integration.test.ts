@@ -25,15 +25,20 @@ jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
-  getDirectByokCatalogModelIds: jest.fn(async () => new Set()),
+  getDirectByokCatalogServing: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: jest.requireActual('@kilocode/web-shared/lib/ai-gateway/byok')
@@ -66,7 +71,7 @@ jest.mock('../../../../../../services/cloud-agent-next/src/logger', () => ({
   },
 }));
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   KILO_API_AUDIENCE,
@@ -87,6 +92,7 @@ const { getAvailableModelsForOrganization } = jest.requireMock(
 );
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
+const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 
 // Load the real Worker implementations at runtime without adding Worker ambient
 // types and their transitive service graph to the web TypeScript project.

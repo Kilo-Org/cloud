@@ -1,8 +1,8 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@/lib/code-reviews/telemetry/review-health-aggregate', () => ({
   collectCodeReviewOutcome: jest.fn(),
@@ -74,7 +74,7 @@ describe('route module without CRON_SECRET', () => {
 
   it('imports and returns 401 without collecting', async () => {
     jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: '' }));
+    delete process.env.CRON_SECRET;
     jest.doMock('@/lib/code-reviews/telemetry/review-health-aggregate', () => ({
       collectCodeReviewOutcome: isolatedOutcomeMock,
       collectCodeReviewOpenStock: isolatedOpenStockMock,

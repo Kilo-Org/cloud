@@ -6,7 +6,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get BOUNCER_URL() {
     return mockConfigState.bouncerUrl;
   },
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
@@ -54,7 +53,17 @@ beforeAll(() => {
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 global.fetch = mockFetch;
 
+beforeEach(() => {
+  // Both apps install the auth in `instrumentation.ts`; these tests do the same, so every call
+  // carries its route's token. The STS describe below installs its own.
+  globalThis.__kilocodeBouncerAuth = {
+    headers: async ({ scope }) => ({ authorization: `Bearer token-for-${scope}` }),
+    refused: () => undefined,
+  };
+});
+
 afterEach(() => {
+  globalThis.__kilocodeBouncerAuth = undefined;
   mockFetch.mockReset();
   mockConfigState.bouncerUrl = 'https://bouncer.example.com';
   jest.restoreAllMocks();
@@ -772,9 +781,9 @@ describe('STS headers from the installed Bouncer auth', () => {
   const refused = jest.fn<BouncerAuth['refused']>();
 
   beforeEach(() => {
-    // No legacy secret anywhere: a read of it would fail the call.
-    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
-      throw new Error('the legacy secret was read');
+    // No server secret anywhere: a read of it would fail the call.
+    globalThis.__kilocodeServerSecretRead = jest.fn(async () => {
+      throw new Error('the server secret was read');
     });
     headersOf.mockImplementation(async ({ scope }) => ({
       'x-kilo-caller': 'kilocode-app',
@@ -786,7 +795,7 @@ describe('STS headers from the installed Bouncer auth', () => {
 
   afterEach(() => {
     globalThis.__kilocodeBouncerAuth = undefined;
-    globalThis.__kilocodeInternalApiSecretRead = undefined;
+    globalThis.__kilocodeServerSecretRead = undefined;
     headersOf.mockReset();
     refused.mockReset();
   });
@@ -882,13 +891,12 @@ describe('STS headers from the installed Bouncer auth', () => {
     }
   );
 
-  it('sends neither the caller nor any credential when nothing is installed', async () => {
+  it('sends nothing when nothing is installed, since no call goes out without a token', async () => {
     globalThis.__kilocodeBouncerAuth = undefined;
-    await decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
-    const { headers } = sent();
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-kilo-caller')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBeNull();
+    await expect(
+      decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
+    ).resolves.toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   function authorizationOf(index: number): string | null {
@@ -928,12 +936,12 @@ describe('STS headers from the installed Bouncer auth', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('neither reports nor resends a 401 to a call without a token, and never resends a plain 403', async () => {
+  it('sends nothing for a call without a token, and never resends a plain 403', async () => {
     headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-app' });
     mockFetch.mockImplementation(async () => new Response(null, { status: 401 }));
     await decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
     expect(refused).not.toHaveBeenCalled();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
 
     mockFetch.mockClear();
     mockFetch.mockImplementation(async () => new Response(null, { status: 403 }));
@@ -943,30 +951,34 @@ describe('STS headers from the installed Bouncer auth', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('sends the token without x-internal-api-key and never reads INTERNAL_API_SECRET', async () => {
+  it('sends the token without x-internal-api-key and never reads the server secret', async () => {
     const verdict = { enforced: false, spendWatch: false, flags: [] };
     mockFetch.mockResolvedValue(Response.json(verdict));
     await expect(
       decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
     ).resolves.toEqual(verdict);
-    expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
+    expect(globalThis.__kilocodeServerSecretRead).not.toHaveBeenCalled();
     const { headers } = sent();
     expect(headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
     expect(headers.get('x-internal-api-key')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
   });
 
-  it('sends no credential after a token miss', async () => {
+  it('does not send a credit event after a token miss and lets the outbox retry', async () => {
     headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-app' });
-    await deliverCreditEvent({
+    const result = await deliverCreditEvent({
       type: 'charge.failed',
       eventId: 'evt-sts-miss',
       userId: 'user-1',
     });
-    const { headers } = sent();
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBeNull();
-    expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(globalThis.__kilocodeServerSecretRead).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      delivered: false,
+      permanent: false,
+      status: null,
+      error: 'sts_token_unavailable',
+    });
   });
 
   it.each([
@@ -991,12 +1003,17 @@ describe('STS headers from the installed Bouncer auth', () => {
     }
   );
 
-  it('sends no credential when the token headers cannot be read', async () => {
+  it('sends nothing when the token headers cannot be read', async () => {
     headersOf.mockRejectedValue(new Error('auth failed'));
-    await deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-auth', userId: 'user-1' });
-    const { headers } = sent();
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBeNull();
+    await expect(
+      deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-auth', userId: 'user-1' })
+    ).resolves.toEqual({
+      delivered: false,
+      permanent: false,
+      status: null,
+      error: 'sts_token_unavailable',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('asks for no token when the endpoint is unconfigured', async () => {
@@ -1027,9 +1044,9 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
   let warn: jest.SpiedFunction<typeof console.warn>;
 
   beforeEach(() => {
-    // No legacy secret anywhere: a read of it would fail the call.
-    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
-      throw new Error('the legacy secret was read');
+    // No server secret anywhere: a read of it would fail the call.
+    globalThis.__kilocodeServerSecretRead = jest.fn(async () => {
+      throw new Error('the server secret was read');
     });
     headersOf.mockImplementation(async ({ scope }) => ({
       'x-kilo-caller': 'kilocode-ai-gateway',
@@ -1042,7 +1059,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
 
   afterEach(() => {
     globalThis.__kilocodeBouncerAuth = undefined;
-    globalThis.__kilocodeInternalApiSecretRead = undefined;
+    globalThis.__kilocodeServerSecretRead = undefined;
     headersOf.mockReset();
     refused.mockReset();
   });
@@ -1250,11 +1267,11 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     }
   );
 
-  it('never retries the refusal of a call that carried no token', async () => {
+  it('sends nothing for a call that carried no token, so there is no refusal to retry', async () => {
     headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-ai-gateway' });
     mockFetch.mockImplementation(async () => preHandlerStsRefusal());
     await expect(anonymousDecide()).resolves.toBeNull();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -1421,14 +1438,6 @@ describe('a decide whose STS mint hangs', () => {
       waitUntil: () => undefined,
       log: () => undefined,
     });
-    // Bouncer answers only when the call's signal aborts, as a hung request would.
-    mockFetch.mockImplementation(async (_url, init) => {
-      const aborted = Promise.withResolvers<Response>();
-      const signal = init?.signal;
-      if (signal?.aborted) aborted.reject(signal.reason);
-      signal?.addEventListener('abort', () => aborted.reject(signal.reason));
-      return await aborted.promise;
-    });
   });
 
   afterEach(() => {
@@ -1436,15 +1445,7 @@ describe('a decide whose STS mint hangs', () => {
     jest.useRealTimers();
   });
 
-  function withoutCredential(): void {
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBeNull();
-    expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
-  }
-
-  it('waits for the token out of the decide timeout and ends at that timeout', async () => {
+  it('waits for the token out of the decide timeout, then fails without sending', async () => {
     let settled = false;
     const call = decide(
       { requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' },
@@ -1453,12 +1454,12 @@ describe('a decide whose STS mint hangs', () => {
       settled = true;
       return verdict;
     });
-    await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS);
-    withoutCredential();
-    await jest.advanceTimersByTimeAsync(1000 - BOUNCER_TOKEN_WAIT_MS - 1);
+    await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS - 1);
     expect(settled).toBe(false);
     await jest.advanceTimersByTimeAsync(1);
     await expect(call).resolves.toBeNull();
+    // No token arrived, so the call is not sent at all.
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('cuts the token wait at a decide timeout shorter than the wait', async () => {
@@ -1472,10 +1473,9 @@ describe('a decide whose STS mint hangs', () => {
     });
     await jest.advanceTimersByTimeAsync(99);
     expect(settled).toBe(false);
-    expect(mockFetch).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     await expect(call).resolves.toBeNull();
-    withoutCredential();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 

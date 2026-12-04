@@ -3,8 +3,16 @@ import {
   type CloudAgentRootSessionSummary,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
 } from '@kilocode/session-ingest-contracts';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decideBalanceBypass } from '../internal-service-auth.js';
+import {
+  serviceToken,
+  stubKeySet,
+  testSigner,
+  type TestSigner,
+} from '../internal-service-auth.test-fixture.js';
 
 const { getPgDbMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -34,6 +42,7 @@ vi.mock('cloudflare:workers', () => ({
 
 import type { KiloSdkStoredMessage } from '../session-ingest-binding';
 import type { Env } from '../types';
+import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import {
   handleKiloFacadeRequest,
   publicCloudAgentDirectory,
@@ -106,7 +115,7 @@ function mockPendingOwnershipRows(results: PendingOwnershipFixture[][]) {
   return { select, from, leftJoin, where, limit };
 }
 
-function envStub(): Env {
+function envStub(stop?: SandboxSessionV2['stop']): Env {
   return {
     SESSION_INGEST: {
       resolveCloudAgentRootSessionForKiloSession: vi.fn(),
@@ -116,9 +125,52 @@ function envStub(): Env {
     },
     SANDBOX_SESSION: {
       idFromName: vi.fn(() => 'sandbox-session-do-id'),
-      get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1') })),
+      get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1'), stop })),
     },
   } as unknown as Env;
+}
+
+/** One signer per file: the receiver's module-scope verifier caches the first key set it fetches. */
+let bypassSigner: TestSigner | undefined;
+
+/**
+ * Headers carrying a fixture-signed `balance.bypass` token for `web`. As a control, the receiver's
+ * own bypass decision admits exactly these headers for this authenticated user under `sts-only`,
+ * so a facade refusal below comes from the facade's rule, not from a token the verifier rejects.
+ */
+async function verifierAdmittedBypassHeaders(
+  env: Env,
+  user: { userId: string; authToken: string }
+) {
+  bypassSigner ??= await testSigner();
+  const headers = {
+    'x-skip-balance-check': 'true',
+    [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await serviceToken(bypassSigner, {
+      scope: 'cloud-agent-next:balance.bypass',
+    }),
+  };
+  stubKeySet(bypassSigner);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    await expect(
+      decideBalanceBypass({
+        site: 'balance',
+        request: new Request('http://worker.test/trpc/start', { method: 'POST', headers }),
+        env,
+        executionCtx: undefined,
+        delegatedAuthority: false,
+        ...user,
+      })
+    ).resolves.toEqual({ kind: 'sts', workload: 'web' });
+  } finally {
+    vi.unstubAllGlobals();
+    log.mockRestore();
+  }
+  return headers;
+}
+
+function stsEnv(): Env {
+  return { ...envStub(), INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
 }
 
 function sdkSessionInfo(id: string, directory = '/workspace/root') {
@@ -766,8 +818,9 @@ describe('handleKiloFacadeRequest', () => {
 
   it('opens the system event feed for an owned root without waking the runtime', async () => {
     const env = envStub();
+    const ctx = { waitUntil: vi.fn() };
     const systemFeed = vi.fn(
-      () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
+      async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
     );
 
     const response = await handleKiloFacadeRequest({
@@ -775,6 +828,7 @@ describe('handleKiloFacadeRequest', () => {
         `http://worker.test/kilo/cloud-agent/event?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
       ),
       env,
+      ctx,
       userId: 'usr_1',
       deps: {
         resolveRootSessionForKiloSession: vi.fn(async () => ({
@@ -788,6 +842,7 @@ describe('handleKiloFacadeRequest', () => {
     expect(response.headers.get('content-type')).toContain('text/event-stream');
     expect(systemFeed).toHaveBeenCalledWith({
       env,
+      ctx,
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       kiloSessionId,
@@ -2169,6 +2224,37 @@ describe('handleKiloFacadeRequest', () => {
     expect(admitPrompt).not.toHaveBeenCalled();
   });
 
+  it('refuses prompt_async balance bypass even with a verifier-admitted bypass token and user', async () => {
+    const validatePromptBalance = vi.fn();
+    const admitPrompt = vi.fn();
+    const env = stsEnv();
+    const user = { userId: 'usr_1', authToken: 'validated-token' };
+    const bypassHeaders = await verifierAdmittedBypassHeaders(env, user);
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/prompt_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...bypassHeaders },
+        body: JSON.stringify({ parts: [{ type: 'text', text: 'local acceptance' }] }),
+      }),
+      env,
+      ...user,
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+        validatePromptBalance,
+        admitPrompt,
+      },
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_BYPASS_UNSUPPORTED',
+    });
+    expect(validatePromptBalance).not.toHaveBeenCalled();
+    expect(admitPrompt).not.toHaveBeenCalled();
+  });
+
   it('does not support synchronous prompt mutation or admit its body', async () => {
     const validatePromptBalance = vi.fn();
     const admitPrompt = vi.fn();
@@ -2288,6 +2374,29 @@ describe('handleKiloFacadeRequest', () => {
       env: expect.anything(),
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
+    });
+  });
+
+  it('returns a conflict when workspace preparation cannot be stopped yet', async () => {
+    const env = envStub(async () => ({ state: 'workspace-stop-retry' }));
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/abort`, {
+        method: 'POST',
+      }),
+      env,
+      userId: 'user-1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_WORKSPACE_STOP_RETRY_REQUIRED',
+      message: 'Could not stop workspace preparation. Try Stop again.',
     });
   });
 
@@ -3353,5 +3462,47 @@ describe('hosted native routes', () => {
       error: 'KILO_BALANCE_BYPASS_UNSUPPORTED',
     });
     expect(validatePromptBalance).not.toHaveBeenCalled();
+  });
+
+  it('refuses a verifier-admitted bypass on the native command route; without the skip header the payer pays', async () => {
+    const env = stsEnv();
+    const user = { userId: 'usr_1', authToken: 'token' };
+    const bypassHeaders = await verifierAdmittedBypassHeaders(env, user);
+    const refused = vi.fn();
+    const withSkip = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        headers: bypassHeaders,
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env,
+      ...user,
+      deps: hostedDeps({ validatePromptBalance: refused }),
+    });
+    expect(withSkip.status).toBe(400);
+    await expect(withSkip.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_BYPASS_UNSUPPORTED',
+    });
+    expect(refused).not.toHaveBeenCalled();
+
+    const validatePromptBalance = vi.fn(async () => ({
+      success: false as const,
+      status: 402 as const,
+      message: 'Insufficient credits',
+    }));
+    const withoutSkip = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        headers: {
+          [BALANCE_BYPASS_AUTHORIZATION_HEADER]: bypassHeaders[BALANCE_BYPASS_AUTHORIZATION_HEADER],
+        },
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env,
+      ...user,
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(withoutSkip.status).toBe(402);
+    expect(validatePromptBalance).toHaveBeenCalledOnce();
   });
 });

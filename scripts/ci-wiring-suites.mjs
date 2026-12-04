@@ -12,10 +12,14 @@ export const wiringSuites = [
   'scripts/changed-workspaces.test.mjs',
   'scripts/changes-filter-retry.test.mjs',
   'scripts/typecheck-ci.test.mjs',
+  'scripts/deploy-bundle.test.mjs',
   'scripts/deployment-workflows.test.mjs',
+  'scripts/preserve-kiloclaw-image.test.mjs',
+  'scripts/vercel-live-commit.test.mjs',
+  'scripts/vercel-app-decision.test.mjs',
+  'scripts/workflow-fingerprint.test.mjs',
   'scripts/main-workflow-failure.test.mjs',
   'scripts/production-deploy-failure.test.mjs',
-  'scripts/copy-secrets-to-infisical.test.mjs',
   'scripts/meta-janitor-approve.test.mjs',
   'scripts/mobile-sbom-workflow.test.mjs',
   'scripts/sts-deployment-watch.test.mjs',
@@ -25,6 +29,7 @@ export const wiringSuites = [
   'scripts/r2-temp-credentials.test.mjs',
   'scripts/sts-bundle-action.test.mjs',
   'scripts/cloud-agent-e2e-workflow.test.mjs',
+  'scripts/ci/mcp-catalog-token.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

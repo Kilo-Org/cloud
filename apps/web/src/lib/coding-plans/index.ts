@@ -7,7 +7,7 @@ import { and, eq, inArray, isNotNull, ne, notInArray, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 
 import type { CodingPlanInventoryCredentialEnvelope } from '@kilocode/db/schema-types';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   createByokDataKey,
@@ -849,7 +849,8 @@ export async function uploadKeysToInventory(
   if (plan.providerId !== providerId) {
     throw new Error(`Plan "${planId}" does not match provider "${providerId}".`);
   }
-  if (!BYOK_ENCRYPTION_KEY) {
+  const fingerprintKey = await readServerSecret('BYOK_ENCRYPTION_KEY');
+  if (!fingerprintKey) {
     throw new Error('BYOK encryption is not configured');
   }
 
@@ -915,7 +916,7 @@ export async function uploadKeysToInventory(
             upstream_plan_id: entry.upstreamPlanId,
             upstream_usage_id: normalizedResults[index]?.upstreamUsageId ?? null,
             ...sealCodingPlanInventoryCredential(entry.apiKey, dataKeys[index]),
-            credential_fingerprint: codingPlanCredentialFingerprint(entry.apiKey),
+            credential_fingerprint: codingPlanCredentialFingerprint(fingerprintKey, entry.apiKey),
             status: 'available' as const,
           }))
         )
@@ -1208,7 +1209,8 @@ export async function replaceInventoryCredential(
   adminUserId: string,
   options: InventoryReplacementOptions = {}
 ): Promise<void> {
-  if (!BYOK_ENCRYPTION_KEY) {
+  const fingerprintKey = await readServerSecret('BYOK_ENCRYPTION_KEY');
+  if (!fingerprintKey) {
     throw inventoryReplacementError('BYOK encryption is not configured');
   }
 
@@ -1243,7 +1245,7 @@ export async function replaceInventoryCredential(
   if (!normalizedApiKey) {
     throw inventoryReplacementError(`A replacement ${plan.providerName} API key is required.`);
   }
-  const replacementFingerprint = codingPlanCredentialFingerprint(normalizedApiKey);
+  const replacementFingerprint = codingPlanCredentialFingerprint(fingerprintKey, normalizedApiKey);
   if (replacementFingerprint === credential.credentialFingerprint) {
     throw inventoryReplacementError(
       `Replacement ${plan.providerName} credential must be different from the current credential.`

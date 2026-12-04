@@ -15,6 +15,7 @@ import { handleRequest } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
+import { failManagerSigning } from './manager-signer-faults';
 import { resetDenialObject, resetLeaseObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { config, env } from './test-env';
@@ -27,7 +28,7 @@ const authority: MintAuthority = {
   policies: loadPolicies({
     'bouncer-watch.yaml': `
 workload: bouncer-watch
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -39,7 +40,7 @@ dynamic:
 `,
     'replica-reader.yaml': `
 workload: replica-reader
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -51,21 +52,21 @@ dynamic:
 `,
     'plain-worker.yaml': `
 workload: plain-worker
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
 `,
     'staging-worker.yaml': `
 workload: staging-worker
-environments: [staging]
+environments: [production]
 identity:
   kind: worker-binding
 secrets: []
 `,
     'ci-migrate.yaml': `
 workload: ci-migrate
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: acme/repo
@@ -245,7 +246,7 @@ function issued(result: LeaseResult): Extract<LeaseResult, { status: 'ok' }> {
 /** A creation request straight to the lease object, as `serveLease` sends it. */
 function objectRequest(overrides: Partial<LeaseCreateRequest> = {}): LeaseCreateRequest {
   return {
-    environment: 'development',
+    environment: 'staging',
     caller: {
       workload: 'bouncer-watch',
       identity: 'worker-binding',
@@ -363,7 +364,7 @@ describe('worker-binding lease', () => {
         body: {
           dynamicSecretName: 'replica-read',
           projectSlug: 'test-project',
-          environmentSlug: 'development',
+          environmentSlug: 'staging',
           path: '/dynamic/replica-read',
           ttl: '3600s',
         },
@@ -373,7 +374,7 @@ describe('worker-binding lease', () => {
     expect(events.map(event => event.type)).toEqual(['ai.kilo.sts.lease.created']);
     expect(events[0].data.attributes).toEqual({
       workload: 'bouncer-watch',
-      environment: 'development',
+      environment: 'staging',
       identity: 'worker-binding',
       channel: 'worker-binding',
       grant: 'replica-read',
@@ -385,6 +386,27 @@ describe('worker-binding lease', () => {
     });
     expect(JSON.stringify(events)).not.toContain('synthetic-password');
     expect(JSON.stringify(events)).not.toContain('lease_user_');
+  });
+
+  it('recovers a lost manager assertion response on a fresh stub in the original lease create', async () => {
+    const manager = installLeaseManager();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+      Object.assign(new Error('signer reply lost'), { retryable: true }),
+      { failures: 1, timing: 'after-signing' }
+    );
+    const result = await runInDurableObject(getLeaseStub(env, config), (_instance, state) =>
+      new LeaseDO(state, { ...env, STS_SIGNER_DO: namespace }).create(objectRequest())
+    );
+
+    expect(result).toMatchObject({ status: 'created' });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
+    expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
+    expect(signedAssertions).toHaveLength(2);
+    expect(legacySign).not.toHaveBeenCalled();
+    expect(manager.creates()).toHaveLength(1);
+    expect((await leaseEvents()).map(event => event.type)).toEqual(['ai.kilo.sts.lease.created']);
   });
 
   it('takes the policy default without a lifetime and shortens one above the policy maximum', async () => {
@@ -598,7 +620,7 @@ describe('revoke', () => {
         path: `/api/v1/dynamic-secrets/leases/${created.leaseId}`,
         body: {
           projectSlug: 'test-project',
-          environmentSlug: 'development',
+          environmentSlug: 'staging',
           path: '/dynamic/replica-read',
         },
       },
@@ -955,7 +977,7 @@ describe('revoke', () => {
           {
             statusCode: 404,
             message:
-              "Folder with path '/dynamic/replica-read' in environment with slug 'development' not found",
+              "Folder with path '/dynamic/replica-read' in environment with slug 'staging' not found",
             error: 'NotFound',
           },
           { status: 404 }

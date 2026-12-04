@@ -4,8 +4,10 @@ import { captureMessage } from '@sentry/nextjs';
 import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
-  GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
+  isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { z } from 'zod';
 import { countAdmissionCondition } from './native-admission-counters';
 
@@ -18,6 +20,8 @@ import { countAdmissionCondition } from './native-admission-counters';
  */
 
 const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
+const PLAY_INTEGRITY_SECRET_NAME = 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
@@ -244,31 +248,28 @@ function dropRejectedAccessToken(clientEmail: string, rejectedToken: string): vo
   }
 }
 
-/**
- * Required server-side environment variables for Play Integrity.
- */
-interface PlayIntegrityConfig {
-  serviceAccountKey: string;
-  expectedPackageName: string;
-  expectedCertDigests: string[];
-}
+async function getPlayIntegrityConfig() {
+  const fromSts = serverSecretFromSts(PLAY_INTEGRITY_SECRET_NAME);
+  // A production deployment has no environment fallback: without the enrolled read, the
+  // verifier refuses rather than use a legacy credential.
+  const legacyKey =
+    fromSts || isConfirmedProductionRuntime() ? '' : getEnvVariable(PLAY_INTEGRITY_ENV_NAME);
+  if ((!fromSts && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
+    captureMessage('google_play_integrity_missing_credentials');
+    throw new Error('Google Play Integrity credentials not configured');
+  }
 
-function getPlayIntegrityConfig(): PlayIntegrityConfig | null {
   const expectedCertDigests = parseCertDigestAllowlist();
-  if (isCredentialConfigMissing() || expectedCertDigests.length === 0) {
-    return null;
+  if (expectedCertDigests.length === 0) {
+    captureMessage('play_integrity_cert_digest_allowlist_missing');
+    throw new Error('Google Play Integrity certificate allowlist not configured');
   }
 
   return {
-    serviceAccountKey: GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
+    serviceAccountKey: await readServerSecret(PLAY_INTEGRITY_SECRET_NAME, legacyKey),
     expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
     expectedCertDigests,
   };
-}
-
-/** True when a credential input the verifier cannot work without is absent. */
-function isCredentialConfigMissing(): boolean {
-  return !GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME;
 }
 
 /** The configured signing-certificate digests, or an empty list when unset. */
@@ -308,19 +309,7 @@ export async function verifyPlayIntegrity(
   integrityToken: string,
   challenge: string
 ): Promise<PlayIntegrityResult> {
-  const config = getPlayIntegrityConfig();
-
-  if (!config) {
-    // Report the credential inputs first: they are what the verifier cannot
-    // work without, so a coincident allowlist gap must not hide them.
-    if (isCredentialConfigMissing()) {
-      captureMessage('google_play_integrity_missing_credentials');
-      // Fail-closed: missing credentials in production means we cannot verify.
-      throw new Error('Google Play Integrity credentials not configured');
-    }
-    captureMessage('play_integrity_cert_digest_allowlist_missing');
-    throw new Error('Google Play Integrity certificate allowlist not configured');
-  }
+  const config = await getPlayIntegrityConfig();
 
   // Decode and verify the integrity token
   let accessToken: string;

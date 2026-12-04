@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import type { BenchmarkConfig } from '@kilocode/auto-routing-contracts';
 import type * as DbModule from './db';
 import type * as ConfigModule from './config';
@@ -309,6 +310,7 @@ const baseConfig: BenchmarkConfig = {
 const env = {
   BENCH_DB: {} as D1Database,
   INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   KILO_WEB_API_BASE_URL: 'https://app.test',
 } as unknown as Env;
 
@@ -530,6 +532,7 @@ describe('fetchProductionAutoMetrics', () => {
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
+          ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
           async mintTokens(request) {
             minted.push(request);
             return {

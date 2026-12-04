@@ -8,8 +8,10 @@ import { api } from './routes/api';
 import { callbacks } from './routes/callbacks';
 import { handleWebhookDeliveryBatch } from './queue-consumer';
 import type { WebhookDeliveryMessage } from './util/queue';
+import { internalReceiver } from './util/auth';
 
 export { TriggerDO };
+export { WebhookRuntimeAdmission } from './automation-runtime-admission';
 
 export type HonoContext = {
   Bindings: Env;
@@ -32,6 +34,14 @@ app.get('/health', c => {
       timestamp: new Date().toISOString(),
     })
   );
+});
+
+app.get('/.well-known/oauth-protected-resource', c => {
+  const metadata =
+    c.env.ENVIRONMENT === 'development'
+      ? null
+      : internalReceiver.stsProtectedResourceMetadata(c.env);
+  return metadata ?? c.json(resError('Not found'), 404);
 });
 
 app.route('/inbound', inbound);

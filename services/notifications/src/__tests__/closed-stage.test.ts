@@ -19,7 +19,6 @@ function closedStageEnv() {
   const stageEnv = {
     WORKER_ENV: 'staging',
     NOTIFICATIONS_PUSH_ENABLED: 'false',
-    SECRETS_SOURCE: 'secrets-store',
     HYPERDRIVE: {
       get connectionString(): string {
         databaseReads();

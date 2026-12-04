@@ -1,13 +1,12 @@
 # The web app (Vercel project kilocode-app). Its STS canary route mints usage-ingest:sts.canary
 # with the function's own OIDC token, exchanged for the STS audience (decision D6c). Production
-# STS serves Vercel production, staging STS the custom environment staging, development STS
-# previews (design 6.2); the Vercel development environment is never accepted. Its /api/exa route
+# STS serves Vercel production; staging STS serves this project's custom staging environment.
+# The Vercel development environment is never accepted. Its /api/exa route
 # publishes Exa usage to usage-ingest's /exa-usage (usage-ingest:usage.publish); its security agent
 # writes API metrics to o11y (o11y:api-metrics.write), and its admin alerts router reads and
 # changes o11y's alerting configuration (o11y:alerting.read, o11y:alerting.write).
 workload: web
 environments:
-  - development
   - staging
   - production
 identity:
@@ -30,46 +29,84 @@ scopes:
   - o11y:api-metrics.write
   - o11y:alerting.read
   - o11y:alerting.write
-# UTS grants, development only until phase 4's activation go; staging and production get them as
-# additions to their keys below. The web app reads the UTS revocation feed (uts-feed), ends or
-# revokes a subject's sessions and credentials (uts), and signs its kilo-web client assertion with
-# UTS_KILO_WEB_CLIENT_KEY (UTS_KILO_WEB_CLIENT_KEY_NEXT during a rotation).
+# The Web verifier's revocation feed reader uses the uts-feed audience with only revocation read.
+# Custom staging already grants it for the Web proof; production grants it without enabling bearer
+# acceptance. The production D151 one-account import and read use the separate uts audience.
 # Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
 # events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
-# STS_AUTH=dual. The web app makes no signup-history call, so it holds no bouncer:signup.history.
+# STS_AUTH=dual.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
 # retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
 # /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
 # Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
 # and writes (auto-routing), its Auto Routing Benchmark admin reads, writes and routing-table reads
-# (auto-routing-benchmark), and its posts into a user's bot conversation at Kilo Chat
-# (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
-# environment gets them by adding its key.
+# (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
+# (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
+# production grants. Only the Code Review Worker holds the session.update scope.
+# D151: production grants the uts audience the explicitly approved admin account import
+# (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
+# POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
+# everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
+# sign_out), and the three guided account migration calls of the Web sign-in
+# (uts:accounts.guided.start, .claim and .resume, POST /internal/accounts/guided/*). UTS serves the
+# guided routes only with its UTS_BROWSER_SESSIONS=on, and admits the subject end from Web only
+# with UTS_WEB_AUTHORITY_CALLERS=on. They are a production grant only: preview and the staging
+# custom environment read staging, which lists no uts audience or scope, so there these calls fail
+# closed. STS keeps the protocol's one token one audience and one scope, and refuses a second entry
+# for an audience (MintRequestSchema); the scopes share the uts audience, so the web app asks for
+# each in its own mint request and STS has no per-policy exact-request restriction to add.
+# Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
+# sid) liveness read a mobile delivery registration makes before it replaces another account's row.
+# The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
+# attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
+# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
+# AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT stays `legacy-only` until it moves, so the grant alone
+# changes no traffic. It is a production grant only, like every phase 2 C1 grant.
+# UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
+# key is read through the Web runtime reader on the exact production target and in the staging
+# custom environment, which also keeps its existing kilo-web client key grant for the staging
+# proof. Preview and development select no cohort key and hold no grant for it.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
-# SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews keep `env`.
+# SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts).
+# The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
+# (packages/db/src/database-url.ts), and the three read replica URLs of
+# packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
+# connects with, for their read under SECRETS_SOURCE=sts; that reader change is in the
+# secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
+# reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
+# primary.
 environmentGrants:
-  development:
+  custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
+      - usage-ingest
+      - o11y
       - uts-feed
-      - uts
     scopes:
+      - usage-ingest:sts.canary
+      - usage-ingest:usage.publish
+      - o11y:api-metrics.write
+      - o11y:alerting.read
+      - o11y:alerting.write
       - uts-feed:revocation.read
-      - uts:subjects.revoke
-      - uts:browser-sessions.end
-      - uts:api-credentials.revoke
-    secrets:
-      - UTS_KILO_WEB_CLIENT_KEY
-      - UTS_KILO_WEB_CLIENT_KEY_NEXT
-  staging:
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
+      - UTS_KILO_WEB_CLIENT_KEY
+      - UTS_BROWSER_COHORT_KEY
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
   production:
     audiences:
+      - byok-kms
       - bouncer
       - code-review
+      - user-data-export
       - session-ingest
       - security-sync
       - security-auto-analysis
@@ -80,7 +117,13 @@ environmentGrants:
       - auto-routing
       - auto-routing-benchmark
       - kilo-chat
+      - cloud-agent-next
+      - uts
+      - ai-attribution
+      - uts-feed
     scopes:
+      - byok-kms:envelope.create
+      - byok-kms:envelope.decrypt
       - bouncer:decide
       - bouncer:usage.write
       - bouncer:signup.decide
@@ -88,7 +131,12 @@ environmentGrants:
       - code-review:review.status-read
       - code-review:review.cancel
       - code-review:review.retry-fresh
+      - user-data-export:internal.dispatch
+      - user-data-export:internal.download
       - session-ingest:session-access.invalidate
+      - session-ingest:account-erasure.delete-leaf
+      - session-ingest:active-sessions.read
+      - session-ingest:session-rename.notify
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call
@@ -102,5 +150,136 @@ environmentGrants:
       - auto-routing-benchmark:admin.write
       - auto-routing-benchmark:routing-tables.read
       - kilo-chat:messages.post-as-user
+      - cloud-agent-next:session.prepare
+      - cloud-agent-next:session.cleanup
+      - cloud-agent-next:balance.bypass
+      - cloud-agent-next:code-review-billing.read
+      - cloud-agent-next:container-billing.read
+      - cloud-agent-next:byoc-enrollment.read
+      - cloud-agent-next:byoc-runtime-identity.read
+      - cloud-agent-next:byoc-snapshot-build.start
+      - cloud-agent-next:byoc-snapshot-build.cleanup
+      - cloud-agent-next:streams.close
+      - cloud-agent-next:widget-approval-key.read
+      - uts:accounts.import
+      - uts:accounts.read
+      - uts:ci-bot-account.provision
+      - uts:work-grant.revoke
+      - uts:grants.live.read
+      - uts:browser-sessions.end
+      # The D206 Web authority lifecycle writer and its readiness check: one
+      # authority sync token for the outbox and holds, plus the subject-operation
+      # scopes the healthy-writer emptiness check exercises. Dormant while every
+      # Web lifecycle selector is off.
+      - uts:authority.sync
+      - uts:subjects.revoke
+      - uts:device-sessions.end
+      - uts:api-credentials.revoke
+      - uts:accounts.guided.start
+      - uts:accounts.guided.claim
+      - uts:accounts.guided.resume
+      - ai-attribution:admin.read
+      - ai-attribution:admin.write
+      - uts-feed:revocation.read
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
+      - CLOUD_AGENT_DISPATCH_HEALTH_SECRET
+      - CODE_REVIEW_HEALTH_SECRET
+      - MODELS_HEALTH_SECRET
+      - UPTIME_PROBE_SECRET
+      - AI_ATTRIBUTION_ADMIN_SECRET
+      - AI_GATEWAY_PROVIDER_API_KEY
+      - ANACONDA_CLIENT_SECRET
+      - APPLE_IAP_PRIVATE_KEY
+      - APPLE_PRIVATE_KEY
+      - ARTIFICIAL_ANALYSIS_API_KEY
+      - BITBUCKET_CLIENT_SECRET
+      - BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
+      - BOT_TOKEN_MINT_SECRET
+      - BYOK_ENCRYPTION_KEY
+      - BYOK_KMS_SERVICE_TOKEN
+      - BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY
+      - CALLBACK_TOKEN_SECRET
+      - CF_ANALYTICS_ENGINE_TOKEN
+      - CHURNKEY_API_SECRET
+      - CLAUDE_FEDERATION_PRIVATE_KEY
+      - CLOUDFLARE_ANALYTICS_API_TOKEN
+      - CODE_REVIEW_WORKER_AUTH_TOKEN
+      - CREDIT_CATEGORIES_ENCRYPTION_KEY
+      - CREDIT_CATEGORIES_ENCRYPTION_KEY_V2
+      - CRON_SECRET
+      - CUSTOMERIO_API_KEY
+      - DATA_EXPORT_POSTGRES_URL
+      - DISCORD_BOT_TOKEN
+      - DISCORD_CLIENT_SECRET
+      - DISCORD_OAUTH_BOT_TOKEN
+      - DISCORD_OAUTH_CLIENT_SECRET
+      - DOLTHUB_APP_CLIENT_SECRET
+      - ENKRYPT_API_KEY
+      - EXA_API_KEY
+      - FACTORY_DATABASE_URL
+      - GITHUB_ADMIN_STATS_TOKEN
+      - GITHUB_APP_CLIENT_SECRET
+      - GITHUB_APP_PRIVATE_KEY
+      - GITHUB_APP_WEBHOOK_SECRET
+      - GITHUB_CLIENT_SECRET
+      - GITHUB_LITE_APP_CLIENT_SECRET
+      - GITHUB_LITE_APP_PRIVATE_KEY
+      - GITHUB_LITE_APP_WEBHOOK_SECRET
+      - GITLAB_CLIENT_SECRET
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
+      - GOOGLE_CLIENT_SECRET
+      - GOOGLE_WEB_RISK_API_KEY
+      - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
+      - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
+      - IMPACT_ADVOCATE_AUTH_TOKEN
+      - IMPACT_AUTH_TOKEN
+      - LINEAR_CLIENT_SECRET
+      - LINEAR_WEBHOOK_SECRET
+      - LINKEDIN_CLIENT_SECRET
+      - MAILGUN_API_KEY
+      - MCP_CATALOG_TOKEN_SECRET
+      - MILVUS_TOKEN
+      - MISTRAL_API_KEY
+      - NEXTAUTH_SECRET
+      - O11Y_KILO_GATEWAY_CLIENT_SECRET
+      - OPENAI_CHATGPT_API_KEY
+      - OPENAI_CLIENT_SECRET
+      - OPENROUTER_API_KEY
+      - PAGES_DEV_AUTH_SECRET
+      - POSTHOG_PERSONAL_API_KEY
+      - POSTHOG_QUERY_API_KEY
+      - PYLON_API_KEY
+      - PYLON_IDENTITY_SECRET
+      - QDRANT_API_KEY
+      - R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY
+      - R2_API_REQUEST_LOG_SECRET_ACCESS_KEY
+      - R2_SECRET_ACCESS_KEY
+      - REDIS_URL
+      - SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
+      - SLACK_CLIENT_SECRET
+      - SLACK_CREDENTIAL_KEYSET_JSON
+      - SLACK_ENCRYPTION_KEY
+      - SLACK_SIGNING_SECRET
+      - SLACK_USER_FEEDBACK_WEBHOOK_URL
+      - STRIPE_SECRET_KEY
+      - STRIPE_WEBHOOK_SECRET
+      - STYTCH_PROJECT_SECRET
+      - SUPABASE_SERVICE_ROLE_KEY
+      - TURNSTILE_SECRET_KEY
+      - UPSTASH_REDIS_REST_TOKEN
+      - USER_DELETION_AUDIT_HMAC_KEY
+      - USER_DELETION_ENCRYPTION_KEY
+      - UTS_BROWSER_COHORT_KEY
+      - UTS_KILO_WEB_CLIENT_KEY
+      - WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
+      - WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON
+      - WORKOS_API_KEY
+    aliases:
+      CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET
+      IMPACT_ADVOCATE_AUTH_TOKEN: IMPACT_AUTH_TOKEN

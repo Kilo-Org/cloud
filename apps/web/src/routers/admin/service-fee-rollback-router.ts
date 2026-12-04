@@ -2,7 +2,7 @@ import * as z from 'zod';
 
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 import {
   type AdminActionEntry,
@@ -104,7 +104,7 @@ export const adminServiceFeeRollbackRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const results = await executeServiceFeeRollbackBatch({
         database: db,
-        stripe: stripeClient,
+        stripe: await getStripeClient(),
         adminKiloUserId: ctx.user.id,
         limit: input.limit,
       });
@@ -137,7 +137,7 @@ export const adminServiceFeeRollbackRouter = createTRPCRouter({
     .mutation(async ({ ctx }) => {
       const results = await reconcileStaleServiceFeeRollbackClaims({
         database: db,
-        stripe: stripeClient,
+        stripe: await getStripeClient(),
       });
 
       await recordAdminActions(

@@ -41,8 +41,6 @@ export const byokDataKeyRedisKey = (digest: string) => redisKey(`byok-data-key:v
 export const partnerUpstreamErrorRedisKey = (digest: string) =>
   redisKey(`partner-upstream-error:v1:${digest}`);
 
-export const LEADERBOARD_PROVIDER_RACE_REDIS_KEY = redisKey('public-api:leaderboard-provider-race');
-
 /** Enkrypt guardrail calls started in one minute; `minute` counts minutes since the Unix epoch. */
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
@@ -59,6 +57,10 @@ export const organizationAIAdoptionRedisKey = (input: {
   redisKey(
     `organization:ai-adoption:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
+
+/** Whether a user made a successful autocomplete request in November 2026; see `notifications.ts`. */
+export const autocompleteUsedNovember2026RedisKey = (userId: string) =>
+  redisKey(`notification:autocomplete-used-nov-2026:v1:${userId}`);
 
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);
@@ -80,3 +82,6 @@ export const watchPrCiInboxRedisKey = (input: {
   appType: 'standard' | 'lite';
   repositoryId: string;
 }) => redisKey(`watch-pr-ci:v1:${input.installationId}:${input.appType}:${input.repositoryId}`);
+
+/** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
+export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);

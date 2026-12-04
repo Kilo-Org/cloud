@@ -1,6 +1,6 @@
 // First, so the billing modules see their placeholders before they load.
 import './benchmark-billing-test-env';
-import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 const SECRET = 'benchmark-terminal-receipt-native-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -17,7 +17,6 @@ const CHARGED_COST = 4_200;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-terminal-receipt-native-secret',
 }));
 
 import type * as UsageWriter from '@kilocode/web-shared/lib/ai-gateway/processUsage';
@@ -36,6 +35,14 @@ beforeAll(async () => {
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
   ({ recordTerminalNoChargeReceipt } =
     await import('@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt'));
+});
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, INTERNAL_API_SECRET: SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 function receiptRequest(usageIds: string[]) {
@@ -87,7 +94,6 @@ describe('terminal no-charge receipt through the real native writer', () => {
         custom_llm_pricing: null,
         promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
         max_tokens: 5,
-        has_middle_out_transform: false,
         isStreaming: false,
         prior_microdollar_usage: 0,
         project_id: projectId,

@@ -1,6 +1,5 @@
 import type { QueueBacklogMetrics } from './queue-backlog';
 import {
-  type QueueBacklogPagePolicy,
   readQueueBacklogState,
   transitionQueueBacklogState,
   writeQueueBacklogState,
@@ -23,14 +22,17 @@ type NotifyFn = (alert: AlertPayload, env: QueueBacklogEnv) => Promise<void>;
 export async function evaluateQueueBacklogAlert(
   env: QueueBacklogEnv,
   queryFn: QueryFn = queryQueueBacklog,
-  notifyFn: NotifyFn = sendAlertNotification,
-  pagePolicy: QueueBacklogPagePolicy = 'escalate'
+  notifyFn: NotifyFn = sendAlertNotification
 ): Promise<void> {
   const metrics = await queryFn(env);
   const currentState = await readQueueBacklogState(env.O11Y_ALERT_STATE, metrics.queueId);
-  const transition = transitionQueueBacklogState(currentState, metrics.backlogCount, pagePolicy);
+  const transition = transitionQueueBacklogState(currentState, metrics.backlogCount);
 
   if (transition.alert !== null) {
+    // Session-ingest name/runbook are new metadata that belongs to the page;
+    // the usage queue's existing metadata stays on every severity.
+    const includeMetadata =
+      metrics.pageOnlyMetadata !== true || transition.alert.severity === 'page';
     await notifyFn(
       {
         alertType: 'queue_backlog',
@@ -41,8 +43,8 @@ export async function evaluateQueueBacklogAlert(
         backlogCount: metrics.backlogCount,
         backlogBytes: metrics.backlogBytes,
         thresholdCount: transition.alert.thresholdCount,
-        ...(metrics.queueName ? { queueName: metrics.queueName } : {}),
-        ...(metrics.runbookUrl ? { runbookUrl: metrics.runbookUrl } : {}),
+        ...(includeMetadata && metrics.queueName ? { queueName: metrics.queueName } : {}),
+        ...(includeMetadata && metrics.runbookUrl ? { runbookUrl: metrics.runbookUrl } : {}),
         oldestMessageTimestamp: metrics.oldestMessageTimestamp,
       },
       env

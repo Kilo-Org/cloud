@@ -1,6 +1,4 @@
-# kilocode automation jobs that push with a Kilo Maintainer app installation token (kilocode CI
-# design 6, as the kilocode CI session confirmed on 2026-11-26: beta.yml is disabled, and smoke-test
-# and docs-sync do not use the app key).
+# kilocode automation jobs that push with a Kilo Maintainer app installation token.
 # legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
 # GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
 workload: ci-kilocode-app-key
@@ -16,8 +14,12 @@ identity:
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main
     - Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main
+    - Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main
+    - Kilo-Org/kilocode/.github/workflows/v2-port-tracker.yml@refs/heads/main
   events:
     - push
     - workflow_dispatch
+  jobWorkflowEvents:
+    Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main: [schedule, workflow_dispatch]
 secrets:
   - KILOCODE_MAINTAINER_APP_KEY

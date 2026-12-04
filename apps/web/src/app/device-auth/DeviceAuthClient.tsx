@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -138,15 +138,15 @@ export function DeviceAuthClient({
   const shellClassName = getDeviceAuthShellClassName(isAppMode);
   const outcomeHeaderClassName = getDeviceAuthOutcomeHeaderClassName();
 
-  const handleSignOut = async () => {
-    setIsSigningOut(true);
+  const signOutBrowser = useBrowserSignOut();
 
-    try {
-      await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-    } finally {
-      await signOut({ callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }) });
-    }
-  };
+  const handleSignOut = () =>
+    signOutBrowser({
+      callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }),
+      revokeAllBrowsers: true,
+      onStart: () => setIsSigningOut(true),
+      onUnfinished: () => setIsSigningOut(false),
+    });
 
   const redirectToSignIn = () => {
     window.location.assign(getDeviceAuthSignInUrl(code, { app: isAppMode }));

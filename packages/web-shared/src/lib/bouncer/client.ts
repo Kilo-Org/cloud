@@ -39,9 +39,9 @@ import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-
  *
  * Every call authenticates with the route's STS token alone, as `Authorization: Bearer`, from the
  * `BouncerAuth` the app installed (`sts-auth.ts`), which also names the app in `x-kilo-caller`; no
- * call sends `x-internal-api-key`. A missing token never stops a call: it goes without a
- * credential and Bouncer refuses it. A call that carried a token is sent once more, at once and
- * within its deadline, when Bouncer could not check that token in time (`isStsUnavailable`).
+ * call sends `x-internal-api-key`. A missing token fails locally, without sending. A call that
+ * carried a token is sent once more, at once and within its deadline, when Bouncer could not check
+ * that token in time (`isStsUnavailable`).
  */
 
 /** Bouncer keeps ids to 128 characters. */
@@ -491,6 +491,7 @@ type PostResult =
   | { ok: true; status: number; response: Response }
   /** The endpoint is absent, or not one this client sends to. */
   | { ok: false; kind: 'unconfigured' }
+  | { ok: false; kind: 'token_unavailable'; status: null; error: 'sts_token_unavailable' }
   | { ok: false; kind: 'failed'; status: number | null; error: string };
 
 /**
@@ -506,9 +507,9 @@ type PostResult =
  * `unconfigured` and sends nothing. The STS headers are read within
  * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
  * `sts-auth.ts`; outbox deliveries never wait) and the request, so the call never takes longer
- * than `timeoutMs`; that read never fails, and a token goes only to `BOUNCER_STS_ORIGIN`. The body
- * is serialized once, before the first await, and every send of the call carries those bytes, so
- * a caller that changes the object meanwhile cannot change a resend or its dedup id. A call that
+ * than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In `sts`, a missing token fails
+ * locally without sending. The body is serialized once, before the first await: every send carries
+ * the same bytes, so a caller cannot change a resend or its dedup id. A call that
  * carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
  * more with the same headers and body, within the same deadline, when enough of it is left
  * (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
@@ -543,6 +544,10 @@ async function postWithResult(
     origin: endpoint.origin,
     signal: deadline,
   }).catch((): BouncerAuthHeaders => ({}));
+  const carriedToken = auth.authorization !== undefined;
+  if (!carriedToken) {
+    return { ok: false, kind: 'token_unavailable', status: null, error: 'sts_token_unavailable' };
+  }
   const send = async () =>
     await fetch(endpoint, {
       method: 'POST',
@@ -555,7 +560,6 @@ async function postWithResult(
     });
   try {
     let response = await send();
-    const carriedToken = auth.authorization !== undefined;
     if (carriedToken && (await isStsUnavailable(response))) {
       const elapsedMs = performance.now() - startedAt;
       response = await retryStsUnavailable(path, {

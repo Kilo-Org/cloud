@@ -15,16 +15,17 @@ import { AlertTriangle, LogOut } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 
 export function SignOutBrowserSessionsDialog() {
   const trpc = useTRPC();
+  const signOutBrowser = useBrowserSignOut();
 
   const signOutBrowserSessionsMutation = useMutation(
     trpc.user.signOutBrowserSessions.mutationOptions({
       onSuccess: async () => {
         toast.success('Browser sessions signed out. Redirecting to sign-in page...');
-        await signOut({ callbackUrl: '/users/sign_in' });
+        await signOutBrowser({ callbackUrl: '/users/sign_in' });
       },
     })
   );

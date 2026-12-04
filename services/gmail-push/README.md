@@ -32,7 +32,7 @@ pnpx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --nam
 cp .dev.vars.example .dev.vars
 ```
 
-Production serves `INTERNAL_API_SECRET` from STS. `.dev.vars` keeps local `wrangler dev` on the Secrets Store binding above, since no local STS runs.
+Production serves `INTERNAL_API_SECRET` from STS only. `.dev.vars` sets `WORKER_ENV=development`, which keeps local `wrangler dev` on the Secrets Store binding above, since no local STS runs.
 
 ### Running Tests
 
@@ -112,8 +112,7 @@ Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudf
 | Variable | Description |
 |---|---|
 | `OIDC_AUDIENCE_BASE` | Base URL for per-user OIDC audience claim validation |
-| `SECRETS_SOURCE` | `sts` (production) serves every secret read from the STS bundle and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `secrets-store` reads the Secrets Store binding |
-| `SECRETS_COMPARE_ENABLED` | `true` turns on the background check that the STS bundle and the Secrets Store hold the same `INTERNAL_API_SECRET` (`src/secrets-compare.ts`); it logs fixed fields only and never changes a response or queue message. Production sets `false` |
+| `WORKER_ENV` | `production` (the deployed Worker) serves every secret read from the STS bundle, never the Secrets Store, and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `development` (local `.dev.vars`) reads the Secrets Store binding; any other value refuses every read |
 
 ## Service Bindings
 

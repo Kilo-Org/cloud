@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ลงชื่อเข้าใช้ด้วย ChatGPT)",
         "xiaomi": "Xiaomi (จ่ายตามการใช้งาน)",
-        "zai": "Z.ai (จ่ายตามการใช้งาน)",
-        "bedrockByok": "Amazon Bedrock (โดยตรง)",
-        "vertexByok": "Google Vertex AI (โดยตรง)"
+        "zai": "Z.ai (จ่ายตามการใช้งาน)"
       },
       "modelMappings": "การแมปโมเดล",
       "modelMappingsDescription": "ส่งโมเดลของเกตเวย์ไปยังชื่อการปรับใช้ที่กำหนดเอง.",
@@ -1979,7 +1977,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ติดตั้ง Kilo GitHub App เพื่อซิงค์การแจ้งเตือน Dependabot โดยอัตโนมัติและจัดการข้อค้นพบด้านความปลอดภัยในคลังโค้ดของคุณ",
-      "connectOwnerOnly": "ขอให้เจ้าขององค์กรหรือผู้ดูแลระบบเชื่อมต่อ {{platform}}",
       "connectTitle": "เชื่อมต่อ GitHub เพื่อเริ่มต้น",
       "couldNotLoad": "ไม่สามารถโหลดเอเจนต์ความปลอดภัยได้",
       "installApp": "ติดตั้ง GitHub App",
@@ -4899,9 +4896,9 @@
     "topModels": "โมเดลที่ใช้มากที่สุด",
     "topFeatures": "ฟีเจอร์ที่ใช้มากที่สุด",
     "emptyTitle": "ไม่มีการใช้งานในช่วงนี้",
-    "unavailableTitle": "ข้อมูลการใช้งานไม่พร้อมใช้งาน",
-    "unavailableDescription": "ยังไม่ได้ตั้งค่าข้อมูลการใช้งานสำหรับพื้นที่ทำงานนี้ โปรดติดต่อฝ่ายสนับสนุนหากคุณคาดว่าจะเห็นข้อมูลการใช้งานที่นี่",
     "orgSelfNotice": "คุณกำลังดูการใช้งานของคุณเองในองค์กรนี้",
+    "historyPartialNotice": "ยังไม่มีข้อมูลการใช้งานก่อน {{date}} ยอดรวมเหล่านี้จึงอาจไม่ครบถ้วน",
+    "historyNotBuiltNotice": "ยังไม่มีประวัติการใช้งาน",
     "viewDetails": "ดูรายละเอียดการใช้งาน",
     "orgSelfEntryTitle": "การใช้งานของคุณ"
   },

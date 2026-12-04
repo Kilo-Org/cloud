@@ -20,7 +20,7 @@ jest.mock('next/headers', () => ({
 }));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { authOptions } from '@/lib/user/next-auth-options';
+import { readAuthOptions } from '@/lib/user/next-auth-options';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 
 describe('an OAuth callback refusal outside tests', () => {
@@ -37,6 +37,7 @@ describe('an OAuth callback refusal outside tests', () => {
   });
 
   it('emits its log line from work the runtime keeps alive after the response', async () => {
+    const authOptions = await readAuthOptions();
     authOptions.logger?.error?.('OAUTH_CALLBACK_ERROR', {
       providerId: 'github',
       error: new Error('state mismatch'),

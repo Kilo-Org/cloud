@@ -5,7 +5,12 @@ import { EventServiceClient } from '@kilocode/event-service';
 import { KiloChatClient } from '@kilocode/kilo-chat';
 import { KiloChatHooksProvider } from '@kilocode/kilo-chat-hooks';
 import { EVENT_SERVICE_URL, KILO_CHAT_URL } from '@/lib/service-urls';
-import { getKiloChatToken, clearKiloChatToken } from '@/app/(app)/claw/kilo-chat/token';
+import {
+  getKiloChatEventServiceToken,
+  getKiloChatToken,
+  invalidateKiloChatEventServiceToken,
+  invalidateKiloChatToken,
+} from '@/app/(app)/claw/kilo-chat/token';
 
 export type EventServiceContextValue = {
   eventService: EventServiceClient;
@@ -16,6 +21,8 @@ const EventServiceContext = createContext<EventServiceContextValue | null>(null)
 
 type EventServiceProviderProps = {
   children: ReactNode;
+  /** Server hint for a cold start; token trust still comes only from the mint's issuer fields. */
+  chatIssuer?: 'legacy' | 'uts';
 };
 
 /**
@@ -24,16 +31,17 @@ type EventServiceProviderProps = {
  * so platform-, instance-, and conversation-level presence subscriptions
  * (and the kilo-chat UI) all share one WebSocket.
  */
-export function EventServiceProvider({ children }: EventServiceProviderProps) {
+export function EventServiceProvider({ children, chatIssuer }: EventServiceProviderProps) {
   const eventService = useMemo(
     () =>
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
-        getToken: getKiloChatToken,
-        // Event Service rejected our token as 401/403. Drop the cached token
-        // so the bounded reconnect path refetches a fresh one.
+        getToken: getKiloChatEventServiceToken,
+        // Event Service rejected our token as 401/403. Drop only the Event
+        // credential so the bounded reconnect path refetches a fresh one and
+        // the Chat client keeps its own token.
         onUnauthorized: () => {
-          clearKiloChatToken();
+          invalidateKiloChatEventServiceToken();
           return 'retry';
         },
       }),
@@ -45,13 +53,15 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
       new KiloChatClient({
         eventService,
         baseUrl: KILO_CHAT_URL,
-        getToken: getKiloChatToken,
+        getToken: () => getKiloChatToken(chatIssuer ?? null),
+        // The Chat service rejected its token: drop only the Chat credential, so
+        // the Event client keeps its own token.
         onUnauthorized: () => {
-          clearKiloChatToken();
+          invalidateKiloChatToken();
           return 'retry';
         },
       }),
-    [eventService]
+    [eventService, chatIssuer]
   );
 
   // Connect on mount, disconnect on unmount.

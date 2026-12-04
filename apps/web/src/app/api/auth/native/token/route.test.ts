@@ -62,7 +62,6 @@ jest.mock('@/lib/auth/native-token-rate-limit', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_CLIENT_ID: 'web-client-id',
-  NEXTAUTH_SECRET: 'native-token-test-secret',
   // The audit write runs inline, as it does under the real test config.
   IS_IN_AUTOMATED_TEST: true,
 }));
@@ -243,7 +242,7 @@ describe('POST /api/auth/native/token', () => {
       user: fakeUser,
       isNew: false,
     } as never);
-    mockGenerateApiToken.mockReturnValue('minted-jwt');
+    mockGenerateApiToken.mockResolvedValue('minted-jwt');
     mockCreateDeviceSession.mockResolvedValue('session-1');
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: false });
     mockFindUserById.mockResolvedValue(undefined);
@@ -453,7 +452,7 @@ describe('POST /api/auth/native/token', () => {
         sub: 'apple-sub-1',
         email: 'appleuser@example.com',
       });
-      mockGenerateApiToken.mockImplementationOnce(() => {
+      mockGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('mint failed');
       });
 
@@ -470,7 +469,7 @@ describe('POST /api/auth/native/token', () => {
         sub: 'apple-sub-1',
         email: 'appleuser@example.com',
       });
-      mockGenerateApiToken.mockImplementationOnce(() => {
+      mockGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('mint failed');
       });
       mockRevokeDeviceSession.mockRejectedValueOnce(new Error('revoke failed'));
@@ -2880,6 +2879,31 @@ describe('POST /api/auth/native/token', () => {
       });
     });
 
+    it('classifies retired legacy issuance before admission', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        RETIRE_LEGACY_DEVICE_ISSUANCE: 'on',
+      });
+      try {
+        const response = await POST(mobileRequest({ provider: 'apple', idToken: 'fixture' }));
+        expect(response.status).toBe(410);
+        expect(admissionRecords()).toEqual([
+          {
+            type: 'native_admission',
+            route: '/api/auth/native/token',
+            headerPlatform: 'android',
+            headerVersion: '1.0.16',
+            admission: 'not_attempted',
+            reason: 'legacy_credential_issuance_retired',
+            outcome: 'request_rejected',
+          },
+        ]);
+        expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+      } finally {
+        env.restore();
+      }
+    });
+
     it('separates a body the schema rejected from an admission stage', async () => {
       const response = await POST(mobileRequest({ provider: 'unknown-provider' }));
 
@@ -3085,11 +3109,11 @@ describe('POST /api/auth/native/token', () => {
 
       expect((await POST(createRequest(appleBody))).status).toBe(200);
 
-      expect(await rowsFor('subject_email_hash', authAuditEmailHash(tokenEmail))).toEqual([]);
+      expect(await rowsFor('subject_email_hash', await authAuditEmailHash(tokenEmail))).toEqual([]);
       expect(await rowsFor('user_id', account.id)).toEqual([
         expect.objectContaining({
           outcome: 'success',
-          subject_email_hash: authAuditEmailHash(account.google_user_email),
+          subject_email_hash: await authAuditEmailHash(account.google_user_email),
         }),
       ]);
     });
@@ -3112,7 +3136,7 @@ describe('POST /api/auth/native/token', () => {
         expect.objectContaining({
           outcome: 'failure',
           failure_reason: 'blocked',
-          subject_email_hash: authAuditEmailHash(account.google_user_email),
+          subject_email_hash: await authAuditEmailHash(account.google_user_email),
         }),
       ]);
     });
@@ -3124,7 +3148,7 @@ describe('POST /api/auth/native/token', () => {
       const response = await POST(createRequest({ provider: 'email', email, code: '000000' }));
 
       expect(response.status).toBe(401);
-      expect(await rowsFor('subject_email_hash', authAuditEmailHash(email))).toEqual([
+      expect(await rowsFor('subject_email_hash', await authAuditEmailHash(email))).toEqual([
         expect.objectContaining({ user_id: null, failure_reason: 'invalid_code' }),
       ]);
     });

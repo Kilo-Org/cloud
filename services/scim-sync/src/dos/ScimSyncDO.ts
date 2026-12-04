@@ -50,15 +50,14 @@ export class ScimSyncDO extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Reads one of this Worker's secrets through the STS-flagged reader.
-   *
-   * The lazy binding keeps `getCachedSecret`'s isolate cache: these values are
-   * read on every poll, so re-fetching them each time would add three round
-   * trips per alarm, whichever source `SECRETS_SOURCE` selects.
-   */
-  private secret(name: ScimSyncSecretName): Promise<string> {
-    return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
+  private async secret(name: ScimSyncSecretName): Promise<string> {
+    if (this.env.ENVIRONMENT === 'staging') {
+      return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
+    }
+
+    const secret = await readScimSyncSecret(this.env, name, this.ctx);
+    if (!secret) throw new Error(`Secret '${name}' is not configured`);
+    return secret;
   }
 
   /**
@@ -111,7 +110,7 @@ export class ScimSyncDO extends DurableObject<Env> {
     // Persisted rather than held in a field: the object hibernates between
     // ticks, which discards in-memory state, and a `/status` read right after
     // a successful poll would then report nothing.
-    const result = await this.poll();
+    const result = await this.#drain();
     await this.ctx.storage.put(LAST_POLL_KEY, result);
     await this.ctx.storage.setAlarm(Date.now() + this.nextDelaySeconds(result) * 1000);
   }
@@ -132,6 +131,10 @@ export class ScimSyncDO extends DurableObject<Env> {
    * `workerd` build constructs the HTTP client without forwarding it.
    */
   async poll(): Promise<PollResult> {
+    return this.#drain();
+  }
+
+  async #drain(): Promise<PollResult> {
     const at = new Date().toISOString();
     const seed = this.configuredCursor();
     // Resolved before the `try` so the failure path can report the source, but
@@ -155,8 +158,10 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursor = resolved.cursor;
       cursorSource = resolved.source;
 
-      const workos = new WorkOS(await this.secret('WORKOS_API_KEY'), {
-        clientId: await this.secret('WORKOS_CLIENT_ID'),
+      const apiKey = await this.secret('WORKOS_API_KEY');
+      const clientId = await this.secret('WORKOS_CLIENT_ID');
+      const workos = new WorkOS(apiKey, {
+        clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving
         // that on would stretch a single alarm across several attempts and hide
         // the failure; the alarm interval is the retry.

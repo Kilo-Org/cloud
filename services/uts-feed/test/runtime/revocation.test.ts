@@ -16,7 +16,7 @@ import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { readerJwks } from '../../src/reader';
+import { FeedReader, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
@@ -363,9 +363,92 @@ describe('routes', () => {
 });
 
 describe('FeedReader entrypoint', () => {
+  const allowed = [
+    'cloud-agent-next',
+    'event-service',
+    'git-token-service',
+    'kilo-ai-attribution',
+    'kilo-chat',
+    'kilo-mcp',
+    'notifications',
+    'session-ingest',
+    'session-sync',
+    'user-data-export',
+  ];
+
+  it.each([
+    ...allowed.map(caller => ({ environment: 'production', caller })),
+    { environment: 'staging', caller: 'o11y' },
+    { environment: 'development', caller: 'o11y' },
+  ])('serves a well-formed $caller in $environment', async ({ environment, caller }) => {
+    const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: environment,
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: { ...VERSION, id: `reader-${environment}-${caller}` },
+    });
+    const head = await reader.head();
+    expect(head).toMatchObject({ status: 'ok', head: named('headoffeed') });
+    expect(await reader.list(listHash)).toMatchObject({ status: 'ok' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('serves kilo-ai-attribution its verifier methods but refuses widgetRevocations', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const ctx = Object.assign(createExecutionContext(), {
+      props: { caller: 'kilo-ai-attribution' },
+    });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.head()).toMatchObject({ status: 'ok' });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'refused',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts_feed.reader.refused',
+        method: 'widgetRevocations',
+        caller: 'kilo-ai-attribution',
+      })
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
+  it.each(['o11y', 'web', 'ai-gateway', 'ai-attribution', 'session-sync-staging', 'constructor'])(
+    'refuses production caller %s on every method before reading',
+    async caller => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const objects = feedReads([okHead()], [okList]);
+      const signerKeys = vi.fn(async () => null);
+      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: 'production',
+        UTS_MINT: { signerKeys },
+        UTS_FEED_READS: objects.binding,
+        CF_VERSION_METADATA: { ...VERSION, id: `reader-refused-${caller}` },
+      });
+      for (const method of ['jwks', 'head', 'list', 'bootstrap'] as const) {
+        const answer = method === 'list' ? await reader.list(listHash) : await reader[method]();
+        expect(answer).toEqual({ status: 'refused' });
+        expect(warn).toHaveBeenCalledWith(
+          JSON.stringify({ event: 'uts_feed.reader.refused', method, caller })
+        );
+      }
+      expect(signerKeys).not.toHaveBeenCalled();
+      expect(objects.calls).toEqual([]);
+      await waitOnExecutionContext(ctx);
+    }
+  );
+
   it('refuses a binding without a caller', async () => {
     expect(await readers.PROPLESS_READER.head()).toEqual({ status: 'refused' });
     expect(await readers.PROPLESS_READER.bootstrap()).toEqual({ status: 'refused' });
+    expect(await readers.PROPLESS_READER.list(listHash)).toEqual({ status: 'refused' });
     expect(await readers.PROPLESS_READER.jwks()).toEqual({ status: 'refused' });
   });
 

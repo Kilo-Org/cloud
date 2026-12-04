@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT fayyadamuun seeni)",
         "xiaomi": "Xiaomi (akka fayyadamaatti kaffaluu)",
-        "zai": "Z.ai (akka fayyadamaatti kaffaluu)",
-        "bedrockByok": "Amazon Bedrock (kallattiin kaffalamu)",
-        "vertexByok": "Google Vertex AI (kallattiin kaffalamu)"
+        "zai": "Z.ai (akka fayyadamaatti kaffaluu)"
       },
       "modelMappings": "Walqabsiisa moodeelaa",
       "modelMappingsDescription": "Moodeela gateway gara maqaa deployment addaatti ergi.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Akeekkachiisa Dependabot ofumaan walsimsiisuuf fi argamoota nageenyaa kuusaawwan koodii kee keessatti bulchuuf aplikeeshinii GitHub kan Kilo fe'i.",
-      "connectOwnerOnly": "Abbaa dhaabbataa ykn bulchaa tokko {{platform}} walqabsiisuuf gaafadhu.",
       "connectTitle": "Jalqabuuf GitHub walqabsiisi",
       "couldNotLoad": "Eejentii nageenyaa fe'uun hin danda'amne.",
       "installApp": "Aplikeeshinii GitHub fe'i",
@@ -4985,9 +4982,9 @@
     "topModels": "Moodeelota olaanoo",
     "topFeatures": "Amaloota olaanoo",
     "emptyTitle": "Yeroo kana keessa itti fayyadamni hin jiru",
-    "unavailableTitle": "Itti fayyadama hin argamne",
-    "unavailableDescription": "Iddoo hojii kanaaf itti fayyadamni qophaa'ee hin jiru. Itti fayyadama asitti arguu yoo eegde, garee deeggarsaa qunnami.",
     "orgSelfNotice": "Itti fayyadama kee dhaabbata kana keessatti argaa jirta.",
+    "historyPartialNotice": "Itti fayyadamni {{date}} dura jiru ammaaf hin argamu, kanaafuu waliigalli kun guutuu hin ta'u ni danda'a.",
+    "historyNotBuiltNotice": "Seenaan itti fayyadamaa ammaaf hin argamu.",
     "viewDetails": "Bal'ina itti fayyadamaa ilaali",
     "orgSelfEntryTitle": "Itti fayyadama kee"
   },

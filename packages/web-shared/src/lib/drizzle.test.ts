@@ -15,6 +15,10 @@ import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 
 describe('drizzle', () => {
   describe('pool', () => {
@@ -229,6 +233,162 @@ describe('drizzle', () => {
     });
   });
 
+  describe('STS database URLs', () => {
+    const DATABASE_SECRET_NAMES = new Set([
+      'POSTGRES_URL',
+      'POSTGRES_REPLICA_US_URL',
+      'POSTGRES_REPLICA_EU_URL',
+      'POSTGRES_REPLICA_EU_URL_2',
+    ]);
+
+    afterEach(() => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      jest.restoreAllMocks();
+    });
+
+    function installStsRead(read: (name: string, envValue: string) => Promise<string>): void {
+      const fake: ServerSecretRead = Object.assign(read, {
+        fromSts: (name: string) => DATABASE_SECRET_NAMES.has(name),
+      });
+      installServerSecretRead(fake);
+    }
+
+    function stsEnv(overrides: Record<string, string> = {}): void {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+        NEXT_PHASE: '',
+        VERCEL_REGION: 'fra1',
+        USE_PRODUCTION_DB: 'false',
+        IS_SCRIPT: 'false',
+        POSTGRES_URL: 'postgres://env.example/never-used',
+        POSTGRES_REPLICAS_DISABLED: '',
+        ...overrides,
+      });
+    }
+
+    it('reads nothing at load, then fails the first use closed when STS fails', async () => {
+      stsEnv();
+      Object.defineProperty(process.env, 'POSTGRES_URL', {
+        get(): never {
+          throw new Error('legacy primary database credential was read');
+        },
+      });
+      const failure = new Error('STS denied the bundle request');
+      const read = jest.fn(async (): Promise<string> => {
+        throw failure;
+      });
+      installStsRead(read);
+
+      await jest.isolateModulesAsync(async () => {
+        const stsDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        expect(read).not.toHaveBeenCalled();
+        expect(() => stsDrizzle.primaryDatabaseHost()).toThrow(
+          'primaryDatabaseHost() is unavailable when database URLs come from STS'
+        );
+
+        // The environment POSTGRES_URL is never a fallback for a failed STS read.
+        await expect(stsDrizzle.pool.query('select 1')).rejects.toBe(failure);
+        expect(read).toHaveBeenCalledWith('POSTGRES_URL', '');
+        await stsDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('keeps the environment URLs while the database names are not enrolled', async () => {
+      const testDatabaseUrl = process.env.POSTGRES_URL;
+      stsEnv({ POSTGRES_URL: testDatabaseUrl ?? '' });
+      // A read enrolling none of the database names (the original allowlist): `fromSts` is
+      // false for them, so the installed read must not take the pools off the environment.
+      const read = jest.fn(async (_name: string, envValue: string) => envValue);
+      const fake: ServerSecretRead = Object.assign(read, { fromSts: () => false });
+      installServerSecretRead(fake);
+
+      await jest.isolateModulesAsync(async () => {
+        const envDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        const primary = await envDrizzle.db.execute(
+          "SELECT current_setting('application_name') AS app"
+        );
+        expect(primary.rows[0]?.app).toBe('kilocode-web');
+        expect(envDrizzle.primaryDatabaseHost()).toBe(new URL(testDatabaseUrl ?? '').hostname);
+        expect(read).toHaveBeenCalledWith('POSTGRES_URL', testDatabaseUrl);
+        await envDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('fails the first use closed when no secret read is installed', async () => {
+      stsEnv();
+      await jest.isolateModulesAsync(async () => {
+        globalThis.__kilocodeServerSecretRead = undefined;
+        const uninstalledDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        // Enrollment is unknowable without the installed read, so the environment URL must
+        // not be used as a guess.
+        await expect(uninstalledDrizzle.pool.query('select 1')).rejects.toThrow(
+          'The server secret read is not installed, so the database URL source cannot be selected'
+        );
+        await uninstalledDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('imports before the read is installed and still uses STS: a poisoned env URL never applies', async () => {
+      const testDatabaseUrl = process.env.POSTGRES_URL;
+      stsEnv({ POSTGRES_URL: 'postgres://poisoned.invalid/never-used' });
+      const missing = Object.assign(new Error('missing from the bundle'), {
+        name: 'SecretUnavailableError',
+        reason: 'missing',
+      });
+      const read = jest.fn(async (name: string): Promise<string> => {
+        if (name === 'POSTGRES_URL') return testDatabaseUrl ?? '';
+        throw missing;
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        // Route bundle loads first: no secret read is installed yet when drizzle evaluates,
+        // so eager env construction would have taken the poisoned URL at load.
+        globalThis.__kilocodeServerSecretRead = undefined;
+        const stsDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        expect(read).not.toHaveBeenCalled();
+
+        // `register()` installs the read before the first request, as Next guarantees.
+        installStsRead(read);
+        const primary = await stsDrizzle.db.execute(
+          "SELECT current_setting('application_name') AS app"
+        );
+        expect(primary.rows[0]?.app).toBe('kilocode-web');
+
+        // A missing enrolled replica rejects even after the primary pool has been opened.
+        await expect(stsDrizzle.readDb.execute('SELECT 1')).rejects.toThrow();
+        await stsDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('collects the database module during a Next build without a database URL', async () => {
+      stsEnv({ NEXT_PHASE: 'phase-production-build', POSTGRES_URL: '' });
+      await jest.isolateModulesAsync(async () => {
+        const { pool } = await import('@kilocode/web-shared/lib/drizzle');
+        expect(pool.totalCount).toBe(0);
+      });
+    });
+
+    it('never reads from STS in a script run; the script URL stays authoritative', async () => {
+      stsEnv({
+        IS_SCRIPT: 'true',
+        POSTGRES_URL: 'postgres://primary.example/db',
+        POSTGRES_SCRIPT_URL: 'postgres://script.example/db',
+      });
+      const read = jest.fn(async (): Promise<string> => 'postgres://sts.example/db');
+      installStsRead(read);
+
+      await jest.isolateModulesAsync(async () => {
+        const scriptDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        expect(scriptDrizzle.primaryDatabaseHost()).toBe('script.example');
+        expect(read).not.toHaveBeenCalled();
+        await scriptDrizzle.closeAllDrizzleConnections();
+      });
+    });
+  });
+
   describe('replica affinity', () => {
     const addresses = Array.from({ length: 200 }, (_, i) => `203.0.${i >> 4}.${i}`);
 
@@ -341,12 +501,17 @@ describe('drizzle', () => {
   });
 
   describe('cleanupDbForTest', () => {
+    // `cleanupDbForTest` restores migration-seeded runtime controls to their seeded value
+    // rather than leaving them empty, so the emptiness invariant skips those relations.
+    const SEEDED_CONFIG_RELATIONS = ['legacy_device_auth_issuance'];
+
     async function publicRelations() {
       const { rows } = await db.execute<{ name: string }>(sql`
         SELECT format('%I', c.relname) AS name
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
         ORDER BY c.relname
       `);
       return rows.map(row => row.name);
@@ -496,6 +661,7 @@ describe('drizzle', () => {
         WHERE n.nspname = 'public'
           AND c.relkind = 'r'
           AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
           AND pg_relation_size(c.oid) > 0
       `);
       expect(rows).toEqual([]);

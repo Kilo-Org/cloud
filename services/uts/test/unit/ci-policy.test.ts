@@ -1,4 +1,4 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import { GATEWAY_CI_INFERENCE, utsScopeEntry } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { CI_LEGACY_SUBJECT_REPOSITORY, ciPolicies, ciSubject } from '../../src/ci/policy';
 
@@ -14,7 +14,7 @@ const policy = {
   jobWorkflowRefs: ['Example-Org/example/.github/workflows/smoke.yml@refs/heads/main'],
   events: ['push', 'workflow_dispatch'],
   subject: 'ci/example-bot',
-  scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+  scopes: ['kilo-api:profile.read'],
   lifetimeSeconds: 3600,
 };
 
@@ -25,6 +25,18 @@ const load = (value: unknown, environment: 'production' | 'staging' | 'developme
     utsScopeEntry
   );
 
+const gatewayPolicy = {
+  name: 'ci-kilocode-docs-sync',
+  ...CI_LEGACY_SUBJECT_REPOSITORY,
+  environment: 'agent',
+  refs: ['refs/heads/main'],
+  jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies['ci-kilocode-docs-sync'].workflowRef],
+  events: ['schedule', 'workflow_dispatch'],
+  subject: 'ci/local-docs',
+  scopes: ['kilo-gateway:inference'],
+  lifetimeSeconds: 600,
+};
+
 describe('CI trust policies', () => {
   it('stay off without the var, with an empty var and with an empty list', () => {
     expect(ciPolicies({}, 'production', utsScopeEntry)).toEqual({ status: 'off' });
@@ -32,7 +44,7 @@ describe('CI trust policies', () => {
     expect(load([])).toEqual({ status: 'off' });
   });
 
-  it('load a valid list in every environment', () => {
+  it('loads a profile access-token policy in every environment without PAT eligibility', () => {
     for (const environment of ['production', 'staging', 'development'] as const) {
       const loaded = load([policy], environment);
       expect(loaded.status).toBe('on');
@@ -97,11 +109,15 @@ describe('CI trust policies', () => {
       ],
       [[{ ...policy, legacySubject: true }], 'legacySubject is allowed only for Kilo-Org/kilocode'],
       [[{ ...policy, scopes: ['gateway:unknown'] }], 'a scope is not registered'],
-      [[{ ...policy, scopes: ['kilo-api:sessions.write'] }], 'not PAT-eligible'],
-      [[{ ...policy, scopes: ['uts:pats.manage'] }], 'not PAT-eligible'],
+      [[{ ...policy, scopes: ['kilo-api:sessions.write'] }], 'not eligible for CI access tokens'],
+      [[{ ...policy, scopes: ['uts:pats.manage'] }], 'not eligible for CI access tokens'],
+      [
+        [{ ...policy, scopes: ['kilo-api:notifications.read'] }],
+        'not eligible for CI access tokens',
+      ],
       [[policy, policy], 'two policies share a name'],
       [
-        [policy, { ...policy, name: 'ci-example-other', scopes: ['uts:probe.read'] }],
+        [policy, { ...policy, name: 'ci-example-other' }],
         'share a repository, GitHub environment and workflow file',
       ],
     ];
@@ -122,5 +138,31 @@ describe('CI trust policies', () => {
     };
     expect(load([kilocode]).status).toBe('on');
     expect(load([{ ...kilocode, repositoryId: '1' }]).status).toBe('misconfigured');
+  });
+
+  it('requires exact workflow, scope and lifetime pins for Gateway inference in every environment', () => {
+    expect(load([{ ...gatewayPolicy, legacySubject: true }]).status).toBe('on');
+    for (const override of [
+      { name: 'ci-unlisted' },
+      { repositoryOwnerId: '123' },
+      { repositoryId: '123' },
+      { environment: 'other' },
+      { lifecycleSeconds: 600 },
+      { lifetimeSeconds: 601 },
+      { refs: ['refs/heads/main', 'refs/heads/next'] },
+      {
+        jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies['ci-kilocode-v2-port-tracker'].workflowRef],
+      },
+      { events: ['push', 'workflow_dispatch'] },
+      { events: ['workflow_run'] },
+      { scopes: ['kilo-gateway:inference', 'kilo-api:profile.read'] },
+      { scopes: ['kilo-api:profile.read'] },
+    ]) {
+      expect(load([{ ...gatewayPolicy, ...override }], 'development').status).toBe('misconfigured');
+    }
+    expect(load([policy, { ...gatewayPolicy, subject: policy.subject }]).status).toBe(
+      'misconfigured'
+    );
+    expect(load([{ ...policy, scopes: gatewayPolicy.scopes }]).status).toBe('misconfigured');
   });
 });

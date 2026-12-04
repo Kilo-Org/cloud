@@ -1,7 +1,9 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import * as dbClient from '@kilocode/db/client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import type { BundleResult } from '@kilocode/sts-contracts';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import {
   KILO_CHAT_AUDIENCE,
@@ -20,6 +22,7 @@ import {
   type NotificationsSecretName,
   type NotificationsSecretsEnv,
 } from '../secrets';
+import { okBundle, stsBinding } from './sts-bundle';
 
 vi.mock('../lib/expo-push', async importOriginal => ({
   ...(await importOriginal<typeof ExpoPushModule>()),
@@ -39,46 +42,25 @@ const BUNDLE = {
   INTERNAL_API_SECRET: 'bundle-internal-fixture-0123456789abcdef',
   NOTIFICATIONS_EXPO_ACCESS_TOKEN: 'bundle-expo-fixture',
 } as const;
-const ETAG = '"0123456789abcdef"';
 const USER_ID = 'user-sts-fixture';
 const WEB_ORIGIN = 'https://web.fixture.test';
-
-type BundleResult = Awaited<ReturnType<BundleBinding['getBundle']>>;
-
-function okBundle(secrets: Record<string, string>, missing: string[] = []): BundleResult {
-  return {
-    status: 'ok',
-    workload: 'notifications',
-    environment: 'production',
-    etag: ETAG,
-    stale: false,
-    fetchedAt: '2026-11-26T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
-  };
-}
-
-/** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
-function stsBinding(result: BundleResult = okBundle({ ...BUNDLE })) {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => result);
-  return { binding: { getBundle } satisfies BundleBinding, getBundle };
-}
 
 function storeSecret(value: string) {
   const get = vi.fn(async () => value);
   return { secret: { get } as SecretsStoreSecret, get };
 }
 
-/** Both sources populated, so each test proves which one a read used. */
-function bothSources(source: string | undefined, bundle?: BundleResult) {
+/** Both sources populated, so each test proves which one a read in `workerEnv` used. */
+function bothSources(
+  workerEnv: string | undefined,
+  bundle: BundleResult = okBundle({ ...BUNDLE })
+) {
   const sts = stsBinding(bundle);
   const nextAuth = storeSecret(STORE.NEXTAUTH_SECRET);
   const internal = storeSecret(STORE.INTERNAL_API_SECRET);
   const expo = storeSecret(STORE.EXPO_ACCESS_TOKEN);
   const env = {
-    ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+    WORKER_ENV: workerEnv,
     STS: sts.binding,
     NEXTAUTH_SECRET: nextAuth.secret,
     INTERNAL_API_SECRET: internal.secret,
@@ -99,16 +81,16 @@ afterEach(() => {
 });
 
 describe('secretsSource', () => {
-  it('defaults to the Secrets Store', () => {
-    expect(secretsSource({})).toBe('secrets-store');
+  it.each([
+    ['production', 'sts'],
+    ['staging', 'secrets-store'],
+    ['development', 'secrets-store'],
+  ] as const)('fixes %s to %s', (workerEnv, source) => {
+    expect(secretsSource({ WORKER_ENV: workerEnv })).toBe(source);
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
+  it.each([undefined, '', 'preview', 'Production'])('names no source for %j', workerEnv => {
+    expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
   });
 });
 
@@ -121,36 +103,37 @@ describe('readNotificationsSecret', () => {
   ];
 
   it.each(pairs)(
-    'reads %s from its Secrets Store binding %s by default and from the bundle under sts',
+    'reads %s from its Secrets Store binding %s in development and from the bundle in production',
     async (name, binding) => {
       const store = storeSecret(`store-${binding}`);
       const sts = stsBinding(okBundle({ [name]: `bundle-${name}` }));
       const env = { [binding]: store.secret, STS: sts.binding };
 
-      expect(await readNotificationsSecret(env, name, lifetime())).toBe(`store-${binding}`);
+      const development = { ...env, WORKER_ENV: 'development' };
+      expect(await readNotificationsSecret(development, name, lifetime())).toBe(`store-${binding}`);
       expect(sts.getBundle).not.toHaveBeenCalled();
 
-      const fromBundle = await readNotificationsSecret(
-        { ...env, SECRETS_SOURCE: 'sts' },
-        name,
-        lifetime()
-      );
-      expect(fromBundle).toBe(`bundle-${name}`);
+      const production = { ...env, WORKER_ENV: 'production' };
+      expect(await readNotificationsSecret(production, name, lifetime())).toBe(`bundle-${name}`);
       expect(store.get).toHaveBeenCalledOnce();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-
-      // Flipping the variable back reads the Secrets Store again.
-      expect(
-        await readNotificationsSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name, lifetime())
-      ).toBe(`store-${binding}`);
-      expect(store.get).toHaveBeenCalledTimes(2);
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
 
+  it('reads only the Secrets Store in staging and refuses a name it does not bind', async () => {
+    const { env, sts } = bothSources('staging');
+
+    expect(await readNotificationsSecret(env, 'NEXTAUTH_SECRET', lifetime())).toBe(
+      STORE.NEXTAUTH_SECRET
+    );
+    const unbound = readNotificationsSecret(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', lifetime());
+    await expect(unbound).rejects.toThrow(/APNS_PRIVATE_KEY Secrets Store binding is missing/);
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
   it('refuses a name the bundle does not serve without reading the Secrets Store', async () => {
     const { env, storeReads } = bothSources(
-      'sts',
+      'production',
       okBundle({}, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN'])
     );
 
@@ -161,20 +144,23 @@ describe('readNotificationsSecret', () => {
     expect(storeReads()).toBe(0);
   });
 
-  it('refuses every read without the STS binding or on an unknown source', async () => {
-    const { env, storeReads } = bothSources('sts');
+  it('refuses every read without the STS binding or in an unsupported environment', async () => {
+    const { env, sts, storeReads } = bothSources('production');
 
     const noBinding = { ...env, STS: undefined };
     const unbound = readNotificationsSecret(noBinding, 'INTERNAL_API_SECRET', lifetime());
     await expect(unbound).rejects.toThrow(/STS service binding is missing/);
-    const unknown = { ...env, SECRETS_SOURCE: 'infisical' };
-    const refused = readNotificationsSecret(unknown, 'INTERNAL_API_SECRET', lifetime());
-    await expect(refused).rejects.toThrow(/SECRETS_SOURCE/);
+    for (const workerEnv of [undefined, 'preview']) {
+      const unsupported = { ...env, WORKER_ENV: workerEnv };
+      const refused = readNotificationsSecret(unsupported, 'INTERNAL_API_SECRET', lifetime());
+      await expect(refused).rejects.toThrow(/WORKER_ENV/);
+    }
     expect(storeReads()).toBe(0);
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
-  it('serves every read in an isolate from one bundle call', async () => {
-    const { env } = bothSources('sts');
+  it('serves every production read in an isolate from one bundle call', async () => {
+    const { env, sts } = bothSources('production');
 
     expect(await readNotificationsSecret(env, 'NEXTAUTH_SECRET', lifetime())).toBe(
       BUNDLE.NEXTAUTH_SECRET
@@ -182,7 +168,7 @@ describe('readNotificationsSecret', () => {
     expect(await readNotificationsSecret(env, 'INTERNAL_API_SECRET', lifetime())).toBe(
       BUNDLE.INTERNAL_API_SECRET
     );
-    expect(env.STS.getBundle).toHaveBeenCalledOnce();
+    expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 });
 
@@ -205,14 +191,15 @@ describe('authMiddleware secrets source', () => {
 
   type BearerOptions = { audience?: string; expiresInSeconds?: number };
 
-  async function bearer(secret: string, options: BearerOptions = {}) {
+  /** A bearer for `workerEnv`, so only the signer decides whether it verifies. */
+  async function bearer(secret: string, workerEnv: string, options: BearerOptions = {}) {
     const { token } = await signKiloToken({
       userId: USER_ID,
       // The shared test setup's user row holds a null pepper.
       pepper: null,
       secret,
       expiresInSeconds: options.expiresInSeconds ?? 3600,
-      env: 'production',
+      env: workerEnv,
       audience: options.audience ?? NOTIFICATIONS_AUDIENCE,
     });
     return token;
@@ -223,51 +210,48 @@ describe('authMiddleware secrets source', () => {
     const response = await hono.request(
       '/test',
       token === null ? {} : { headers: { authorization: `Bearer ${token}` } },
-      { HYPERDRIVE: { connectionString: 'postgres://unused' }, WORKER_ENV: 'production', ...env },
+      { HYPERDRIVE: { connectionString: 'postgres://unused' }, ...env },
       createExecutionContext()
     );
     return { status: response.status, body: await response.json(), downstreamCalls };
   }
 
-  it.each([undefined, 'secrets-store'])(
-    'accepts a legacy bearer signed with the Secrets Store value (SECRETS_SOURCE=%s)',
-    async source => {
-      const { env, sts } = bothSources(source);
+  it('accepts a development bearer signed with the Secrets Store value only', async () => {
+    const { env, sts } = bothSources('development');
 
-      const accepted = await request(env, await bearer(STORE.NEXTAUTH_SECRET));
-      expect(accepted.status).toBe(200);
-      expect(accepted.body).toEqual({ callerId: USER_ID });
-
-      const otherSource = await request(env, await bearer(BUNDLE.NEXTAUTH_SECRET));
-      expect(otherSource.status).toBe(401);
-      expect(otherSource.body).toEqual({ error: 'Unauthorized' });
-      expect(sts.getBundle).not.toHaveBeenCalled();
-    }
-  );
-
-  it('accepts a bearer signed with the bundle value under sts only', async () => {
-    const { env, nextAuth } = bothSources('sts');
-
-    const accepted = await request(env, await bearer(BUNDLE.NEXTAUTH_SECRET));
+    const accepted = await request(env, await bearer(STORE.NEXTAUTH_SECRET, 'development'));
     expect(accepted.status).toBe(200);
     expect(accepted.body).toEqual({ callerId: USER_ID });
 
-    const otherSource = await request(env, await bearer(STORE.NEXTAUTH_SECRET));
+    const otherSource = await request(env, await bearer(BUNDLE.NEXTAUTH_SECRET, 'development'));
+    expect(otherSource.status).toBe(401);
+    expect(otherSource.body).toEqual({ error: 'Unauthorized' });
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('accepts a production bearer signed with the bundle value only', async () => {
+    const { env, nextAuth } = bothSources('production');
+
+    const accepted = await request(env, await bearer(BUNDLE.NEXTAUTH_SECRET, 'production'));
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toEqual({ callerId: USER_ID });
+
+    const otherSource = await request(env, await bearer(STORE.NEXTAUTH_SECRET, 'production'));
     expect(otherSource.status).toBe(401);
     expect(otherSource.body).toEqual({ error: 'Unauthorized' });
     expect(nextAuth.get).not.toHaveBeenCalled();
   });
 
-  it.each(['secrets-store', 'sts'] as const)(
+  it.each(['development', 'production'])(
     'keeps 401 for missing, malformed, expired and wrong-audience bearers (%s)',
-    async source => {
-      const { env } = bothSources(source);
-      const secret = source === 'sts' ? BUNDLE.NEXTAUTH_SECRET : STORE.NEXTAUTH_SECRET;
+    async workerEnv => {
+      const { env } = bothSources(workerEnv);
+      const secret = workerEnv === 'production' ? BUNDLE.NEXTAUTH_SECRET : STORE.NEXTAUTH_SECRET;
       const tokens = [
         null,
         'not-a-jwt',
-        await bearer(secret, { expiresInSeconds: -60 }),
-        await bearer(secret, { audience: KILO_CHAT_AUDIENCE }),
+        await bearer(secret, workerEnv, { expiresInSeconds: -60 }),
+        await bearer(secret, workerEnv, { audience: KILO_CHAT_AUDIENCE }),
       ];
       for (const token of tokens) {
         const result = await request(env, token);
@@ -283,19 +267,19 @@ describe('authMiddleware secrets source', () => {
     ['a bundle that reports the name missing', okBundle({}, ['NEXTAUTH_SECRET'])],
     ['an empty bundle value', okBundle({ NEXTAUTH_SECRET: '' })],
     ['a denied bundle', { status: 'denied', reason: 'unknown_workload' } satisfies BundleResult],
-  ])('answers 401 under sts for %s without reading the Secrets Store', async (_name, bundle) => {
-    const { env, nextAuth } = bothSources('sts', bundle);
+  ])('answers 401 in production for %s without a Secrets Store read', async (_name, bundle) => {
+    const { env, nextAuth } = bothSources('production', bundle);
 
-    const result = await request(env, await bearer(STORE.NEXTAUTH_SECRET));
+    const result = await request(env, await bearer(STORE.NEXTAUTH_SECRET, 'production'));
     expect(result.status).toBe(401);
     expect(result.body).toEqual({ error: 'Unauthorized' });
     expect(nextAuth.get).not.toHaveBeenCalled();
   });
 
-  it('answers 401 for an unknown source without reading either source', async () => {
-    const { env, sts, storeReads } = bothSources('infisical');
+  it('answers 401 in an unsupported environment without reading either source', async () => {
+    const { env, sts, storeReads } = bothSources('preview');
 
-    const result = await request(env, await bearer(STORE.NEXTAUTH_SECRET));
+    const result = await request(env, await bearer(STORE.NEXTAUTH_SECRET, 'preview'));
     expect(result.status).toBe(401);
     expect(storeReads()).toBe(0);
     expect(sts.getBundle).not.toHaveBeenCalled();
@@ -317,25 +301,22 @@ describe('internal caller secret source', () => {
     return { status: response.status, body: await response.json() };
   }
 
-  it.each([undefined, 'secrets-store'])(
-    'checks the Secrets Store value (SECRETS_SOURCE=%s)',
-    async source => {
-      const { env, sts } = bothSources(source);
+  it('checks the Secrets Store value in development', async () => {
+    const { env, sts } = bothSources('development');
 
-      expect(await post(env, STORE.INTERNAL_API_SECRET)).toEqual({
-        status: 400,
-        body: { error: 'Invalid body' },
-      });
-      expect(await post(env, BUNDLE.INTERNAL_API_SECRET)).toEqual({
-        status: 401,
-        body: { error: 'Unauthorized' },
-      });
-      expect(sts.getBundle).not.toHaveBeenCalled();
-    }
-  );
+    expect(await post(env, STORE.INTERNAL_API_SECRET)).toEqual({
+      status: 400,
+      body: { error: 'Invalid body' },
+    });
+    expect(await post(env, BUNDLE.INTERNAL_API_SECRET)).toEqual({
+      status: 401,
+      body: { error: 'Unauthorized' },
+    });
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
 
-  it('checks the bundle value under sts, never the store value', async () => {
-    const { env, internal } = bothSources('sts');
+  it('checks the bundle value in production, never the store value', async () => {
+    const { env, internal } = bothSources('production');
 
     expect(await post(env, BUNDLE.INTERNAL_API_SECRET)).toEqual({
       status: 400,
@@ -348,8 +329,8 @@ describe('internal caller secret source', () => {
     expect(internal.get).not.toHaveBeenCalled();
   });
 
-  it('answers 401 under sts for an empty bundle value', async () => {
-    const { env, internal } = bothSources('sts', okBundle({ INTERNAL_API_SECRET: '' }));
+  it('answers 401 in production for an empty bundle value', async () => {
+    const { env, internal } = bothSources('production', okBundle({ INTERNAL_API_SECRET: '' }));
 
     expect(await post(env, STORE.INTERNAL_API_SECRET)).toEqual({
       status: 401,
@@ -373,23 +354,25 @@ describe('receipt queue secrets source', () => {
   });
 
   it.each([
-    [undefined, STORE.EXPO_ACCESS_TOKEN],
-    ['secrets-store', STORE.EXPO_ACCESS_TOKEN],
-    ['sts', BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN],
-  ])('checks receipts with the Expo token (SECRETS_SOURCE=%s)', async (source, expected) => {
-    const { env, sts, expo } = bothSources(source);
+    ['development', STORE.EXPO_ACCESS_TOKEN],
+    ['production', BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN],
+  ])('checks receipts in %s with the Expo token of its source', async (workerEnv, expected) => {
+    const { env, sts, expo } = bothSources(workerEnv);
     const message = batch();
 
     await queue(message.batch, env as never, lifetime());
 
     expect(message.ack).toHaveBeenCalledOnce();
     expect(vi.mocked(checkPushReceipts).mock.calls[0]?.[1]).toBe(expected);
-    expect(expo.get).toHaveBeenCalledTimes(source === 'sts' ? 0 : 1);
-    expect(sts.getBundle).toHaveBeenCalledTimes(source === 'sts' ? 1 : 0);
+    expect(expo.get).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
+    expect(sts.getBundle).toHaveBeenCalledTimes(workerEnv === 'production' ? 1 : 0);
   });
 
-  it('retries the message under sts when the bundle cannot serve the token', async () => {
-    const { env, expo } = bothSources('sts', okBundle({}, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN']));
+  it('retries the message in production when the bundle cannot serve the token', async () => {
+    const { env, expo } = bothSources(
+      'production',
+      okBundle({}, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN'])
+    );
     const message = batch();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -429,11 +412,11 @@ describe('glanceable delivery secrets source', () => {
     );
   }
 
-  async function glanceableEnv(source: string | undefined, bundle?: Record<string, string>) {
+  async function glanceableEnv(workerEnv: string, bundle?: Record<string, string>) {
     const storeKey = await signingKey();
     const bundleKey = await signingKey();
     const sources = bothSources(
-      source,
+      workerEnv,
       okBundle(bundle ?? { ...BUNDLE, NOTIFICATIONS_APNS_PRIVATE_KEY: bundleKey.body })
     );
     const apnsKey = storeSecret(storeKey.body);
@@ -462,7 +445,24 @@ describe('glanceable delivery secrets source', () => {
 
   async function sendLiveActivity(env: object) {
     const ctx = createExecutionContext();
-    await glanceableDeliveryDeps(env as never, ctx).sendIosLiveActivity(
+    const deps = glanceableDeliveryDeps(env as never, ctx);
+    // A Live Activity goes only to a target a registration read returned: one legacy row here.
+    const rows = [
+      {
+        token: 'activity-fixture',
+        kind: 'ios_activity',
+        id: 'row-fixture',
+        updated_at: '2026-12-03T00:00:00.000Z',
+        superseded_at: null,
+        utsSid: null,
+      },
+    ];
+    const read = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }),
+    } as never);
+    await deps.listIosActivityTokens('user-fixture', null);
+    read.mockRestore();
+    await deps.sendIosLiveActivity(
       [{ token: 'activity-fixture', event: 'update' }],
       { status: 'happy' },
       undefined,
@@ -472,11 +472,10 @@ describe('glanceable delivery secrets source', () => {
   }
 
   it.each([
-    [undefined, 'store'],
-    ['secrets-store', 'store'],
-    ['sts', 'bundle'],
-  ] as const)('signs APNs with the selected key (SECRETS_SOURCE=%s)', async (source, signer) => {
-    const fixture = await glanceableEnv(source);
+    ['development', 'store'],
+    ['production', 'bundle'],
+  ] as const)('signs APNs in %s with the %s key', async (workerEnv, signer) => {
+    const fixture = await glanceableEnv(workerEnv);
     const requests = captureFetch();
 
     await sendLiveActivity(fixture.env);
@@ -490,8 +489,8 @@ describe('glanceable delivery secrets source', () => {
     expect(fixture.apnsKey.get).toHaveBeenCalledTimes(signer === 'bundle' ? 0 : 1);
   });
 
-  it('skips APNs under sts without the bundle key and never reads the store', async () => {
-    const fixture = await glanceableEnv('sts', { ...BUNDLE });
+  it('skips APNs in production without the bundle key and never reads the store', async () => {
+    const fixture = await glanceableEnv('production', { ...BUNDLE });
     const requests = captureFetch();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -505,7 +504,7 @@ describe('glanceable delivery secrets source', () => {
   });
 
   it('keeps the missing-binding skip on the Secrets Store source', async () => {
-    const fixture = await glanceableEnv('secrets-store');
+    const fixture = await glanceableEnv('development');
     const requests = captureFetch();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -518,11 +517,10 @@ describe('glanceable delivery secrets source', () => {
   });
 
   it.each([
-    [undefined, STORE.EXPO_ACCESS_TOKEN],
-    ['secrets-store', STORE.EXPO_ACCESS_TOKEN],
-    ['sts', BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN],
-  ])('sends Expo pushes with the selected token (SECRETS_SOURCE=%s)', async (source, expected) => {
-    const fixture = await glanceableEnv(source);
+    ['development', STORE.EXPO_ACCESS_TOKEN],
+    ['production', BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN],
+  ])('sends Expo pushes in %s with the token of its source', async (workerEnv, expected) => {
+    const fixture = await glanceableEnv(workerEnv);
     vi.mocked(sendPushNotifications).mockReset();
     vi.mocked(sendPushNotifications).mockResolvedValue({
       ticketTokenPairs: [],
@@ -535,17 +533,16 @@ describe('glanceable delivery secrets source', () => {
     ]);
 
     expect(vi.mocked(sendPushNotifications).mock.calls[0]?.[1]).toBe(expected);
-    expect(fixture.expo.get).toHaveBeenCalledTimes(source === 'sts' ? 0 : 1);
+    expect(fixture.expo.get).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
   });
 
   it.each([
-    [undefined, STORE.INTERNAL_API_SECRET],
-    ['secrets-store', STORE.INTERNAL_API_SECRET],
-    ['sts', BUNDLE.INTERNAL_API_SECRET],
+    ['development', STORE.INTERNAL_API_SECRET],
+    ['production', BUNDLE.INTERNAL_API_SECRET],
   ])(
-    'calls the snapshot route with the selected internal secret (SECRETS_SOURCE=%s)',
-    async (source, expected) => {
-      const fixture = await glanceableEnv(source);
+    'calls the snapshot route in %s with the internal secret of its source',
+    async (workerEnv, expected) => {
+      const fixture = await glanceableEnv(workerEnv);
       const requests = captureFetch();
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -554,12 +551,12 @@ describe('glanceable delivery secrets source', () => {
       expect(requests).toHaveLength(1);
       expect(requests[0].url).toBe(`${WEB_ORIGIN}/api/internal/glanceable-agents-snapshot`);
       expect(requests[0].headers.get('x-internal-secret')).toBe(expected);
-      expect(fixture.internal.get).toHaveBeenCalledTimes(source === 'sts' ? 0 : 1);
+      expect(fixture.internal.get).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
     }
   );
 
-  it('skips the snapshot under sts when the bundle lacks the internal secret', async () => {
-    const fixture = await glanceableEnv('sts', {
+  it('skips the snapshot in production when the bundle lacks the internal secret', async () => {
+    const fixture = await glanceableEnv('production', {
       NOTIFICATIONS_EXPO_ACCESS_TOKEN: BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN,
     });
     const requests = captureFetch();

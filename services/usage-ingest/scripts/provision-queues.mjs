@@ -52,10 +52,9 @@ export async function prepareQueues(
     { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: enkryptSource },
     { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: enkryptDlq },
   ];
-  // This revision's tagged ingress publishes to the dedicated EU pair whenever its cutover switch
-  // is on, and the pair's consumer must keep draining after the switch is turned off, so every
-  // supported topology, including a global routing rollback, keeps it. Earlier revisions deploy
-  // with their own copy of this helper.
+  // This revision's tagged ingress publishes to the dedicated EU pair only, and the pair's
+  // consumer must keep draining, so every supported topology, including a global routing
+  // rollback, keeps it. Earlier revisions deploy with their own copy of this helper.
   const expectedConsumers = [
     { queue: eu ? euSource : globalSource, dead_letter_queue: dlq },
     ...(hedged ? [{ queue: globalSource, dead_letter_queue: globalDlq }] : []),
@@ -146,6 +145,10 @@ export async function prepareQueues(
   // The stall hedge keeps the global pair attached as a second source with its own DLQ.
   const hedgeNames = hedged ? [globalDlq, globalSource] : [];
   const hedgeExisting = [];
+  const verifyHedge = (queue, name) => {
+    if (queue.jurisdiction === 'eu')
+      throw new Error(`Global hedge queue ${name} is EU-bound; preserve it, stop deployment.`);
+  };
   // Inspect every queue before creating any; then create/read back each DLQ first.
   for (const name of names) {
     const queue = await find(name);
@@ -153,7 +156,11 @@ export async function prepareQueues(
     if (!queue && !eu) throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
     existing.push(queue);
   }
-  for (const name of hedgeNames) hedgeExisting.push(await find(name));
+  for (const name of hedgeNames) {
+    const queue = await find(name);
+    if (queue) verifyHedge(queue, name);
+    hedgeExisting.push(queue);
+  }
   // The dedicated Enkrypt pair is only ever created or retained, never detached. Its DLQ must
   // stay unconsumed so failed records remain visible, and its source must keep at least the
   // default retention so records outlive the retry budget.
@@ -263,6 +270,7 @@ export async function prepareQueues(
       });
       queue = await find(name);
       if (!queue) throw new Error(`Created queue ${name} was not read back; stop deployment.`);
+      verifyHedge(queue, name);
       if (name === globalSource) await verifyConsumer(queue);
     }
     if (name === globalDlq) await retainDlqMessages(queue, name);

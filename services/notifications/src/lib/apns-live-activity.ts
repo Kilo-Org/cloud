@@ -52,10 +52,7 @@ function pemToDer(pem: string): Uint8Array {
   return bytes;
 }
 
-/**
- * Imports the APNs key exactly as signing does. Signing never asks for an extractable key; only
- * the source comparison (src/secrets-compare.ts) does, to read the public half.
- */
+/** Imports the APNs key exactly as signing does; signing never asks for an extractable key. */
 export async function importApnsPrivateKey(pem: string, extractable: boolean): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     'pkcs8',

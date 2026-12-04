@@ -59,7 +59,7 @@ function lifetime() {
 }
 
 function authEnv(vars: Partial<GlanceableSnapshotAuthEnv>): GlanceableSnapshotAuthEnv {
-  return { SECRETS_SOURCE: 'secrets-store', ...vars };
+  return { WORKER_ENV: 'development', ...vars };
 }
 
 function stsEnv(vars: Partial<GlanceableSnapshotAuthEnv>): GlanceableSnapshotAuthEnv {

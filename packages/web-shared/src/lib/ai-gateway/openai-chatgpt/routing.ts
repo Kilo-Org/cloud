@@ -3,7 +3,6 @@ import { ReasoningEffortSchema, type ReasoningEffort } from '@kilocode/db/schema
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
-import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isGptOssModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -15,11 +14,12 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 import { OPENAI_CHATGPT_RECONNECT_MESSAGE, resolveOpenAiChatGptAccessToken } from './refresh';
 import { openAiChatGptConnectorGone } from './connector';
 import {
-  getOpenAiChatGptStoredConnection,
   openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
+  readOpenAiChatGptStoredConnection,
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
+  type OpenAiChatGptStoredConnectionUnreadable,
 } from './store';
 import { isOpenAiModelServed } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
@@ -146,6 +146,14 @@ export type OpenAiChatGptRoutingResult =
        */
       kind: 'reconnect';
       message: string;
+    }
+  | {
+      /**
+       * The person has an enabled connection for an eligible request, but the KMS service did
+       * not open it, such as during an outage. The request must fail: serving it through
+       * another billing path would spend Kilo credits instead of the ChatGPT plan.
+       */
+      kind: 'unreadable';
     };
 
 function isOpenAiChatGptModel(requestedModel: string): boolean {
@@ -190,7 +198,9 @@ export async function getOpenAiChatGptCandidateModel(
  * connection falls back to the caller's own connection, which is the behavior
  * every existing caller has today.
  */
-function openAiChatGptOwnerCandidates(input: OpenAiChatGptRoutingInput): OpenAiChatGptOwner[] {
+export function openAiChatGptOwnerCandidates(
+  input: Pick<OpenAiChatGptRoutingInput, 'userId' | 'organizationId' | 'botId'>
+): OpenAiChatGptOwner[] {
   const owners: OpenAiChatGptOwner[] = [];
   if (input.botId && input.organizationId) {
     owners.push(openAiChatGptSharedServicesOwner(input.organizationId));
@@ -233,30 +243,27 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
 }
 
 /**
- * The owner's stored connection when it may serve traffic, or null. The shared-services
- * connector rule applies here so routing and the models-list tag cannot disagree; only a
- * caller that reports the condition passes `onSharedConnectorGone`.
+ * The owner's stored connection when it may serve traffic, `unreadable` when the KMS service did
+ * not open it, or null. The shared-services connector rule applies here so routing and the
+ * models-list tag cannot disagree; only a caller that reports the condition passes
+ * `onSharedConnectorGone`.
  */
 async function readServableStoredConnection(
   owner: OpenAiChatGptOwner,
   onSharedConnectorGone?: (organizationId: string, connectorId: string) => void
-): Promise<OpenAiChatGptStoredConnection | null> {
-  let stored: OpenAiChatGptStoredConnection | null;
-  try {
-    stored = await getOpenAiChatGptStoredConnection(owner);
-  } catch (error) {
-    // Only a payload the KMS service could not open keeps the existing route, like a
-    // transient refresh failure. A database failure still fails the request, as it did
-    // before envelopes existed, rather than quietly changing who pays.
-    if (!(error instanceof CredentialKmsError)) throw error;
+): Promise<OpenAiChatGptStoredConnection | OpenAiChatGptStoredConnectionUnreadable | null> {
+  const stored = await readOpenAiChatGptStoredConnection(owner);
+  if (!stored) return null;
+  if ('kind' in stored) {
+    // The payload's status is unknown, so the enabled row counts as a connection that serves.
     console.error(
       '[openai-chatgpt] stored connection unreadable: %s (%s)',
-      error.causeName,
+      stored.causeName,
       openAiChatGptOwnerKey(owner)
     );
+  } else if (!isUsableStoredConnection(stored)) {
     return null;
   }
-  if (!isUsableStoredConnection(stored)) return null;
 
   if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {
     onSharedConnectorGone?.(owner.organizationId, stored.createdBy);
@@ -268,12 +275,13 @@ async function readServableStoredConnection(
 
 /**
  * The upstream model one specific owner's connection would serve the request
- * with, or null when that connection is not eligible.
+ * with, `unreadable` when the KMS service did not open that connection, or null
+ * when that connection is not eligible.
  */
 async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
   owner: OpenAiChatGptOwner
-): Promise<string | null> {
+): Promise<{ kind: 'eligible'; upstreamModel: string } | { kind: 'unreadable' } | null> {
   const upstreamModel = await getOpenAiChatGptCandidateModel(
     input.request.kind,
     input.requestedModel
@@ -284,9 +292,11 @@ async function eligibleUpstreamModelForOwner(
     return null;
   }
 
-  if (!(await readServableStoredConnection(owner, logSharedConnectorGone))) return null;
+  const stored = await readServableStoredConnection(owner, logSharedConnectorGone);
+  if (!stored) return null;
+  if ('kind' in stored) return { kind: 'unreadable' };
 
-  return upstreamModel;
+  return { kind: 'eligible', upstreamModel };
 }
 
 /**
@@ -303,9 +313,12 @@ export async function getOpenAiChatGptByokModelIds(
 ): Promise<Set<string> | null> {
   // Same order as routing: an unconfigured deployment cannot tag anything, so it
   // must not read and decrypt the stored row to find that out.
-  if (readOpenAiChatGptPartnerKey() === null) return null;
+  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
 
-  if (!(await readServableStoredConnection(owner))) return null;
+  // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
+  // reads these ids as servable and must not pick a model only that connection serves.
+  const stored = await readServableStoredConnection(owner);
+  if (!stored || 'kind' in stored) return null;
 
   const tagged = await Promise.all(
     candidateModelIds.map(async modelId => {
@@ -585,7 +598,9 @@ export function buildOpenAiChatGptProvider(
  * null when the request is not eligible or cannot be served. A `reconnect`
  * result is returned when the person's enabled credential is terminally dead
  * and the deployment can serve the route at all: the request must fail readably
- * instead of silently running on another billing path. Without the partner key
+ * instead of silently running on another billing path. An `unreadable` result is
+ * returned for the same reason when the KMS service cannot open the connection
+ * or seal its refreshed tokens, such as during an outage. Without the partner key
  * the deployment is not configured for token sharing, so every request takes
  * the ordinary gateway route instead and no stored credential is consulted.
  * Callers keep the standard abuse and organization policy checks
@@ -595,7 +610,7 @@ export function buildOpenAiChatGptProvider(
 export async function checkOpenAiChatGptByok(
   input: OpenAiChatGptRoutingInput
 ): Promise<OpenAiChatGptRoutingResult | null> {
-  const apiKey = readOpenAiChatGptPartnerKey();
+  const apiKey = await readOpenAiChatGptPartnerKey();
   // Without the partner key the deployment cannot serve a delegated request at
   // all, so the request takes the ordinary gateway route without reading or
   // refreshing the stored connection.
@@ -604,14 +619,18 @@ export async function checkOpenAiChatGptByok(
   const candidates = openAiChatGptOwnerCandidates(input);
 
   for (const owner of candidates) {
-    const upstreamModel = await eligibleUpstreamModelForOwner(input, owner);
-    if (!upstreamModel) continue;
+    const eligibility = await eligibleUpstreamModelForOwner(input, owner);
+    if (!eligibility) continue;
+    // The connection would take the request, so a later candidate must not take it instead.
+    if (eligibility.kind === 'unreadable') return { kind: 'unreadable' };
+    const { upstreamModel } = eligibility;
 
     const outcome = await resolveOpenAiChatGptAccessToken(owner);
 
     if (outcome.kind === 'terminal') {
       return { kind: 'reconnect', message: OPENAI_CHATGPT_RECONNECT_MESSAGE };
     }
+    if (outcome.kind === 'kms_unavailable') return { kind: 'unreadable' };
     // `no_connection` and a transient `failed` refresh keep the existing route,
     // and let a later candidate (the caller's own connection) be tried.
     if (outcome.kind !== 'access_token') continue;

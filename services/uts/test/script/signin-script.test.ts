@@ -2,45 +2,137 @@ import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  appsPage,
+  confirmAppPage,
+  consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailLinkLandingPage,
+  messagePage,
   passkeysPage,
   signInPage,
+  unavailablePage,
 } from '../../src/signin/pages';
-import { signInScript } from '../../src/signin/script';
+import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
+import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 /**
  * Runs the sign-in pages' script against the markup the pages render, in a fresh JavaScript
- * context with a small stand-in for the DOM, `fetch` and the WebAuthn API. It checks the
- * related-origin fallback (design 5.14) on the issuer host, where the relying-party id is the
- * app host.
+ * context with a small stand-in for the DOM, `fetch`, `sessionStorage` and the WebAuthn API. It
+ * checks the related-origin fallback (design 5.14) on the issuer host, where the relying-party id
+ * is the app host, the email link's landing page, which takes the token from the URL fragment,
+ * and the device code each tab keeps from a link.
  */
 
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
 
-type Listener = () => Promise<void>;
+type Listener = (event?: FakeEvent | { persisted: boolean }) => Promise<void> | void;
+
+type FakeEvent = {
+  submitter: FakeElement | null;
+  defaultPrevented: boolean;
+  preventDefault: () => void;
+};
 
 type FakeElement = {
+  tag: string;
   id: string | null;
   hidden: boolean;
   disabled: boolean;
   textContent: string;
+  name: string;
   value: string;
   passkey: boolean;
   dataset: Record<string, string>;
+  attributes: Map<string, string>;
   listeners: Listener[];
+  submitListeners: Listener[];
+  invalidListeners: Listener[];
+  buttons: FakeElement[];
+  submits: number;
+  rejectSubmit: boolean;
+  focus: () => void;
   addEventListener: (type: string, listener: Listener) => void;
+  removeEventListener: (type: string, listener: Listener) => void;
+  submit: () => void;
+  requestSubmit: (submitter: FakeElement | null) => void;
+  appendChild: (child: Created) => void;
+  getAttribute: (name: string) => string | null;
+  hasAttribute: (name: string) => boolean;
+  setAttribute: (name: string, value: string) => void;
+  removeAttribute: (name: string) => void;
+  querySelectorAll: (selector: string) => FakeElement[];
+  querySelector: (selector: string) => FakeElement | null;
 };
 
-/** Every start tag of the page, with the attributes the script reads. */
-function parse(html: string): { body: FakeElement; elements: FakeElement[] } {
+/** An element the script creates: a form or one of its inputs. */
+type Created = {
+  tag: string;
+  method: string;
+  action: string;
+  type: string;
+  name: string;
+  value: string;
+  children: Created[];
+  submits: number;
+  removed: boolean;
+  appendChild: (child: Created) => void;
+  submit: () => void;
+  remove: () => void;
+};
+
+function created(tag: string): Created {
+  const element: Created = {
+    tag,
+    method: '',
+    action: '',
+    type: '',
+    name: '',
+    value: '',
+    children: [],
+    submits: 0,
+    removed: false,
+    appendChild: child => {
+      element.children.push(child);
+    },
+    submit: () => {
+      element.submits += 1;
+    },
+    remove: () => {
+      element.removed = true;
+    },
+  };
+  return element;
+}
+
+function submitEvent(submitter: FakeElement | null): FakeEvent {
+  return {
+    submitter,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+}
+
+/** Every tag of the page, with the attributes and listeners the script reads; the body appends to `appended`. */
+function parse(
+  html: string,
+  appended: Created[]
+): { body: FakeElement; elements: FakeElement[]; forms: FakeElement[] } {
   const elements: FakeElement[] = [];
+  const forms: FakeElement[] = [];
   let body: FakeElement | null = null;
-  for (const tag of html.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/g)) {
+  let currentForm: FakeElement | null = null;
+  for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
+    if (tag[1] === '/') {
+      if (tag[2] === 'form') currentForm = null;
+      continue;
+    }
     const attributes = new Map<string, string>();
-    for (const attribute of tag[2].matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) {
+    for (const attribute of tag[3].matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) {
       attributes.set(attribute[1], attribute[2] ?? '');
     }
     const dataset: Record<string, string> = {};
@@ -50,25 +142,77 @@ function parse(html: string): { body: FakeElement; elements: FakeElement[] } {
           value;
       }
     }
-    const listeners: Listener[] = [];
     const element: FakeElement = {
+      tag: tag[2],
       id: attributes.get('id') ?? null,
       hidden: attributes.has('hidden'),
       disabled: false,
       textContent: '',
+      name: attributes.get('name') ?? '',
       value: attributes.get('value') ?? '',
       passkey: attributes.has('data-passkey'),
       dataset,
-      listeners,
-      addEventListener: (type, listener) => {
-        if (type === 'click') listeners.push(listener);
+      attributes,
+      listeners: [],
+      submitListeners: [],
+      invalidListeners: [],
+      buttons: [],
+      submits: 0,
+      rejectSubmit: false,
+      focus: () => {
+        if (body !== null && element.id !== null) body.dataset.focus = element.id;
       },
+      addEventListener: (type, listener) => {
+        if (type === 'click') element.listeners.push(listener);
+        if (type === 'submit') element.submitListeners.push(listener);
+        if (type === 'invalid') element.invalidListeners.push(listener);
+      },
+      removeEventListener: (type, listener) => {
+        const list =
+          type === 'click'
+            ? element.listeners
+            : type === 'submit'
+              ? element.submitListeners
+              : type === 'invalid'
+                ? element.invalidListeners
+                : null;
+        const index = list === null ? -1 : list.indexOf(listener);
+        if (index !== -1 && list !== null) list.splice(index, 1);
+      },
+      submit: () => {
+        element.submits += 1;
+      },
+      requestSubmit: submitter => {
+        if (element.rejectSubmit) {
+          for (const listener of element.invalidListeners) void listener(submitEvent(null));
+          return;
+        }
+        for (const listener of element.submitListeners) void listener(submitEvent(submitter));
+      },
+      appendChild: child => {
+        appended.push(child);
+      },
+      getAttribute: name => attributes.get(name) ?? null,
+      hasAttribute: name => attributes.has(name),
+      setAttribute: (name, value) => {
+        attributes.set(name, value);
+      },
+      removeAttribute: name => {
+        attributes.delete(name);
+      },
+      querySelectorAll: selector => (selector === 'button' ? element.buttons : []),
+      querySelector: selector => (selector === 'button' ? (element.buttons[0] ?? null) : null),
     };
+    if (tag[2] === 'form') {
+      currentForm = element;
+      forms.push(element);
+    }
+    if (tag[2] === 'button' && currentForm !== null) currentForm.buttons.push(element);
     elements.push(element);
-    if (tag[1] === 'body') body = element;
+    if (tag[2] === 'body') body = element;
   }
   if (body === null) throw new Error('the page has no body');
-  return { body, elements };
+  return { body, elements, forms };
 }
 
 type Capabilities = Record<string, boolean> | 'no method' | 'no webauthn';
@@ -76,6 +220,13 @@ type Reply = { status: number; data: unknown };
 
 type Browser = {
   host?: string;
+  pathname?: string;
+  /** The URL query, `?` included, or '' for none. */
+  search?: string;
+  /** The URL fragment, `#` included, or '' for none. */
+  hash?: string;
+  /** The tab's `sessionStorage`: pages loaded with the same map share a tab; `refused` throws. */
+  storage?: Map<string, string> | 'refused';
   capabilities: Capabilities;
   get?: () => Promise<unknown>;
   create?: () => Promise<unknown>;
@@ -97,6 +248,18 @@ const assertionCredential = async () => ({
   },
 });
 
+const attestationCredential = async () => ({
+  id: 'credential',
+  rawId: bytes(),
+  type: 'public-key',
+  authenticatorAttachment: 'platform',
+  response: {
+    clientDataJSON: bytes(),
+    attestationObject: bytes(),
+    getTransports: () => ['internal'],
+  },
+});
+
 const securityError = async () => {
   throw new DOMException(
     'The relying party ID is not a registrable domain suffix',
@@ -109,29 +272,79 @@ const OPTIONS_REPLY: Reply = {
   data: { options: { challenge: 'AQID', allowCredentials: [], user: { id: 'AQID', name: 'a' } } },
 };
 
+/** The page `load` hands back, for a test that holds it before it exists. */
+type LoadedPage = {
+  element: (id: string) => FakeElement;
+  click: (id: string) => Promise<void>;
+};
+
 /** Loads `response`'s page in a stand-in browser and runs the script. */
 async function load(response: Response, browser: Browser) {
-  const { body, elements } = parse(await response.text());
+  const appended: Created[] = [];
+  const { body, elements, forms: pageForms } = parse(await response.text(), appended);
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
   const requests: { path: string; body: unknown }[] = [];
   const queues = new Map(Object.entries(browser.replies ?? {}));
   let reloads = 0;
+  const replacements: string[] = [];
+  const assigned: string[] = [];
+  const hashListeners: Listener[] = [];
+  const pageshowListeners: Listener[] = [];
+  const location = {
+    hostname: browser.host ?? ISSUER_HOST,
+    pathname: browser.pathname ?? '/authorize',
+    search: browser.search ?? '',
+    hash: browser.hash ?? '',
+    reload: () => {
+      reloads += 1;
+    },
+    assign: (url: string) => {
+      assigned.push(url);
+    },
+  };
+  const tab = browser.storage ?? new Map<string, string>();
+  const window: Record<string, unknown> = {
+    location,
+    history: {
+      replaceState: (_state: unknown, _title: string, url: string) => {
+        replacements.push(url);
+        const next = new URL(url, `https://${location.hostname}`);
+        location.pathname = next.pathname;
+        location.search = next.search;
+        location.hash = next.hash;
+      },
+    },
+    addEventListener: (type: string, listener: Listener) => {
+      if (type === 'hashchange') hashListeners.push(listener);
+      if (type === 'pageshow') pageshowListeners.push(listener);
+    },
+  };
+  Object.defineProperty(window, 'sessionStorage', {
+    get: () => {
+      if (tab === 'refused') throw new DOMException('The operation is insecure.', 'SecurityError');
+      return {
+        getItem: (key: string) => tab.get(key) ?? null,
+        setItem: (key: string, value: string) => tab.set(key, value),
+        removeItem: (key: string) => tab.delete(key),
+      };
+    },
+  });
   const context: Record<string, unknown> = {
     document: {
       body,
       getElementById: (id: string) => byId.get(id) ?? null,
-      querySelectorAll: (selector: string) =>
-        selector === '[data-passkey]' ? elements.filter(element => element.passkey) : [],
-    },
-    window: {
-      location: {
-        hostname: browser.host ?? ISSUER_HOST,
-        reload: () => {
-          reloads += 1;
-        },
+      querySelectorAll: (selector: string) => {
+        if (selector === '[data-passkey]') return elements.filter(element => element.passkey);
+        if (selector === 'form') return pageForms;
+        if (selector === 'button') return elements.filter(element => element.tag === 'button');
+        if (selector === '[aria-busy]')
+          return elements.filter(element => element.attributes.has('aria-busy'));
+        return [];
       },
+      createElement: created,
     },
+    window,
     navigator:
       browser.capabilities === 'no webauthn'
         ? {}
@@ -148,13 +361,15 @@ async function load(response: Response, browser: Browser) {
     },
     atob,
     btoa,
+    URLSearchParams,
   };
   const { capabilities } = browser;
   if (capabilities !== 'no webauthn') {
     context.PublicKeyCredential =
       capabilities === 'no method' ? {} : { getClientCapabilities: async () => capabilities };
   }
-  runInNewContext(await signInScript().text(), context);
+  const script = signInScript(new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`));
+  runInNewContext(await script.text(), context);
   await settle();
   const element = (id: string) => {
     const found = byId.get(id);
@@ -165,12 +380,48 @@ async function load(response: Response, browser: Browser) {
     for (const listener of element(id).listeners) await listener();
     await settle();
   };
+  /** A navigation that changes only the fragment: the page stays, `hashchange` fires. */
+  const changeHash = async (hash: string) => {
+    location.hash = hash;
+    for (const listener of hashListeners) await listener();
+    await settle();
+  };
+  /** A form submission from `id`'s form, with the button that submitted it when named. */
+  const submitForm = async (id: string, submitterId?: string) => {
+    const form = element(id);
+    const event = submitEvent(submitterId === undefined ? null : element(submitterId));
+    for (const listener of form.submitListeners) await listener(event);
+    await settle();
+    return event;
+  };
+  /** `pageshow`: by default the page came back from the history cache, so `persisted` is true. */
+  const pageShow = async (persisted = true) => {
+    for (const listener of pageshowListeners) await listener({ persisted });
+    await settle();
+  };
+  /** The forms the script built and appended to the body, with their fields. */
+  const forms = () =>
+    appended.map(form => ({
+      method: form.method,
+      action: form.action,
+      fields: Object.fromEntries(form.children.map(input => [input.name, input.value])),
+      hiddenFields: form.children.every(input => input.type === 'hidden'),
+      submits: form.submits,
+    }));
   return {
     element,
     click,
+    changeHash,
+    submitForm,
+    pageShow,
+    hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
+    focused: () => body.dataset.focus ?? null,
+    forms,
     requests,
     passkeyElements: elements.filter(item => item.passkey),
     reloads: () => reloads,
+    replacements,
+    assigned,
   };
 }
 
@@ -178,7 +429,7 @@ async function settle() {
   for (let round = 0; round < 5; round += 1) await setImmediate();
 }
 
-const signIn = () =>
+const signIn = (guidedPreviousSignIn = false) =>
   signInPage({
     returnTo: '/signin/done',
     clientOrigin: null,
@@ -186,9 +437,12 @@ const signIn = () =>
     providers: [],
     email: { turnstileSiteKey: null },
     sso: false,
+    guidedPreviousSignIn,
+    device: null,
   });
 
 const device: PendingDevice = {
+  accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
   createdAt: new Date('2026-11-26T10:00:00Z'),
@@ -197,10 +451,29 @@ const device: PendingDevice = {
   country: null,
   city: null,
 };
+const APPROVAL_SESSION = 'a'.repeat(43);
 const approval = (source: UserCodeSource) =>
-  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID);
+  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
 
 describe('passkey sign-in on the issuer host', () => {
+  it('keeps legacy sign-in visible when related-origin passkeys are unavailable', async () => {
+    const response = signIn(true);
+    expect(await response.clone().text()).toMatch(
+      /id="passkey-sign-in"[^>]*>[^<]+<\/button>\s*<\/div>\s*<form id="previous-sign-in" method="post" action="\/signin\/guided\/previous">/
+    );
+    const unavailable = await load(response, { capabilities: { relatedOrigins: false } });
+    expect(unavailable.passkeyElements.every(item => item.hidden)).toBe(true);
+    expect(unavailable.element('previous-sign-in').hidden).toBe(false);
+    const failed = await load(signIn(true), {
+      capabilities: 'no method',
+      get: securityError,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await failed.click('passkey-sign-in');
+    expect(failed.element('passkey-unavailable').hidden).toBe(false);
+    expect(failed.element('previous-sign-in').hidden).toBe(false);
+  });
+
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
     const page = await load(signIn(), { capabilities: { relatedOrigins: false } });
     expect(page.passkeyElements.map(item => item.hidden)).toEqual([true]);
@@ -281,6 +554,7 @@ describe('passkey sign-in on the issuer host', () => {
         providers: [],
         email: { turnstileSiteKey: null },
         sso: false,
+        device: null,
       }),
       { host: 'localhost', capabilities: { relatedOrigins: false }, get: securityError }
     );
@@ -327,7 +601,12 @@ describe('device approval on the issuer host', () => {
     expect(page.requests).toEqual([
       {
         path: '/device/decision',
-        body: { user_code: 'ABCD-EFGH', source: 'link', approve: false },
+        body: {
+          user_code: 'ABCD-EFGH',
+          source: 'link',
+          approval_session: APPROVAL_SESSION,
+          approve: false,
+        },
       },
     ]);
     expect(page.element('status').textContent).toBe('Device sign-in denied.');
@@ -350,6 +629,305 @@ describe('device approval on the issuer host', () => {
       '/signin/passkey/options',
     ]);
   });
+
+  it('asks for a new code entry if the browser session changed', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 409, data: { error: 'session_changed' } }] },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Your sign-in changed. Go back and enter the code again.'
+    );
+    // The code is no longer pending, so neither button offers another decision.
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('disables both buttons after an approval', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 200, data: { outcome: 'approved' } }] },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'Device approved. You can return to your device.'
+    );
+    for (const id of ['device-approve', 'device-deny', 'device-sign-out']) {
+      expect(page.element(id).disabled).toBe(true);
+    }
+    expect(page.element('device-actions').getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('disables both buttons after a denial', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 200, data: { outcome: 'denied' } }] },
+    });
+    await page.click('device-deny');
+    expect(page.element('status').textContent).toBe('Device sign-in denied.');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('re-enables both buttons when the failure can be retried', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 503, data: { error: 'temporarily_unavailable' } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'That did not work: The decision did not go through. Try again in a moment.'
+    );
+    expect(page.element('device-approve').disabled).toBe(false);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+
+  it('keeps both buttons disabled when the code is no longer pending', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 404, data: { error: 'unknown_code' } }] },
+    });
+    await page.click('device-deny');
+    expect(page.element('status').textContent).toContain('unknown or has expired');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('disables Deny while Approve waits for its passkey step-up', async () => {
+    const seen: { deny: boolean | null } = { deny: null };
+    const box: { page: LoadedPage | null } = { page: null };
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        seen.deny = box.page === null ? null : box.page.element('device-deny').disabled;
+        throw new DOMException(
+          'The operation either timed out or was not allowed',
+          'NotAllowedError'
+        );
+      },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [OPTIONS_REPLY],
+      },
+    });
+    box.page = page;
+    await page.click('device-approve');
+    expect(seen.deny).toBe(true);
+    // The passkey step-up failed, so both buttons offer another attempt.
+    expect(page.element('device-approve').disabled).toBe(false);
+    expect(page.element('device-deny').disabled).toBe(false);
+    expect(page.focused()).toBe('device-approve');
+  });
+
+  it('keeps a decided approval disabled when the page comes back from history', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 200, data: { outcome: 'approved' } }] },
+    });
+    await page.click('device-approve');
+    await page.pageShow();
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('disables Approve and Deny while the sign-out post is in flight', async () => {
+    const page = await load(approval('typed'), { capabilities: { relatedOrigins: true } });
+    expect(
+      (await page.submitForm('device-sign-out-form', 'device-sign-out')).defaultPrevented
+    ).toBe(false);
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+    expect(page.element('device-actions').getAttribute('aria-busy')).toBe('true');
+    await page.click('device-deny');
+    expect(page.requests).toEqual([]);
+    await page.pageShow();
+    expect(page.element('device-approve').disabled).toBe(false);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+});
+
+describe('passkey restoration', () => {
+  it('leaves a completed Add a passkey disabled after a restored page', async () => {
+    const page = await load(passkeysPage(RP_ID), {
+      capabilities: { relatedOrigins: true },
+      create: attestationCredential,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.click('passkey-register');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.element('passkey-register').disabled).toBe(true);
+    await page.pageShow();
+    expect(page.element('passkey-register').disabled).toBe(true);
+  });
+});
+
+const app = {
+  consentId: 'consent-1',
+  clientName: 'Example App',
+  clientId: 'https://app.example/client',
+  lines: ['Read your profile'],
+  orgId: null,
+  grantedAt: new Date('2026-11-26T10:00:00Z'),
+};
+
+const consent = (state: 'ask' | 'gate'): Response =>
+  consentPage({
+    clientName: 'Example App',
+    clientId: 'https://app.example/client',
+    lines: [{ scope: 'profile', text: 'Read your profile' }],
+    orgId: null,
+    redirectUri: 'https://app.example/callback',
+    rpId: RP_ID,
+    state,
+  });
+
+describe('one decision per form', () => {
+  const bothMethods = () =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [],
+      email: { turnstileSiteKey: null },
+      sso: true,
+      device: null,
+    });
+
+  it('locks every button of a page form while it posts, and refuses a second submit', async () => {
+    const pages: [string, Response][] = [
+      ['email-form', bothMethods()],
+      ['sso-form', bothMethods()],
+      ['device-code-form', deviceCodeEntryPage(null, null)],
+      ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
+      ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
+      ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', true, null)],
+      ['withdraw-0', appsPage([app], null)],
+    ];
+    for (const [id, response] of pages) {
+      const page = await load(response, { capabilities: { relatedOrigins: true } });
+      const form = page.element(id);
+      expect((await page.submitForm(id)).defaultPrevented).toBe(false);
+      expect(form.buttons.every(button => button.disabled)).toBe(true);
+      expect(form.getAttribute('aria-busy')).toBe('true');
+      expect((await page.submitForm(id)).defaultPrevented).toBe(true);
+      // The page coming back from the history cache releases the controls, so the form posts
+      // again instead of cancelling its next submit.
+      await page.pageShow();
+      expect(form.buttons.every(button => !button.disabled)).toBe(true);
+      expect(form.getAttribute('aria-busy')).toBeNull();
+      expect((await page.submitForm(id)).defaultPrevented).toBe(false);
+      expect(form.buttons.every(button => button.disabled)).toBe(true);
+    }
+  });
+
+  it('leaves an in-flight lock alone on an ordinary pageshow', async () => {
+    const page = await load(bothMethods(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    await page.pageShow(false);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    // Only a restored page releases it.
+    await page.pageShow();
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+  });
+
+  it('posts one decision again after a restored consent page', async () => {
+    const page = await load(consent('ask'), { capabilities: { relatedOrigins: true } });
+    await page.submitForm('consent-form', 'consent-deny');
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(1);
+    await page.pageShow();
+    // The lock's hidden field does not outlive the restored page.
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(0);
+    await page.submitForm('consent-form', 'consent-deny');
+    const choices = page.hiddenInputs().filter(input => input.name === 'decision');
+    expect(choices).toHaveLength(1);
+    expect(choices[0].value).toBe('deny');
+    expect(page.element('consent-form').submits).toBe(2);
+  });
+
+  it('disables Allow and Deny together once either is chosen, and keeps the choice', async () => {
+    const page = await load(consent('ask'), { capabilities: { relatedOrigins: true } });
+    await page.submitForm('consent-form', 'consent-deny');
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(true);
+    expect(page.element('consent-form').submits).toBe(1);
+    expect(page.hiddenInputs()).toContainEqual(
+      expect.objectContaining({ name: 'decision', value: 'deny' })
+    );
+  });
+
+  it('runs the step-up for Allow, then posts once with both buttons disabled', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    expect(page.element('consent-form').submits).toBe(1);
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(true);
+    // One decision only: the hidden choice is added at the final submission, not before the
+    // passkey prompt.
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(1);
+  });
+
+  it('posts one decision when the step-up is cancelled and Deny follows', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        throw new DOMException(
+          'The operation either timed out or was not allowed',
+          'NotAllowedError'
+        );
+      },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.focused()).toBe('consent-allow');
+    await page.submitForm('consent-form', 'consent-deny');
+    const choices = page.hiddenInputs().filter(input => input.name === 'decision');
+    expect(choices).toHaveLength(1);
+    expect(choices[0].value).toBe('deny');
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('unlocks when an unticked box stops the step-up submission', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    page.element('consent-form').rejectSubmit = true;
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-allow').disabled).toBe(false);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.element('consent-form').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('consent-form').submits).toBe(0);
+    expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(0);
+  });
+
+  it('re-enables both buttons when the step-up fails', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        throw new DOMException(
+          'The operation either timed out or was not allowed',
+          'NotAllowedError'
+        );
+      },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-allow').disabled).toBe(false);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+  });
 });
 
 describe('pages without a passkey ceremony', () => {
@@ -359,5 +937,241 @@ describe('pages without a passkey ceremony', () => {
     });
     expect(page.passkeyElements).toEqual([]);
     expect(page.element('user-code').hidden).toBe(false);
+  });
+});
+
+describe('email link landing page', () => {
+  const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_6';
+  const OTHER_TOKEN = 'ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqpon9876';
+  const LINK = '/signin/email/link';
+  const at = (response: Response, hash: string) =>
+    load(response, { capabilities: { relatedOrigins: true }, pathname: LINK, hash });
+  const review = (token: string) => ({
+    method: 'post',
+    action: LINK,
+    fields: { step: 'review', token },
+    hiddenFields: true,
+    submits: 1,
+  });
+
+  it('posts the fragment token in a form, clears the fragment first, and posts once', async () => {
+    const page = await at(emailLinkLandingPage(), `#t=${TOKEN}`);
+    expect(page.forms()).toEqual([review(TOKEN)]);
+    expect(page.replacements).toEqual([LINK]);
+    expect(page.element('email-link-missing').hidden).toBe(true);
+    expect(page.requests).toEqual([]);
+  });
+
+  it('says the link is incomplete when a scanner or rewriter dropped the fragment', async () => {
+    const page = await at(emailLinkLandingPage(), '');
+    expect(page.element('email-link-missing').hidden).toBe(false);
+    expect(page.element('email-link-opening').hidden).toBe(true);
+    expect(page.forms()).toEqual([]);
+    expect(page.replacements).toEqual([]);
+  });
+
+  it('says the same for a cut or foreign fragment, and still clears it', async () => {
+    for (const hash of [`#t=${TOKEN.slice(0, 20)}`, `#t=${TOKEN}x`, `#x=${TOKEN}`, '#t=']) {
+      const page = await at(emailLinkLandingPage(), hash);
+      expect(page.element('email-link-missing').hidden).toBe(false);
+      expect(page.forms()).toEqual([]);
+      expect(page.replacements).toEqual([LINK]);
+    }
+  });
+
+  it('opens a link pasted into a tab already on the link path, where only the fragment changes', async () => {
+    // The landing page after a dropped fragment, and a refusal page the link's post answered.
+    for (const response of [
+      emailLinkLandingPage(),
+      messagePage('Sign in to Kilo', 'This sign-in link expired or was already used.', 400, null),
+    ]) {
+      const page = await at(response, '');
+      await page.changeHash(`#t=${OTHER_TOKEN}`);
+      expect(page.forms()).toEqual([review(OTHER_TOKEN)]);
+      expect(page.replacements).toEqual([LINK]);
+      // Clearing the fragment, as `replaceState` does not fire the event, posts nothing more.
+      await page.changeHash('');
+      expect(page.forms()).toHaveLength(1);
+    }
+    const refusal = await at(messagePage('Sign in to Kilo', 'Expired.', 400, null), '');
+    await refusal.changeHash(`#t=${OTHER_TOKEN.slice(0, 10)}`);
+    expect(refusal.forms()).toEqual([]);
+    expect(refusal.element('status').textContent).toBe(
+      'This link is incomplete or expired. Request a new link.'
+    );
+  });
+
+  it('listens for a pasted link only on the link path', async () => {
+    const page = await load(messagePage('Sign in to Kilo', 'Done.', 200, null), {
+      capabilities: { relatedOrigins: true },
+      pathname: '/signin/done',
+    });
+    await page.changeHash(`#t=${TOKEN}`);
+    expect(page.forms()).toEqual([]);
+  });
+});
+
+describe('device code kept per tab', () => {
+  const DEVICE = '/device';
+  const KEY = 'uts.device_code';
+  const deviceSignIn = (handoff: string | null = null) =>
+    signInPage({
+      returnTo: DEVICE,
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [],
+      email: { turnstileSiteKey: null },
+      sso: false,
+      device: { handoff },
+    });
+  const inTab = (
+    response: Response,
+    tab: Map<string, string> | 'refused',
+    location: { hash?: string; search?: string } = {}
+  ) =>
+    load(response, {
+      capabilities: { relatedOrigins: true },
+      pathname: DEVICE,
+      storage: tab,
+      ...location,
+    });
+  const keptCode = (tab: Map<string, string>) => {
+    const kept: unknown = JSON.parse(tab.get(KEY) ?? 'null');
+    return typeof kept === 'object' && kept !== null && 'code' in kept ? kept.code : null;
+  };
+
+  it('fills the entry page from the fragment of verification_uri_complete and drops the fragment', async () => {
+    const tab = new Map<string, string>();
+    const page = await inTab(deviceCodeEntryPage(null, null), tab, {
+      hash: '#user_code=bcdf-ghjk',
+    });
+    expect(page.element('user-code').value).toBe('BCDF-GHJK');
+    expect(page.element('linked-code').value).toBe('BCDF-GHJK');
+    expect(page.element('linked-code-note').hidden).toBe(false);
+    expect(page.replacements).toEqual([DEVICE]);
+    expect(keptCode(tab)).toBe('BCDF-GHJK');
+    expect(page.requests).toEqual([]);
+  });
+
+  it('keeps the code across a sign-in in the same tab and gives it to the email form', async () => {
+    const tab = new Map<string, string>();
+    const signIn = await inTab(deviceSignIn(), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(signIn.element('email-device-code').value).toBe('BCDF-GHJK');
+    // The sign-in returns to the bare /device in this tab.
+    const entry = await inTab(deviceCodeEntryPage(null, null), tab);
+    expect(entry.element('user-code').value).toBe('BCDF-GHJK');
+    expect(entry.element('linked-code').value).toBe('BCDF-GHJK');
+  });
+
+  it("keeps a continuation's code in the tab and drops its id from the address bar", async () => {
+    const tab = new Map<string, string>();
+    const signIn = await inTab(deviceSignIn('BCDF-GHJK'), tab, { search: '?flow=0123' });
+    expect(signIn.element('email-device-code').value).toBe('BCDF-GHJK');
+    expect(signIn.replacements).toEqual([DEVICE]);
+    const entry = await inTab(deviceCodeEntryPage(null, 'ZXWV-TSRQ'), tab, {
+      search: '?flow=4567',
+    });
+    expect(entry.element('user-code').value).toBe('ZXWV-TSRQ');
+    expect(keptCode(tab)).toBe('ZXWV-TSRQ');
+  });
+
+  const FLOW = '0123456789abcdef0123456789abcdef';
+
+  it('keeps the continuation id after a store failure, so a refresh still hands the code over', async () => {
+    const tab = new Map<string, string>();
+    // GET /device?flow=… answered 503: the server kept the cookie, and the page holds no handoff.
+    const failed = await inTab(unavailablePage(true), tab, { search: `?flow=${FLOW}` });
+    expect(failed.replacements).toEqual([]);
+    expect(tab.has(KEY)).toBe(false);
+    // The refresh asks for the same URL, and this time the page hands the code over.
+    const refreshed = await inTab(deviceCodeEntryPage(null, 'BCDF-GHJK'), tab, {
+      search: `?flow=${FLOW}`,
+    });
+    expect(refreshed.element('user-code').value).toBe('BCDF-GHJK');
+    expect(refreshed.replacements).toEqual([DEVICE]);
+  });
+
+  it('drops every other query from a page without a handoff, so a refresh resends no code', async () => {
+    // A 503 before the query link's 303 ran (no secrets yet), or any page reached with extra
+    // parameters: only one well-formed continuation id may stay.
+    for (const [search, replacements] of [
+      ['?user_code=BCDF-GHJK', [DEVICE]],
+      [`?flow=${FLOW}&user_code=BCDF-GHJK`, [`${DEVICE}?flow=${FLOW}`]],
+      [`?user_code=BCDF-GHJK&flow=${FLOW}`, [`${DEVICE}?flow=${FLOW}`]],
+      [`?flow=${FLOW}&flow=${FLOW}`, [DEVICE]],
+      ['?flow=0123', [DEVICE]],
+      [`?flow=${FLOW.toUpperCase()}`, [DEVICE]],
+    ] as const) {
+      const tab = new Map<string, string>();
+      const page = await inTab(unavailablePage(true), tab, { search });
+      expect(page.replacements).toEqual(replacements);
+      expect(tab.has(KEY)).toBe(false);
+    }
+  });
+
+  it('keeps two tabs apart: a lookup in one ends only its own code', async () => {
+    const first = new Map<string, string>();
+    const second = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), first, { hash: '#user_code=BCDF-GHJK' });
+    await inTab(deviceCodeEntryPage(null, null), second, { hash: '#user_code=ZXWV-TSRQ' });
+    expect(keptCode(first)).toBe('BCDF-GHJK');
+    expect(keptCode(second)).toBe('ZXWV-TSRQ');
+    // The first tab's lookup answers the approval page there.
+    await inTab(
+      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      first
+    );
+    expect(first.has(KEY)).toBe(false);
+    const secondEntry = await inTab(deviceCodeEntryPage(null, null), second);
+    expect(secondEntry.element('user-code').value).toBe('ZXWV-TSRQ');
+    const firstEntry = await inTab(deviceCodeEntryPage(null, null), first);
+    expect(firstEntry.element('user-code').value).toBe('');
+    expect(firstEntry.element('linked-code').value).toBe('');
+    expect(firstEntry.element('linked-code-note').hidden).toBe(true);
+  });
+
+  it('ends the code after a lookup that found none, and for a malformed link code', async () => {
+    const tab = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    const retry = await inTab(
+      deviceCodeEntryPage('That code is unknown or has expired.', null),
+      tab
+    );
+    expect(retry.element('user-code').value).toBe('');
+    expect(tab.has(KEY)).toBe(false);
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    const malformed = await inTab(deviceCodeEntryPage(null, null), tab, {
+      hash: '#user_code=AAAA-1111',
+    });
+    expect(malformed.element('user-code').value).toBe('');
+    expect(tab.has(KEY)).toBe(false);
+  });
+
+  it('fills nothing from a code older than a device code', async () => {
+    const tab = new Map([[KEY, JSON.stringify({ code: 'BCDF-GHJK', expires: Date.now() - 1 })]]);
+    const page = await inTab(deviceCodeEntryPage(null, null), tab);
+    expect(page.element('user-code').value).toBe('');
+  });
+
+  it('loads the page again for a device link pasted into a tab on /device', async () => {
+    const tab = new Map<string, string>();
+    const page = await inTab(deviceCodeEntryPage(null, null), tab, {
+      hash: '#user_code=BCDF-GHJK',
+    });
+    await page.changeHash('#user_code=ZXWV-TSRQ');
+    expect(keptCode(tab)).toBe('ZXWV-TSRQ');
+    expect(page.assigned).toEqual([DEVICE]);
+    expect(page.replacements).toEqual([DEVICE, DEVICE]);
+    // Another fragment is not a device link.
+    await page.changeHash('#other');
+    expect(page.assigned).toEqual([DEVICE]);
+  });
+
+  it('fills nothing and fails nothing where the browser refuses storage', async () => {
+    const page = await inTab(deviceCodeEntryPage(null, 'BCDF-GHJK'), 'refused', {
+      hash: '#user_code=BCDF-GHJK',
+    });
+    expect(page.element('user-code').value).toBe('');
+    expect(page.replacements).toEqual([DEVICE, DEVICE]);
   });
 });

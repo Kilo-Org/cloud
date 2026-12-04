@@ -47,10 +47,6 @@ const BINDINGS_MAPS = [
  * prefix, which would let a row copy another app's key of the same name.
  */
 const STORE_SUFFIX_EXCEPTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  // The admin secret predates the shared NEXTAUTH name: its store entry carries the app prefix.
-  'kilo-ai-attribution': {
-    ADMIN_SECRET: 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-  },
   // kilo-chat reads the media bucket's dedicated R2 token, not the account-wide one.
   'kilo-chat': {
     R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID_KILOCHAT_MEDIA',
@@ -127,7 +123,13 @@ describe('policy secrets match the reader that serves them', () => {
     // the only place that can pin them.
     if (reader === undefined) continue;
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
-      expect(reader.map(([stsName]) => stsName).sort()).toEqual([...policy.secrets].sort());
+      const names = reader.map(([stsName]) => stsName);
+      // The previous Attribution deployment still needs its old bundle name during rollback.
+      if (policy.workload === 'kilo-ai-attribution') names.push('ADMIN_SECRET');
+      // The previous Session Sync deployment still reads the shared internal secret for its
+      // erasure route during rollback.
+      if (policy.workload === 'session-sync') names.push('INTERNAL_API_SECRET');
+      expect(names.sort()).toEqual([...policy.secrets].sort());
     });
   }
 

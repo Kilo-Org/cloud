@@ -1,7 +1,9 @@
+import { createExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { type Env, readConfig } from '../../src/env';
 import { getLoginRotationStub } from '../../src/dos/stubs';
 import { HYPERDRIVE_CONFIG_IDS, rotationSettings } from '../../src/rotation/config';
+import { rotationCredentials } from '../../src/rotation/secrets';
 import { loginRotationStep } from '../../src/scheduled';
 import { config, env } from './test-env';
 
@@ -22,6 +24,14 @@ describe('the login rotation switch', () => {
     await loginRotationStep({ ...env, UTS_LOGIN_ROTATION_DO: untouchable }, config);
   });
 
+  it('refuses phase reads from a different environment', async () => {
+    const other = env.UTS_LOGIN_ROTATION_DO.getByName('staging:login-rotation');
+    await expect(Promise.resolve(other.phase())).rejects.toThrow('was not created by its name');
+    await expect(getLoginRotationStub(env, config).phase()).resolves.toMatchObject({
+      switchedAt: {},
+    });
+  });
+
   it('reports a misconfigured environment that turned it on without its bindings', () => {
     const on: Env = { ...env, LOGIN_ROTATION: 'on' };
     expect(rotationSettings(on, readConfig(on))).toEqual({
@@ -29,7 +39,7 @@ describe('the login rotation switch', () => {
       missing: [
         'IDENTITY_STORE_REPLICA',
         'MANAGER_BASE_URL',
-        'UTS_LOCAL_SECRETS',
+        'UTS_LOCAL_ROTATION_SECRETS',
         'CLOUDFLARE_API_BASE_URL',
       ],
     });
@@ -42,7 +52,7 @@ describe('the login rotation switch', () => {
       LOGIN_ROTATION_PERIOD_SECONDS: '5',
       MANAGER_BASE_URL: 'http://127.0.0.1:9562',
       CLOUDFLARE_API_BASE_URL: 'http://127.0.0.1:9563',
-      UTS_LOCAL_SECRETS: '{}',
+      UTS_LOCAL_ROTATION_SECRETS: '{}',
       IDENTITY_STORE_REPLICA: hyperdrive,
     };
     const settings = rotationSettings(on, readConfig(on));
@@ -57,7 +67,49 @@ describe('the login rotation switch', () => {
     });
   });
 
-  it('stays misconfigured in production until STS is bound and the origins are pinned', () => {
+  it('reads the requested login seed only from the dedicated STS bundle', async () => {
+    const on: Env = {
+      ...env,
+      LOGIN_ROTATION: 'on',
+      MANAGER_BASE_URL: 'http://127.0.0.1:9562',
+      CLOUDFLARE_API_BASE_URL: 'http://127.0.0.1:9563',
+      UTS_LOCAL_ROTATION_SECRETS: 'invalid JSON',
+      STS: {
+        getBundle: async () => {
+          throw new Error('the runtime bundle was read');
+        },
+      },
+      STS_ROTATION: {
+        getBundle: async () => ({
+          status: 'ok',
+          workload: 'uts-login-rotation',
+          environment: 'staging',
+          etag: '"synthetic-rotation-bundle"',
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: {
+            UTS_DB_LOGIN_SEED_APP_A: { value: 'first', version: 1 },
+            UTS_DB_LOGIN_SEED_APP_B: { value: 'second', version: 1 },
+          },
+          missing: ['UTS_DB_LOGIN_SEED_PAT_A'],
+        }),
+      },
+      IDENTITY_STORE_REPLICA: hyperdrive,
+    };
+    const settings = rotationSettings(on, readConfig(on));
+    if (settings.status !== 'on') throw new Error('expected rotation settings');
+    const credentials = rotationCredentials(settings.credentials, createExecutionContext());
+    await expect(credentials.readLoginSeed('uts_app_b')).resolves.toEqual({
+      status: 'present',
+      value: 'second',
+    });
+    await expect(credentials.readLoginSeed('uts_pat_a')).resolves.toEqual({ status: 'missing' });
+    await expect(credentials.readLoginSeed('uts_pat_b')).resolves.toMatchObject({
+      status: 'refused',
+    });
+  });
+
+  it('refuses the local fixture and runtime bundle in production', () => {
     const production: Env = {
       ...env,
       UTS_ENVIRONMENT: 'production',
@@ -65,17 +117,18 @@ describe('the login rotation switch', () => {
       PAT_LOOKUP_CONNECTIONS: '32',
       WEBAUTHN_RP_ID: 'app.kilo.ai',
       WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
-      SECRETS_SOURCE: 'worker',
       LOGIN_ROTATION: 'on',
+      STS: { getBundle: () => Promise.reject(new Error('unused')) },
+      UTS_LOCAL_ROTATION_SECRETS: '{}',
       IDENTITY_STORE_REPLICA: hyperdrive,
     };
     expect(rotationSettings(production, readConfig(production))).toEqual({
       status: 'misconfigured',
-      missing: ['STS', 'ORIGIN_PINS'],
+      missing: ['STS_ROTATION', 'ORIGIN_PINS'],
     });
     const bound: Env = {
       ...production,
-      STS: { getBundle: () => Promise.reject(new Error('unused')) },
+      STS_ROTATION: { getBundle: () => Promise.reject(new Error('unused')) },
     };
     // Staging and production pin no identity-store origin before the rotation phase.
     expect(rotationSettings(bound, readConfig(bound))).toEqual({

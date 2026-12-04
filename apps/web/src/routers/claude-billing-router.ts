@@ -106,12 +106,12 @@ async function resolveOwner(
   };
 }
 
-function statusOf(
+async function statusOf(
   row: ClaudeBillingConnectionRow | null,
   canManage: boolean,
   state: ClaudeBillingConnectionState,
   sharing: ClaudeBillingScopeSharing = { shareableLinks: [], sharedWith: [] }
-): ClaudeBillingStatus {
+): Promise<ClaudeBillingStatus> {
   const canSharePersonal = sharing.shareableLinks.some(
     link => link.source.organizationId === undefined
   );
@@ -119,7 +119,7 @@ function statusOf(
     providerId: CLAUDE_BILLING_PROVIDER_ID,
     providerName: CLAUDE_BILLING_PROVIDER_NAME,
     canManage,
-    linkingAvailable: isClaudeBillingLinkingConfigured() && isClaudeOperatorConfigured(),
+    linkingAvailable: isClaudeOperatorConfigured() && (await isClaudeBillingLinkingConfigured()),
     canSharePersonal,
     shareableLinks: sharing.shareableLinks,
     sharedWith: sharing.sharedWith,

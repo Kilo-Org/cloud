@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hasi saioa ChatGPT-rekin)",
         "xiaomi": "Xiaomi (erabileraren araberako fakturazioa)",
-        "zai": "Z.ai (erabileraren araberako fakturazioa)",
-        "bedrockByok": "Amazon Bedrock (zuzenean)",
-        "vertexByok": "Google Vertex AI (zuzenean)"
+        "zai": "Z.ai (erabileraren araberako fakturazioa)"
       },
       "modelMappings": "Eredu-esleipenak",
       "modelMappingsDescription": "Bideratu atebideko eredu bat inplementazio-izen pertsonalizatu batera.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalatu Kiloren GitHub aplikazioa Dependabot-en abisuak automatikoki sinkronizatzeko eta zure biltegietako segurtasun-aurkikuntzak kudeatzeko.",
-      "connectOwnerOnly": "Eskatu erakundeko jabe bati edo administratzaile bati {{platform}} konekta dezan.",
       "connectTitle": "Konektatu GitHub hasteko",
       "couldNotLoad": "Ezin izan da segurtasun-agentea kargatu.",
       "installApp": "Instalatu GitHub aplikazioa",
@@ -4985,9 +4982,9 @@
     "topModels": "Eredu erabilienak",
     "topFeatures": "Funtzio erabilienak",
     "emptyTitle": "Ez dago erabilerarik aldi honetan",
-    "unavailableTitle": "Erabilera ez dago erabilgarri",
-    "unavailableDescription": "Erabilera ez dago konfiguratuta lan-eremu honetan. Hemen erabilera ikusi beharko zenukeela uste baduzu, jarri harremanetan laguntza-zerbitzuarekin.",
     "orgSelfNotice": "Erakunde honetan zure erabilera ikusten ari zara.",
+    "historyPartialNotice": "{{date}} baino lehenagoko erabilera ez dago erabilgarri oraindik, beraz total hauek osatu gabe egon daitezke.",
+    "historyNotBuiltNotice": "Erabileraren historia ez dago erabilgarri oraindik.",
     "viewDetails": "Ikusi erabileraren xehetasunak",
     "orgSelfEntryTitle": "Zure erabilera"
   },

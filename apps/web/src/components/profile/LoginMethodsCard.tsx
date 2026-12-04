@@ -65,6 +65,7 @@ export function LoginMethodsCard({
       onSuccess: (data, variables) => {
         void signIn(variables.provider, {
           callbackUrl: `${callbackPath}?linked=${variables.provider}`,
+          ...(variables.provider === 'openai' ? { openAiIntent: 'link' } : {}),
         });
       },
     })

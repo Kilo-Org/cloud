@@ -20,13 +20,20 @@ export const policyDir = join(serviceRoot, 'policy');
 export const SHARED_SECRET_NAMES: readonly string[] = [
   'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
+  'AI_ATTRIBUTION_ADMIN_SECRET',
   'CALLBACK_TOKEN_SECRET',
+  'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+  'CODE_REVIEW_WORKER_AUTH_TOKEN',
   // Held by several Workloads (auto-routing and o11y, auto-routing and its benchmark Worker).
   'O11Y_CF_AE_API_TOKEN',
   'OPENROUTER_API_KEY',
   // Single holder, but the value is already shared outside STS: apps/web's bot-token mint
   // authenticates with it too, so it cannot live in one Workload's folder.
   'BOT_TOKEN_MINT_SECRET',
+  'AUTO_ROUTING_DECISION_SECRET',
+  // Held by git-token-service and apps/web; the D115 shared value is the only copy.
+  'GITHUB_APP_CLIENT_SECRET',
+  'GITLAB_CLIENT_SECRET',
 ];
 
 export function policyFileNames(): string[] {

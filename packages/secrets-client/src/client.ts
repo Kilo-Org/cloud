@@ -64,6 +64,7 @@ type CachedBundle = {
   fetchedAt: string;
   values: Record<string, string>;
   missing: ReadonlySet<string>;
+  checkedRequiredNames?: true;
 };
 
 /**
@@ -111,7 +112,10 @@ type Cache =
  */
 const POLL_MS = 25;
 
-export function createSecrets(transport: BundleTransport): Secrets {
+export function createSecrets(
+  transport: BundleTransport,
+  requiredNames?: ReadonlySet<string>
+): Secrets {
   let nextAttemptId = 1;
   /** Id of the attempt whose success the cache holds; an older success never replaces it. */
   let appliedSuccessId = 0;
@@ -373,7 +377,16 @@ export function createSecrets(transport: BundleTransport): Secrets {
 
   return {
     async get(name, ctx) {
-      return value(await currentBundle(ctx), name);
+      const bundle = await currentBundle(ctx);
+      if (requiredNames !== undefined && !bundle.checkedRequiredNames) {
+        for (const requiredName of requiredNames) {
+          if (value(bundle, requiredName) === '') {
+            throw new SecretUnavailableError('missing', { secretName: requiredName });
+          }
+        }
+        bundle.checkedRequiredNames = true;
+      }
+      return value(bundle, name);
     },
     async snapshot(ctx): Promise<SecretsSnapshot> {
       const bundle = await currentBundle(ctx);

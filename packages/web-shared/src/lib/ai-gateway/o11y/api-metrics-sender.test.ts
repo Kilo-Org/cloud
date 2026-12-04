@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
 import { resolveApiMetricsSender } from './api-metrics-sender';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  createStsSecretRead,
+  installStsSecretRead,
+} from '@kilocode/web-shared/lib/sts-secret-reader';
 import type { ApiMetricsParams } from './api-metrics.server';
 
 // The sender end to end in one process: the real switch, the real lazy STS module and the shared
@@ -37,7 +42,7 @@ const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const LOCAL = {};
 const PRODUCTION_URL = 'https://o11y.kiloapps.io';
-const LOCAL_URL = 'http://localhost:8801';
+const LOCAL_URL = 'http://localhost:8829';
 const SECRET = 'legacy-o11y-secret';
 const TOKEN = 'sts-service-token';
 
@@ -56,8 +61,12 @@ const params: ApiMetricsParams = {
   statusCode: 200,
 };
 
-type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const runtimeNames = [
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+] as const;
+type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
@@ -79,13 +88,17 @@ async function loadSender(config: {
   secret?: string;
   url?: string;
   runtime?: Runtime;
+  stsUrl?: string;
 }) {
-  setRuntime(config.runtime ?? PRODUCTION);
+  setRuntime({
+    ...(config.runtime ?? PRODUCTION),
+    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
+  });
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_API_METRICS_SENDER_AUTH: config.auth ?? '',
+    STS_URL: config.stsUrl ?? '',
   }));
   const sender = await import('./api-metrics.server');
   const { ServiceTokenError } = await import('@kilocode/service-token-client');
@@ -130,6 +143,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  globalThis.__kilocodeServerSecretRead = undefined;
   setRuntime(savedRuntime);
   jest.restoreAllMocks();
 });
@@ -138,33 +152,28 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
   const url = new URL(`${PRODUCTION_URL}/ingest/api-metrics`);
 
   test.each([undefined, '', 'legacy'])('%j selects the shared secret', auth => {
-    expect(resolveApiMetricsSender({ auth, url, secret: SECRET, runtime: PRODUCTION })).toEqual({
+    expect(resolveApiMetricsSender({ auth, url, runtime: PRODUCTION })).toEqual({
       kind: 'legacy',
       url,
-      secret: SECRET,
     });
   });
 
   test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
     'rejects %j and sends nothing',
     auth => {
-      expect(resolveApiMetricsSender({ auth, url, secret: SECRET, runtime: PRODUCTION })).toEqual({
+      expect(resolveApiMetricsSender({ auth, url, runtime: PRODUCTION })).toEqual({
         kind: 'misconfigured',
         reason: 'invalid_auth',
       });
     }
   );
 
-  test('legacy without the secret sends nothing, as before the switch', () => {
-    expect(
-      resolveApiMetricsSender({ auth: 'legacy', url, secret: '', runtime: PRODUCTION })
-    ).toEqual({ kind: 'off', reason: 'unconfigured' });
-  });
-
   test('sts on Vercel production sends only to the production o11y origin', () => {
-    expect(
-      resolveApiMetricsSender({ auth: 'sts', url, secret: SECRET, runtime: PRODUCTION })
-    ).toEqual({ kind: 'sts', url, environment: 'production' });
+    expect(resolveApiMetricsSender({ auth: 'sts', url, runtime: PRODUCTION })).toEqual({
+      kind: 'sts',
+      url,
+      environment: 'production',
+    });
     for (const other of [
       'https://o11y.example.test/ingest/api-metrics',
       'https://o11y.kiloapps.io:8443/ingest/api-metrics',
@@ -174,7 +183,6 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
         resolveApiMetricsSender({
           auth: 'sts',
           url: new URL(other),
-          secret: '',
           runtime: PRODUCTION,
         })
       ).toEqual({ kind: 'misconfigured', reason: 'origin_mismatch' });
@@ -187,18 +195,20 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
     ['production with another target', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'staging' }],
     ['Vercel development', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
   ])('sts is production only: %s sends nothing', (_name, runtime) => {
-    expect(resolveApiMetricsSender({ auth: 'sts', url, secret: SECRET, runtime })).toEqual({
+    expect(resolveApiMetricsSender({ auth: 'sts', url, runtime })).toEqual({
       kind: 'off',
       reason: 'sts_production_only',
     });
   });
 
-  test('a process outside Vercel maps to development STS and the local o11y origin', () => {
+  test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
     const local = new URL(`${LOCAL_URL}/ingest/api-metrics`);
-    expect(
-      resolveApiMetricsSender({ auth: 'sts', url: local, secret: '', runtime: LOCAL })
-    ).toEqual({ kind: 'sts', url: local, environment: 'development' });
-    expect(resolveApiMetricsSender({ auth: 'sts', url, secret: '', runtime: LOCAL })).toEqual({
+    expect(resolveApiMetricsSender({ auth: 'sts', url: local, runtime: LOCAL })).toEqual({
+      kind: 'sts',
+      url: local,
+      environment: 'staging',
+    });
+    expect(resolveApiMetricsSender({ auth: 'sts', url, runtime: LOCAL })).toEqual({
       kind: 'misconfigured',
       reason: 'origin_mismatch',
     });
@@ -226,12 +236,60 @@ describe('api metrics sender, legacy', () => {
       expect(mockTokenGet).not.toHaveBeenCalled();
     }
   );
+
+  test('stays off with an empty environment key when the deployment has not enrolled the metrics key', async () => {
+    const { sender } = await loadSender({
+      secret: '',
+      runtime: PRODUCTION,
+    });
+    installStsSecretRead();
+    sender.emitGatewayApiMetrics(params);
+    sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
+    expect(mockAfter).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('sends the installed runtime key when the environment key is absent', async () => {
+    const { sender } = await loadSender({ secret: '' });
+    const read = jest.fn<Promise<string>, [string]>().mockResolvedValue(TOKEN);
+    installServerSecretRead(
+      createStsSecretRead({
+        names: new Set(['O11Y_KILO_GATEWAY_CLIENT_SECRET']),
+        readSts: read,
+      })
+    );
+    sender.emitGatewayApiMetrics(params);
+    await runDeferred();
+    expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET');
+    expect(sentHeaders().get('x-o11y-admin-token')).toBe(TOKEN);
+    expect(mockTokenGet).not.toHaveBeenCalled();
+  });
+
+  test.each(['blank', 'denied'])(
+    'never sends the environment key when the selection is %s',
+    async failure => {
+      const { sender } = await loadSender({});
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (failure === 'denied') throw new Error('private reader detail');
+        return '  ';
+      });
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+      sender.emitGatewayApiMetrics(params);
+      await runDeferred();
+      expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET', '');
+      expect(mockFetch).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('api metrics sender, sts', () => {
   test('sends only an o11y:api-metrics.write token from production STS, never the configured secret', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { sender } = await loadSender({ auth: 'sts', secret: SECRET });
+    const { sender } = await loadSender({
+      auth: 'sts',
+      secret: SECRET,
+      stsUrl: STS_ISSUERS.production,
+    });
     sender.emitApiMetrics(params);
     expect(await runDeferred()).toBe(1);
 
@@ -263,14 +321,58 @@ describe('api metrics sender, sts', () => {
     expect(sentHeaders().get('authorization')).toBe(`Bearer ${TOKEN}`);
   });
 
-  test('a local process mints from development STS for the local o11y origin', async () => {
+  test('a local process naming the sts-local issuer mints from it for the local o11y origin', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { sender } = await loadSender({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
+    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
+
+  test('a local process naming staging STS keeps minting from staging', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { sender } = await loadSender({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: STS_ISSUERS.staging,
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
+
+  test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     sender.emitApiMetrics(params);
     await runDeferred();
 
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.development);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
+
+  test('Vercel production never mints from the loopback issuer', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { sender } = await loadSender({
+      auth: 'sts',
+      runtime: PRODUCTION,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+    expect(sentTarget()).toBe(`${PRODUCTION_URL}/ingest/api-metrics`);
   });
 
   test('one token client serves every send of the process', async () => {

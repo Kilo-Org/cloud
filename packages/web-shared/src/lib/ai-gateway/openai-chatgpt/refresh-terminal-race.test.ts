@@ -1,10 +1,8 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: process.env.BYOK_ENCRYPTION_KEY,
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'test-client-secret',
 }));
 
-import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import {
   fetchWithFakeByokKms,
@@ -50,6 +48,19 @@ const TERMINAL_REFRESH_RESPONSE = {
   headers: new Headers(),
   json: async () => ({ error: 'invalid_grant' }),
 } as unknown as Response;
+
+// The refresh reads the client secret per call; with no installed read that is this environment.
+// Both suites below reach the refresh, so the fixture covers the whole file.
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+
+beforeAll(() => {
+  process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
+});
+
+afterAll(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
 
 describe('terminal refresh failure against a real database', () => {
   let owner: OpenAiChatGptOwner;
@@ -244,7 +255,9 @@ describe('refresh with KMS envelopes against a real database', () => {
     const before = await readRow();
     kms.fail('/data-key');
 
-    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'failed' });
+    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({
+      kind: 'kms_unavailable',
+    });
 
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(readRow()).resolves.toEqual(before);
@@ -255,7 +268,9 @@ describe('refresh with KMS envelopes against a real database', () => {
     const before = await readRow();
     kms.fail('/decrypt');
 
-    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'failed' });
+    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({
+      kind: 'kms_unavailable',
+    });
 
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(readRow()).resolves.toEqual(before);

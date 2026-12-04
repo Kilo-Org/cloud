@@ -10,11 +10,17 @@ import { useState } from 'react';
 import { SignInHintEmailSyncer } from '@/components/auth/SignInHintEmailSyncer';
 import { stepUpRequirementFromError } from '@/components/admin/step-up/step-up-error';
 import { AdminStepUpRoot } from '@/components/admin/step-up/AdminStepUpRoot';
+import { UtsSessionProvider } from '@/components/auth/UtsSessionProvider';
+import { UtsSignInContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
 
 export function Providers({
   children,
   stepUpEnabled = false,
-}: PropsWithChildren<{ stepUpEnabled?: boolean }>) {
+  browserSessions = 'nextauth',
+}: PropsWithChildren<{
+  stepUpEnabled?: boolean;
+  browserSessions?: Exclude<BrowserSessionMode, 'unresolved'>;
+}>) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -30,16 +36,22 @@ export function Providers({
       })
   );
 
+  const contents = (
+    <UtsSignInContext.Provider value={browserSessions === 'uts'}>
+      <UtsSessionProvider discoverLegacy={browserSessions === 'nextauth'}>
+        <AdminStepUpRoot enabled={stepUpEnabled}>
+          <SignInHintEmailSyncer />
+          <ConfirmProvider>{children}</ConfirmProvider>
+        </AdminStepUpRoot>
+      </UtsSessionProvider>
+    </UtsSignInContext.Provider>
+  );
+
   return (
     <>
       <QueryClientProvider client={queryClient}>
         <TRPCContext>
-          <SessionProvider>
-            <AdminStepUpRoot enabled={stepUpEnabled}>
-              <SignInHintEmailSyncer />
-              <ConfirmProvider>{children}</ConfirmProvider>
-            </AdminStepUpRoot>
-          </SessionProvider>
+          {browserSessions === 'uts' ? contents : <SessionProvider>{contents}</SessionProvider>}
         </TRPCContext>
       </QueryClientProvider>
 

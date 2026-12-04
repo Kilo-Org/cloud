@@ -198,8 +198,8 @@ check(
   revoked.map(event => event.attributes)
 );
 check(
-  created.every(event => event.stream === 'sts:development:leases'),
-  'the lease rows come from the sts:development:leases stream'
+  created.every(event => event.stream === 'sts:staging:leases'),
+  'the lease rows come from the sts:staging:leases stream'
 );
 check(denied('too_many_active'), 'the refused third lease is audited as lease.denied');
 check(denied('unknown_lease'), 'the unknown revoke is audited as lease.denied unknown_lease');

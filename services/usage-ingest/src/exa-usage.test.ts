@@ -26,10 +26,10 @@ afterEach(() => {
 
 function env(overrides: Partial<Env> = {}): Env {
   return {
+    STS_ENVIRONMENT: 'staging',
     USAGE_INGEST_PUBLISH_SECRET: secret,
     USAGE_INGEST_QUEUE: { send: sharedSend },
     USAGE_INGEST_ENKRYPT_QUEUE: { send },
-    USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: 'true',
     ...overrides,
   } as unknown as Env;
 }
@@ -259,37 +259,6 @@ describe('/exa-usage ingress', () => {
       outcome: 'unavailable',
       error_name: 'TypeError',
     });
-  });
-
-  it.each([undefined, 'false', 'TRUE', '1', ' true'])(
-    'with the cutover switch %j sends once to the shared queue and never the dedicated one',
-    async value => {
-      const offShared = vi.fn().mockResolvedValue(undefined);
-      const response = await handleFetch(
-        post('/exa-usage', JSON.stringify(exaRecord), `Bearer ${secret}`),
-        env({
-          USAGE_INGEST_QUEUE: { send: offShared } as unknown as Env['USAGE_INGEST_QUEUE'],
-          USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: value,
-        })
-      );
-      expect(response.status).toBe(202);
-      expect(offShared).toHaveBeenCalledExactlyOnceWith(exaMessage, { contentType: 'json' });
-      expect(send).not.toHaveBeenCalled();
-    }
-  );
-
-  it('with the cutover switch off, a failed shared send returns 503 without trying the dedicated queue', async () => {
-    const offShared = vi.fn().mockRejectedValue(new Error(secret));
-    const response = await handleFetch(
-      post('/exa-usage', JSON.stringify(exaRecord), `Bearer ${secret}`),
-      env({
-        USAGE_INGEST_QUEUE: { send: offShared } as unknown as Env['USAGE_INGEST_QUEUE'],
-        USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: undefined,
-      })
-    );
-    expect(response.status).toBe(503);
-    expect(offShared).toHaveBeenCalledOnce();
-    expect(send).not.toHaveBeenCalled();
   });
 
   it('allows only POST', async () => {

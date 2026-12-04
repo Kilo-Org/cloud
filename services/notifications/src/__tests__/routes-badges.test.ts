@@ -11,7 +11,6 @@ import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import type * as do_module from '../dos/NotificationChannelDO';
 import { NotificationsService } from '../index';
-import { secretsComparison } from '../secrets-compare';
 
 type DOStub = DurableObjectStub<do_module.NotificationChannelDO>;
 
@@ -174,34 +173,31 @@ describe('badge HTTP routes', () => {
   });
 });
 
-// A UTS caller is admitted without the legacy signer, so a deployment whose SECRETS_SOURCE is
-// invalid still serves it. The background comparison is skipped there instead of throwing, and
-// the legacy path keeps refusing before its signer is read.
+// A UTS caller is admitted without the legacy signer, so these routes serve it from the feed
+// alone. `WORKER_ENV` fixes the secrets source; neither bearer family reads a signer in an
+// unsupported environment.
 describe('badge HTTP routes with a UTS caller', () => {
   const READ = 'notifications:badges.read';
   const WRITE = 'notifications:badges.write';
   // One fixture for the file: the module-scope gate keeps the first feed binding it sees.
   const fixture = createUtsFixture();
-  const admitted = () => vi.mocked(secretsComparison.admitted);
 
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(env.NEXTAUTH_SECRET, 'get').mockResolvedValue(TEST_JWT_SECRET);
-    vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  async function call(request: Request, secretsSource: string) {
+  async function call(request: Request, workerEnv = 'development') {
     const { feed } = await fixture;
     const ctx = createExecutionContext();
     const service = new NotificationsService(ctx, {
-      WORKER_ENV: 'development',
+      WORKER_ENV: workerEnv,
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
-      SECRETS_SOURCE: secretsSource,
       NEXTAUTH_SECRET: env.NEXTAUTH_SECRET,
       HYPERDRIVE: { connectionString: 'postgres://test' },
       NOTIFICATION_CHANNEL_DO: env.NOTIFICATION_CHANNEL_DO,
@@ -221,66 +217,53 @@ describe('badge HTTP routes with a UTS caller', () => {
       body: JSON.stringify({ badgeBucket: 'conv1' }),
     });
 
-  it('lists badges for a UTS caller and skips the comparison on an invalid source', async () => {
+  it('lists badges for a UTS caller', async () => {
     const userId = 'user-uts-routes-list';
     await seedBuckets(getDO(userId), { conv1: 3 });
 
     const res = await call(
       new Request('https://example.com/v1/badges', {
         headers: { authorization: `Bearer ${await mint(READ, userId)}` },
-      }),
-      'not-a-source'
+      })
     );
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ buckets: [{ badgeBucket: 'conv1', badgeCount: 3 }] });
-    expect(admitted()).not.toHaveBeenCalled();
   });
 
-  it('marks a bucket read for a UTS caller and skips the comparison on an invalid source', async () => {
+  it('marks a bucket read for a UTS caller', async () => {
     const userId = 'user-uts-routes-mark';
     await seedBuckets(getDO(userId), { conv1: 2, conv2: 5 });
 
-    const res = await call(markRead(`Bearer ${await mint(WRITE, userId)}`), 'not-a-source');
+    const res = await call(markRead(`Bearer ${await mint(WRITE, userId)}`));
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ badgeCount: 5 });
     await expect(getDO(userId).listNonZeroBuckets()).resolves.toEqual([
       { badgeBucket: 'conv2', badgeCount: 5 },
     ]);
-    expect(admitted()).not.toHaveBeenCalled();
   });
 
-  it('still refuses a legacy token on an invalid source before reading its signer', async () => {
-    const authorization = `Bearer ${await tokenFor('user-uts-routes-legacy')}`;
+  it('refuses unsupported environments before reading a signer', async () => {
+    const userId = 'user-uts-routes-legacy';
+    const legacy = `Bearer ${await tokenFor(userId)}`;
+    const uts = `Bearer ${await mint(READ, userId)}`;
 
     const list = await call(
-      new Request('https://example.com/v1/badges', { headers: { authorization } }),
-      'not-a-source'
+      new Request('https://example.com/v1/badges', { headers: { authorization: legacy } }),
+      'preview'
     );
-    const mark = await call(markRead(authorization), 'not-a-source');
+    const mark = await call(markRead(legacy), 'preview');
+    const utsList = await call(
+      new Request('https://example.com/v1/badges', { headers: { authorization: uts } }),
+      'preview'
+    );
 
     for (const res of [list, mark]) {
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({ error: 'Unauthorized' });
     }
+    expect(utsList.status).toBe(500);
     expect(env.NEXTAUTH_SECRET.get).not.toHaveBeenCalled();
-    expect(admitted()).not.toHaveBeenCalled();
-  });
-
-  it('still starts the comparison for a UTS caller on a valid source', async () => {
-    const res = await call(
-      new Request('https://example.com/v1/badges', {
-        headers: { authorization: `Bearer ${await mint(READ, 'user-uts-routes-valid')}` },
-      }),
-      'secrets-store'
-    );
-
-    expect(res.status).toBe(200);
-    expect(admitted()).toHaveBeenCalledOnce();
-    expect(admitted()).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
-      route: 'badges',
-      source: 'secrets-store',
-    });
   });
 });

@@ -28,16 +28,31 @@ import {
   mcpRemoteUrlSchema,
   mcpServersRecordSchema,
 } from '../shared/prepare-session-limits.js';
+import {
+  SECURITY_CALLBACK_BINDING_TARGET,
+  SecurityCallbackAttemptSchema,
+} from '@kilocode/worker-utils/security-callback-binding';
 
 /**
  * Schema for callback target configuration.
  * Defined here to avoid circular dependency with router/schemas.ts.
  */
-export const CallbackTargetSchema = z.object({
-  url: z.string().url(),
-  headers: z.record(z.string(), z.string()).optional(),
-  launchingSessionId: z.string().optional(),
-});
+export const CallbackTargetSchema = z
+  .object({
+    url: z.string().url(),
+    headers: z.record(z.string(), z.string()).optional(),
+    launchingSessionId: z.string().optional(),
+    securityCallback: SecurityCallbackAttemptSchema.optional(),
+  })
+  .refine(
+    target =>
+      target.url === SECURITY_CALLBACK_BINDING_TARGET
+        ? target.securityCallback !== undefined &&
+          target.headers === undefined &&
+          target.launchingSessionId === undefined
+        : target.securityCallback === undefined,
+    'Invalid security callback binding target'
+  );
 
 export type Attachments = z.infer<typeof AttachmentsSchema>;
 

@@ -1,17 +1,9 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
-    get: jest.fn(),
-    set: jest.fn(),
-  },
-}));
 
 // Without the in-process cache, every GET reads the rows the test inserted.
 jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
@@ -33,8 +25,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 describe('GET /api/public/leaderboard-model-provider-usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    jest.mocked(redisClient.get).mockReset().mockResolvedValue(null);
-    jest.mocked(redisClient.set).mockReset().mockResolvedValue('OK');
     jest
       .mocked(resolveOpenRouterModelAlias)
       .mockReset()
@@ -95,8 +85,6 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         percentageOfModel: 100,
       },
     ]);
-    expect(redisClient.get).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
   test('leaves out a day with an hour that was not built', async () => {
@@ -219,13 +207,14 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('excludes BYOK, private custom models, mercury-edit and rows without output', async () => {
+  test('excludes BYOK, private models, mercury-edit and rows without output', async () => {
     await insertLeaderboardUsage([
       { requested_model: 'acme/kept' },
       { requested_model: 'acme/user-byok', is_user_byok: true },
       { provider: 'custom', requested_model: 'private/model' },
       { provider: 'custom', requested_model: 'reflection/beam-free' },
       { provider: 'custom', requested_model: null, model: 'reflection/beam-free' },
+      { provider: 'direct-byok', requested_model: 'private-a1b2c3d4e5/acme/private-coder' },
       { requested_model: 'inception/mercury-edit' },
       { requested_model: 'acme/no-output', output_tokens: 0 },
     ]);
@@ -234,6 +223,6 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
 
     expect(
       ((await response.json()) as { model: string }[]).map(usage => usage.model).sort()
-    ).toEqual(['beam-free', 'kept']);
+    ).toEqual(['kept']);
   });
 });

@@ -29,6 +29,7 @@ function makeStorage() {
     setAlarm: async (at: number) => {
       alarm = at;
     },
+    sync: async () => undefined,
     deleteAlarm: async () => {
       alarm = null;
     },
@@ -53,8 +54,9 @@ function makeStorage() {
 
 function makeDO() {
   const { store, storage, getAlarm } = makeStorage();
-  const instance = new ConnectionTicketDO({ storage } as never, {} as never);
-  return { instance, store, getAlarm };
+  const waitUntil = vi.fn<(work: Promise<void>) => void>();
+  const instance = new ConnectionTicketDO({ storage, waitUntil } as never, {} as never);
+  return { instance, store, storage, getAlarm, waitUntil };
 }
 
 const SECRET = 'ticket-secret';
@@ -64,37 +66,155 @@ describe('ConnectionTicketDO', () => {
     const { instance, store, getAlarm } = makeDO();
     const expiresAt = Date.now() + 60_000;
 
-    await instance.mint({ userId: 'usr_1', expiresAt, secret: SECRET });
+    await instance.mint({ tenant: 'account', userId: 'usr_1', expiresAt, secret: SECRET });
 
-    expect(store.get('ticket')).toEqual({ userId: 'usr_1', expiresAt, secret: SECRET });
+    expect(store.get('ticket')).toEqual({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt,
+      secret: SECRET,
+    });
     expect(getAlarm()).toBe(expiresAt);
   });
 
+  it('logs each completed phase even when the next storage operation is still pending', async () => {
+    const { instance, storage, store, getAlarm, waitUntil } = makeDO();
+    const put = storage.put;
+    const setAlarm = storage.setAlarm;
+    vi.spyOn(storage, 'put').mockImplementation(async (key, value) => {
+      await new Promise(resolve => setTimeout(resolve, 2_500));
+      await put(key, value);
+    });
+    vi.spyOn(storage, 'setAlarm').mockImplementation(async at => {
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await setAlarm(at);
+    });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const expiresAt = start + 60_000;
+      const ticket = { tenant: 'account' as const, userId: 'user-1', expiresAt, secret: SECRET };
+      const correlation = { mintId: 'mint-1', attempt: 2 };
+      const checkpoint = { event: 'web_ticket_do_mint_phase', ...correlation };
+      const pending = instance.mint(ticket, correlation);
+      expect(info.mock.calls).toEqual([[{ ...checkpoint, phase: 'entered', atMs: start }]]);
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(store.get('ticket')).toEqual(ticket);
+      expect(getAlarm()).toBeNull();
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenNthCalledWith(2, {
+        ...checkpoint,
+        phase: 'put_complete',
+        atMs: start + 2_500,
+      });
+
+      await vi.advanceTimersByTimeAsync(600);
+      await pending;
+      await waitUntil.mock.calls[0][0];
+      expect(getAlarm()).toBe(expiresAt);
+      expect(info).toHaveBeenCalledTimes(4);
+      expect(info).toHaveBeenNthCalledWith(3, {
+        ...checkpoint,
+        phase: 'alarm_complete',
+        atMs: start + 3_100,
+      });
+    } finally {
+      vi.useRealTimers();
+      info.mockRestore();
+    }
+  });
+
+  it.each(['storage_confirmed', 'confirmation_failed'] as const)(
+    'observes delayed storage confirmation as %s without awaiting it in mint',
+    async phase => {
+      const { instance, storage, store, getAlarm, waitUntil } = makeDO();
+      const confirmation = Promise.withResolvers<undefined>();
+      vi.spyOn(storage, 'sync').mockReturnValue(confirmation.promise);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const start = Date.now();
+        const expiresAt = start + 60_000;
+        const ticket = { tenant: 'account' as const, userId: 'user-1', expiresAt, secret: SECRET };
+        const correlation = { mintId: 'mint-1', attempt: 1 };
+        const checkpoint = { event: 'web_ticket_do_mint_phase', ...correlation };
+
+        await instance.mint(ticket, correlation);
+        expect(store.get('ticket')).toEqual(ticket);
+        expect(getAlarm()).toBe(expiresAt);
+        expect(info.mock.calls).toEqual(
+          ['entered', 'put_complete', 'alarm_complete'].map(phase => [
+            { ...checkpoint, phase, atMs: start },
+          ])
+        );
+
+        await vi.advanceTimersByTimeAsync(3_100);
+        if (phase === 'confirmation_failed') confirmation.reject(new Error('test sync failure'));
+        else confirmation.resolve(undefined);
+        await waitUntil.mock.calls[0][0];
+        expect(info).toHaveBeenCalledTimes(4);
+        expect(info).toHaveBeenLastCalledWith({ ...checkpoint, phase, atMs: start + 3_100 });
+      } finally {
+        vi.useRealTimers();
+        info.mockRestore();
+      }
+    }
+  );
+
   it('consumes a fresh ticket once and returns the userId', async () => {
     const { instance } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
-    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1' });
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
+  });
+
+  it('honors an unexpired account ticket minted before the tenant marker was stored', async () => {
+    const { instance, store } = makeDO();
+    store.set('ticket', { userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
   });
 
   it('rejects a replay of an already-consumed ticket', async () => {
     const { instance } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
-    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1' });
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
     await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
 
   it('rejects an expired ticket', async () => {
     const { instance } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() - 1, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() - 1,
+      secret: SECRET,
+    });
 
     await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
 
   it('rejects a wrong secret and burns the ticket', async () => {
     const { instance, store } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
     await expect(instance.consume('wrong-secret')).resolves.toBeNull();
     expect(store.get('ticket')).toBeUndefined();
@@ -103,7 +223,7 @@ describe('ConnectionTicketDO', () => {
 
   it('rejects a stored ticket without a secret', async () => {
     const { instance, store } = makeDO();
-    store.set('ticket', { userId: 'usr_1', expiresAt: Date.now() + 60_000 });
+    store.set('ticket', { tenant: 'account', userId: 'usr_1', expiresAt: Date.now() + 60_000 });
 
     await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
@@ -111,12 +231,17 @@ describe('ConnectionTicketDO', () => {
   it('deletes ticket storage and alarm after a successful consume', async () => {
     const { instance, store, getAlarm } = makeDO();
     const expiresAt = Date.now() + 60_000;
-    await instance.mint({ userId: 'usr_1', expiresAt, secret: SECRET });
+    await instance.mint({ tenant: 'account', userId: 'usr_1', expiresAt, secret: SECRET });
 
-    expect(store.get('ticket')).toEqual({ userId: 'usr_1', expiresAt, secret: SECRET });
+    expect(store.get('ticket')).toEqual({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt,
+      secret: SECRET,
+    });
     expect(getAlarm()).toBe(expiresAt);
 
-    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1' });
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
 
     expect(store.get('ticket')).toBeUndefined();
     expect(getAlarm()).toBeNull();
@@ -124,10 +249,20 @@ describe('ConnectionTicketDO', () => {
 
   it('deletes unconsumed expired ticket storage when the alarm runs', async () => {
     const { instance, store } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
     // Simulate expiry before the alarm fires.
-    store.set('ticket', { userId: 'usr_1', expiresAt: Date.now() - 1, secret: SECRET });
+    store.set('ticket', {
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() - 1,
+      secret: SECRET,
+    });
     await instance.alarm();
 
     expect(store.get('ticket')).toBeUndefined();

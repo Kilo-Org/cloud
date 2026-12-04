@@ -2,6 +2,11 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  enqueueUserAuthorities,
+  membershipAuthorityEvent,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
   organizations,
   organization_invitations,
   organization_memberships,
@@ -142,7 +147,7 @@ async function processOssRow(
     const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
     const creditsMicrodollars = creditsDollars > 0 ? creditsDollars * 1_000_000 : null;
 
-    const result = await db.transaction(async (tx: DrizzleTransaction) => {
+    const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
       // 1. Create organization
       const [organization] = await tx
         .insert(organizations)
@@ -175,6 +180,14 @@ async function processOssRow(
           role: 'owner',
           invited_by: adminUser.id,
         });
+        await enqueueUserAuthorities(tx, [
+          membershipAuthorityEvent(
+            existingUser.id,
+            organization.id,
+            'owner',
+            `admin:${adminUser.id}`
+          ),
+        ]);
 
         // Send welcome email (not an invite - they're already added)
         await sendOssInviteExistingUserEmail({

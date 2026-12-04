@@ -196,7 +196,6 @@ async function processMessage(
           | 'invalid_event'
           | 'unsupported_kind'
           | 'invocation_budget'
-          | 'writer_auth_misconfigured'
           | 'writer_token_unavailable';
       };
   let writerDurationMs: number | undefined;
@@ -210,10 +209,10 @@ async function processMessage(
     if ('unavailable' in credential) {
       outcome = { kind: 'unavailable', reason: credential.unavailable };
     } else {
-      // One clock read starts the writer duration and, after an STS mint, decides whether the
-      // mint spent the launch budget. The legacy secret keeps only the check above.
+      // One clock read starts the writer duration and, after the STS mint, decides whether the
+      // mint spent the launch budget.
       const writerStartedAt = performance.now();
-      if ('serviceToken' in credential && writerStartedAt > lastLaunchAtMs) {
+      if (writerStartedAt > lastLaunchAtMs) {
         outcome = { kind: 'unavailable', reason: 'invocation_budget' };
       } else {
         outcome = await recordQueuedUsage(parsed, env, credential);

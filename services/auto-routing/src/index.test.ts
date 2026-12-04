@@ -9,6 +9,7 @@ import { clearRoutingTableCache } from './routing-table';
 import { clearModelCapabilitiesCache } from './model-capabilities';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import { AutoRoutingDecisionCacheDO, clearClassificationHotCache } from './decision-cache';
+import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 
 import { app } from './index';
 import { ClassifierRunError, type ClassifierRunResult } from './model-classifier';
@@ -78,6 +79,7 @@ const originalFetch = globalThis.fetch;
 const mockedFetch = vi.fn<typeof globalThis.fetch>();
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: {
     get: async () => 'classifier-token',
   },
@@ -109,6 +111,34 @@ const env = {
   O11Y_CF_ACCOUNT_ID: 'test-account-id',
   O11Y_CF_AE_API_TOKEN: {
     get: analyticsTokenGet,
+  },
+  // A fresh binding per read keeps the client's bundle cache out of these tests, so the secret
+  // mocks reset in `beforeEach` take effect. A rejected analytics token arrives as a missing
+  // name, which fails the read at once instead of waiting out the client's first-load window.
+  get STS() {
+    return {
+      async getBundle() {
+        const analyticsToken = await analyticsTokenGet().then(
+          (value: string) => value,
+          () => undefined
+        );
+        return {
+          status: 'ok' as const,
+          workload: 'auto-routing',
+          environment: 'production' as const,
+          etag: '"auto-routing-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: {
+            INTERNAL_API_SECRET: { value: 'classifier-token', version: 1 },
+            ...(analyticsToken === undefined
+              ? {}
+              : { O11Y_CF_AE_API_TOKEN: { value: analyticsToken, version: 1 } }),
+          },
+          missing: analyticsToken === undefined ? ['O11Y_CF_AE_API_TOKEN'] : [],
+        };
+      },
+    };
   },
   HYPERDRIVE: {
     connectionString: 'postgres://worker',
@@ -258,12 +288,26 @@ const executionCtx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-function request(path: string, init: RequestInit = {}) {
-  return app.request(`https://auto-routing.example.com${path}`, init, env, executionCtx);
+/**
+ * Route behavior tests sign in as the production sender: a governed route reached with the
+ * legacy sentinel gets a valid STS token instead. Admission itself is covered by `auth.test.ts`;
+ * every other header is left alone, so the refusal tests keep refusing.
+ */
+async function request(path: string, init: RequestInit = {}) {
+  return send('https://auto-routing.example.com', path, init);
 }
 
 function localRequest(path: string, init: RequestInit = {}) {
-  return app.request(`http://localhost:8810${path}`, init, env, executionCtx);
+  return send('http://localhost:8810', path, init);
+}
+
+async function send(origin: string, path: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  if (headers.get('authorization') === 'Bearer classifier-token') {
+    const token = await stsBearer(init.method ?? 'GET', new URL(path, 'https://x').pathname);
+    if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
+  }
+  return app.request(`${origin}${path}`, { ...init, headers }, env, executionCtx);
 }
 
 function decideRequest(payload: unknown) {
@@ -374,7 +418,7 @@ describe('auto routing worker', () => {
         },
       });
     });
-    globalThis.fetch = mockedFetch;
+    globalThis.fetch = async (input, init) => (await stsJwks(input)) ?? mockedFetch(input, init);
   });
 
   afterEach(async () => {
@@ -576,7 +620,11 @@ describe('auto routing worker', () => {
       })
     );
     await expect(response.json()).resolves.toMatchObject({
-      decision: { model: 'anthropic/claude-opus-4.6', tableVersion: 'frontier-table' },
+      decision: {
+        model: 'anthropic/claude-opus-4.6',
+        tableVersion: 'frontier-table',
+        routing: { labelSource: 'fresh', switched: null },
+      },
     });
     await drainBackgroundTasks();
     const decisionLogs = log.mock.calls
@@ -893,13 +941,53 @@ describe('auto routing worker', () => {
         reasoningEffort: null,
         sticky: false,
         switchReason: null,
+        routing: {
+          labelSource: 'fresh',
+          switched: null,
+          mode: {
+            configured: 'cost_per_accuracy',
+            source: 'default',
+            effective: 'cost_per_accuracy',
+            override: null,
+          },
+          freshPick: { model: 'google/gemini-2.5-flash-lite', variant: null },
+          candidates: [
+            {
+              model: 'google/gemini-2.5-flash-lite',
+              variant: null,
+              accuracy: 0.9,
+              avgCostUsd: 0.002,
+              estimatedRequestCostUsd: null,
+            },
+            {
+              model: 'google/gemini-2.5-flash',
+              variant: null,
+              accuracy: 0.85,
+              avgCostUsd: 0.002,
+              estimatedRequestCostUsd: null,
+            },
+            {
+              model: 'anthropic/claude-sonnet-4.6',
+              variant: null,
+              accuracy: 0.8,
+              avgCostUsd: 0.005,
+              estimatedRequestCostUsd: null,
+            },
+          ],
+          candidateCount: 3,
+        },
       },
       classifierResult: {
         classification: mockClassification,
         normalized: normalizedInput,
       },
     });
-    expect(classifyNormalizedInput).toHaveBeenCalledWith(env, normalizedInput, 'typesafe/jev-1.13');
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      normalizedInput,
+      'typesafe/jev-1.13',
+      executionCtx
+    );
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['google/gemini-2.5-flash-lite'],
       blobs: [
@@ -1191,6 +1279,7 @@ describe('auto routing worker', () => {
         tableVersion: 'bench-run-1',
         reasoningEffort: null,
         sticky: false,
+        routing: { labelSource: 'cached', switched: null },
       },
       classifierResult: { classification: mockClassification },
     });
@@ -1200,7 +1289,7 @@ describe('auto routing worker', () => {
     // remembered for session stickiness.
     expect(cachePutEntry).toHaveBeenCalledTimes(1);
     expect(cachePutEntry).toHaveBeenCalledWith('sticky', {
-      model: expect.any(String),
+      model: 'google/gemini-2.5-flash-lite',
       variant: null,
       routeKey: 'implementation/feature_development',
     });
@@ -1528,7 +1617,11 @@ describe('auto routing worker', () => {
           await vi.waitFor(() => expect(response).toBeDefined());
           await expect((await pending).json()).resolves.toMatchObject({
             cost: 0,
-            decision: { model: 'google/gemini-2.5-flash-lite' },
+            decision: {
+              model: 'google/gemini-2.5-flash-lite',
+              // Read before the background classifier settles; its result can never reach it.
+              routing: { labelSource: 'sticky', switched: false },
+            },
             classifierResult: null,
           });
           expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
@@ -1646,7 +1739,10 @@ describe('auto routing worker', () => {
     const first = await decideRequest(mirrorPayload());
     await expect(first.json()).resolves.toMatchObject({
       cost: 0,
-      decision: { model: 'google/gemini-2.5-flash-lite' },
+      decision: {
+        model: 'google/gemini-2.5-flash-lite',
+        routing: { labelSource: 'fresh', switched: null },
+      },
       classifierResult: { classification: mockClassification },
     });
     await drainBackgroundTasks();
@@ -1670,6 +1766,7 @@ describe('auto routing worker', () => {
           taskType: 'implementation',
           subtaskType: 'feature_development',
           sticky: false,
+          routing: { labelSource: 'sticky', switched: false },
         },
         classifierResult: null,
       });
@@ -1716,6 +1813,8 @@ describe('auto routing worker', () => {
           taskType: 'planning_design',
           subtaskType: 'system_design',
           sticky: false,
+          switchReason: null,
+          routing: { labelSource: 'sticky', switched: false },
         },
         classifierResult: null,
       });
@@ -1726,10 +1825,95 @@ describe('auto routing worker', () => {
     }
     await expect((await decideRequest(secondPayload)).json()).resolves.toMatchObject({
       cost: 0,
-      decision: { model: 'anthropic/claude-sonnet-4.6' },
+      decision: {
+        model: 'anthropic/claude-sonnet-4.6',
+        switchReason: null,
+        routing: { labelSource: 'cached', switched: false },
+      },
       classifierResult: { classification: { taskType: 'planning_design' } },
     });
   });
+
+  it.each([
+    ['org', 'best_accuracy', 'cheapest', 'org'],
+    ['user', null, 'cheapest', 'user'],
+    ['platform default', null, null, 'default'],
+  ] as const)('reports a mode set by the %s', async (_, orgMode, userMode, source) => {
+    modeConfigGet.mockImplementation((key: string) => ({
+      getMode: vi.fn(async () =>
+        key === 'org:org-1' ? orgMode : key === 'user:user-1' ? userMode : null
+      ),
+    }));
+    const configured = orgMode ?? userMode ?? 'cost_per_accuracy';
+    const body = (await (
+      await decideRequest(mirrorPayload({ organizationId: 'org-1' }))
+    ).json()) as { decision: { routing: { mode: unknown } } };
+    expect(body.decision.routing.mode).toEqual({
+      configured,
+      source,
+      effective: configured,
+      override: null,
+    });
+  });
+
+  it.each(['efficient', 'frontier'] as const)(
+    'reports a %s cached keep with its classification and an immediate sticky keep without one',
+    async router => {
+      const sticky = {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      };
+      cacheReadConversationState.mockResolvedValueOnce(
+        conversationState(mockClassification, sticky)
+      );
+      await expect((await decideRequest(mirrorPayload({ router }))).json()).resolves.toMatchObject({
+        decision: { model: sticky.model, routing: { labelSource: 'cached', switched: false } },
+        classifierResult: { classification: mockClassification },
+      });
+
+      const store = mockStoredConversation();
+      store.set('sticky', sticky);
+      classifyNormalizedInput.mockRejectedValue(new Error('classifier unavailable'));
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const unseen = { ...normalizedInput, userPromptPrefix: 'A prompt with no stored label.' };
+      await expect(
+        (await decideRequest(mirrorPayload({ router, input: unseen }))).json()
+      ).resolves.toMatchObject({
+        decision: {
+          model: sticky.model,
+          routing: {
+            labelSource: 'sticky',
+            switched: false,
+            mode: { configured: 'cost_per_accuracy', source: 'default' },
+            freshPick: { model: expect.any(String) },
+            candidateCount: expect.any(Number),
+          },
+        },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+    }
+  );
+
+  it.each(['efficient', 'frontier'] as const)(
+    'reports a %s switch with the reason from the same engine comparison',
+    async router => {
+      const store = mockStoredConversation();
+      store.set('sticky', { model: 'retired/model', variant: null, routeKey: null });
+      const response = await decideRequest(mirrorPayload({ router }));
+      const body = (await response.json()) as {
+        decision: { model: string; switchReason: unknown; routing: Record<string, unknown> };
+      };
+      expect(body.decision.model).not.toBe('retired/model');
+      expect(body.decision.switchReason).toBe('threshold');
+      expect(body.decision.routing).toMatchObject({
+        labelSource: 'fresh',
+        switched: true,
+        freshPick: { model: body.decision.model },
+      });
+    }
+  );
 
   it.each(['sync', 'background', 'billed-failure'] as const)(
     'posts one classifier usage event on the %s path without another session turn',
@@ -2301,7 +2485,7 @@ describe('auto routing worker', () => {
     });
 
     expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(response.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
@@ -2525,7 +2709,7 @@ describe('auto routing worker', () => {
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {
-    analyticsTokenGet.mockRejectedValueOnce(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
+    analyticsTokenGet.mockRejectedValue(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
 
     const response = await localRequest('/admin/classifier-analytics?period=1h', {
       headers: { authorization: 'Bearer classifier-token' },

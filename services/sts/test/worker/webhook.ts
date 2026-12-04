@@ -10,7 +10,7 @@ export function webhookBody(options: {
     event: options.event ?? 'secrets.modified',
     project: {
       workspaceId: 'test-project-id',
-      environment: options.environment ?? 'development',
+      environment: options.environment ?? 'staging',
       environmentName: 'Development',
       secretPath: '/workloads/o11y',
       changedBy: 'someone',

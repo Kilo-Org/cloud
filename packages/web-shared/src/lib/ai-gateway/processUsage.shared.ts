@@ -290,21 +290,6 @@ export function extractVercelIsByok(
 }
 
 /**
- * Extracts the upstream provider's own request/response id from the Vercel AI
- * Gateway routing metadata, so it can be stored as
- * `microdollar_usage_metadata.upstream_id` without a `/generation` lookup.
- *
- * Mirrors the attempt selection of `extractVercelIsByok`. Returns `null` when
- * the gateway did not report an id.
- */
-export function extractVercelUpstreamId(
-  vercelProviderMetadata: VercelProviderMetaData | undefined | null
-): string | null {
-  const attempt = findVercelServingProviderAttempt(vercelProviderMetadata?.gateway);
-  return attempt?.providerRequestId ?? attempt?.providerResponseId ?? null;
-}
-
-/**
  * Node's fetch (undici) fails a body read with `TypeError: terminated` when the
  * upstream connection breaks mid-body. The cause tells an idle body timeout
  * apart from a closed or reset socket.
@@ -494,10 +479,8 @@ export async function parseUsageWithRecovery(
       responseContent: '',
       hasError: true,
       inference_provider: null,
-      upstream_id: null,
       finish_reason: null,
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       streamed: contentType?.includes('application/json')
         ? false

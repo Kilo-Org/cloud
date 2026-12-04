@@ -21,6 +21,11 @@ export const UTS_OAUTH_PROVIDERS = [
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
 export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 
+/** Whether Google is authoritative for a normalized address with `email_verified` already checked. */
+export function googleEmailIsAuthoritative(email: string, hasHostedDomain: boolean): boolean {
+  return email.endsWith('@gmail.com') || hasHostedDomain;
+}
+
 /** Starts a provider sign-in: a redirect to the provider. */
 export function utsProviderStartPath(provider: UtsOAuthProvider): string {
   return `/signin/oauth/${provider}/start`;

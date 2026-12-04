@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -43,9 +43,10 @@ const RESEND_COOLDOWN = sql.raw(`interval '${RESEND_COOLDOWN_SECONDS} seconds'`)
 export type SignInMethodChangeCodeBinding = {
   userId: string;
   email: string;
-  change: SignInMethodChange;
+  change: SignInMethodChange | 'guided_account_migration';
   provider: AuthProviderId;
   webSessionId: string;
+  migrationIntentId?: string;
 };
 
 /**
@@ -53,8 +54,8 @@ export type SignInMethodChangeCodeBinding = {
  * session. It is keyed by the server secret, so a database leak does not let
  * a person test codes offline.
  */
-function hashCode(binding: SignInMethodChangeCodeBinding, code: string): string {
-  return createHmac('sha256', NEXTAUTH_SECRET)
+async function hashCode(binding: SignInMethodChangeCodeBinding, code: string): Promise<string> {
+  return createHmac('sha256', await readNextAuthSecret())
     .update(
       [
         CODE_PURPOSE,
@@ -62,6 +63,9 @@ function hashCode(binding: SignInMethodChangeCodeBinding, code: string): string 
         binding.change,
         binding.provider,
         binding.webSessionId,
+        ...(binding.change === 'guided_account_migration'
+          ? [binding.email, binding.migrationIntentId]
+          : []),
         code,
       ].join(':')
     )
@@ -90,10 +94,10 @@ function emailFilter(normalizedEmail: string) {
 }
 
 /** The account's codes whose wrong attempts still count. */
-function attemptWindowFilter(normalizedEmail: string) {
+function attemptWindowFilter(normalizedEmail: string, checkedAt = sql`statement_timestamp()`) {
   return and(
     emailFilter(normalizedEmail),
-    sql`${magic_link_tokens.expires_at} > NOW() - ${ATTEMPT_WINDOW}`
+    sql`${magic_link_tokens.expires_at} > ${checkedAt} - ${ATTEMPT_WINDOW}`
   );
 }
 
@@ -104,12 +108,21 @@ async function lockAccountCodes(tx: DrizzleTransaction, normalizedEmail: string)
   );
 }
 
-async function failedAttempts(tx: DrizzleTransaction, normalizedEmail: string): Promise<number> {
-  const [row] = await tx
-    .select({ total: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int` })
+async function checkAttemptWindow(
+  tx: DrizzleTransaction,
+  normalizedEmail: string,
+  expiresAt: string | null = null
+) {
+  const [snapshot] = await tx
+    .select({
+      failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int`,
+      checkedAt: sql<string>`statement_timestamp()::text`,
+      expired: sql<boolean | null>`${expiresAt}::timestamptz <= statement_timestamp()`,
+    })
     .from(magic_link_tokens)
     .where(attemptWindowFilter(normalizedEmail));
-  return row?.total ?? 0;
+  if (!snapshot) throw new Error('Missing sign-in method code attempt totals');
+  return snapshot;
 }
 
 export type CreateSignInMethodChangeCodeResult =
@@ -135,7 +148,8 @@ export async function createSignInMethodChangeCode(
   return db.transaction(async tx => {
     await lockAccountCodes(tx, normalizedEmail);
 
-    if ((await failedAttempts(tx, normalizedEmail)) >= MAX_FAILED_ATTEMPTS) {
+    const { failures } = await checkAttemptWindow(tx, normalizedEmail);
+    if (failures >= MAX_FAILED_ATTEMPTS) {
       return { status: 'locked' };
     }
 
@@ -166,7 +180,7 @@ export async function createSignInMethodChangeCode(
       .set({ expires_at: sql`NOW()` })
       .where(and(emailFilter(normalizedEmail), sql`${magic_link_tokens.expires_at} > NOW()`));
     await tx.insert(magic_link_tokens).values({
-      token_hash: hashCode(binding, code),
+      token_hash: await hashCode(binding, code),
       email: normalizedEmail,
       expires_at: new Date(
         Date.now() + SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES * 60 * 1000
@@ -194,31 +208,37 @@ export type ConsumeSignInMethodChangeCodeResult = 'ok' | 'invalid' | 'locked' | 
 export async function consumeSignInMethodChangeCode(
   binding: SignInMethodChangeCodeBinding,
   code: string,
-  challengeId: string
+  challengeId: string,
+  transaction?: DrizzleTransaction
 ): Promise<ConsumeSignInMethodChangeCodeResult> {
-  const tokenHash = hashCode(binding, code);
+  const tokenHash = await hashCode(binding, code);
   const normalizedEmail = normalizeEmail(binding.email);
 
-  return db.transaction(async tx => {
+  const consume = async (tx: DrizzleTransaction): Promise<ConsumeSignInMethodChangeCodeResult> => {
     await lockAccountCodes(tx, normalizedEmail);
-
-    const failures = await failedAttempts(tx, normalizedEmail);
-    if (failures >= MAX_FAILED_ATTEMPTS) return 'locked';
 
     const [row] = await tx
       .select({
         token_hash: magic_link_tokens.token_hash,
         email: magic_link_tokens.email,
         consumed: sql<boolean>`${magic_link_tokens.consumed_at} IS NOT NULL`,
-        expired: sql<boolean>`${magic_link_tokens.expires_at} <= NOW()`,
+        expiresAt: magic_link_tokens.expires_at,
       })
       .from(magic_link_tokens)
       .where(challengeFilter(challengeId))
       .limit(1)
       .for('update');
 
+    // This statement starts after both the account and challenge locks are held.
+    const { failures, expired, checkedAt } = await checkAttemptWindow(
+      tx,
+      normalizedEmail,
+      row?.expiresAt
+    );
+    if (failures >= MAX_FAILED_ATTEMPTS) return 'locked';
+
     // A challenge of another account is not this account's to spend.
-    if (!row || row.email !== normalizedEmail || row.consumed || row.expired) return 'invalid';
+    if (!row || row.email !== normalizedEmail || row.consumed || expired) return 'invalid';
 
     if (!codeHashesMatch(row.token_hash, tokenHash)) {
       await tx
@@ -229,17 +249,18 @@ export async function consumeSignInMethodChangeCode(
 
       await tx
         .update(magic_link_tokens)
-        .set({ expires_at: sql`NOW()` })
-        .where(attemptWindowFilter(normalizedEmail));
+        .set({ expires_at: checkedAt })
+        .where(attemptWindowFilter(normalizedEmail, sql`${checkedAt}::timestamptz`));
       return 'locked_now';
     }
 
     await tx
       .update(magic_link_tokens)
-      .set({ consumed_at: sql`NOW()` })
+      .set({ consumed_at: sql`statement_timestamp()` })
       .where(challengeFilter(challengeId));
     return 'ok';
-  });
+  };
+  return transaction ? consume(transaction) : db.transaction(consume);
 }
 
 /** Removes a new code when its email could not be sent. */

@@ -6,7 +6,7 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 with the hedge consumer and 525 with the tagged consumer', () => {
   const production = unstable_readConfig({ config });
-  // The only service binding is the STS canary's, which makes no writer call.
+  // The queue writer reuses the canary's STS binding; it still makes one writer call per delivery.
   expect(production.services).toEqual([
     {
       binding: 'STS',
@@ -27,8 +27,9 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
   expect(production.vars.USAGE_INGEST_HEDGE_MODE).toBe('on');
   expect(production.vars.USAGE_INGEST_HEDGE_DELAY_MS).toBe('1000');
   expect(production.vars.USAGE_INGEST_HEDGE_PERCENT).toBe('100');
-  // Source-owned: production sends Enkrypt and Exa fallback usage to the dedicated tagged queue.
-  expect(production.vars.USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED).toBe('true');
+  // Source-owned: production sends Enkrypt and Exa fallback usage to the dedicated tagged queue,
+  // with no cutover selector left to remove.
+  expect(production.vars).not.toHaveProperty('USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED');
   expect(production.vars).not.toHaveProperty('USAGE_INGEST_DIAGNOSTICS');
   expect(production.vars.USAGE_WRITER_SECRET).toBeUndefined();
   expect(production.queues.consumers).toEqual([
@@ -100,8 +101,9 @@ it('keeps staging on one EU queue, the hedge queue and the tagged queue (cap 10)
   expect(staging.vars.USAGE_INGEST_HEDGE_MODE).toBe('on');
   expect(staging.vars.USAGE_INGEST_HEDGE_DELAY_MS).toBe('1000');
   expect(staging.vars.USAGE_INGEST_HEDGE_PERCENT).toBe('100');
-  // Source-owned: staging sends Enkrypt and Exa fallback usage to the dedicated tagged queue.
-  expect(staging.vars.USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED).toBe('true');
+  // Source-owned: staging sends Enkrypt and Exa fallback usage to the dedicated tagged queue,
+  // with no cutover selector left to remove.
+  expect(staging.vars).not.toHaveProperty('USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED');
   expect(staging.vars).not.toHaveProperty('USAGE_INGEST_DIAGNOSTICS');
   expect(staging.queues.consumers).toMatchObject([
     {

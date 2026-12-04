@@ -4,7 +4,7 @@ import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByTeamId } from '@/lib/integrations/slack-service';
-import { SLACK_SIGNING_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
 
@@ -19,7 +19,7 @@ type SlackAppUninstalledPayload = {
   };
 };
 
-function verifySlackSignature(body: string, request: Request): boolean {
+async function verifySlackSignature(body: string, request: Request): Promise<boolean> {
   const timestamp = request.headers.get('x-slack-request-timestamp');
   const signature = request.headers.get('x-slack-signature');
 
@@ -33,9 +33,12 @@ function verifySlackSignature(body: string, request: Request): boolean {
     return false;
   }
 
+  const signingSecret = await readServerSecret('SLACK_SIGNING_SECRET');
+  if (!signingSecret) return false;
+
   const signatureBaseString = `${SLACK_SIGNATURE_VERSION}:${timestamp}:${body}`;
   const expectedSignature = `${SLACK_SIGNATURE_VERSION}=${crypto
-    .createHmac('sha256', SLACK_SIGNING_SECRET)
+    .createHmac('sha256', signingSecret)
     .update(signatureBaseString)
     .digest('hex')}`;
 
@@ -105,7 +108,9 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
       throw error;
     }
 
-    if (!verifySlackSignature(body, request)) {
+    const verified = await verifySlackSignature(body, request).catch(() => null);
+    if (verified === null) return new Response('Service unavailable', { status: 503 });
+    if (!verified) {
       return new Response('Invalid signature', { status: 401 });
     }
 

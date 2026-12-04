@@ -1,6 +1,6 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { generateKeyPair, SignJWT, type JWTPayload } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -20,7 +20,7 @@ const DEFAULT_AUDIENCE = 'https://vercel.com/acme';
 const policies = loadPolicies({
   'web.yaml': `
 workload: web
-environments: [production, staging, development]
+environments: [production, staging]
 identity:
   kind: vercel-oidc
   teamSlug: acme
@@ -32,6 +32,11 @@ identity:
     - preview
     - customEnvironmentId: env_Staging1
 secrets: [APP_SECRET]
+environmentGrants:
+  preview:
+    secrets: [APP_PREVIEW_KEY]
+  custom:env_Staging1:
+    secrets: [APP_STAGING_KEY]
 `,
 });
 
@@ -142,7 +147,7 @@ describe('Vercel function identity', () => {
   });
 
   it('refuses a development token without user_id, an environment no policy may list', async () => {
-    const { verify, slug } = await fixture('development');
+    const { verify, slug } = await fixture('staging');
     const token = await signToken(slug, vercelClaims('development'));
     expect(await verify(token)).toMatchObject({
       status: 'denied',
@@ -151,7 +156,7 @@ describe('Vercel function identity', () => {
     });
   });
 
-  it('refuses a preview token on production STS and accepts it on development STS', async () => {
+  it('admits an explicitly granted preview on staging STS only', async () => {
     const production = await fixture('production');
     expect(
       await production.verify(await signToken(production.slug, vercelClaims('preview')))
@@ -160,14 +165,14 @@ describe('Vercel function identity', () => {
       reason: 'environment_mismatch',
       subject: { actor: 'web' },
     });
-    const development = await fixture('development');
+    const staging = await fixture('staging');
     expect(
-      await development.verify(await signToken(development.slug, vercelClaims('preview')))
-    ).toMatchObject({ status: 'verified', workload: 'web' });
+      await staging.verify(await signToken(staging.slug, vercelClaims('preview')))
+    ).toMatchObject({ status: 'verified', workload: 'web', vercelTarget: 'preview' });
   });
 
-  it('refuses a production token on development STS', async () => {
-    const { verify, slug } = await fixture('development');
+  it('refuses a production token on staging STS', async () => {
+    const { verify, slug } = await fixture('staging');
     expect(await verify(await signToken(slug, vercelClaims('production')))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
@@ -179,6 +184,7 @@ describe('Vercel function identity', () => {
     expect(await staging.verify(await signToken(staging.slug, STAGING_CLAIMS))).toMatchObject({
       status: 'verified',
       workload: 'web',
+      vercelTarget: 'custom:env_Staging1',
     });
     const otherId = await signToken(staging.slug, {
       ...STAGING_CLAIMS,
@@ -198,10 +204,6 @@ describe('Vercel function identity', () => {
     expect(await production.verify(await signToken(production.slug, STAGING_CLAIMS))).toMatchObject(
       { status: 'denied', reason: 'environment_mismatch' }
     );
-    const development = await fixture('development');
-    expect(
-      await development.verify(await signToken(development.slug, STAGING_CLAIMS))
-    ).toMatchObject({ status: 'denied', reason: 'environment_mismatch' });
   });
 
   it('refuses a subject that disagrees with the token claims', async () => {
@@ -229,7 +231,7 @@ describe('Vercel function identity', () => {
 
 describe('Vercel tokens of a person', () => {
   it('refuses a vercel dev token carrying user_id and audits the person', async () => {
-    const { verify, slug } = await fixture('development');
+    const { verify, slug } = await fixture('staging');
     const token = await signToken(slug, vercelClaims('development', { user_id: 'usr_Dev1' }), {
       expiresAt: nowSeconds() + 12 * 3600,
     });
@@ -250,7 +252,7 @@ describe('Vercel tokens of a person', () => {
   });
 
   it.each([
-    ['preview', 'development'],
+    ['preview', 'staging'],
     ['production', 'production'],
   ] as const)(
     'refuses a %s token carrying user_id on %s STS',
@@ -347,33 +349,87 @@ describe('Vercel token rejection', () => {
 });
 
 describe('Vercel provider outages', () => {
-  it('answers unavailable, not a rejection, when the key set cannot be fetched', async () => {
+  it('retries a failed key-set lookup once and does not cache the failures', async () => {
     const { verify, slug, local } = await fixture('production');
     const token = await signToken(slug, vercelClaims('production'));
+    const jwksUrl = `${SLUG_ISSUER}/.well-known/jwks`;
     local.faults.jwks = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'jwks',
+      outcome: 'unavailable',
+    });
+    expect(local.calls.get(jwksUrl)).toBe(2);
     local.faults.jwks = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
-  });
-
-  it('answers unavailable when discovery fails and recovers once it answers', async () => {
-    const { verify, slug, local } = await fixture('production');
-    const token = await signToken(slug, vercelClaims('production'));
-    local.faults.discovery = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
-    local.faults.discovery = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
-    local.faults.discovery = 'none';
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'jwks' });
+    expect(local.calls.get(jwksUrl)).toBe(4);
+    local.faults.jwks = 'none';
     expect((await verify(token)).status).toBe('verified');
+    expect(local.calls.get(jwksUrl)).toBe(5);
   });
 
-  it('discovers the team issuer once and reuses its key set', async () => {
+  it('does not serve an expired cached key set when refresh fails', async () => {
     const { verify, slug, local } = await fixture('production');
-    const token = await signToken(slug, vercelClaims('production'));
-    await verify(token);
-    await verify(token);
-    expect(local.calls.get(`${SLUG_ISSUER}/.well-known/openid-configuration`)).toBe(1);
-    expect(local.calls.get(`${SLUG_ISSUER}/.well-known/jwks`)).toBe(1);
+    const at = Date.now();
+    const token = await signToken(slug, vercelClaims('production'), {
+      expiresAt: Math.floor(at / 1000) + 1_200,
+    });
+    const jwksUrl = `${SLUG_ISSUER}/.well-known/jwks`;
+    expect((await verify(token)).status).toBe('verified');
+    local.faults.jwks = 'error';
+    expect((await verify(token)).status).toBe('verified');
+    expect(local.calls.get(jwksUrl)).toBe(1);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at + 601_000);
+    try {
+      expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'jwks' });
+      expect(local.calls.get(jwksUrl)).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each([302, 404, 429, 500, 200, 'bad schema'] as const)(
+    'does not retry a non-transient JWKS response (%s)',
+    async status => {
+      const key = await createProvider(SLUG_ISSUER, STS_ISSUER);
+      const token = await signToken(key, vercelClaims('production'));
+      let calls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async (url, init) => {
+          expect(url).toBe(`${SLUG_ISSUER}/.well-known/jwks`);
+          expect(init?.redirect).toBe('manual');
+          calls += 1;
+          return status === 'bad schema'
+            ? Response.json({ notKeys: [] })
+            : new Response('not JSON', {
+                status,
+                headers: { location: 'https://redirect.invalid' },
+              });
+        },
+      });
+      expect(await verifier.verify(token)).toEqual({
+        status: 'unavailable',
+        stage: 'jwks',
+        outcome: 'unavailable',
+      });
+      expect(calls).toBe(1);
+    }
+  );
+
+  it('does not retry for an unknown kid or take a key URL from the JWT', async () => {
+    const { verify, slug, local } = await fixture('production');
+    const token = await new SignJWT(vercelClaims('production'))
+      .setProtectedHeader({ alg: 'RS256', kid: 'unknown', jku: 'https://untrusted.invalid' })
+      .setIssuer(SLUG_ISSUER)
+      .setAudience(STS_ISSUER)
+      .setIssuedAt()
+      .setExpirationTime('10m')
+      .sign(slug.privateKey);
+    expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect([...local.calls]).toEqual([[`${SLUG_ISSUER}/.well-known/jwks`, 1]]);
   });
 });
 
@@ -407,12 +463,12 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     return async (claims: JWTPayload) => await verifier.verify(await signToken(kilocode, claims));
   }
 
-  it('verifies a kilocode-ai-gateway preview function on development STS as ai-gateway', async () => {
-    const verify = await shipped('development');
+  it('requires an explicit preview grant on staging STS', async () => {
+    const verify = await shipped('staging');
     expect(await verify(gatewayClaims('preview'))).toMatchObject({
-      status: 'verified',
-      workload: 'ai-gateway',
-      provider: 'vercel',
+      status: 'denied',
+      reason: 'identity_rejected',
+      subject: { actor: 'ai-gateway' },
     });
   });
 
@@ -431,13 +487,8 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     });
   });
 
-  it('refuses a preview on staging and production STS and production or staging on another STS', async () => {
+  it('admits each granted target on its own STS instance only', async () => {
     const staging = await shipped('staging');
-    expect(await staging(gatewayClaims('preview'))).toMatchObject({
-      status: 'denied',
-      reason: 'environment_mismatch',
-      subject: { actor: 'ai-gateway' },
-    });
     expect(await staging(gatewayClaims('production'))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
@@ -469,16 +520,10 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
       reason: 'environment_mismatch',
       subject: { actor: 'ai-gateway' },
     });
-    const development = await shipped('development');
-    expect(await development(gatewayClaims('production'))).toMatchObject({
-      status: 'denied',
-      reason: 'environment_mismatch',
-      subject: { actor: 'ai-gateway' },
-    });
   });
 
   it('binds the project id and team id, never the names a token carries', async () => {
-    const verify = await shipped('development');
+    const verify = await shipped('staging');
     expect(await verify(gatewayClaims('preview', { project_id: 'prj_Other1' }))).toMatchObject({
       status: 'denied',
       reason: 'unknown_workload',
@@ -491,7 +536,16 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     });
     // The gateway's names on the web app's project id name the web app, not the gateway.
     expect(
-      await verify(gatewayClaims('preview', { project_id: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR' }))
-    ).toMatchObject({ status: 'verified', workload: 'web' });
+      await verify(
+        gatewayClaims('staging', {
+          project_id: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR',
+          custom_environment_id: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
+        })
+      )
+    ).toMatchObject({
+      status: 'verified',
+      workload: 'web',
+      vercelTarget: 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
+    });
   });
 });

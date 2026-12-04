@@ -1,4 +1,6 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -7,16 +9,16 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { getEnkryptSyncHealth } from '@/lib/model-stats/enkrypt-status';
 import type { EnkryptSyncHealth } from '@/lib/model-stats/enkrypt-status';
 
 export const maxDuration = 60;
 
 export async function GET(request: NextRequest) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const headers = { 'Cache-Control': 'no-store' };
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers });
   }
 

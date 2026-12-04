@@ -4,8 +4,7 @@ import { UtsScopeSchema } from './token';
 /**
  * The RFC 8693 broker exchange at the UTS token endpoint (design 5.9). A workload that holds an
  * STS token for the audience `uts` with the scope `uts:token-exchange` presents a UTS access token
- * of its subject (`subject_token`) and receives a delegated `kilo-api` token whose `act` names the
- * workload. Kilo MCP is the one workload the exchange serves.
+ * of its subject (`subject_token`) and receives a delegated token whose `act` names the workload.
  */
 
 /** RFC 8693 section 3: the token type of an access token, for the subject and the result. */
@@ -14,8 +13,34 @@ export const UTS_ACCESS_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:acces
 /** The scope of the caller's STS token (audience `uts`); phase 2 owns the workload grant. */
 export const UTS_TOKEN_EXCHANGE_STS_SCOPE = 'uts:token-exchange';
 
-/** The STS workload the exchange serves; it becomes `act.sub` and `req` of every result. */
+/** The Kilo MCP broker workload, named by `act.sub` and `req` of its exchanged tokens. */
 export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
+
+/**
+ * The RFC 8693 form parameter naming the one catalog procedure a `kilo-api:mcp.call` exchange is
+ * for. The issuer signs only targets on the consent's fixed list; no other scope accepts it.
+ */
+export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
+export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
+export const UTS_RUNTIME_DELEGATION_STS_SCOPE = 'uts:delegation-renew';
+export const UTS_RUNTIME_DELEGATION_PATHS = {
+  renew: '/internal/delegations/renew',
+  revoke: '/internal/delegations/revoke',
+} as const;
+export const RuntimeDelegationRequestSchema = z.strictObject({ delegation_id: z.uuid() });
+export const RuntimeDelegationSlowDownSchema = z.strictObject({
+  error: z.literal('slow_down'),
+  limit: z.enum(['caller', 'delegation']),
+});
+export type RuntimeDelegationSlowDown = z.infer<typeof RuntimeDelegationSlowDownSchema>;
+export const UTS_RUNTIME_DELEGATION_LIMITS = { caller: 600, delegation: 12 } as const;
+export const RuntimeDelegationDeadlineSchema = z
+  .string()
+  .regex(/^[0-9]{1,12}$/)
+  .transform(Number)
+  .pipe(z.number().max(253402300799));
+/** A delegation never lasts past this many seconds from its exchange, whatever deadline is asked. */
+export const UTS_RUNTIME_DELEGATION_MAX_SECONDS = 24 * 60 * 60;
 
 /** A delegated token lives at most 5 minutes and never past the subject token's own `exp`. */
 export const UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS = 300;
@@ -36,6 +61,7 @@ export const TokenExchangeResponseSchema = z.strictObject({
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive().max(UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS),
   scope: UtsScopeSchema,
+  delegation_id: z.uuid().optional(),
 });
 export type TokenExchangeResponse = z.infer<typeof TokenExchangeResponseSchema>;
 

@@ -1,10 +1,7 @@
-import {
-  UTS_FEED_AUDIENCE,
-  UTS_FEED_READ_SCOPE,
-  type UtsEnvironment,
-} from '@kilocode/uts-contracts';
+import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { UTS_FEED_AUDIENCE, UTS_FEED_READ_SCOPE } from '@kilocode/uts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
-import type { FeedConfig } from './env';
+import { type FeedConfig, stsEnvironmentOf } from './env';
 
 /**
  * The caller check of the HTTPS feed (design 5.6): every head, list and bootstrap request carries
@@ -26,7 +23,7 @@ let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(
   stsIssuer: string,
-  environment: UtsEnvironment,
+  environment: StsEnvironment,
   feedOrigin: string
 ): Verifier<false> {
   const key = `${stsIssuer}|${environment}|${feedOrigin}`;
@@ -83,7 +80,11 @@ export async function admitFeedRequest(
       'Retry-After': String(FEED_HTTPS_OFF_RETRY_SECONDS),
     });
   }
-  const verifier = verifierFor(https.stsIssuer, config.environment, config.endpoints.feedOrigin);
+  const verifier = verifierFor(
+    https.stsIssuer,
+    stsEnvironmentOf(config.environment),
+    config.endpoints.feedOrigin
+  );
   const result = await verifier.verify(
     request,
     { issuer: 'sts', scope: UTS_FEED_READ_SCOPE },

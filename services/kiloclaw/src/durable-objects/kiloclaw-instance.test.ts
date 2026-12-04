@@ -364,6 +364,10 @@ function createInstance(
   return { instance, storage, waitUntilPromises };
 }
 
+// A stored key that stays valid whenever the suite runs, so the real-clock cases
+// only fall back for the reason each test exercises.
+const FUTURE_KEY_EXPIRY = new Date(Date.now() + 24 * 3_600_000).toISOString();
+
 /** Seed DO storage with a provisioned instance and trigger loadState. */
 async function seedProvisioned(
   storage: ReturnType<typeof createFakeStorage>,
@@ -2687,7 +2691,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stale-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     const result = await callBuildUserEnvVars(instance);
@@ -2719,7 +2723,7 @@ describe('buildUserEnvVars API key refresh', () => {
       userTimezone: 'Europe/Amsterdam',
       userLocation: 'Amsterdam, North Holland, Netherlands',
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     await callBuildUserEnvVars(instance);
@@ -2738,7 +2742,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance(createFakeStorage(), env);
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     await callBuildUserEnvVars(instance);
@@ -2774,7 +2778,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
     (db.findPepperByUserId as Mock).mockResolvedValueOnce(null);
 
@@ -2791,7 +2795,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
     const err = new Error('db down');
     (db.findPepperByUserId as Mock).mockRejectedValueOnce(err);
@@ -2842,7 +2846,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
     (db.findPepperByUserId as Mock).mockImplementationOnce(() => new Promise(() => undefined));
 
@@ -2872,7 +2876,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance(createFakeStorage(), env);
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     await expect(callBuildUserEnvVars(instance)).rejects.toThrow(
@@ -2891,7 +2895,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stale-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     expect(storage._store.get('controllerCapabilitiesVersion')).toBeUndefined();
@@ -10976,8 +10980,8 @@ describe('channel config patch builder', () => {
     version: 1 as const,
   };
 
-  it('builds telegram, discord, and slack config patches from stored channels', () => {
-    const patch = buildChannelConfigPatch(createFakeEnv(), {
+  it('builds telegram, discord, and slack config patches from stored channels', async () => {
+    const patch = await buildChannelConfigPatch(createFakeEnv(), {
       telegramBotToken: { ...fakeEnvelope, encryptedData: 'telegram-token' },
       discordBotToken: { ...fakeEnvelope, encryptedData: 'discord-token' },
       slackBotToken: { ...fakeEnvelope, encryptedData: 'slack-bot-token' },
@@ -11012,22 +11016,22 @@ describe('channel config patch builder', () => {
     });
   });
 
-  it('returns null for empty channels or partial slack state', () => {
+  it('returns null for empty channels or partial slack state', async () => {
     const env = createFakeEnv();
 
-    expect(buildChannelConfigPatch(env, null)).toBeNull();
-    expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).toBeNull();
+    await expect(buildChannelConfigPatch(env, null)).resolves.toBeNull();
+    await expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).resolves.toBeNull();
   });
 
-  it('throws when stored channels need decrypting but the worker has no private key', () => {
-    expect(() =>
+  it('throws when stored channels need decrypting but the worker has no private key', async () => {
+    await expect(
       buildChannelConfigPatch(
         { ...createFakeEnv(), AGENT_ENV_VARS_PRIVATE_KEY: undefined },
         {
           telegramBotToken: fakeEnvelope,
         }
       )
-    ).toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
+    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
   });
 });
 

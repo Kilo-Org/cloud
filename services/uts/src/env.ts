@@ -1,9 +1,11 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import {
+  isKiloExtensionRedirect,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   type UtsEndpoints,
   type UtsEnvironment,
+  type WebhookRuntimeAdmissionBinding,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestEnv } from './attest/config';
@@ -14,7 +16,8 @@ import type { UtsManagerAuthDO } from './dos/UtsManagerAuthDO';
 import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
-import type { SecretsEnv, SecretsSource } from './secrets';
+import type { SecretsEnv } from './secrets';
+import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
 const HostSchema = z
   .string()
@@ -29,9 +32,6 @@ const OriginSchema = z.string().refine(value => {
   }
 }, 'an origin');
 
-/** The values `SECRETS_SOURCE` takes; `test/repo` checks each deployed block against this list. */
-export const SECRETS_SOURCE_VALUES = ['worker', 'secrets-store', 'sts'] as const;
-
 /**
  * Production and staging keep every UTS Durable Object in the `eu` jurisdiction (design 5.7).
  * workerd enforces no residency, so `wrangler dev` and the test pool run unscoped.
@@ -39,16 +39,19 @@ export const SECRETS_SOURCE_VALUES = ['worker', 'secrets-store', 'sts'] as const
  * `PAT_LOOKUP_CONNECTIONS` is the connection limit of the environment's PAT lookup Hyperdrive
  * config, as a decimal string; the per-isolate PAT lookup cap derives from it
  * (`patLookupsInFlight`). Staging and production must set it; development may leave it out.
- *
- * `SECRETS_SOURCE` picks where the runtime secrets come from (src/secrets.ts): `worker` (the legacy
- * Worker secrets) or `sts` (the UTS STS bundle). `secrets-store`, the legacy value other services
- * roll back to, is read as `worker`, so one rollback value fits every service; any other value
- * refuses to start. Staging and production must name one, so a flip or a rollback is one var in one
- * environment; development without it reads `worker`.
  */
 const EnvVarsSchema = z
   .object({
     UTS_ENVIRONMENT: UtsEnvironmentSchema,
+    UTS_EXTENSION_REDIRECT_URIS: z
+      .string()
+      .transform(value => value.split(','))
+      .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
+      .optional(),
+    /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
+    UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
+    /** Admits the extension's selected-organization Cloud Agent grant. Off unless `on`. */
+    UTS_EXTENSION_SELECTED_ORG: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -68,22 +71,23 @@ const EnvVarsSchema = z
       .regex(/^[1-9][0-9]{0,7}$/, 'a period from 1 second')
       .transform(seconds => Number(seconds) * 1000)
       .optional(),
-    SECRETS_SOURCE: z
-      .enum(SECRETS_SOURCE_VALUES)
-      .transform(source => (source === 'sts' ? 'sts' : 'worker'))
-      .optional(),
   })
   .refine(
     vars => (vars.UTS_ENVIRONMENT === 'development') === (vars.DO_JURISDICTION === 'none'),
     'production and staging pin Durable Objects to the eu jurisdiction; only development runs unscoped'
   )
   .refine(
-    vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
-    'production and staging set PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
+    vars =>
+      vars.UTS_ENVIRONMENT === 'development' || vars.UTS_EXTENSION_REDIRECT_URIS === undefined,
+    'only development may enroll browser extension redirects'
   )
   .refine(
-    vars => vars.UTS_ENVIRONMENT === 'development' || vars.SECRETS_SOURCE !== undefined,
-    'production and staging set SECRETS_SOURCE to worker, secrets-store or sts'
+    vars => vars.UTS_EXTENSION_RELEASE_CLIENT !== 'on' || vars.UTS_ENVIRONMENT === 'production',
+    'only production registers the released browser extension client; staging has no separate identity and development keeps its own'
+  )
+  .refine(
+    vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
+    'production and staging set PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
   )
   .refine(
     vars =>
@@ -123,9 +127,18 @@ export type UtsConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
-  /** Where the runtime secrets come from (src/secrets.ts). */
-  secretsSource: SecretsSource;
   relyingParty: RelyingParty;
+  extensionRedirectUris?: readonly string[];
+  /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
+  extensionReleaseClient: boolean;
+  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
+  extensionSelectedOrg?: true;
+  /**
+   * The Web browser sign-in cutover (`UTS_BROWSER_SESSIONS=on`, the switch Web reads under the same
+   * name): the `kilo-web` authorization is served, and an unknown subject cannot attach or create.
+   * A missing Web origin fails closed.
+   */
+  guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -142,7 +155,15 @@ export type UtsConfig = {
 
 export type Env = {
   UTS_ENVIRONMENT: string;
+  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
+  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
   DO_JURISDICTION: string;
+  /** Exact browser-owned callbacks from the installed local proof extensions. */
+  UTS_EXTENSION_REDIRECT_URIS?: string;
+  /** `on` registers the released extension builds' callbacks; absent is off. */
+  UTS_EXTENSION_RELEASE_CLIENT?: string;
+  /** `on` admits the extension's selected-organization Cloud Agent grant; absent is off. */
+  UTS_EXTENSION_SELECTED_ORG?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -160,21 +181,59 @@ export type Env = {
   UTS_MANAGER_AUTH_DO: DurableObjectNamespace<UtsManagerAuthDO>;
   /** The one identity-store login rotation object (src/dos/UtsLoginRotationDO.ts). */
   UTS_LOGIN_ROTATION_DO: DurableObjectNamespace<UtsLoginRotationDO>;
+  STS_ROTATION?: BundleBinding;
+  UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
+  /** `on` admits account import and authority sync; every other value leaves them paused. */
+  UTS_AUTHORITY_SYNC_MODE?: string;
+  CI_BOT_PAYER_ORGANIZATION_ID?: string;
+  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
+  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
+  /** `on` lets Web prepare and resolve a durable subject authority hold. */
+  UTS_AUTHORITY_HOLD_MODE?: string;
+  UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
+  /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
+  UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
+  UTS_WORK_SOURCES?: string;
+  UTS_SECURITY_WORK_GRANTS?: string;
+  UTS_BOT_RUNTIME_DELEGATIONS?: string;
+  UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
+  UTS_WORKTREE_RUNTIME_GRANTS?: string;
+  UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
+  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
+  /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
+  UTS_SANDBOX_GRANT_ROUTES?: string;
+  /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */
+  UTS_SESSION_INGEST_RUNTIME_MINT?: string;
+  UTS_PREVIEW_SESSION_ROUTES?: string;
   /**
-   * The STS secrets broker, bound as caller `uts`. It delivers the UTS bundle: the runtime secrets
-   * under `SECRETS_SOURCE=sts` (src/secrets.ts) and the rotation job's Hyperdrive switch token
-   * (src/rotation/secrets.ts).
+   * `on` serves Cloud Agent runtime delegation: its exchange, renew and revoke routes, and its cron
+   * step. Absent or `off` answers before any SQL.
    */
-  STS?: BundleBinding;
+  UTS_RUNTIME_DELEGATION_MODE?: string;
+  UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
+  /** `on` enforces the synced SSO domain policy at the account import boundary. */
+  UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
+  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+  /** Digests of the reviewed registration evidence for the registrations this Worker serves. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /**
-   * `worker`, `secrets-store` (read as `worker`) or `sts`; required in staging and production
-   * (`EnvVarsSchema`).
+   * The one app user id the production account read and import admit.
+   * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
-  SECRETS_SOURCE?: string;
-  /** Development only: JSON with the switch token a local run uses instead of STS. */
-  UTS_LOCAL_SECRETS?: string;
+  UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
+  /**
+   * `on` serves the `kilo-web` browser sign-in with guided account migration (`guidedMigration`);
+   * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
+   */
+  UTS_BROWSER_SESSIONS?: string;
+  UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -228,6 +287,12 @@ export type Env = {
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
    */
   BOT_TOKEN_POLICIES?: string;
+  /**
+   * The workflow-token policies (src/workflow-grants/policy.ts): a JSON array per environment.
+   * Absent or empty keeps the consent and mint routes off; a value that breaks a rule keeps them
+   * off and is logged.
+   */
+  WORKFLOW_TOKEN_POLICIES?: string;
 } & SignInEnv &
   AttestEnv &
   SecretsEnv;
@@ -242,15 +307,35 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
+function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment): string | null {
+  if (value === undefined || !OriginSchema.safeParse(value).success) return null;
+  const url = new URL(value);
+  return url.protocol === 'https:' ||
+    (environment === 'development' && url.protocol === 'http:' && url.hostname === 'localhost')
+    ? value
+    : null;
+}
+
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
+    ...(env.UTS_BROWSER_SESSIONS === 'on'
+      ? {
+          guidedMigration: {
+            webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
+          },
+        }
+      : {}),
     jurisdiction: vars.DO_JURISDICTION,
-    secretsSource: vars.SECRETS_SOURCE ?? 'worker',
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
+    ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
+      ? {}
+      : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
+    extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
+    ...(vars.UTS_EXTENSION_SELECTED_ORG === 'on' ? { extensionSelectedOrg: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'
@@ -273,4 +358,22 @@ export function patLookupsInFlight(env: Env): number {
   return connections === undefined
     ? MAX_PAT_LOOKUPS_IN_FLIGHT
     : Math.min(MAX_PAT_LOOKUPS_IN_FLIGHT, 3 * connections);
+}
+
+export function runtimeDelegationSurface(
+  env: Pick<
+    Env,
+    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
+  >,
+  environment: UtsConfig['environment']
+) {
+  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
+  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
+  return {
+    runtime,
+    botStore,
+    botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on',
+    // Keep Stop and its cleanup available when workspace issuance is rolled back.
+    workspaceRevoke: environment !== 'staging' && (runtime || botStore),
+  };
 }

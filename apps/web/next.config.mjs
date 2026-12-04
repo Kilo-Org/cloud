@@ -105,6 +105,13 @@ const nextConfig = {
           source: '/ingest/:path*',
           destination: 'https://us.i.posthog.com/:path*',
         },
+        // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
+        // resource path, so this rewrite serves only that resource; it must stay equal to
+        // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
+        {
+          source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
+          destination: '/api/internal/sts-canary/metadata',
+        },
         {
           source: '/.well-known/appspecific/com.chrome.devtools.json',
           destination: '/api/chrome-devtools',
@@ -211,6 +218,18 @@ const nextConfig = {
       {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
+      {
+        source: '/auth/verify-magic-link',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
+      {
+        // The app shell's Continue page mints on a tap, so no page may frame it.
+        source: '/app-shell/handoff/continue',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        ],
       },
     ];
   },

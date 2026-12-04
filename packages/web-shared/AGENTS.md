@@ -36,6 +36,14 @@ work, work after the upstream request starts, and exceptional paths may use it.
   acceptable for auth. Shared helpers keep their `fromDb = db` default for the
   web app; gateway callers must pass `readDb`, since omitting it selects the
   primary.
+- Settings that pick a request's route or payer (BYOK keys, Claude billing
+  links, ChatGPT connections and the like) are read through `readDb` too. A
+  settings change taking effect a moment late because of replica lag is an
+  accepted tradeoff. Without explicit approval, do not force the primary or add
+  a synchronous `sfo1` -> `fra1` call (web app or primary) before the upstream
+  request to avoid that lag.
+- Do not put a token mint, or any call that can fail on a cold instance, on the
+  path of every request when the usual answer is "nothing configured".
 - The gateway authenticates by bearer token only. Its `next.config.mjs` inlines
   `KILO_BROWSER_SESSIONS=disabled` at build time, so `lib/user/server` never
   reads the NextAuth session cookie there; a request without a bearer is
@@ -110,6 +118,12 @@ apply only to enterprise organizations in the `gateway_settings` feature, and on
 Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
 OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
+
+With OpenRouter off, directly or through a region, the classifier tiers and custom routers
+deny candidates no Kilo-paid route can serve (through Vercel, pinned to the region when set),
+unless a route the caller pays for serves them, and `kilo-auto/free` skips them
+(`gateway-settings-candidates.ts`). Fixed targets (`kilo-auto/small`, concrete Organization
+Auto routes, static fallbacks) are not filtered and get the refusal.
 
 Deliberate limitations until users ask:
 

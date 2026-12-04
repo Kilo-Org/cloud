@@ -345,6 +345,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     });
     const objectPrefix = crypto.randomUUID();
     const serviceEnv = {
+      WORKER_ENV: 'development',
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: 'https://snapshot.test',
       INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
@@ -952,6 +953,61 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     });
     expect(activityRows.has('org-card')).toBe(false);
   });
+
+  it.each([500, 503])(
+    'keeps published state and cards on an incomplete snapshot (%i)',
+    async status => {
+      const pem = await generateTestPrivateKeyPem();
+      let incomplete = false;
+      const current = freshSnapshot({ running: 1, scopeKey: 'org-1', organizationBound: true });
+      const { createService, apns, messages, activityRows, requestedScopes } = setupService({
+        privateKey: async () => pem,
+        iosTokens: [
+          {
+            token: 'org-card',
+            kind: 'ios_session_activity',
+            sessionId: 'org-a',
+            organizationId: 'org-1',
+          },
+        ],
+        response: () =>
+          incomplete
+            ? Response.json(
+                { ...current, running: 0, sessionCards: [{ sessionId: 'org-a', row: null }] },
+                { status }
+              )
+            : Response.json({
+                ...current,
+                sessionCards: [
+                  {
+                    sessionId: 'org-a',
+                    row: {
+                      title: 'Running work',
+                      status: 'busy',
+                      statusUpdatedAt: current.updatedAt,
+                      scheduledAt: null,
+                      approvalKey: null,
+                    },
+                  },
+                ],
+              }),
+      });
+      const refresh = { userId: 'usr_1', cliSessionIds: ['org-a'] };
+      await createService().refreshGlanceableSessions(refresh);
+      expect(messages.length).toBeGreaterThan(0);
+      expect(apns.map(({ aps }) => aps.event)).toEqual(['update']);
+      expect(activityRows.has('org-card')).toBe(true);
+      const published = [...messages];
+      const readsBeforeFailure = requestedScopes.length;
+      incomplete = true;
+      vi.mocked(Date.now).mockReturnValue(Date.parse('2026-08-27T10:00:10.000Z'));
+      await createService().refreshGlanceableSessions(refresh);
+      expect(requestedScopes).toHaveLength(readsBeforeFailure + 1);
+      expect(messages).toEqual(published);
+      expect(apns.map(({ aps }) => aps.event)).toEqual(['update']);
+      expect(activityRows.has('org-card')).toBe(true);
+    }
+  );
 
   it('raises one card per push-to-start token, however many refreshes find no activity', async () => {
     const pem = await generateTestPrivateKeyPem();
@@ -2006,6 +2062,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       );
       const ctx = createExecutionContext();
       const service = new NotificationsService(ctx, {
+        WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgres://unused' },
         KILO_WEB_API_BASE_URL: 'https://snapshot.test',
         INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },

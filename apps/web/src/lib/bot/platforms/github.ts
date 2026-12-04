@@ -288,7 +288,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
       const url = new URL(GITHUB_LINK_PATH, APP_URL);
       url.searchParams.set(
         'token',
-        createGitHubLinkToken({
+        await createGitHubLinkToken({
           platformIntegrationId: platformIntegration.id,
           installationId: identity.teamId,
         })

@@ -16,13 +16,14 @@ import {
 
 /**
  * Sign-in configuration from the Worker's vars and the runtime secrets (names only here; the values
- * are set per environment, README "Sign-in providers"). The secrets come from the source
- * `SECRETS_SOURCE` selects (src/secrets.ts), never from the Worker env directly. A provider is
+ * are set per environment, README "Sign-in providers"). The secrets come from the UTS STS bundle
+ * (src/secrets.ts), never from the Worker env directly. A provider is
  * offered only when every value it needs is set. A provider with some values set and others
  * missing is `misconfigured`: it is not offered, and its routes answer 500, a deploy error that no
  * retry fixes. A provider whose vars are set while STS gives no usable bundle is `unavailable`: it
  * is not offered, and its routes answer 503, which a retry can fix. A provider with none of its
  * vars set stays `off` whatever the bundle's state.
+ * Apple additionally stays `off` unless `SIGNIN_APPLE_ENABLED` is exactly `true`.
  *
  * Vars (plain): `SIGNIN_<PROVIDER>_CLIENT_ID`, `SIGNIN_APPLE_TEAM_ID`, `SIGNIN_APPLE_KEY_ID`,
  * `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_WORKOS_CLIENT_ID`,
@@ -59,6 +60,7 @@ const CLIENT_SECRET_VARS = {
 } as const satisfies Partial<Record<UtsOAuthProvider, UtsSecretName>>;
 
 const OTHER_VAR_NAMES = [
+  'SIGNIN_APPLE_ENABLED',
   'SIGNIN_APPLE_TEAM_ID',
   'SIGNIN_APPLE_KEY_ID',
   'SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE',
@@ -100,10 +102,10 @@ export type ClientCredentials =
     };
 
 /**
- * `off`: none of the method's plain vars is set, whatever its secrets hold. `on`: every value is
- * set and valid. `misconfigured`: the names of the values that are missing or invalid (never a
- * value). `unavailable`: the method's vars are set, or it needs only secrets, and STS gave no
- * usable bundle.
+ * `off`: disabled or none of the method's plain vars is set, whatever its secrets hold.
+ * `on`: every value is set and valid. `misconfigured`: the names of the values that are missing
+ * or invalid (never a value). `unavailable`: the method's vars are set, or it needs only secrets,
+ * and STS gave no usable bundle.
  */
 export type Configured<Value> =
   | { status: 'off' }
@@ -448,7 +450,7 @@ export function readSignInConfig(input: SignInInput, config: UtsConfig): SignInC
     openai: provider('openai'),
     anthropic: provider('anthropic'),
     anaconda: provider('anaconda'),
-    apple: provider('apple'),
+    apple: input.vars.SIGNIN_APPLE_ENABLED === 'true' ? provider('apple') : { status: 'off' },
     github: provider('github'),
     gitlab: provider('gitlab'),
     discord: provider('discord'),
@@ -485,8 +487,8 @@ const configs = new WeakMap<object, { secrets: UtsSecrets; settings: SignInConfi
 
 /**
  * The sign-in configuration of one `env` and one secrets read. It is parsed again only when the
- * secrets change: an isolate keeps one `env` object, and the `worker` source hands it the same
- * values object, while the `sts` source changes them only when a revalidation brings a new bundle.
+ * secrets change: an isolate keeps one `env` object, and the bundle client changes the values only
+ * when a revalidation brings a new bundle.
  */
 export function signInConfigFor(
   env: SignInEnv,

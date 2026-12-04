@@ -1,9 +1,7 @@
 import 'server-only';
 
-import {
-  BITBUCKET_CLIENT_ID,
-  BITBUCKET_CLIENT_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { BITBUCKET_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MAX_BITBUCKET_WORKSPACES, type BitbucketWorkspace } from './metadata';
 import { z } from 'zod';
 
@@ -124,19 +122,6 @@ function normalizeBitbucketOAuthScopes(scope: string): string[] {
   return [...returnedScopes].filter(scope => allowedScopes.has(scope)).sort();
 }
 
-function describeBitbucketTokenResponseShape(responseBody: unknown): unknown {
-  if (!responseBody || typeof responseBody !== 'object' || Array.isArray(responseBody)) {
-    return { type: Array.isArray(responseBody) ? 'array' : typeof responseBody };
-  }
-
-  return Object.fromEntries(
-    Object.entries(responseBody).map(([key, value]) => [
-      key,
-      key.includes('token') && typeof value === 'string' ? 'redacted-string' : typeof value,
-    ])
-  );
-}
-
 async function readBitbucketJson(
   response: Response,
   invalidResponseMessage: string
@@ -187,7 +172,8 @@ export function buildBitbucketOAuthUrl(state: string): string {
 }
 
 export async function exchangeBitbucketOAuthCode(code: string): Promise<BitbucketOAuthTokens> {
-  if (!BITBUCKET_CLIENT_ID || !BITBUCKET_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('BITBUCKET_CLIENT_SECRET');
+  if (!BITBUCKET_CLIENT_ID || !clientSecret) {
     throw new Error('Bitbucket OAuth credentials are not configured');
   }
 
@@ -195,9 +181,7 @@ export async function exchangeBitbucketOAuthCode(code: string): Promise<Bitbucke
     grant_type: 'authorization_code',
     code,
   });
-  const basicAuth = Buffer.from(`${BITBUCKET_CLIENT_ID}:${BITBUCKET_CLIENT_SECRET}`).toString(
-    'base64'
-  );
+  const basicAuth = Buffer.from(`${BITBUCKET_CLIENT_ID}:${clientSecret}`).toString('base64');
   const response = await fetch(BITBUCKET_TOKEN_URL, {
     method: 'POST',
     redirect: 'manual',
@@ -218,14 +202,7 @@ export async function exchangeBitbucketOAuthCode(code: string): Promise<Bitbucke
   const parsedTokens = BitbucketOAuthTokenPayloadSchema.safeParse(responseBody);
   if (!parsedTokens.success) {
     if (process.env.NODE_ENV === 'development') {
-      console.error('Bitbucket OAuth token response failed validation', {
-        shape: describeBitbucketTokenResponseShape(responseBody),
-        issues: parsedTokens.error.issues.map(issue => ({
-          code: issue.code,
-          path: issue.path,
-          message: issue.message,
-        })),
-      });
+      console.error('Bitbucket OAuth token response failed validation');
     }
     throw new Error(`${invalidCredentialsMessage}: token_response_schema`);
   }

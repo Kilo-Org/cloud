@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Log ind med ChatGPT)",
         "xiaomi": "Xiaomi (betal efter forbrug)",
-        "zai": "Z.ai (betal efter forbrug)",
-        "bedrockByok": "Amazon Bedrock (direkte)",
-        "vertexByok": "Google Vertex AI (direkte)"
+        "zai": "Z.ai (betal efter forbrug)"
       },
       "modelMappings": "Modeltilknytninger",
       "modelMappingsDescription": "Send en gateway-model til et brugerdefineret deployment-navn.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installér Kilos GitHub-app for automatisk at synkronisere Dependabot-advarsler og administrere sikkerhedsfund på tværs af dine kodelagre.",
-      "connectOwnerOnly": "Bed en organisationsejer eller administrator om at oprette forbindelse til {{platform}}.",
       "connectTitle": "Tilslut GitHub for at komme i gang",
       "couldNotLoad": "Sikkerhedsagenten kunne ikke indlæses.",
       "installApp": "Installér GitHub-appen",
@@ -4985,9 +4982,9 @@
     "topModels": "Mest brugte modeller",
     "topFeatures": "Mest brugte funktioner",
     "emptyTitle": "Intet forbrug i denne periode",
-    "unavailableTitle": "Forbrug er ikke tilgængeligt",
-    "unavailableDescription": "Forbrug er ikke sat op for dette arbejdsområde. Kontakt support, hvis du forventer at se forbrug her.",
     "orgSelfNotice": "Du ser dit eget forbrug i denne organisation.",
+    "historyPartialNotice": "Forbrug før {{date}} er ikke tilgængeligt endnu, så disse totaler kan være ufuldstændige.",
+    "historyNotBuiltNotice": "Forbrugshistorikken er ikke tilgængelig endnu.",
     "viewDetails": "Se forbrugsdetaljer",
     "orgSelfEntryTitle": "Dit forbrug"
   },

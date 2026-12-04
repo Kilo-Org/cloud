@@ -92,10 +92,13 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
 
 Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports):
 
-- Workers bind the named entrypoint `FeedReader` (`head()`, `list(hash)`, `bootstrap()`) with their
-  own deployed name as `props.caller`; `services/uts/test/repo` fails any other caller value. A
-  binding without a caller is refused; a failed read answers `unavailable` with
-  `retryAfterSeconds: 5`. `feedReaderSources(binding)` adapts it to the verifier's ports.
+- Workers bind the named entrypoint `FeedReader` (`jwks()`, `head()`, `list(hash)`, `bootstrap()`)
+  with their own deployed name as `props.caller`; `services/uts/test/repo` fails any other caller
+  value. The production feed admits only `cloud-agent-next`, `event-service`, `git-token-service`,
+  `kilo-ai-attribution` (key set, head, list and bootstrap only), `kilo-chat`, `kilo-mcp`,
+  `notifications`, `session-ingest`, `session-sync`, and `user-data-export`. Staging and local
+  development continue to accept any well-formed caller name. `feedReaderSources(binding)` adapts
+  the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
   `GET /revocation/list/<hash>`, `GET /revocation/bootstrap` (`{jwks, key_ages, head, list}`, the
   list as base64url of its exact bytes); 503 with `Retry-After: 5` when no object answers, 500 on
@@ -108,20 +111,33 @@ proves itself with an STS service token (design 5.6, `src/https-auth.ts`). The k
 public.
 
 - **Switch.** `FEED_HTTPS_ENABLED` must be exactly `true` and `STS_URL` must be the STS issuer of
-  this Worker's environment (`STS_ISSUERS`; development also takes a bare loopback origin, for the
-  local runs). Otherwise the three paths answer `503 temporarily_unavailable` with
-  `Retry-After: 60` before any token check or feed read, never 500. Production and staging set
-  neither (`services/uts/test/repo` checks both blocks and refuses any value but `true` or another
-  environment's issuer); the local block sets both.
+  this Worker's STS environment (`STS_ISSUERS`; staging for the local development block, and a
+  bare loopback origin is accepted too, for the local end-to-end runs). Otherwise the three paths
+  answer `503 temporarily_unavailable` with `Retry-After: 60` before any token check or feed read,
+  never 500. The production, staging and local configs turn the feed on and point it at their
+  respective STS issuers. The repository config tests check those settings.
 - **Caller check.** `@kilocode/verify` checks `Authorization: Bearer <STS token>` against the STS
   key set (`httpJwksSource(STS_URL)`, one verifier per isolate): audience `uts-feed`, scope
   `uts-feed:revocation.read`, environment, expiry, signature. Then the token's workload must be in
-  `UTS_FEED_HTTPS_WORKLOADS` for this environment: `web` and `ai-gateway` in development and
-  staging, none in production until activation. No token: 401 with a Bearer challenge; another
-  audience or scope, or a workload not listed: 403; another issuer or environment, an expired or
-  badly signed token: 401; an unreachable STS key set: 503 with `Retry-After`. A refusal logs
+  `UTS_FEED_HTTPS_WORKLOADS` for this environment: only `web` and `ai-gateway`. In addition to
+  the allowlist, the caller's STS policy must grant the feed scope in that environment. No token:
+  401 with a Bearer challenge; another audience or scope, or a workload not listed: 403; another
+  issuer or environment, an expired or badly signed token: 401; an unreachable STS key set: 503
+  with `Retry-After`. A refusal logs
   `uts_feed.https.refused` with the reason and workload, never the token. Nothing is read from a
   feed object before the check passes.
+- **Production HTTPS limit.** One approximate Cloudflare rate limit per location and verified
+  workload covers head, list, and bootstrap together: 3,600 requests per 10 seconds. Excess
+  returns 429, and a missing or failing limiter returns 503; both ask the caller to retry after
+  10 seconds without reading the feed. The public key set and Worker RPC access are not limited
+  by this binding.
+- **Upstream reads.** Concurrent HTTPS misses for the head or the same list hash share one fill
+  per isolate. The Worker briefly reuses fresh heads and verified lists while the shared cache
+  updates, but a new request does not reuse an earlier failure or missing-list answer. An additional
+  approximate production limit targets 40 fills per 10 seconds per location, shared across the head
+  and all hashes. An exhausted or unavailable fill limiter returns 503 with `Retry-After: 10`;
+  it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier uses a valid numeric
+  `Retry-After` on 429 or 503, bounded to 1–60 seconds.
 - **Caching.** Every answer is `private`, so no shared cache keeps one:
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.
@@ -142,8 +158,9 @@ public.
 
 `pnpm dev` runs `wrangler dev --env local` on port 8801; run the mint Worker (`services/uts`,
 `pnpm dev`, which runs `wrangler.dev.jsonc`) on port 8800 beside it. The local block's HTTPS feed
-accepts tokens of the local STS (`http://localhost:8825`); the end-to-end runs replace it with
-their own stand-in (`--var STS_URL:http://127.0.0.1:<port>`, `services/uts/scripts/fake-sts.ts`).
+accepts the staging STS issuer (`https://sts-staging.kiloapps.io`), the environment `sts-local`
+runs; the end-to-end runs replace it with their own stand-in
+(`--var STS_URL:http://127.0.0.1:<port>`, `services/uts/scripts/fake-sts.ts`).
 `test/fixtures/e2e` holds a verifier Worker for the local end-to-end run of the feed
 (`services/uts/scripts/feed-e2e.ts`); nothing deploys it. `services/uts/scripts/feed-https-e2e.ts`
 runs the HTTPS feed's callers, refusals, 304s and the verification library over it.

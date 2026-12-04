@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（ChatGPTでサインイン）",
         "xiaomi": "Xiaomi（従量課金）",
-        "zai": "Z.ai（従量課金）",
-        "bedrockByok": "Amazon Bedrock（直接）",
-        "vertexByok": "Google Vertex AI（直接）"
+        "zai": "Z.ai（従量課金）"
       },
       "modelMappings": "モデルマッピング",
       "modelMappingsDescription": "ゲートウェイモデルをカスタムのデプロイ名にルーティングします。",
@@ -1397,7 +1395,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Kilo GitHub Appをインストールすると、Dependabotアラートを自動で同期し、各リポジトリのセキュリティの検出結果をまとめて管理できます。",
-      "connectOwnerOnly": "組織のオーナーまたは管理者に{{platform}}の接続を依頼してください。",
       "connectTitle": "GitHubを接続して始める",
       "couldNotLoad": "セキュリティエージェントを読み込めませんでした。",
       "installApp": "GitHub Appをインストール",
@@ -4898,9 +4895,9 @@
     "topModels": "上位のモデル",
     "topFeatures": "上位の機能",
     "emptyTitle": "この期間の使用はありません",
-    "unavailableTitle": "使用状況を利用できません",
-    "unavailableDescription": "このワークスペースでは使用状況が設定されていません。ここに使用状況が表示されるはずの場合は、サポートにお問い合わせください。",
     "orgSelfNotice": "この組織でのあなた自身の使用状況を表示しています。",
+    "historyPartialNotice": "{{date}}より前の使用状況はまだ利用できないため、これらの合計は不完全な可能性があります。",
+    "historyNotBuiltNotice": "使用履歴はまだ利用できません。",
     "viewDetails": "使用状況の詳細を表示",
     "orgSelfEntryTitle": "あなたの使用状況"
   },

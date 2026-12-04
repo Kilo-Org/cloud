@@ -1,4 +1,5 @@
 import 'server-only';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { NextResponse } from 'next/server';
 import { asc, inArray, lt, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
@@ -8,9 +9,9 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 
 // About six months.
 const RETENTION_DAYS = 183;
@@ -80,7 +81,8 @@ export function auditLogRetentionCron(params: {
   source: AuditLogRetentionTable;
 }): (request: Request) => Promise<NextResponse> {
   return async function GET(request: Request) {
-    if (!CRON_SECRET || request.headers.get('authorization') !== `Bearer ${CRON_SECRET}`) {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 

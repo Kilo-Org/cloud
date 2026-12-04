@@ -72,7 +72,7 @@ export const handleKiloclawDestroy: DeletionHandler = async ({ request, step, co
     try {
       marked = await markActiveInstanceBatchDestroyedForGdpr(userId, [instance.id]);
     } catch (error) {
-      return classifyKiloclawMarkError(error, resourceHmac(instance.id));
+      return classifyKiloclawMarkError(error, await resourceHmac(instance.id));
     }
 
     try {
@@ -91,7 +91,7 @@ export const handleKiloclawDestroy: DeletionHandler = async ({ request, step, co
         return {
           kind: 'needs_attention',
           errorCode: 'kiloclaw_rollback_failed',
-          resourceHmac: resourceHmac(instance.id),
+          resourceHmac: await resourceHmac(instance.id),
         };
       }
       if (error instanceof KiloClawApiError) {

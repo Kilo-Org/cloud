@@ -41,14 +41,18 @@ import {
   DeployTokenDO,
   deployTokenPolicies,
   returnedGrantProblem,
+  type DeployTokenRevokeOutcome,
+  type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
-import { getDenialStub, getDeployTokenStub, getSignerStub } from '../../src/dos/stubs';
+import { getDenialStub, getDeployTokenStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
 import { InfisicalClient } from '../../src/infisical/client';
+import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import type { CloudflareDeployGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
+import { failManagerSigning } from './manager-signer-faults';
 import { resetDenialObject, resetDeployTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { config, env } from './test-env';
@@ -64,7 +68,7 @@ const SCRIPTS_GROUP = 'a'.repeat(32);
 const CONTAINERS_GROUP = 'b'.repeat(32);
 const ROUTES_GROUP = 'c'.repeat(32);
 const ZONE_ID = 'd'.repeat(32);
-/** Nine further zones of the development environment, for the zone bound of the window check. */
+/** Nine further zones of the staging environment, for the zone bound of the window check. */
 const MORE_ZONES = Array.from({ length: 9 }, (_, index) =>
   (index + 1).toString(16).padStart(32, '0')
 );
@@ -80,7 +84,7 @@ const TEST_PINS: CloudflareDeployPins = {
     { id: CONTAINERS_GROUP, scope: 'account' },
     { id: ROUTES_GROUP, scope: 'zone' },
   ],
-  allowedZones: { development: [ZONE_ID, ...MORE_ZONES], staging: [], production: [ZONE_ID] },
+  allowedZones: { staging: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
 };
 
 const GROUP_NAMES: Record<string, string> = {
@@ -92,7 +96,7 @@ const GROUP_NAMES: Record<string, string> = {
 function deployPolicy(workload: string, repository: string, workflow: string, ids: string[]) {
   return `
 workload: ${workload}
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: ${repository}
@@ -138,7 +142,7 @@ const authority: MintAuthority = {
         .replace('maxPerHour: 4', 'maxPerHour: 2\n    maxPerRun: 3'),
       'ci-bouncer-lint.yaml': `
 workload: ci-bouncer-lint
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: acme/bouncer
@@ -163,7 +167,7 @@ const CALLER = {
 } as const;
 
 function bouncerGrant(): CloudflareDeployGrant {
-  const grant = authority.policies.get('development', 'ci-deploy-bouncer')?.dynamic[0];
+  const grant = authority.policies.get('staging', 'ci-deploy-bouncer')?.dynamic[0];
   if (grant === undefined || grant.grant !== 'cloudflare-deploy') throw new Error('no grant');
   return grant;
 }
@@ -466,7 +470,7 @@ function runsClaims(runId: string, runAttempt = '1'): Record<string, string> {
   };
 }
 
-async function post(path: string, body: string, token?: string): Promise<Response> {
+async function post(path: string, body: string, token?: string, bindings = env): Promise<Response> {
   const ctx = {
     waitUntil: (promise: Promise<unknown>) => {
       pending.push(promise);
@@ -480,7 +484,7 @@ async function post(path: string, body: string, token?: string): Promise<Respons
       headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
       body,
     }),
-    env,
+    bindings,
     ctx as unknown as ExecutionContext,
     authority
   );
@@ -711,7 +715,7 @@ describe('mint', () => {
       expires_on: string;
       policies: unknown;
     };
-    expect(body.name).toMatch(/^sts-development-ci-deploy-bouncer-9001-\d+$/);
+    expect(body.name).toMatch(/^sts-staging-ci-deploy-bouncer-9001-\d+$/);
     expect(body.policies).toEqual([
       {
         effect: 'allow',
@@ -741,7 +745,7 @@ describe('mint', () => {
     expect(events.map(event => event.type)).toEqual(['ai.kilo.sts.deploy_token.minted']);
     expect(events[0].data.attributes).toEqual({
       workload: 'ci-deploy-bouncer',
-      environment: 'development',
+      environment: 'staging',
       identity: 'github',
       channel: 'http',
       provider: 'cloudflare',
@@ -882,6 +886,99 @@ describe('mint', () => {
     );
   });
 
+  it('recovers a lost manager assertion response on a fresh stub in the original deploy mint', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+      Object.assign(new Error('signer reply lost'), { retryable: true }),
+      { failures: 1, timing: 'after-signing' }
+    );
+    const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+        environment: 'staging',
+        caller: CALLER,
+        grant: bouncerGrant(),
+        requestedAt: Date.now(),
+      })
+    );
+
+    expect(result).toMatchObject({ status: 'minted' });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
+    expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
+    expect(signedAssertions).toHaveLength(2);
+    expect(legacySign).not.toHaveBeenCalled();
+    expect(cloudflare.creates()).toHaveLength(1);
+    expect((await tokenEvents()).map(event => event.type)).toEqual([
+      'ai.kilo.sts.deploy_token.minted',
+    ]);
+  });
+
+  it.each([
+    { failure: 'signer retries are exhausted', overloaded: false, tries: 3 },
+    { failure: 'the signer is overloaded', overloaded: true, tries: 1 },
+  ])('gives back a run slot when $failure before create', async ({ overloaded, tries }) => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Two of this run attempt's three tokens are already made: one slot is left.
+    issued((await mint(runsClaims('700'))).result);
+    issued((await mint(runsClaims('700'))).result);
+    expect(cloudflare.creates()).toHaveLength(2);
+    const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
+    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+      Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
+      { failures: tries, timing: 'before-dispatch' }
+    );
+    // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
+    const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+        environment: 'staging',
+        caller: {
+          ...CALLER,
+          workload: 'ci-deploy-runs',
+          run: { jobWorkflowRef: RUNS_WORKFLOW, runId: '700', runAttempt: '1' },
+        },
+        grant,
+        requestedAt: Date.now(),
+      })
+    );
+    expect(failed).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    expect(attempts).toHaveLength(tries);
+    expect(new Set(attempts.map(({ stub }) => stub)).size).toBe(tries);
+    for (const { identity } of attempts.slice(1)) {
+      expect(identity).toEqual(attempts[0]?.identity);
+    }
+    expect(signedAssertions).toHaveLength(0);
+    expect(legacySign).not.toHaveBeenCalled();
+    expect(cloudflare.creates()).toHaveLength(2);
+    // The reservation was given back: the failed attempt left no row for the run.
+    expect(
+      await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ count: number }>(
+              "SELECT count(*) AS count FROM deploy_token WHERE run_id = '700'"
+            )
+            .toArray()[0]?.count
+      )
+    ).toBe(2);
+    // The next request can use the freed slot to mint the last token exactly once.
+    expect((await mint(runsClaims('700'))).result).toMatchObject({ status: 'ok' });
+    expect(cloudflare.creates()).toHaveLength(3);
+    // The freed slot was not an extra allowance: the run now holds maxPerRun tokens.
+    expect((await mint(runsClaims('700'))).result).toMatchObject({
+      status: 'limited',
+      reason: 'run_limit',
+    });
+    expect(cloudflare.creates()).toHaveLength(3);
+  });
+
   it('lets a later job of a run that already minted this hour in while another run holds tokens', async () => {
     installFakes(github);
     // An ordered path: the first job's token is revoked before the next job of the run starts.
@@ -915,7 +1012,7 @@ describe('mint', () => {
       getDeployTokenStub(env, config),
       async (_instance, state) =>
         new DeployTokenDO(state, { ...env, CF_DEPLOY_ACCOUNT_ID: '' }).mint({
-          environment: 'development',
+          environment: 'staging',
           caller: {
             workload: 'ci-deploy-bouncer',
             identity: 'github',
@@ -972,11 +1069,11 @@ describe('mint', () => {
   it('makes no token for a request that reached the object after its budget', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const policy = authority.policies.get('development', 'ci-deploy-bouncer');
+    const policy = authority.policies.get('staging', 'ci-deploy-bouncer');
     const grant = policy?.dynamic[0];
     if (grant === undefined || grant.grant !== 'cloudflare-deploy') throw new Error('no grant');
     const result = await getDeployTokenStub(env, config).mint({
-      environment: 'development',
+      environment: 'staging',
       caller: {
         workload: 'ci-deploy-bouncer',
         identity: 'github',
@@ -1085,7 +1182,7 @@ describe('mint', () => {
       'UPDATE deploy_token SET outcome_unknown = 1 WHERE token_id IS NULL AND slot > (SELECT min(slot) FROM deploy_token)'
     );
     await sqlInObject(
-      `INSERT INTO deploy_token_sweep_retry (token_id, token_name, expires_at, retry_at) VALUES ('${'1'.repeat(32)}', 'sts-development-ci-deploy-bouncer-1-9', 0, ${Date.now() + 3600_000})`
+      `INSERT INTO deploy_token_sweep_retry (token_id, token_name, expires_at, retry_at) VALUES ('${'1'.repeat(32)}', 'sts-staging-ci-deploy-bouncer-1-9', 0, ${Date.now() + 3600_000})`
     );
     expect((await mint()).result).toMatchObject({ status: 'limited', reason: 'account_limit' });
     await sqlInObject('DELETE FROM deploy_token_sweep_retry');
@@ -1164,7 +1261,7 @@ describe('mint', () => {
     ],
     [
       'a zone outside its environment',
-      { ...TEST_PINS, allowedZones: { ...TEST_PINS.allowedZones, development: MORE_ZONES } },
+      { ...TEST_PINS, allowedZones: { ...TEST_PINS.allowedZones, staging: MORE_ZONES } },
     ],
   ])('refuses to mint a grant that lists %s, with no Cloudflare call', async (_name, pins) => {
     const cloudflare = installFakes(github);
@@ -1176,7 +1273,7 @@ describe('mint', () => {
       getDeployTokenStub(env, config),
       async (_instance, state) =>
         await new PinnedDeployTokenDO(state, env).mint({
-          environment: 'development',
+          environment: 'staging',
           caller: CALLER,
           grant: bouncerGrant(),
           requestedAt: Date.now(),
@@ -1199,7 +1296,7 @@ describe('mint', () => {
       );
     }
     const result = await getDeployTokenStub(env, config).mint({
-      environment: 'development',
+      environment: 'staging',
       caller: CALLER,
       grant: { ...bouncerGrant(), maxActive: 1, maxPerHour: 2 },
       requestedAt: Date.now(),
@@ -1225,9 +1322,7 @@ describe('mint', () => {
       httpStatus: 401,
       runId: '9001',
     });
-    expect(failed.data.attributes.tokenName).toMatch(
-      /^sts-development-ci-deploy-bouncer-9001-\d+$/
-    );
+    expect(failed.data.attributes.tokenName).toMatch(/^sts-staging-ci-deploy-bouncer-9001-\d+$/);
     expect((await credentialHold())?.hold_ms).toBe(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS);
     cloudflare.setCreateStatus(200);
     issued((await mint()).result);
@@ -1330,6 +1425,48 @@ describe('revoke', () => {
         ['ci-deploy-bouncer', 'unknown_token', '1'.repeat(32)],
       ])
     );
+  });
+
+  it('recovers a lost revoke reply with a fresh stub without deleting or auditing twice', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cloudflare = installFakes(github);
+    const token = issued((await mint()).result);
+    let loseFirstReply = true;
+    const getByName = vi.fn((name: string) => {
+      const stub = env.STS_DEPLOY_TOKEN_DO.getByName(name);
+      if (!loseFirstReply) return stub;
+      loseFirstReply = false;
+      return new Proxy(stub, {
+        get(target, property) {
+          if (property !== 'revoke') return Reflect.get(target, property);
+          return async (input: DeployTokenRevokeRequest) => {
+            const result: DeployTokenRevokeOutcome & Partial<Disposable> =
+              await target.revoke(input);
+            result[Symbol.dispose]?.();
+            throw Object.assign(new Error('reply lost after commit'), { retryable: true });
+          };
+        },
+      });
+    });
+    const namespace = new Proxy(env.STS_DEPLOY_TOKEN_DO, {
+      get(target, property) {
+        return property === 'getByName' ? getByName : Reflect.get(target, property);
+      },
+    });
+    const response = await post(
+      '/v1/ci/cloudflare-deploy-token/revoke',
+      JSON.stringify({ tokenId: token.tokenId }),
+      await signToken(github, JOB_CLAIMS),
+      { ...env, STS_DEPLOY_TOKEN_DO: namespace }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'revoked', tokenId: token.tokenId });
+    expect(getByName.mock.calls).toEqual([[config.environment], [config.environment]]);
+    expect(cloudflare.deletes()).toHaveLength(1);
+    expect(
+      (await tokenEvents()).filter(event => event.type === 'ai.kilo.sts.deploy_token.revoked')
+    ).toHaveLength(1);
   });
 
   it('audits a failed revoke once, retries it from the alarm, and audits the success', async () => {
@@ -1442,7 +1579,7 @@ describe('reaper', () => {
     const past = new Date(Date.now() - 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
     const future = new Date(Date.now() + 600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
     cloudflare.tokens.set('1'.repeat(32), {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: past,
     });
     cloudflare.tokens.set('2'.repeat(32), {
@@ -1450,13 +1587,13 @@ describe('reaper', () => {
       expiresOn: past,
     });
     cloudflare.tokens.set('3'.repeat(32), {
-      name: 'sts-development-ci-deploy-bouncer-2-9',
+      name: 'sts-staging-ci-deploy-bouncer-2-9',
       expiresOn: future,
     });
     cloudflare.tokens.set('4'.repeat(32), { name: 'someone-elses-token', expiresOn: past });
     // A token of this environment's prefix without an expiry is never one STS handed over.
     cloudflare.tokens.set('5'.repeat(32), {
-      name: 'sts-development-ci-deploy-bouncer-3-9',
+      name: 'sts-staging-ci-deploy-bouncer-3-9',
       expiresOn: '',
     });
     await sqlInObject('UPDATE deploy_token_sweep SET next_sweep_at = 0');
@@ -1475,7 +1612,7 @@ describe('reaper', () => {
       expect.objectContaining({
         source: 'sweep',
         tokenId: '1'.repeat(32),
-        tokenName: 'sts-development-ci-deploy-bouncer-1-9',
+        tokenName: 'sts-staging-ci-deploy-bouncer-1-9',
         result: 'deleted',
       }),
       expect.objectContaining({ source: 'sweep', tokenId: '5'.repeat(32), result: 'deleted' }),
@@ -1593,7 +1730,7 @@ describe('reaper', () => {
     const stuck = '1'.repeat(32);
     const later = '2'.repeat(32);
     cloudflare.tokens.set(stuck, {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: past,
     });
     // The rest of the first page: tokens the sweep leaves alone.
@@ -1604,7 +1741,7 @@ describe('reaper', () => {
       });
     }
     cloudflare.tokens.set(later, {
-      name: 'sts-development-ci-deploy-bouncer-2-9',
+      name: 'sts-staging-ci-deploy-bouncer-2-9',
       expiresOn: past,
     });
     // A token an earlier minting token created, which this one may not delete.
@@ -1638,7 +1775,7 @@ describe('reaper', () => {
     issued((await mint()).result);
     const stuck = '1'.repeat(32);
     cloudflare.tokens.set(stuck, {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: cloudflareIso(Date.now() - 60_000),
     });
     // A 5xx that never clears.
@@ -1691,11 +1828,11 @@ describe('reaper', () => {
     const first = '1'.repeat(32);
     const second = '2'.repeat(32);
     cloudflare.tokens.set(first, {
-      name: 'sts-development-ci-deploy-bouncer-1-9',
+      name: 'sts-staging-ci-deploy-bouncer-1-9',
       expiresOn: past,
     });
     cloudflare.tokens.set(second, {
-      name: 'sts-development-ci-deploy-bouncer-2-9',
+      name: 'sts-staging-ci-deploy-bouncer-2-9',
       expiresOn: past,
     });
     // A 429 without Retry-After still asks STS to wait.
@@ -1756,7 +1893,7 @@ describe('reaper', () => {
       expect.objectContaining({
         outcome: 'unknown',
         slot: 41,
-        tokenName: 'sts-development-ci-deploy-bouncer-1-41',
+        tokenName: 'sts-staging-ci-deploy-bouncer-1-41',
         workload: 'ci-deploy-bouncer',
       }),
     ]);
@@ -1791,7 +1928,7 @@ describe('window check', () => {
     const flagged = await deployTokenEvents('unexpected_script');
     expect(flagged.map(event => event.data.attributes)).toEqual([
       {
-        environment: 'development',
+        environment: 'staging',
         provider: 'cloudflare',
         script: 'evil-worker',
         modifiedAt: expect.any(String),
@@ -1903,7 +2040,7 @@ describe('window check', () => {
     );
     expect(flagged).toHaveLength(2);
     expect(flagged[1]).toEqual({
-      environment: 'development',
+      environment: 'staging',
       provider: 'cloudflare',
       zone: ZONE_ID,
       routeId: 'route-own',
@@ -1958,7 +2095,7 @@ describe('window check', () => {
       const ids: string[] = [];
       for (const name of ['alpha', 'beta']) {
         const minted = await instance.mint({
-          environment: 'development',
+          environment: 'staging',
           caller: CALLER,
           grant: {
             ...grant,
@@ -1978,7 +2115,7 @@ describe('window check', () => {
     ]);
     await runInDurableObject(stub, async instance => {
       for (const tokenId of tokenIds) {
-        await instance.revoke({ environment: 'development', caller: CALLER, tokenId });
+        await instance.revoke({ environment: 'staging', caller: CALLER, tokenId });
       }
     });
     advanceClock(3 * 60_000);
@@ -2027,7 +2164,7 @@ describe('window check', () => {
     const tokenIds: string[] = [];
     for (const zones of [zoneIds.slice(0, 4), zoneIds.slice(4, 8), zoneIds.slice(8)]) {
       const minted = await stub.mint({
-        environment: 'development',
+        environment: 'staging',
         caller: CALLER,
         grant: { ...bouncerGrant(), zones, maxActive: 3, maxPerHour: 12 },
         requestedAt: Date.now(),
@@ -2036,7 +2173,7 @@ describe('window check', () => {
       tokenIds.push(minted.tokenId);
     }
     for (const tokenId of tokenIds) {
-      expect(await stub.revoke({ environment: 'development', caller: CALLER, tokenId })).toEqual({
+      expect(await stub.revoke({ environment: 'staging', caller: CALLER, tokenId })).toEqual({
         status: 'revoked',
       });
     }
@@ -2188,10 +2325,10 @@ dynamic:${value.grant}
       'only for a github-oidc policy',
     ],
     [
-      // A development-only policy, so the production rule cannot be the one that refuses it.
+      // A staging-only policy, so the production rule cannot be the one that refuses it.
       'a GitHub policy without an environment',
       {
-        environments: ['development'],
+        environments: ['staging'],
         identity: base.identity.replace('  environment: production\n', ''),
       },
       'with dynamic cloudflare-deploy must bind identity.environment',
@@ -2209,7 +2346,7 @@ dynamic:${value.grant}
       // Development only, so the production rule cannot be the one that refuses it.
       'a non-production policy that accepts another ref, while the account is shared',
       {
-        environments: ['development'],
+        environments: ['staging'],
         identity: base.identity.replace(
           'events: [push]',
           'events: [push]\n  refs: [refs/heads/main, refs/heads/feature-x]'
@@ -2350,6 +2487,7 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
     const pins: CloudflareDeployPins = {
       ...TEST_PINS,
       allowedGroups: [{ id: SCRIPTS_GROUP, scope: 'zone' }],
+      allowedZones: { staging: [], production: [ZONE_ID] },
     };
     expect(() =>
       loadPolicies({ 'ci-deploy-x.yaml': zoned }, { cloudflareDeployPins: pins })
@@ -2397,9 +2535,7 @@ describe('minting folder', () => {
         ],
       });
     });
-    const client = new InfisicalClient(config.manager, async () => {
-      return await getSignerStub(env, config).signManagerToken();
-    });
+    const client = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     const folder = await client.readFolder('/ci', null);
     expect(folder).toMatchObject({ status: 'fresh', hidden: 0 });
     if (folder.status !== 'fresh') throw new Error('expected a read');

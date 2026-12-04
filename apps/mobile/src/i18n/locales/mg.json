@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Midira amin'ny ChatGPT)",
         "xiaomi": "Xiaomi (fandoavana araka ny fampiasana)",
-        "zai": "Z.ai (fandoavana araka ny fampiasana)",
-        "bedrockByok": "Amazon Bedrock (mivantana)",
-        "vertexByok": "Google Vertex AI (mivantana)"
+        "zai": "Z.ai (fandoavana araka ny fampiasana)"
       },
       "modelMappings": "Fampifandraisana modely",
       "modelMappingsDescription": "Alefaso any amin'ny anaran'ny deployment manokana ny modelin'ny gateway.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Apetraho ny rindranasa Kilo ao amin'ny GitHub mba hampifanarahana ho azy ny fampandrenesan'ny Dependabot sy hitantanana ny olana hita amin'ny fiarovana ao amin'ny tahirin-kaodinao.",
-      "connectOwnerOnly": "Mangataha amin'ny tompon'ny fikambanana na mpitantana iray mba hampifandray an'i {{platform}}.",
       "connectTitle": "Ampifandraiso ny GitHub mba hanombohana",
       "couldNotLoad": "Tsy nety nampidirina ny mpanampy amin'ny fiarovana.",
       "installApp": "Apetraho ny rindranasa GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Modely be ampiasaina",
     "topFeatures": "Endri-javatra be ampiasaina",
     "emptyTitle": "Tsy nisy fampiasana tamin'io fe-potoana io",
-    "unavailableTitle": "Tsy azo ny fampiasana",
-    "unavailableDescription": "Tsy voalamina ho an'ity toeram-piasana ity ny fampiasana. Mifandraisa amin'ny ekipa mpanampy raha manantena ny hahita fampiasana eto ianao.",
     "orgSelfNotice": "Ny fampiasanao manokana ato amin'ity fikambanana ity no hitanao.",
+    "historyPartialNotice": "Tsy mbola azo jerena ny fampiasana alohan'ny {{date}}, ka mety tsy feno ireo totaly ireo.",
+    "historyNotBuiltNotice": "Tsy mbola azo jerena ny tantaran'ny fampiasana.",
     "viewDetails": "Hijery ny antsipirian'ny fampiasana",
     "orgSelfEntryTitle": "Ny fampiasanao"
   },

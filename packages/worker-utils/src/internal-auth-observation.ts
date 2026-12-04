@@ -32,6 +32,19 @@ export const INTERNAL_AUTH_OBSERVATION_FLAG = 'INTERNAL_AUTH_OBSERVATION_ENABLED
  * says it called, never proof, and only a name from `INTERNAL_CALLERS` is kept.
  */
 export const INTERNAL_CALLER_HEADER = 'x-kilo-caller';
+/**
+ * The header that carries an STS service token (`Bearer <jwt>`) on a request whose `Authorization`
+ * already belongs to another credential, such as a user token (design §7, one issuer per header).
+ * It is a credential: `redactSensitiveHeaders` always redacts it.
+ */
+export const INTERNAL_SERVICE_AUTHORIZATION_HEADER = 'x-kilo-service-authorization';
+export const GIT_TOKEN_USER_ASSERTION_HEADER = 'x-kilo-git-user-assertion';
+/**
+ * The header that carries a second STS service token (`Bearer <jwt>`) whose only privilege is to
+ * skip a balance check, so one request never needs one token for two actions. A credential:
+ * `redactSensitiveHeaders` always redacts it.
+ */
+export const BALANCE_BYPASS_AUTHORIZATION_HEADER = 'x-kilo-balance-bypass-authorization';
 
 /** `legacy_shared_secret` compared a shared secret; `sts` verified an STS service token. */
 export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
@@ -105,9 +118,12 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'event-service',
   'git-token-service',
   'kilo-chat',
+  // code-review-infra's STS workload name, the verified caller of its service tokens.
+  'kilo-code-review-worker',
   'kilo-mcp',
   'kiloclaw',
   'model-eval-ingest',
+  'models-health-check',
   'notifications',
   'o11y',
   'pages',
@@ -138,7 +154,7 @@ export const INTERNAL_AUTH_OBSERVATION_SEAM = '__KILO_INTERNAL_AUTH_OBSERVATION_
  *
  * `globalThis.__KILO_INTERNAL_AUTH_OBSERVATION__ = false` also disables it. That seam exists because
  * a Workers test pool keeps `process.env` as the deployment's own environment, which a test cannot
- * write; it follows the existing `__kilocodeInternalApiSecretRead` seam. Nothing in production sets
+ * write; it follows the existing `__kilocodeServerSecretRead` seam. Nothing in production sets
  * it.
  */
 export function isInternalAuthObservationEnabled(): boolean {

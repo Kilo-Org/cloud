@@ -1,16 +1,21 @@
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { eval: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { eval: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
 import { captureException } from '@sentry/nextjs';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   claimPrRefresh,
   deferPrRefresh,
   type ClaimPrRefreshDenied,
   type ClaimPrRefreshInput,
 } from './pr-refresh-budget';
+
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 type EvalFunction = (script: string, keys: string[], args: unknown[]) => Promise<unknown>;
 type RedisEntry = { value: string; expiresAt: number };

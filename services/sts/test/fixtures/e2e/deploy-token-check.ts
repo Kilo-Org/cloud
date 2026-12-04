@@ -328,7 +328,7 @@ check(
   body.policies
 );
 check(
-  /^sts-development-ci-e2e-deploy-616161-\d+$/.test(body.name),
+  /^sts-staging-ci-e2e-deploy-616161-\d+$/.test(body.name),
   'the token is named after the environment, workload and run',
   body.name
 );
@@ -489,7 +489,7 @@ const mintedRow = deployEvents.find(
     event.type === 'ai.kilo.sts.deploy_token.minted' && event.attributes.tokenId === token.tokenId
 );
 check(
-  mintedRow?.stream === 'sts:development:deploy-tokens' &&
+  mintedRow?.stream === 'sts:staging:deploy-tokens' &&
     mintedRow.attributes.workload === 'ci-e2e-deploy' &&
     mintedRow.attributes.runId === '616161' &&
     mintedRow.attributes.permissionSet === 'e2e-deploy' &&

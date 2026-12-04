@@ -562,9 +562,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Sign in with ChatGPT)",
         "xiaomi": "Xiaomi (pay as you go)",
-        "zai": "Z.ai (pay as you go)",
-        "bedrockByok": "Amazon Bedrock (direct)",
-        "vertexByok": "Google Vertex AI (direct)"
+        "zai": "Z.ai (pay as you go)"
       },
       "modelMappings": "Model mappings",
       "modelMappingsDescription": "Send a gateway model to a custom deployment name.",
@@ -2120,7 +2118,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Install the Kilo GitHub App to automatically sync Dependabot alerts and manage security findings across your repositories.",
-      "connectOwnerOnly": "Ask an organization owner or admin to connect {{platform}}.",
       "connectTitle": "Connect GitHub to get started",
       "couldNotLoad": "Could not load Security Agent",
       "installApp": "Install GitHub App",
@@ -4985,9 +4982,9 @@
     "topModels": "Top models",
     "topFeatures": "Top features",
     "emptyTitle": "No usage in this period",
-    "unavailableTitle": "Usage is unavailable",
-    "unavailableDescription": "Usage isn't set up for this workspace. Contact support if you expect to see usage here.",
     "orgSelfNotice": "You're seeing your own usage in this organization.",
+    "historyPartialNotice": "Usage before {{date}} isn't available yet, so these totals may be incomplete.",
+    "historyNotBuiltNotice": "Usage history isn't available yet.",
     "viewDetails": "View usage details",
     "orgSelfEntryTitle": "Your usage"
   },

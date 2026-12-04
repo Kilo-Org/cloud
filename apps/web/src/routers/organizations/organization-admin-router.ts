@@ -1,6 +1,7 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -56,6 +57,11 @@ import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import {
+  assertNoHeldOrganizationAuthority,
+  WebOrganizationAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -84,6 +90,7 @@ import {
   childOrganizationSettings,
   createChildOrganization,
   getParentAnthropicUserProfileId,
+  lockCurrentOrganizationHierarchy,
   validateParentOrganizationChange,
 } from '@/lib/organizations/organization-hierarchy';
 import {
@@ -162,8 +169,8 @@ const UpdateCreatedByInputSchema = z.object({
 });
 
 const SetParentOrganizationInputSchema = z.object({
-  organizationId: z.uuid(),
-  parentOrganizationId: z.uuid().nullable(),
+  organizationId: z.uuid().toLowerCase(),
+  parentOrganizationId: z.uuid().toLowerCase().nullable(),
 });
 
 const UpdateFreeTrialEndAtInputSchema = z.object({
@@ -369,27 +376,69 @@ export const organizationAdminRouter = createTRPCRouter({
       let previous;
       try {
         previous = await db.transaction(async tx => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-          await validateParentOrganizationChange(
-            input.organizationId,
-            input.parentOrganizationId,
-            tx
-          );
-
-          await assertOrganizationHierarchyChangeAllowed(
+          const currentParentId = await lockCurrentOrganizationHierarchy(
             tx,
             input.organizationId,
             input.parentOrganizationId
           );
+          await assertOrganizationHierarchyChangeAllowed(
+            tx,
+            input.organizationId,
+            currentParentId,
+            input.parentOrganizationId
+          );
 
-          const [before] = await tx
+          // Candidate rows are locked in ascending id order, matching the
+          // evidence-reader contract, then the domains whose authority or
+          // effective policy this membership change can move: the organization's
+          // own claim (a root becomes a child, or the reverse), the domain it
+          // stopped inheriting, and the domain it starts inheriting. A consumer
+          // holding any of those locks keeps its snapshot until this commits.
+          const candidateOrganizationIds = [
+            ...new Set(
+              [input.organizationId, currentParentId, input.parentOrganizationId].filter(
+                (id): id is string => Boolean(id)
+              )
+            ),
+          ].sort();
+
+          const lockedRows = await tx
             .select({
+              id: organizations.id,
+              sso_domain: organizations.sso_domain,
               parent_organization_id: organizations.parent_organization_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
             .from(organizations)
-            .where(eq(organizations.id, input.organizationId));
+            .where(inArray(organizations.id, candidateOrganizationIds))
+            .orderBy(organizations.id)
+            .for('update');
+          const lockedById = new Map(lockedRows.map(row => [row.id, row]));
+          const before = lockedById.get(input.organizationId);
+          await validateParentOrganizationChange(
+            input.organizationId,
+            input.parentOrganizationId,
+            tx
+          );
+          if (before?.parent_organization_id !== currentParentId) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Organization hierarchy changed; retry the operation',
+            });
+          }
+
+          await lockSsoDomainAuthorities(tx, [
+            before?.sso_domain,
+            lockedById.get(currentParentId ?? '')?.sso_domain,
+            lockedById.get(input.parentOrganizationId ?? '')?.sso_domain,
+          ]);
+
+          // Moving an enrolled organization, or a domain inherited from an
+          // enrolled old/new root, changes the authority UTS advertises while it
+          // still expects the previous one. #13514's writer takes every
+          // canonical lock but reserves no hold, so it refuses instead.
+          await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
 
           const parentAnthropicUserProfileId = input.parentOrganizationId
             ? await getParentAnthropicUserProfileId(tx, input.parentOrganizationId)
@@ -413,6 +462,13 @@ export const organizationAdminRouter = createTRPCRouter({
           return before;
         });
       } catch (error) {
+        if (error instanceof WebOrganizationAuthorityHoldUnavailable) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: error.message,
+            cause: error,
+          });
+        }
         if (error instanceof Error && error.message === KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -1380,9 +1436,9 @@ export const organizationAdminRouter = createTRPCRouter({
 
       let affectedUserIds: string[] = [];
       try {
-        await db.transaction(async tx => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-          await assertOrganizationHierarchyChangeAllowed(tx, organizationId);
+        await withWebAuthorityWriter(async tx => {
+          const currentParentId = await lockCurrentOrganizationHierarchy(tx, organizationId);
+          await assertOrganizationHierarchyChangeAllowed(tx, organizationId, currentParentId);
           affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
         });
       } catch (error) {

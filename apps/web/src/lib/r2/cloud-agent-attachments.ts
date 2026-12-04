@@ -10,7 +10,7 @@ import {
   type CloudAgentAttachmentAllowedType,
 } from '@/lib/cloud-agent/constants';
 import { cloudAgentRelaxedAttachmentFilenameSchema } from '@/routers/cloud-agent-next-schemas';
-import { r2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import { admitPendingUpload } from '@/lib/r2/cloud-agent-pending-uploads';
 
 export type GenerateCloudAgentAttachmentUploadUrlParams = {
@@ -81,7 +81,7 @@ export async function generateCloudAgentAttachmentUploadUrl({
     },
   });
 
-  const signedUrl = await getSignedUrl(r2Client, command, {
+  const signedUrl = await getSignedUrl(await getR2Client(), command, {
     expiresIn: CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
     signableHeaders: new Set(['content-length', 'content-type']),
   });
@@ -129,7 +129,7 @@ export async function generateCloudAgentAttachmentDownloadUrl({
     Key: key,
   });
 
-  const signedUrl = await getSignedUrl(r2Client, command, {
+  const signedUrl = await getSignedUrl(await getR2Client(), command, {
     expiresIn: CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
   });
 

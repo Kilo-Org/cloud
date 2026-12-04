@@ -1,0 +1,139 @@
+import 'server-only';
+import { waitUntil } from '@vercel/functions';
+import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { createVerifier, type Verifier } from '@kilocode/verify';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  UTS_FEED_HTTPS_WORKLOADS,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
+import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
+import { utsPatLookupPort } from '@kilocode/web-shared/lib/user/uts-pat-verification';
+import {
+  decideGatewayUtsAccess,
+  gatewayUtsRequest,
+  type GatewayChatContext,
+} from './gateway-uts-access';
+import { verifyRuntimeProxyAttestation } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+
+function configureVerifier(): Verifier<true> | null {
+  const config = utsEnvironmentTransport();
+  if (config.status === 'unconfigured') return null;
+  const transport = config.transport;
+  const resource = resourceOriginOf(transport.environment, KILO_GATEWAY_AUDIENCE);
+  if (!resource || !UTS_FEED_HTTPS_WORKLOADS[transport.environment].includes('ai-gateway')) {
+    return null;
+  }
+  const { environment, issuer } = transport;
+  const pat =
+    process.env.UTS_PAT_ACCEPT === 'on' && environment !== 'development'
+      ? {
+          workload: 'ai-gateway',
+          lookup: utsPatLookupPort(
+            httpsPatLookup(issuer, () => stsServiceToken(environment, STS_UTS_PAT_LOOKUP))
+          ),
+        }
+      : null;
+  return createVerifier({
+    audience: KILO_GATEWAY_AUDIENCE,
+    environment: transport.environment,
+    resourceMetadataUrl: `${resource}${KILO_API_RESOURCE_METADATA_PATH}`,
+    uts: {
+      issuer: transport.issuer,
+      jwks: transport.jwks,
+      revocation: transport.revocation,
+      bootstrap: transport.bootstrap,
+      scopeRegistry: transport.scopeRegistry,
+      ...(pat !== null && { pat }),
+    },
+  });
+}
+
+let state: Verifier<true> | null | undefined;
+
+export type GatewayUtsBearerContext = GatewayChatContext & {
+  bearer: string;
+  proof: string | null;
+};
+
+export async function verifyGatewayUtsBearer(
+  authorization: string,
+  clientAddress: string | null,
+  chat?: GatewayUtsBearerContext
+) {
+  if (state === undefined) state = configureVerifier();
+  if (state === null) {
+    return {
+      kind: 'refused',
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'verifier_unconfigured',
+      retryAfter: '60',
+    } as const;
+  }
+  // Only the transport's bootstrap/head/list reads need the STS credential. A verifier cache hit
+  // must not touch the token client, even when its held feed credential is due for renewal.
+  const { scope, inspection } = gatewayUtsRequest(authorization, chat);
+  const result = await state.verify(
+    authorization,
+    { issuer: 'uts', scope },
+    { waitUntil, clientAddress },
+    inspection ?? undefined
+  );
+  // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
+  // lifetime claim, so the client allow-list, lifetime bound and CI payer rule describe only a
+  // signed grant. The same rule holds for it: this scope adds no organization, and the account check
+  // that follows admits one only through the app's current effective membership.
+  if (result.ok && result.credential === 'pat') {
+    if (result.caller.kind !== 'pat') {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'caller_kind',
+      } as const;
+    }
+    if (result.caller.org !== null) {
+      return {
+        kind: 'refused',
+        status: 403,
+        error: 'org_mismatch',
+        reason: 'org_in_token',
+      } as const;
+    }
+    return { kind: 'uts', subject: result.caller.subject } as const;
+  }
+  // Every other credential is the access policy's: one verifier call, one decision.
+  return decideGatewayUtsAccess(
+    result,
+    scope,
+    chat && {
+      requestedOrganizationId: chat.requestedOrganizationId,
+      allowBot: chat.allowBot,
+      allowBotRuntime: chat.allowBotRuntime,
+      allowCi: chat.allowCi,
+      watch: chat.watch,
+      payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+    },
+    chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
+      ? {
+          requestedOrganizationId: chat.requestedOrganizationId,
+          attest: async (userId, authorizationId, resourceId) =>
+            chat.proof !== null &&
+            verifyRuntimeProxyAttestation({
+              value: chat.proof,
+              secret: await readNextAuthSecret(),
+              audience: KILO_GATEWAY_AUDIENCE,
+              userId,
+              authorizationId,
+              resourceId,
+              bearer: chat.bearer,
+            }),
+        }
+      : undefined
+  );
+}

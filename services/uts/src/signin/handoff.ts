@@ -1,23 +1,35 @@
 import type { ConsentStep } from '../third-party/consent';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
+import { readBoundedText } from '../request-body';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { returnPathOf, signInChoices } from './flows';
-import { confirmAppPage, signInPage, unavailablePage } from './pages';
-import { isSameOriginPost } from './requests';
+import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
+import { authorizationFormBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
 
 /** The browser session the request's cookie names, or null. */
 export async function requestSession(
   request: Request,
-  deps: SignInDeps
+  deps: SignInDeps,
+  selectedOrganizationId?: string
 ): Promise<BrowserSession | null> {
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
-  return await deps.signIn(store => store.readSession(tokenHash));
+  return await deps.signIn(store =>
+    selectedOrganizationId === undefined
+      ? store.readSession(tokenHash)
+      : store.readSession(tokenHash, selectedOrganizationId)
+  );
 }
 
 /**
@@ -40,18 +52,43 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
   return async (request, pending) => {
     if (pending.client.kind === 'third_party' && consent === null) return { status: 'denied' };
     let session: BrowserSession | null;
+    const selectedOrganization =
+      pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
+      pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
+      pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        ? pending.orgHint
+        : null;
     try {
-      session = await requestSession(request, deps);
+      session = await requestSession(request, deps, selectedOrganization ?? undefined);
     } catch (error) {
       return {
         status: 'interaction',
         response: unavailablePage(classifyFailure(error, 'authorize') === 'retryable'),
       };
     }
-    if (session === null) {
+    const freshAfter = pending.freshAfterMs;
+    if (
+      session === null ||
+      (freshAfter !== undefined &&
+        (session.authTime.getTime() <= freshAfter ||
+          session.authTime.getTime() <= Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000))
+    ) {
       // A provider, SSO or email sign-in returns to this authorization request.
       const { pathname, search } = new URL(request.url);
-      const choices = signInChoices(deps.methods, returnPathOf(`${pathname}${search}`));
+      const requested = `${pathname}${search}`;
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) {
+        return {
+          status: 'interaction',
+          response: messagePage(
+            'Sign-in request too long',
+            'Return to the app and start sign-in again.',
+            400,
+            null
+          ),
+        };
+      }
+      const choices = signInChoices(deps.methods, returnTo);
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {
@@ -67,11 +104,28 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     } as const;
     // The web BFF's exact HTTPS callback identifies it; it never shows the confirm page.
     if (pending.client.kind === 'confidential_web') return { status: 'approved', approval };
+    const selected =
+      selectedOrganization === null
+        ? undefined
+        : {
+            organizationId: selectedOrganization,
+            binding: await authorizationFormBinding(session.sessionId, request),
+          };
     if (!isSameOriginPost(request)) {
       return {
         status: 'interaction',
-        response: confirmAppPage(pending.client.name, pending.redirectUri),
+        response: confirmAppPage(
+          pending.client.name,
+          pending.redirectUri,
+          pending.scopes,
+          selected
+        ),
       };
+    }
+    if (selected !== undefined) {
+      const body = await readBoundedText(request.body, 128);
+      const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+      if (values.length !== 1 || values[0] !== selected.binding) return { status: 'denied' };
     }
     return { status: 'approved', approval };
   };

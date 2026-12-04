@@ -179,12 +179,13 @@ jest.mock('@/lib/integrations/db/predicates', () => ({
   effectiveAppTypeCondition: jest.fn(() => undefined),
 }));
 
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: () => mockBotInitialize(),
     getState: () => mockBotGetState(),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: (state: unknown, platform: string, teamId: string) =>

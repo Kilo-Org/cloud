@@ -2,7 +2,7 @@ import 'server-only';
 
 import { and, asc, desc, eq, inArray, isNotNull, max, ne, sql } from 'drizzle-orm';
 
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { ByokDataKey } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import {
@@ -153,7 +153,8 @@ export async function replaceManualCredentialRevocation(
   adminUserId: string,
   options: ManualCredentialReplacementOptions = {}
 ): Promise<void> {
-  if (!BYOK_ENCRYPTION_KEY) {
+  const fingerprintKey = await readServerSecret('BYOK_ENCRYPTION_KEY');
+  if (!fingerprintKey) {
     throw replacementError('BYOK encryption is not configured');
   }
 
@@ -187,7 +188,7 @@ export async function replaceManualCredentialRevocation(
   if (!normalizedApiKey) {
     throw replacementError(`A replacement ${plan.providerName} API key is required.`);
   }
-  const replacementFingerprint = codingPlanCredentialFingerprint(normalizedApiKey);
+  const replacementFingerprint = codingPlanCredentialFingerprint(fingerprintKey, normalizedApiKey);
   if (replacementFingerprint === credential.credentialFingerprint) {
     throw replacementError(
       `Replacement ${plan.providerName} credential must be different from the current credential.`

@@ -495,7 +495,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       conditions.push(
         eq(
           user_deletion_requests.target_email_hmac,
-          hmacDeletionEmail(input.searchEmail.trim().toLowerCase())
+          await hmacDeletionEmail(input.searchEmail.trim().toLowerCase())
         )
       );
     }

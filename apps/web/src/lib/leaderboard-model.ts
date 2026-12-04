@@ -9,6 +9,12 @@ export const LEADERBOARD_MODEL_SQL = `case
         else coalesce(mu.requested_model, mu.model)
       end`;
 
+// SQL predicate for rows the leaderboards may show: private custom LLMs and models requested
+// from an organization's BYOK private provider are left out. A private provider in catalog
+// mode serves a public catalog id, so those rows stay.
+export const LEADERBOARD_PUBLIC_MODEL_SQL = `mu.provider != 'custom'
+        and coalesce(mu.requested_model, mu.model, '') !~ '^private-[a-z0-9]{10}/'`;
+
 // The served model for latest alias rows, used when the gateway cannot resolve the alias.
 export const LEADERBOARD_SERVED_MODEL_SQL = `case when mu.requested_model like '~%' then mu.model end`;
 

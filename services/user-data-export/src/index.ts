@@ -1,20 +1,34 @@
 import { AdmitExportSchema, DownloadRequestSchema } from './contracts';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
-import type { StateDb } from './databases';
+import { dispatchExport } from './dispatch';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import { verifyKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import {
   INTERNAL_CALLER_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
+  createInternalServiceReceiver,
+  internalCredentialAcceptance,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import {
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
+} from '@kilocode/sts-contracts';
+import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  EXPORT_DISPATCH_TARGET_HEADER,
+  verifyExportDispatchTarget,
+} from '@kilocode/worker-utils/export-dispatch-target';
 import { logExportEvent, safeError } from './observability';
 import { readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -34,29 +48,56 @@ import {
 const DOWNLOAD_EXPIRES_SECONDS = 300;
 const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
 const MAX_INTERNAL_REQUEST_BYTES = 16_384;
+const LEGACY_SERVICE_HEADER = 'x-internal-api-key';
 
+const SERVICE_ROUTES = {
+  dispatch: {
+    label: 'dispatch',
+    scope: STS_USER_DATA_EXPORT_DISPATCH.scope,
+    workloads: ['web'],
+    legacyHeader: LEGACY_SERVICE_HEADER,
+  },
+  download: {
+    label: 'download',
+    scope: STS_USER_DATA_EXPORT_DOWNLOAD.scope,
+    workloads: ['web'],
+    legacyHeader: LEGACY_SERVICE_HEADER,
+  },
+} satisfies Record<UserDataExportUtsRouteName, InternalRouteContract>;
+
+const serviceReceiver = createInternalServiceReceiver({
+  receiver: 'user-data-export',
+  audience: STS_USER_DATA_EXPORT_DISPATCH.audience,
+  routes: [SERVICE_ROUTES.dispatch, SERVICE_ROUTES.download],
+  resourcePath: '/internal/exports',
+  authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+});
+
+/**
+ * A download link's TTL and deadline from one precise sample. At least one full second must
+ * remain before the export's retention deadline: the signature is dated to the second, so a
+ * shorter remainder would sign a link that expires before it can be used.
+ */
 function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
-  const remainingSeconds = Math.floor((new Date(objectExpiresAt).getTime() - now) / 1000);
-  if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) return null;
-  const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, remainingSeconds);
-  return { expiresIn, expiresAt: new Date(now + expiresIn * 1000).toISOString() };
-}
-
-function authorized(request: Request, expected: string): boolean {
-  const received = request.headers.get('x-internal-api-key');
-  return Boolean(received && timingSafeEqual(received, expected));
+  const deadline = new Date(objectExpiresAt).getTime();
+  if (!Number.isFinite(deadline)) return null;
+  const signedAt = Math.floor(now / 1000) * 1000;
+  const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, Math.floor((deadline - signedAt) / 1000));
+  const signedDeadline = signedAt + expiresIn * 1000;
+  // The signature is dated to the whole second, so the signed deadline, not the raw export
+  // deadline, must still leave a full second to use the link.
+  if (signedDeadline - now < 1000) return null;
+  return { signedAt, expiresIn, expiresAt: new Date(signedDeadline).toISOString() };
 }
 
 /**
- * The outcome of authenticating one request. A secret read that fails (a missing binding, an
- * unrecognised `SECRETS_SOURCE`, an unavailable STS bundle) is a dependency failure the sender
- * retries; a bad or missing credential is the caller's problem. They answer differently, so a
- * cutover rollback or an STS outage is not reported as an authorization failure. A refused UTS
+ * A failed STS secret read is a dependency failure the sender retries. A bad or missing
+ * credential is the caller's problem, so an STS outage must not look like a refusal. A refused UTS
  * token answers the gate's own response: 401/403 with its challenge, 503 with Retry-After while
  * the feed is down, or 500 for an unknown mode.
  */
 type Authentication =
-  | { status: 'authenticated'; userId: string }
+  | { status: 'authenticated'; userId: string; utsDispatchJti?: string }
   | { status: 'unauthorized' }
   | { status: 'unavailable' }
   | { status: 'refused'; response: Response };
@@ -87,41 +128,60 @@ async function legacyUserId(token: string, nextAuthSecret: string): Promise<stri
   return payload.kiloUserId;
 }
 
-/**
- * Two independent proofs: the internal API key shows the web server sent the request, and the
- * bearer names the user. The key is checked first, whatever the bearer. The bearer is a legacy
- * assertion, or, on a route with a UTS contract and in a mode that admits it, a UTS access token
- * held to the same 5-minute bound. In `legacy-only` mode (the default) the UTS branch is skipped
- * without any lookup.
- */
+/** The export owner is authenticated independently of the web service credential. */
 async function authenticatedUserId(
   request: Request,
   env: ExportEnv,
   ctx?: SecretsExecutionContext,
   gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
-  // Both secrets are read before any credential is judged: when the second read fails, answering
-  // 401 to a wrong key and 503 to a right one would tell the caller its candidate key is valid.
-  // They are read one after the other so the second waits on the first instead of polling.
-  let internalApiSecret: string;
-  let nextAuthSecret: string;
-  try {
+  const route = userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
+  let internalApiSecret: string | undefined;
+  let nextAuthSecret: string | undefined;
+  async function checkLegacy(): Promise<Response | null> {
+    // Read both secrets before judging the shared key; a user-assertion dependency failure must
+    // not distinguish a valid shared key from a wrong one.
     internalApiSecret = await readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx);
     nextAuthSecret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+    const provided = request.headers.get(LEGACY_SERVICE_HEADER);
+    return provided && timingSafeEqual(provided, internalApiSecret)
+      ? null
+      : Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  try {
+    if (route === null) {
+      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
+      if (acceptance?.legacy !== true || acceptance.sts) {
+        return { status: 'refused', response: new Response(null, { status: 404 }) };
+      }
+      if ((await checkLegacy()) !== null) return { status: 'unauthorized' };
+    } else {
+      const refusal = await serviceReceiver.admit(
+        request,
+        env,
+        SERVICE_ROUTES[route],
+        checkLegacy,
+        {
+          waitUntil: promise => ctx?.waitUntil(promise),
+        }
+      );
+      if (refusal !== null) {
+        return internalApiSecret === undefined
+          ? { status: 'refused', response: refusal }
+          : { status: 'unauthorized' };
+      }
+    }
   } catch {
     return { status: 'unavailable' };
   }
-  if (!authorized(request, internalApiSecret)) return { status: 'unauthorized' };
   const token = extractBearerToken(request.headers.get('authorization'));
 
   let userId: string | null;
   const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  const route =
-    acceptance?.legacy === true && !acceptance.uts
-      ? null
-      : userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
+  const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
   const decision =
-    route === null
+    legacyOnly || route === null
       ? ({ kind: 'legacy' } as const)
       : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
   if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
@@ -130,32 +190,55 @@ async function authenticatedUserId(
     userId = decision.caller.userId;
   } else {
     if (!token) return { status: 'unauthorized' };
+    try {
+      nextAuthSecret ??= await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+    } catch {
+      return { status: 'unavailable' };
+    }
     userId = await legacyUserId(token, nextAuthSecret);
     if (userId === null) return { status: 'unauthorized' };
   }
-  // Both credentials are accepted: the shared secret and the caller's own user proof.
-  observeInternalAuth(
-    'user-data-export',
-    'internal',
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return { status: 'authenticated', userId };
+  if (internalApiSecret !== undefined) {
+    observeInternalAuth(
+      'user-data-export',
+      'internal',
+      'legacy_shared_secret',
+      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+    );
+  }
+  return decision.kind === 'uts' && route === 'dispatch'
+    ? { status: 'authenticated', userId, utsDispatchJti: decision.claims.jti }
+    : { status: 'authenticated', userId };
 }
 
-async function dispatchExport(
+/**
+ * The target binding a scoped user proof must carry. A secret read that fails is the same
+ * dependency failure the rest of the auth path reports; a binding that disagrees with the body is
+ * the caller's problem.
+ */
+async function admitDispatchTarget(
+  request: Request,
+  env: ExportEnv,
+  ctx: SecretsExecutionContext | undefined,
   message: ExportQueueMessage,
   kiloUserId: string,
-  state: Pick<StateDb, 'exportGenerationBelongsToUser' | 'markOutboxGenerationSent'>,
-  queue: Pick<Queue<ExportQueueMessage>, 'send'>
-): Promise<'accepted' | 'not_found'> {
-  if (
-    !(await state.exportGenerationBelongsToUser(message.exportId, message.generation, kiloUserId))
-  )
-    return 'not_found';
-  await queue.send(message);
-  await state.markOutboxGenerationSent(message.exportId, message.generation);
-  return 'accepted';
+  utsJti: string
+): Promise<'match' | 'mismatch' | 'unavailable'> {
+  let secret: string;
+  try {
+    secret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch {
+    return 'unavailable';
+  }
+  const matched = await verifyExportDispatchTarget({
+    token: request.headers.get(EXPORT_DISPATCH_TARGET_HEADER),
+    secret,
+    kiloUserId,
+    utsJti,
+    exportId: message.exportId,
+    generation: message.generation,
+  });
+  return matched ? 'match' : 'mismatch';
 }
 
 async function readJson(request: Request): Promise<unknown> {
@@ -200,6 +283,10 @@ export default {
     ) {
       return userDataExportGate.metadata(userBearerEnv(env));
     }
+    if (request.method === 'GET' && url.pathname === serviceReceiver.metadataPath) {
+      const metadata = serviceReceiver.protectedResourceMetadata(env);
+      if (metadata !== null) return metadata;
+    }
     const authentication = await authenticatedUserId(request, env, ctx);
     if (authentication.status === 'unavailable') {
       logExportEvent('error', 'export_http_auth_unavailable', {
@@ -231,11 +318,46 @@ export default {
           });
           return Response.json({ error: 'Invalid export dispatch' }, { status: 400 });
         }
+        const utsJti = authentication.utsDispatchJti;
+        const target =
+          utsJti === undefined
+            ? 'match'
+            : await admitDispatchTarget(request, env, ctx, parsed.data, kiloUserId, utsJti);
+        if (target !== 'match') {
+          // A target is valid only for this bearer and body. Refuse before reading state.
+          logExportEvent('warn', 'export_dispatch_target_refused', {
+            exportId: parsed.data.exportId,
+            generation: parsed.data.generation,
+            reason: target === 'unavailable' ? 'unavailable' : 'mismatch',
+          });
+          return target === 'unavailable'
+            ? Response.json(
+                { error: 'Authentication unavailable' },
+                { status: 503, headers: { 'Retry-After': '30' } }
+              )
+            : Response.json({ error: 'Unauthorized' }, { status: 401 });
+        }
         const { createStateDb } = await import('./databases');
         const state = createStateDb(env.PRIMARY_STATE_DB);
-        if (
-          (await dispatchExport(parsed.data, kiloUserId, state, env.EXPORT_QUEUE)) === 'not_found'
-        ) {
+        const dispatched = await dispatchExport(
+          parsed.data,
+          utsJti === undefined
+            ? { kind: 'user', kiloUserId }
+            : { kind: 'user', kiloUserId, personalOnly: true },
+          state,
+          env.EXPORT_QUEUE
+        );
+        if (dispatched === 'unavailable') {
+          logExportEvent('error', 'export_dispatch_unavailable', {
+            exportId: parsed.data.exportId,
+            generation: parsed.data.generation,
+          });
+          return Response.json(
+            { error: 'Dispatch unavailable' },
+            { status: 503, headers: { 'Retry-After': '30' } }
+          );
+        }
+        if (dispatched === 'not_found') {
           logExportEvent('warn', 'export_dispatch_not_found', {
             exportId: parsed.data.exportId,
             generation: parsed.data.generation,
@@ -266,11 +388,6 @@ export default {
           logExportEvent('warn', 'export_download_not_found', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
         }
-        const expiration = downloadExpiration(object.expires_at);
-        if (!expiration) {
-          logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
-          return Response.json({ error: 'Export not found' }, { status: 404 });
-        }
         let keyPair: [string, string];
         try {
           keyPair = await Promise.all([
@@ -290,6 +407,15 @@ export default {
           );
         }
         const [accessKeyId, secretAccessKey] = keyPair;
+        // One precise sample decides whether the export still has a usable second; the date,
+        // TTL and returned deadline then come from the same second-rounded timestamp, so the
+        // URL can never outlive `expiresAt` or the export's retention deadline.
+        const sampledAt = Date.now();
+        const expiration = downloadExpiration(object.expires_at, sampledAt);
+        if (!expiration) {
+          logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
+          return Response.json({ error: 'Export not found' }, { status: 404 });
+        }
         const signer = createR2Client({
           accessKeyId,
           secretAccessKey,
@@ -299,7 +425,10 @@ export default {
           env.R2_BUCKET_NAME,
           object.r2_object_key,
           expiration.expiresIn,
-          { responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION }
+          {
+            responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
+            signingTime: expiration.signedAt,
+          }
         );
         logExportEvent('info', 'export_download_signed', {
           exportId: parsed.data.exportId,
@@ -348,4 +477,4 @@ export default {
   },
 } satisfies ExportedHandler<ExportEnv>;
 
-export const __test__ = { downloadExpiration, readJson, authenticatedUserId, dispatchExport };
+export const __test__ = { downloadExpiration, readJson, authenticatedUserId };

@@ -42,7 +42,11 @@ async function processMessage(
         ? await deliverWorkspaceSessionCallback(env, job, message.attempts)
         : interaction
           ? { type: 'failed' as const, error: 'Invalid question callback target' }
-          : await deliverCallbackJob(job.target, job.payload, message.attempts, { env, ctx });
+          : await deliverCallbackJob(job.target, job.payload, message.attempts, {
+              env,
+              ctx,
+              webhookAuth: job.webhookAuth,
+            });
 
   switch (result.type) {
     case 'success':

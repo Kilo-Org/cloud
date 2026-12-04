@@ -2,8 +2,15 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
-  STS_ISSUERS,
+  STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_SECURITY_ANALYSIS_CALLBACK,
+  STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
+  STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
+  STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -62,22 +69,28 @@ const LOOPBACK_HOSTNAMES: Record<string, true> = {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-/** The RFC 9728 path of the app origin's own document; challenges name it (as `sts-canary`). */
-const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
+/**
+ * The STS-protected resource every receiver edge of this module lives under, and its RFC 9728
+ * document (section 3.1), which their challenges name. The origin's own document describes the UTS
+ * `kilo-api` resource, so an STS challenge must never name that one.
+ */
+const INTERNAL_RESOURCE_PATH = '/api/internal';
+const INTERNAL_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${INTERNAL_RESOURCE_PATH}`;
 
 export type WebStsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
 
 /**
  * This deployment's STS environment by the internal API secret's own rule
- * (`stsEnvironmentOfDeployment`), its issuer, which `STS_URL` must equal, and the app's canonical
- * origin from `APP_URL`: the production or staging app origin, or an `http:` or `https:` loopback
- * origin in development. Never the request's Host. Null: no STS token can be accepted (503).
+ * (`stsEnvironmentOfDeployment`), its issuer, which `STS_URL` must name (its environment's, or the
+ * loopback `sts-local` issuer a local run serves), and the app's canonical origin from `APP_URL`:
+ * the production or staging app origin, or an `http:` or `https:` loopback origin outside Vercel.
+ * Never the request's Host. Null: no STS token can be accepted (503).
  */
 export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   // Loaded on the first STS request only. Not a static import: that would load the transport's
   // secrets client and Vercel OIDC exchange on every legacy request; `sts-secret-reader.ts` defers
   // this module the same way.
-  const { stsEnvironmentOfDeployment } =
+  const { stsEnvironmentOfDeployment, stsIssuerOfDeployment } =
     await import('@kilocode/web-shared/lib/sts-secret-transport');
   let environment: StsEnvironment;
   try {
@@ -85,41 +98,44 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   } catch {
     return null;
   }
-  const issuer = STS_ISSUERS[environment];
-  if (STS_URL !== issuer) return null;
+  const issuer = stsIssuerOfDeployment(process.env, STS_URL);
+  if (issuer === null) return null;
   // A bad local `PORT` leaves `APP_URL` unparsable: no STS deployment rather than a thrown request.
   if (!URL.canParse(APP_URL)) return null;
   const app = new URL(APP_URL);
-  const canonical =
-    environment === 'development'
-      ? (app.protocol === 'http:' || app.protocol === 'https:') &&
-        LOOPBACK_HOSTNAMES[app.hostname] === true
-      : app.origin ===
-        resolveAppUrl(
-          environment === 'production' ? { nodeEnv: 'production' } : { vercelTargetEnv: 'staging' }
-        );
+  // Outside Vercel is the local deployment: it accepts a loopback origin. A Vercel deployment must
+  // serve the canonical app origin of its STS environment, staging included, so a preview's own
+  // origin never accepts a token.
+  const local = process.env.VERCEL_ENV === undefined && process.env.VERCEL_TARGET_ENV === undefined;
+  const canonical = local
+    ? (app.protocol === 'http:' || app.protocol === 'https:') &&
+      LOOPBACK_HOSTNAMES[app.hostname] === true
+    : app.origin ===
+      resolveAppUrl(
+        environment === 'production' ? { nodeEnv: 'production' } : { vercelTargetEnv: 'staging' }
+      );
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 
-function originMetadataUrl(origin: string): string {
-  return `${origin}${PROTECTED_RESOURCE_PATH}`;
+function internalMetadataUrl(origin: string): string {
+  return `${origin}${INTERNAL_RESOURCE_METADATA_PATH}`;
 }
 
 /**
  * One verifier, so one STS key-set cache, for every internal route of audience `web` (design
- * section 7), rebuilt only if the deployment's environment or origin changes.
+ * section 7), rebuilt only if the deployment's issuer, environment or origin changes.
  */
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
 function verifierFor(deployment: WebStsDeployment): Verifier<false> {
-  const key = `${deployment.environment}|${deployment.origin}`;
+  const key = `${deployment.issuer}|${deployment.environment}|${deployment.origin}`;
   if (verifier?.key !== key) {
     verifier = {
       key,
       instance: createVerifier({
         audience: 'web',
         environment: deployment.environment,
-        resourceMetadataUrl: originMetadataUrl(deployment.origin),
+        resourceMetadataUrl: internalMetadataUrl(deployment.origin),
         sts: { issuer: deployment.issuer, jwks: httpJwksSource(deployment.issuer) },
       }),
     };
@@ -133,8 +149,8 @@ function log(event: string, fields: Record<string, string | number>): void {
 }
 
 /**
- * One scope a route accepts and the one workload STS policy grants it to. `caller` is the fixed
- * observation label of that workload (an `INTERNAL_CALLERS` name), never a value from the request.
+ * One scope a route accepts and a workload STS policy grants it to. `caller` is the fixed
+ * observation label of that workload, never a value from the request.
  */
 export type ServiceGrant = { scope: string; workload: string; caller: string };
 
@@ -153,7 +169,7 @@ export function insufficientScope(scope: string, resourceMetadataUrl: string): R
 }
 
 function failureResponseFor(failure: VerifyFailure, origin: string, metadata: string): Response {
-  const shared = `resource_metadata="${originMetadataUrl(origin)}"`;
+  const shared = `resource_metadata="${internalMetadataUrl(origin)}"`;
   const routed = `resource_metadata="${metadata}"`;
   const headers: Record<string, string> = { ...failure.headers };
   const challenge = headers['www-authenticate'];
@@ -172,9 +188,9 @@ export type ServiceTokenCheck<G extends ServiceGrant = ServiceGrant> =
 /**
  * Verifies the request's STS bearer for one of `grants`, tried in order: audience `web`, the
  * deployment's issuer and `env`, a registered scope equal to the grant's, then the grant's
- * workload. Only a scope that names another grant moves to the next one; every other refusal is
- * final, and nothing here ever falls back to another credential. A warm check is a memory read
- * plus one Ed25519 verification per grant tried. `resourceMetadataUrl` is the document the
+ * workload. Each distinct scope is checked once, even if several workloads may use it. Only a
+ * scope mismatch moves to the next scope; every other refusal is final, and nothing here ever
+ * falls back to another credential. `resourceMetadataUrl` is the document the
  * refusal's challenge names.
  */
 export async function verifyServiceToken<G extends ServiceGrant>(
@@ -186,16 +202,22 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   const instance = verifierFor(deployment);
   // The refusal reported when every grant names another scope is the first grant's.
   let failure: VerifyFailure | null = null;
-  for (const grant of grants) {
+  for (let index = 0; index < grants.length; index++) {
+    const grant = grants[index];
+    if (grants.findIndex(candidate => candidate.scope === grant.scope) !== index) continue;
     const result = await instance.verify(
       request,
       { issuer: 'sts', scope: grant.scope },
       { waitUntil }
     );
     if (result.ok) {
-      if (result.caller.kind === 'service' && result.caller.workload === grant.workload) {
-        return { ok: true, grant };
-      }
+      const caller = result.caller;
+      const matched =
+        caller.kind === 'service' &&
+        grants.find(
+          candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
+        );
+      if (matched) return { ok: true, grant: matched };
       return {
         ok: false,
         response: insufficientScope(grant.scope, resourceMetadataUrl),
@@ -246,20 +268,19 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
 /**
  * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
  * gives its senders.
- * - `switch`: the Vercel variable. Absent, empty or `legacy` keeps only the route's legacy check,
- *   exactly as before, with no STS work; `dual` also accepts an STS token; `sts` accepts only
- *   the token. Any other value refuses every request with 503.
+ * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
+ *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
+ *   token; `sts` accepts only the token. Any other value refuses every request with 503.
+ * - `nonProductionSwitch`: the same switch contract outside production only; production
+ *   always requires an STS token.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
- *
- * The code review status callback (`/api/internal/code-review-status/{reviewId}`) is not an edge:
- * its derived token binds the review and attempt, and a scope-only token would not. It moves with
- * the per-resource callback capability (M190).
  */
 type ReceiverEdge = {
-  switch: string;
+  switch?: string;
+  nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -281,53 +302,111 @@ const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-be
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
 
 const RECEIVER_EDGES = {
+  bot_session_callback: {
+    switch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-bot-callback-token'],
+    grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  security_analysis_callback: {
+    switch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  code_review_status: {
+    switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [
+      {
+        scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
+        workload: 'kilo-code-review-worker',
+        caller: 'kilo-code-review-worker',
+      },
+      { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
+    ],
+  },
+  bouncer_watch_bot_mint: {
+    legacyHeaders: [],
+    grants: [
+      {
+        scope: STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
+        workload: 'bouncer-watch',
+        caller: 'bouncer-watch',
+      },
+    ],
+  },
+  mcp_catalog_token: {
+    switch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-cloud-catalog-merge',
+        caller: 'ci-cloud-catalog-merge',
+      },
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-kilo-app-release-notes',
+        caller: 'ci-kilo-app-release-notes',
+      },
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-kilo-app-changelog-history',
+        caller: 'ci-kilo-app-changelog-history',
+      },
+    ],
+  },
+  benchmark_bot_mint: {
+    switch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
+    legacyHeaders: [],
+    grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
+  },
   auto_routing_pool_pins: {
-    switch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_AUTO_ROUTING_POOL_PINS_WRITE, ...BENCHMARK }],
   },
   auto_routing_production_profile: {
-    switch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [{ scope: WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ, ...BENCHMARK }],
   },
   usage_receipts: {
-    switch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
+    nonProductionSwitch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
   },
   claude_billing_payer_state: {
-    switch: 'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
+    legacyHeaders: [],
     grants: [
       { scope: WEB_CLAUDE_BILLING_PAYER_STATE_READ, workload: 'ai-gateway', caller: 'ai-gateway' },
     ],
   },
   byoc_credentials_read: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: WEB_BYOC_CREDENTIALS_READ, ...CLOUD_AGENT_NEXT }],
   },
   byoc_credentials_write: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: WEB_BYOC_CREDENTIALS_WRITE, ...CLOUD_AGENT_NEXT }],
   },
   hosted_workspace_refresh: {
-    switch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+    nonProductionSwitch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH, ...CLOUD_AGENT_NEXT }],
   },
   glanceable_snapshot: {
-    switch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
+    nonProductionSwitch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-secret'],
     grants: [
       { scope: WEB_GLANCEABLE_SNAPSHOT_READ, workload: 'notifications', caller: 'notifications' },
     ],
   },
   compute_balance_alert: {
-    switch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
+    nonProductionSwitch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -338,12 +417,12 @@ const RECEIVER_EDGES = {
     ],
   },
   scim_sync: {
-    switch: 'SCIM_SYNC_RECEIVER_AUTH',
+    nonProductionSwitch: 'SCIM_SYNC_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_SCIM_SYNC, workload: 'cloudflare-scim-sync', caller: 'scim-sync' }],
   },
   user_data_exports_ready: {
-    switch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
+    nonProductionSwitch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -353,8 +432,20 @@ const RECEIVER_EDGES = {
       },
     ],
   },
+  models_health: {
+    switch: 'MODELS_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MODELS_HEALTH_READ.scope,
+        workload: 'models-health-check',
+        caller: 'models-health-check',
+      },
+    ],
+  },
   security_notifications: {
-    switch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
+    nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -383,7 +474,11 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
-  const value = process.env[edge.switch];
+  const production =
+    process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
+  const selector = edge.switch ?? (production ? undefined : edge.nonProductionSwitch);
+  if (selector === undefined) return 'sts';
+  const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
@@ -426,7 +521,15 @@ export async function authorizeInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const config: ReceiverEdge = RECEIVER_EDGES[edge];
   const mode = receiverMode(config);
-  if (mode === 'legacy') return legacyResult(legacy);
+  if (mode === 'legacy') {
+    if (
+      (edge === 'bot_session_callback' || edge === 'security_analysis_callback') &&
+      request.headers.has('authorization')
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return legacyResult(legacy);
+  }
   if (mode === null) {
     log('internal_service_auth_misconfigured', { route });
     return serviceUnavailable();
@@ -472,7 +575,7 @@ export async function authorizeInternalServiceRequest(
         status: 401,
         headers: {
           ...NO_STORE,
-          'www-authenticate': `Bearer resource_metadata="${originMetadataUrl(deployment.origin)}"`,
+          'www-authenticate': `Bearer resource_metadata="${internalMetadataUrl(deployment.origin)}"`,
         },
       }
     );
@@ -489,7 +592,7 @@ export async function authorizeInternalServiceRequest(
     request,
     deployment,
     config.grants,
-    originMetadataUrl(deployment.origin)
+    internalMetadataUrl(deployment.origin)
   );
   if (!checked.ok) {
     log('internal_service_auth_refused', {
@@ -515,5 +618,31 @@ export function authorizeInternalRouteRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   return authorizeInternalServiceRequest(request, edge, route, () =>
     authorizeInternalApiRequest(request, route)
+  );
+}
+
+/**
+ * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
+ * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
+ * the deployment has no STS environment, issuer and canonical origin. It reads configuration
+ * only: no request value, secret or key set.
+ */
+export async function internalServiceResourceMetadata(): Promise<Response> {
+  const notFound = new Response(null, { status: 404 });
+  const scopes = new Set<string>();
+  for (const edge of Object.values<ReceiverEdge>(RECEIVER_EDGES)) {
+    const mode = receiverMode(edge);
+    if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
+  }
+  const deployment = await webStsDeployment();
+  if (deployment === null) return notFound;
+  return Response.json(
+    {
+      resource: `${deployment.origin}${INTERNAL_RESOURCE_PATH}`,
+      authorization_servers: [deployment.issuer],
+      scopes_supported: [...scopes],
+      bearer_methods_supported: ['header'],
+    },
+    { headers: NO_STORE }
   );
 }

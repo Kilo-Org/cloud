@@ -11,6 +11,10 @@ import {
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  KILO_API_UTS_SCOPES,
+  type KiloApiUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
@@ -50,19 +54,44 @@ function trpcErrorResponse(error: unknown): NextResponse | null {
 
 async function resolveOwner(
   request: NextRequest,
+  utsScope: KiloApiUtsScope,
   roles?: Parameters<typeof ensureOrganizationAccess>[2]
 ): Promise<{ owner: AutoRoutingModeOwnerQuery; user: User } | { response: NextResponse }> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: utsScope, ...(organizationId !== null && { organizationId }) },
+  });
+  // The UTS gate's answer keeps its status and challenge; a 503 must not become a 401. Trusted
+  // shared code marks a genuinely anonymous, UTS-ready 401 the same way: the caller learns where
+  // to get a token instead of reading a bare sign-in error. A selected UTS browser session's final
+  // refusal (`utsBrowserRefusal`) also goes out unchanged: its 503 and `Retry-After` when it could
+  // not be checked, its 401 when the session ended.
+  if (
+    auth.authFailedResponse &&
+    (auth.utsRefusal || auth.utsDiscoveryChallenge === true || auth.utsBrowserRefusal === true)
+  ) {
+    return { response: auth.authFailedResponse };
+  }
   if (!auth.user || auth.authFailedResponse) {
     return { response: NextResponse.json({ error: 'Authentication required' }, { status: 401 }) };
   }
   const { user } = auth;
 
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
   if (organizationId === null) {
     return { owner: { ownerType: 'user', ownerId: user.id }, user };
   }
-  if (!z.uuid().safeParse(organizationId).success) {
+  // A UTS caller's organization is the one the gate bound to its token; the URL may spell the
+  // same UUID in another case. A UTS request whose trusted organization is absent or malformed
+  // fails closed here, before any Worker read or write, never falling back to the raw URL value.
+  // Legacy requests keep the raw URL value exactly as before.
+  const trustedOrganizationId =
+    auth.userBearerFamily === 'uts' ? auth.organizationId : organizationId;
+  if (
+    trustedOrganizationId === undefined ||
+    trustedOrganizationId === null ||
+    !z.uuid().safeParse(trustedOrganizationId).success
+  ) {
     return { response: NextResponse.json({ error: 'Invalid organization ID' }, { status: 400 }) };
   }
 
@@ -71,7 +100,7 @@ async function resolveOwner(
     // request's real credential, method and headers.
     await ensureOrganizationAccess(
       organizationRestAccessContext(auth, { headers: request.headers, method: request.method }),
-      organizationId,
+      trustedOrganizationId,
       roles
     );
   } catch (error) {
@@ -79,18 +108,22 @@ async function resolveOwner(
     if (response) return { response };
     throw error;
   }
-  return { owner: { ownerType: 'org', ownerId: organizationId }, user };
+  return { owner: { ownerType: 'org', ownerId: trustedOrganizationId }, user };
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const resolved = await resolveOwner(request);
+  const resolved = await resolveOwner(request, KILO_API_UTS_SCOPES.autoRoutingRead);
   if ('response' in resolved) return resolved.response;
 
   return workerResultResponse(await getAutoRoutingMode(resolved.owner));
 }
 
 export async function PUT(request: NextRequest): Promise<NextResponse> {
-  const resolved = await resolveOwner(request, ORGANIZATION_BILLING_ROLES);
+  const resolved = await resolveOwner(
+    request,
+    KILO_API_UTS_SCOPES.autoRoutingWrite,
+    ORGANIZATION_BILLING_ROLES
+  );
   if ('response' in resolved) return resolved.response;
   const { owner, user } = resolved;
   if (owner.ownerType === 'user') return setMode(request, owner);

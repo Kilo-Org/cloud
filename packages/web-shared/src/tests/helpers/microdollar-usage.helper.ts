@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { microdollar_usage, type MicrodollarUsage } from '@kilocode/db/schema';
+import { microdollar_usage } from '@kilocode/db/schema';
 import {
   toInsertableDbUsageRecord,
   insertUsageRecord,
@@ -9,6 +9,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type {
+  CoreUsage,
   CoreUsageWithMetaData,
   MicrodollarUsageContext,
   MicrodollarUsageStats,
@@ -27,10 +28,8 @@ function defineDefaultUsageStats(): MicrodollarUsageStats {
     cacheHitTokens: 0,
     is_byok: false,
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -46,15 +45,12 @@ function defineDefaultContextInfo(): UsageContextInfo {
     http_x_forwarded_for: 'nobody',
     http_x_vercel_ip_city: 'Test City',
     http_x_vercel_ip_country: 'Test Country',
-    http_x_vercel_ip_latitude: 43,
-    http_x_vercel_ip_longitude: -79,
     http_x_vercel_ja4_digest: 'normal_fingerprint',
     provider: 'openrouter',
     system_prompt_length: 30000,
     system_prompt_kind: null,
     http_user_agent: 'OpenAI/JS 1.0.0',
     max_tokens: 12345,
-    has_middle_out_transform: true,
     project_id: null,
     requested_model: 'anthropic/claude-3.7-sonnet',
     status_code: 200,
@@ -71,6 +67,7 @@ function defineDefaultContextInfo(): UsageContextInfo {
     reasoning_setting: null,
     inference_region: null,
     ttfb_ms: null,
+    routing: { parent_session_id: null },
   };
 }
 
@@ -87,9 +84,7 @@ export async function defineMicrodollarUsage(): Promise<CoreUsageWithMetaData> {
 }
 
 // Helper to insert usage record with overrides - used in tests
-export async function insertUsageWithOverrides(
-  overrides: Partial<MicrodollarUsage>
-): Promise<void> {
+export async function insertUsageWithOverrides(overrides: Partial<CoreUsage>): Promise<void> {
   const { core, metadata } = await defineMicrodollarUsage();
   await insertUsageRecord({ ...core, ...overrides }, metadata);
 }
@@ -107,7 +102,6 @@ export function createMockUsageContext(
     requested_model: 'test-model',
     promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     max_tokens: null,
-    has_middle_out_transform: null,
     isStreaming: false,
     prior_microdollar_usage,
     posthog_distinct_id,
@@ -133,7 +127,7 @@ export async function createOrganizationUsage(
   cost: number,
   kilo_user_id: string,
   organization_id: string
-): Promise<MicrodollarUsage> {
+): Promise<CoreUsage> {
   const { core } = await defineMicrodollarUsage();
   return { ...core, kilo_user_id, cost, organization_id };
 }

@@ -1,11 +1,23 @@
 import {
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
   type OAuthErrorCode,
+  UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_TOKENS_PER_CALL,
   audienceOfScope,
   firstPartyClient,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestationService } from '../attest/gate';
+import {
+  browserRecoveryCodeChallenge,
+  verifyBrowserRecoveryRequest,
+  type ClientKeys,
+} from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import { webClientUnavailable } from '../bff/responses';
 import type { AUTH_METHODS } from '../db/enums';
@@ -13,6 +25,7 @@ import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
 import {
   type ScopeRegistry,
+  accountOnlyRefusal,
   clientScopeRefusal,
   needsStepUp,
   orgScopeRefusal,
@@ -35,7 +48,13 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
+import {
+  audiencesOfResources,
+  MAX_PUBLIC_CLIENT_GRANT_SCOPES,
+  paramsOf,
+  parseScopes,
+  targetMismatch,
+} from './params';
 import { CodeChallengeSchema } from './pkce';
 
 /**
@@ -51,12 +70,6 @@ import { CodeChallengeSchema } from './pkce';
  * one, and its parameters stay those of the URL.
  */
 
-/**
- * An authorization holds at most 8 scopes, the most one token call mints, so a token request that
- * names no scope (every granted scope, RFC 6749 section 6) always fits one call. At most 8 scopes
- * also means at most 8 audiences, the most a code stores.
- */
-const MAX_AUTHORIZED_SCOPES = UTS_MAX_TOKENS_PER_CALL;
 /** `state` round-trips unchanged; a longer value is refused rather than cut. */
 const MAX_STATE_LENGTH = 1024;
 
@@ -94,6 +107,8 @@ export type PendingAuthorization = {
   audiences: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
+  /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
+  freshAfterMs?: number;
 };
 
 type ApprovalSubject = {
@@ -167,8 +182,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const identity = identifyClient(clientIdParam.value);
   const webClient = firstPartyClient(clientIdParam.value);
   let client: AuthorizingClient;
+  let webKeys: ClientKeys | undefined;
   if (identity.kind === 'first_party') {
-    if (!isRegisteredRedirect(identity.client, redirectUri)) {
+    if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
     if (!clientServedIn(identity.client, deps.attestation.kind)) {
@@ -216,7 +232,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
-    if ((await deps.web.keys()).status !== 'ready') return webClientUnavailable();
+    // The Web sign-in is served only with its cutover (`UTS_BROWSER_SESSIONS=on`): otherwise an
+    // unknown identity could create a UTS-only account Web cannot admit.
+    if (deps.config.guidedMigration === undefined) return webClientUnavailable();
+    const keySet = await deps.web.keys();
+    if (keySet.status !== 'ready') return webClientUnavailable();
+    webKeys = keySet.keys;
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {
     return directError('invalid_client', 'unknown client', 401);
@@ -258,12 +279,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
 
   const scopeParam = params.one('scope');
+  const maxScopes =
+    client.kind === 'first_party' ? MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const requested =
-    scopeParam.status === 'present' ? parseScopes(scopeParam.value, MAX_AUTHORIZED_SCOPES) : null;
+    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {
-    return refuse('invalid_scope', 'scope must name at most 8 UTS scopes once each');
+    return refuse('invalid_scope', `scope must name at most ${maxScopes} UTS scopes once each`);
   }
-  const scopes = [...requested].sort();
+  const scopes = requested.sort();
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
   }
@@ -284,6 +307,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_target', 'resource must be the UTS issuer');
   }
   let audiences = [...new Set(scopes.map(audienceOfScope))];
+  if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
+    return refuse('invalid_target', 'the authorization names too many audiences');
+  }
   if (resources.length > 0) {
     const named = audiencesOfResources(resources, deps.config.environment);
     if (named === null || targetMismatch(scopes, named)) {
@@ -311,6 +337,78 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (orgParam.status === 'repeated' || (orgParam.status === 'present' && orgHint === null)) {
     return refuse('invalid_request', 'org must be one organization id');
   }
+  const isExtension = client.clientId === KILO_EXTENSION_CLIENT_ID;
+  if (isExtension && orgHint !== null && deps.config.extensionSelectedOrg !== true) {
+    return refuse('invalid_request', 'extension authorization is personal only');
+  }
+  if (isExtension && orgHint !== null && (state === null || state.length === 0)) {
+    return refuse('invalid_request', 'organization authorization requires state');
+  }
+  if (
+    isExtension &&
+    orgHint !== null &&
+    (scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||
+      !KILO_EXTENSION_ORG_AGENT_SCOPES.every(scope => scopes.includes(scope)))
+  ) {
+    return refuse(
+      'invalid_request',
+      'organization authorization requires the extension Cloud Agent scopes'
+    );
+  }
+  if (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (client.kind !== 'third_party' || scopes.length !== 1 || orgHint === null)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'request organization pending interactions separately for one organization'
+    );
+  }
+  if (
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (orgHint === null || scopes.length !== 1)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'this scope requires one selected organization and no other scope'
+    );
+  }
+  if (scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) && !state?.trim()) {
+    return refuse('invalid_request', 'state is required for selected organization authorization');
+  }
+
+  let recoveryRequest: string | undefined;
+  let freshAfterMs: number | undefined;
+  if (webKeys !== undefined) {
+    if (
+      params.one('max_age').status !== 'absent' ||
+      params.one('fresh_after').status !== 'absent'
+    ) {
+      return refuse('invalid_request', 'browser recovery requires a signed request');
+    }
+    const requestObject = params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM);
+    if (requestObject.status !== 'absent') {
+      if (
+        requestObject.status !== 'present' ||
+        scopes.length !== 1 ||
+        scopes[0] !== UTS_BROWSER_SESSION_READ_SCOPE ||
+        orgHint !== null
+      ) {
+        return refuse('invalid_request', 'invalid browser recovery request');
+      }
+      const proof = await verifyBrowserRecoveryRequest(
+        requestObject.value,
+        webKeys,
+        `${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`,
+        Date.now()
+      );
+      if (proof === null || proof.state !== state || proof.codeChallenge !== challenge.value) {
+        return refuse('invalid_request', 'invalid browser recovery request');
+      }
+      recoveryRequest = requestObject.value;
+      freshAfterMs = proof.freshAfterMs;
+    }
+  }
 
   const decision = await deps.handoff(request, {
     client,
@@ -318,13 +416,27 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     scopes,
     audiences,
     orgHint,
+    ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   const { approval } = decision;
+  if (
+    freshAfterMs !== undefined &&
+    (approval.authTime.getTime() <= freshAfterMs || approval.orgId !== null)
+  ) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (isExtension && approval.orgId !== orgHint) {
+    return fail('access_denied', 'the approved organization must match the request');
+  }
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');
+  }
+  // An account-only scope acts for the account alone, so no code is stored for an organization.
+  if (accountOnlyRefusal(scopes, approval.orgId, deps.scopes) !== null) {
+    return fail('invalid_scope', 'an account-only scope cannot be bound to an organization');
   }
 
   let codeClient: IssueCodeInput['client'];
@@ -357,7 +469,10 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         audiences,
         scopes,
         orgId: approval.orgId,
-        codeChallenge: challenge.value,
+        codeChallenge:
+          recoveryRequest === undefined
+            ? challenge.value
+            : await browserRecoveryCodeChallenge(recoveryRequest),
         authTime: approval.authTime,
         amr: approval.amr,
       })

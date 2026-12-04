@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 
 describe('cron authorization', () => {
@@ -8,7 +10,47 @@ describe('cron authorization', () => {
     expect(isCronAuthorizationValid(null, 'cron-secret')).toBe(false);
   });
 
+  it('preserves exact legacy secret bytes without trimming or normalizing', () => {
+    expect(isCronAuthorizationValid('Bearer  café', ' café')).toBe(true);
+    expect(isCronAuthorizationValid('Bearer café', ' café')).toBe(false);
+    expect(isCronAuthorizationValid('Bearer cafe\u0301', 'café')).toBe(false);
+  });
+
   it('rejects every header when no secret is configured', () => {
     expect(isCronAuthorizationValid('Bearer ', '')).toBe(false);
   });
+});
+
+it('delegates cron and Discord gateway authorization to the shared comparator', () => {
+  const sourceRoot = join(__dirname, '..');
+  const cronPath = 'app/api/cron';
+  const routes = readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
+    .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
+    .map(file => join(cronPath, file));
+  expect(routes.length).toBeGreaterThan(0);
+
+  const requiredFiles = ['lib/audit-log-retention.ts', 'app/api/discord/gateway/route.ts'];
+  const violations = [...routes, ...requiredFiles].filter(file => {
+    const source = readFileSync(join(sourceRoot, file), 'utf8');
+    if (/['"`]Bearer\s/.test(source)) return true;
+    if (!requiredFiles.includes(file) && !/['"`]CRON_SECRET['"`]/.test(source)) return false;
+
+    const bindings = [
+      ...source.matchAll(
+        /\bconst\s+(\w+)\s*=\s*await\s+readServerSecret\(\s*['"`]CRON_SECRET['"`]\s*\)/g
+      ),
+    ];
+    if (bindings.length === 0 || !/\bisCronAuthorizationValid\s*\(/.test(source)) return true;
+    return bindings.some(([, name]) => {
+      // A route can bind the secret, check that it is present, or pass it to the comparator.
+      // Any other use can bypass the comparator, including a comparison via an aliased header.
+      const approved = new RegExp(
+        `\\bconst\\s+${name}\\s*=|\\bisCronAuthorizationValid\\s*\\([^;{}]*?,\\s*${name}\\s*\\)|!\\s*${name}\\b(?!\\s*[.?=<>!\\[])`,
+        'g'
+      );
+      return new RegExp(`\\b${name}\\b`).test(source.replace(approved, ''));
+    });
+  });
+
+  expect(violations).toEqual([]);
 });

@@ -110,6 +110,22 @@ describe('first use', () => {
     expect(requests).toEqual([{ tokens: [WEB, INGEST] }]);
   });
 
+  it('invalidates only the matching token, never another scope or a newer replacement', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    const [rejected, unaffected] = await settle(Promise.all([tokens.get(WEB), tokens.get(INGEST)]));
+
+    tokens.invalidate(WEB, rejected);
+    expect(await tokens.get(INGEST)).toBe(unaffected);
+    expect(transport).toHaveBeenCalledTimes(1);
+    const replacement = await settle(tokens.get(WEB));
+    expect(replacement).not.toBe(rejected);
+
+    tokens.invalidate(WEB, rejected);
+    expect(await tokens.get(WEB)).toBe(replacement);
+    expect(requests).toEqual([{ tokens: [WEB, INGEST] }, { tokens: [WEB] }]);
+  });
+
   it('a read after the window opens a new call', async () => {
     const { transport, requests } = scripted(issueAll());
     const tokens = client(transport);

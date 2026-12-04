@@ -27,7 +27,10 @@ import type {
   GatewayRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { limitHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
+import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
+  limitHeaderValue,
+} from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { normalizeProjectId } from '@kilocode/web-shared/lib/normalizeProjectId';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { getXKiloCodeVersionNumber } from '@kilocode/web-shared/lib/userAgent';
@@ -65,13 +68,8 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import {
-  DIRECT_BYOK_PROVIDERS_META,
-  type DirectByokProviderMetaId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
 import {
   AUTO_DECISION_HEADER,
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
@@ -332,20 +330,13 @@ export function inferenceRegionRefusedResponse(region: OrganizationDataRegion) {
   );
 }
 
-const DIRECT_BYOK_PROVIDER_NAMES = new Map<string, string>(
-  Object.entries(DIRECT_BYOK_PROVIDERS_META)
-);
-
-/** `directByokProviderId` names the caller's direct BYOK key that serves the model. */
+/** `directByokKeyLabel` names the caller's direct BYOK key that serves the model. */
 export function apiKindNotSupportedResponse(
   apiKind: GatewayChatApiKind,
   supportedApiKinds: ReadonlyArray<GatewayChatApiKind>,
-  directByokProviderId?: string
+  directByokKeyLabel?: string
 ) {
-  const providerName =
-    directByokProviderId &&
-    (DIRECT_BYOK_PROVIDER_NAMES.get(directByokProviderId) ?? directByokProviderId);
-  const through = providerName ? ` through your ${providerName} key` : '';
+  const through = directByokKeyLabel ? ` through your ${directByokKeyLabel}` : '';
   const error = `This model does not support the ${apiKind} API${through}, please use any of: ${supportedApiKinds.join()}`;
   warnExceptInTest(`[apiKindNotSupportedResponse] ${error}`);
   return NextResponse.json(
@@ -617,6 +608,25 @@ export function chatGptReconnectResponse(message: string) {
 }
 
 /**
+ * Returned when the caller's BYOK key or ChatGPT connection, or the custom LLM's stored credentials,
+ * exist but the KMS service could not decrypt them, or could not seal a refreshed ChatGPT token,
+ * such as during an outage. The request was refused before any upstream call. A BYOK or ChatGPT
+ * request must not be served on Kilo credits instead, and a custom LLM owns its id.
+ */
+export function credentialUnreadableResponse(credential: 'byok' | 'chatgpt' | 'custom-llm') {
+  const subject = {
+    byok: 'Your BYOK API key',
+    chatgpt: 'Your ChatGPT connection',
+    'custom-llm': "This model's credentials",
+  }[credential];
+  const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.`;
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.temporarily_unavailable, message: error },
+    { status: 503, headers: { 'Retry-After': '30' } }
+  );
+}
+
+/**
  * Returned when the owner's Claude billing connection cannot bill. The request
  * was refused before any upstream call, and it must not be served on another
  * payer's allowance. Each caller-supplied message owns its complete text,
@@ -676,13 +686,13 @@ export function noFreeModelsAvailableResponse() {
 
 export function directByokCatalogOnlyMessage(params: {
   model: string;
-  providerId: DirectByokProviderMetaId;
+  keyLabel: string;
   catalogModelId: string | null;
 }) {
-  const reason = `'${params.model}' is disabled because the ${DIRECT_BYOK_PROVIDERS_META[params.providerId]} key uses Kilo catalog model IDs.`;
+  const reason = `'${params.model}' is disabled because the ${params.keyLabel} uses Kilo catalog model IDs.`;
   return params.catalogModelId
     ? `${reason} Use '${params.catalogModelId}' instead.`
-    : `${reason} This model has no catalog ID; turn off catalog mode for the key to use it.`;
+    : `${reason} This model has no catalog ID; turn off catalog mode for the ${params.keyLabel} to use it.`;
 }
 
 export function directByokCatalogOnlyResponse(message: string) {
@@ -1048,6 +1058,16 @@ export function extractHeaderAndLimitLength(request: NextRequest, name: string) 
   return limitHeaderValue(request.headers.get(name));
 }
 
+/**
+ * The Kilo client's parent task (session) id, sent by sub-agent sessions. An id longer than the
+ * header bound is unknown: truncating it could merge two parents that share a prefix.
+ */
+export function extractParentSessionId(request: NextRequest) {
+  const value = request.headers.get('x-kilocode-parent-taskid')?.trim();
+  if (!value || value.length > GATEWAY_HEADER_VALUE_MAX_LENGTH) return null;
+  return value;
+}
+
 export function extractFraudAndProjectHeaders(request: NextRequest) {
   return {
     fraudHeaders: getFraudDetectionHeaders(request.headers),
@@ -1286,10 +1306,8 @@ function parseMistralFimUsageFromString(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -1376,10 +1394,8 @@ async function parseMistralFimUsageFromStream(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: timing.latency,
-    moderation_latency: null,
     generation_time: timing.generation_time,
     streamed: null,
     cancelled: null,
@@ -1426,7 +1442,6 @@ export function countAndStoreFimUsage(
 
     if (usageContext.is_free || usageContext.user_byok) {
       usageStats.cost_mUsd = 0;
-      usageStats.cacheDiscount_mUsd = 0;
     }
 
     return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
@@ -1513,10 +1528,8 @@ function extractEmbeddingUsage(
     responseContent: '',
     hasError,
     inference_provider: json.provider ?? null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,
@@ -1585,10 +1598,8 @@ function extractTranscriptionUsage(
     responseContent: json.text ?? '',
     hasError: statusCode >= 400 || json.error != null || typeof json.text !== 'string',
     inference_provider: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,
@@ -1659,7 +1670,7 @@ export function countAndStoreEmbeddingUsage(
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
-    applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+    applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
 

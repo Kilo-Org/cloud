@@ -7,8 +7,11 @@ import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js
 import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.js';
 import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
 import { resolveOutboundCredential } from '../sandbox-control/resolve-outbound-credential.js';
+import type { CloudAgentNextSecretsEnv } from '../secrets.js';
 
 type SentryEnv = Parameters<typeof getSentryConfig>[0];
+
+export type ContainersOutboundEnv = Cloudflare.Env & CloudAgentNextSecretsEnv & SentryEnv;
 
 /** The configured Sentry envelope endpoint, which the runtime may reach in every egress mode. */
 function trustedSentryEnvelopeHostname(request: Request, env: SentryEnv): string | undefined {
@@ -32,7 +35,7 @@ export type ContainersOutboundProps = {
 };
 
 export class ContainersOutbound extends WorkerEntrypoint<
-  Cloudflare.Env & SentryEnv,
+  ContainersOutboundEnv,
   ContainersOutboundProps
 > {
   async fetch(request: Request): Promise<Response> {

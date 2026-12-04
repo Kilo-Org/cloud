@@ -19,6 +19,18 @@ import {
   observeInternalAuth,
   type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  internalCredentialAcceptance,
+  inspectBearerScope,
+  type BearerInspection,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { useWorkersLogger } from 'workers-tagged-logger';
 
 import {
@@ -68,18 +80,23 @@ import {
   logSecretUnavailable,
   readNotificationsSecret,
   secretRefusal,
-  secretsSource,
   secretsSourceLabel,
   type GuardRoute,
-  type NotificationsSecretsSource,
 } from './secrets';
-import { secretsComparison } from './secrets-compare';
 
 export { NotificationChannelDO } from './dos/NotificationChannelDO';
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 
-const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
+// The production overlay supplies these optional settings. Session Ingest tests
+// also compile this Worker with their own ambient Env, without the overlay.
+type NotificationsReceiverEnv = Env &
+  InternalReceiverEnv & {
+    LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string;
+    INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding;
+  };
+
+const app = new Hono<{ Bindings: NotificationsReceiverEnv; Variables: AuthContext }>();
 
 // ── Structured logging context ──────────────────────────────────────────
 // Establishes AsyncLocalStorage context so all downstream logs (including
@@ -106,14 +123,6 @@ app.use('/v1/*', authMiddleware);
 
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
-  // Background STS copy check (src/secrets-compare.ts): off unless enabled in production, at most
-  // once per isolate across the admitting routes, and it never changes this answer. A UTS caller
-  // is admitted without the legacy signer, so an invalid SECRETS_SOURCE skips the check here
-  // instead of failing the request.
-  const source = secretsSourceLabel(c.env);
-  if (source !== 'invalid') {
-    secretsComparison.admitted(c.env, () => c.executionCtx, { route: 'badges', source });
-  }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const buckets = await stub.listNonZeroBuckets();
   const response = { buckets } satisfies ListBadgesResponse;
@@ -126,10 +135,6 @@ app.post('/v1/badges/mark-read', async c => {
   const parsedBody = markBadgeReadInputSchema.safeParse(body);
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
-  }
-  const source = secretsSourceLabel(c.env);
-  if (source !== 'invalid') {
-    secretsComparison.admitted(c.env, () => c.executionCtx, { route: 'badges_mark_read', source });
   }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket);
@@ -158,10 +163,8 @@ async function hasValidInternalSecret(
     logSecretUnavailable({ ...labels, reason: 'binding_missing' });
     return false;
   }
-  let source: NotificationsSecretsSource;
   let expected: string;
   try {
-    source = secretsSource(c.env);
     expected = await readNotificationsSecret(c.env, 'INTERNAL_API_SECRET', c.executionCtx);
   } catch (error) {
     // Fixed labels only, then the same failure as before reaches the route.
@@ -178,14 +181,6 @@ async function hasValidInternalSecret(
   }
   if (!timingSafeEqual(provided, expected)) {
     logCredentialRefused({ ...labels, reason: 'invalid' });
-    // At most one background check of this name per isolate and route when enabled, against the
-    // value just read, never the presented one (src/secrets-compare.ts).
-    secretsComparison.refused(c.env, () => c.executionCtx, {
-      route,
-      source,
-      secret: 'INTERNAL_API_SECRET',
-      selected: expected,
-    });
     return false;
   }
   // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom
@@ -202,13 +197,155 @@ async function hasValidInternalSecret(
   return true;
 }
 
+/** The routes the web app calls here: one scope, sent only by the `web` workload. */
+const WEB_ROUTES = {
+  dispatch: {
+    label: 'dispatch',
+    scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+  glanceableRefresh: {
+    label: 'glanceable_refresh',
+    scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+} as const satisfies Record<string, InternalRouteContract>;
+
+/**
+ * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
+ * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
+ * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
+ * different registered scope and caller. It is an STS-only contract, enabled only by the exact
+ * value `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT=sts-only`, and it admits `kind: 'low_balance'`
+ * only: the Gateway holds no shared secret for this route.
+ */
+const LOW_BALANCE_DISPATCH_ROUTE = {
+  label: 'low_balance_dispatch',
+  scope: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope,
+  workloads: ['ai-gateway'],
+  legacyHeader: 'X-Internal-Secret',
+} as const satisfies InternalRouteContract;
+
+const WEB_INTERNAL_ROUTES = [WEB_ROUTES.dispatch, WEB_ROUTES.glanceableRefresh];
+
+const receiverConfig = {
+  receiver: 'notifications',
+  audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+  // The root metadata is for UTS user tokens. STS discovery has its own resource path.
+  resourcePath: '/internal',
+} as const;
+const internalReceiver = createInternalServiceReceiver({
+  ...receiverConfig,
+  routes: WEB_INTERNAL_ROUTES,
+});
+const gatewayDiscovery = createInternalServiceReceiver({
+  ...receiverConfig,
+  routes: [LOW_BALANCE_DISPATCH_ROUTE],
+});
+const combinedDiscovery = createInternalServiceReceiver({
+  ...receiverConfig,
+  routes: [...WEB_INTERNAL_ROUTES, LOW_BALANCE_DISPATCH_ROUTE],
+});
+
+// Only the exact Gateway setting enables its contract, and the contract itself is STS-only: no
+// selector can admit the shared secret on this route. The Web mode still governs requests
+// without that scope hint, including legacy dispatch and all glanceable refreshes.
+function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv | null {
+  if (env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT !== 'sts-only') return null;
+  return {
+    WORKER_ENV: env.WORKER_ENV,
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
+  };
+}
+
+/**
+ * The Web routes require STS in production without a selector; staging keeps the shared-secret
+ * profile behind its own switch. The Gateway low-balance overlay keeps its independent switch.
+ */
+function webReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv {
+  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
+  const admitsLegacy =
+    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
+  return env.STS_ENVIRONMENT === 'production' && admitsLegacy
+    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
+    : env;
+}
+
+async function internalAdmission(
+  c: {
+    req: { raw: Request; header(name: string): string | undefined };
+    env: NotificationsReceiverEnv;
+    executionCtx: SecretsExecutionContext;
+  },
+  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES],
+  receiverEnv: InternalReceiverEnv = c.env,
+  bearerInspection?: BearerInspection,
+  onStsVerified?: (workload: string) => void
+): Promise<Response | null> {
+  return internalReceiver.admit(
+    c.req.raw,
+    receiverEnv,
+    route,
+    async () => {
+      if (!(await hasValidInternalSecret(c, route.label))) {
+        return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    {
+      waitUntil: promise => c.executionCtx.waitUntil(promise),
+      sink: onStsVerified ? undefined : internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
+      bearerInspection,
+      onStsVerified,
+    }
+  );
+}
+
+app.get(internalReceiver.metadataPath, c => {
+  const gatewayEnv = gatewayReceiverEnv(c.env);
+  if (gatewayEnv === null) {
+    return internalReceiver.protectedResourceMetadata(webReceiverEnv(c.env)) ?? c.notFound();
+  }
+  const webSts =
+    internalCredentialAcceptance(webReceiverEnv(c.env).INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
+  const discovery = webSts ? combinedDiscovery : gatewayDiscovery;
+  return discovery.stsProtectedResourceMetadata(gatewayEnv) ?? c.notFound();
+});
+
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  if (!(await hasValidInternalSecret(c, 'dispatch'))) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
+  const gatewayEnv = gatewayReceiverEnv(c.env);
+  const inspection =
+    gatewayEnv === null ? null : inspectBearerScope(c.req.header('authorization') ?? null);
+  // The scope hint only selects the verifier; admitSts still checks the exact scope and the
+  // exact `ai-gateway` workload.
+  const gatewayInspection =
+    gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope
+      ? inspection
+      : null;
+  let gatewayWorkload: string | undefined;
+  // The Gateway contract is admitSts only: the legacy shared secret is never read on this path.
+  const refusal =
+    gatewayEnv !== null && gatewayInspection !== null
+      ? await internalReceiver.admitSts(c.req.raw, gatewayEnv, LOW_BALANCE_DISPATCH_ROUTE, {
+          waitUntil: promise => c.executionCtx.waitUntil(promise),
+          bearerInspection: gatewayInspection,
+          onStsVerified: workload => {
+            gatewayWorkload = workload;
+          },
+        })
+      : await internalAdmission(
+          c,
+          WEB_ROUTES.dispatch,
+          webReceiverEnv(c.env),
+          inspection ?? undefined
+        );
+  if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
   if (body === null) {
@@ -220,12 +357,30 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json({ error: 'Invalid body' }, 400);
   }
 
-  // Only a request that passed both checks above reaches the comparison, and the latch keeps it to
-  // one comparison per isolate whichever admitting route runs first.
-  secretsComparison.admitted(c.env, () => c.executionCtx, {
-    route: 'dispatch',
-    source: secretsSource(c.env),
-  });
+  // The AI gateway's registered scope names one alert, not the dispatch route: its token
+  // authorizes the organization low-balance push and nothing else.
+  if (gatewayInspection !== null && parsed.data.kind !== 'low_balance') {
+    console.warn(
+      JSON.stringify({
+        event: 'notifications_dispatch_kind_refused',
+        route: LOW_BALANCE_DISPATCH_ROUTE.label,
+        kind: parsed.data.kind,
+      })
+    );
+    return c.json(
+      { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
+      { status: 403, headers: { 'cache-control': 'no-store' } }
+    );
+  }
+  if (gatewayWorkload !== undefined) {
+    observeInternalAuth(
+      'notifications',
+      LOW_BALANCE_DISPATCH_ROUTE.label,
+      'sts',
+      gatewayWorkload,
+      internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER)
+    );
+  }
 
   // Staging push gate (`lib/push-gate.ts`): no database client and no
   // preference read. Each recipient still takes the shared dedupe and result
@@ -262,19 +417,14 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  if (!(await hasValidInternalSecret(c, 'glanceable_refresh'))) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
+  const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh, webReceiverEnv(c.env));
+  if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
   const parsed = glanceableScopeRefreshRequestSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }
-  secretsComparison.admitted(c.env, () => c.executionCtx, {
-    route: 'glanceable_refresh',
-    source: secretsSource(c.env),
-  });
 
   const { userId, organizationId } = parsed.data;
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));

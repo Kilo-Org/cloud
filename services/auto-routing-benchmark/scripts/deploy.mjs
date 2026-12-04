@@ -539,7 +539,12 @@ async function deploy() {
       return undefined;
     }
   };
+  // The bundle tag lets the deploy gate compare the live version with a later
+  // bundle. This Worker builds a container image, which the gate cannot hash, so
+  // it deploys every time; the tag still lands on the version it uploads.
+  const bundleTag = process.env.WRANGLER_DEPLOY_TAG;
   const deployArgs = ['deploy', '--message', `${CONTAINER_INPUTS_PREFIX}${inputs.hash}`];
+  if (bundleTag) deployArgs.push('--tag', bundleTag);
   const deployWithoutRollout = async () => {
     try {
       await runWrangler([...deployArgs, '--containers-rollout', 'none'], deployTimeoutMs);

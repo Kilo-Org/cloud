@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client, envs } from 'stytch';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -15,13 +16,23 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 const NEXT_PUBLIC_STYTCH_PROJECT_ENV = getEnvVariable('NEXT_PUBLIC_STYTCH_PROJECT_ENV');
 const STYTCH_PROJECT_ID = getEnvVariable('STYTCH_PROJECT_ID');
-const STYTCH_PROJECT_SECRET = getEnvVariable('STYTCH_PROJECT_SECRET');
 
-const client = new Client({
-  project_id: STYTCH_PROJECT_ID,
-  secret: STYTCH_PROJECT_SECRET,
-  env: NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test' ? envs.test : envs.live,
-});
+let cachedClient: { secret: string; client: Client } | undefined;
+
+/** The Stytch client for this request's secret, rebuilt when the read secret changes. */
+async function getStytchClient(): Promise<Client> {
+  const secret = await readServerSecret('STYTCH_PROJECT_SECRET').catch(() => {
+    throw new Error('Stytch credential unavailable');
+  });
+  if (cachedClient?.secret === secret) return cachedClient.client;
+  const client = new Client({
+    project_id: STYTCH_PROJECT_ID,
+    secret,
+    env: NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test' ? envs.test : envs.live,
+  });
+  cachedClient = { secret, client };
+  return client;
+}
 
 export const getStytchStatus = async (
   user: User,
@@ -31,7 +42,9 @@ export const getStytchStatus = async (
   if (user.has_validation_stytch !== null) return user.has_validation_stytch;
   if (!telemetryId) return null;
 
-  const fingerprintData = await client.fraud.fingerprint
+  const fingerprintData = await (
+    await getStytchClient()
+  ).fraud.fingerprint
     .lookup({
       telemetry_id: telemetryId,
       external_metadata: { external_id: user.google_user_email },

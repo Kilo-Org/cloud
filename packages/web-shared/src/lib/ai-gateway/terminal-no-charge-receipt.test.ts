@@ -42,7 +42,6 @@ function context(overrides: Partial<MicrodollarUsageContext> = {}): MicrodollarU
     custom_llm_pricing: null,
     promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     max_tokens: 5,
-    has_middle_out_transform: false,
     isStreaming: false,
     prior_microdollar_usage: 0,
     project_id: PROJECT,

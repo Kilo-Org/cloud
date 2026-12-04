@@ -1,4 +1,4 @@
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import { createOpenAICompatible, type OpenAICompatibleProvider } from '@ai-sdk/openai-compatible';
 import { generateText, jsonSchema, Output, zodSchema, type LanguageModel } from 'ai';
 import * as z from 'zod';
 
@@ -85,12 +85,12 @@ export async function resolveReviewMemoryModel(input: {
   return { modelSlug: parsed.data.model_slug || DEFAULT_CODE_REVIEW_MODEL };
 }
 
-export function createReviewMemoryGatewayProvider(input: {
+export async function createReviewMemoryGatewayProvider(input: {
   owner: ReviewMemoryOwner;
   actor: User;
   userAgent: string;
   fetch?: typeof globalThis.fetch;
-}) {
+}): Promise<OpenAICompatibleProvider> {
   const headers: Record<string, string> = {
     'User-Agent': input.userAgent,
     // Must be a value in FEATURE_VALUES or the gateway stores NULL (unattributed usage).
@@ -104,7 +104,7 @@ export function createReviewMemoryGatewayProvider(input: {
   return createOpenAICompatible({
     name: 'kilo-gateway',
     baseURL: `${APP_URL}/api/openrouter`,
-    apiKey: generateApiToken(
+    apiKey: await generateApiToken(
       input.actor,
       { internalApiUse: true },
       { expiresIn: TOKEN_EXPIRY.oneHour }
@@ -136,14 +136,14 @@ export async function createReviewMemoryGatewayForOwner(input: {
   userAgent: string;
 }): Promise<{
   modelSlug: string;
-  provider: ReturnType<typeof createReviewMemoryGatewayProvider>;
+  provider: OpenAICompatibleProvider;
 }> {
   const actor = await resolveReviewMemoryActor(input.owner);
   const { modelSlug } = await resolveReviewMemoryModel({
     owner: input.owner,
     platform: input.platform,
   });
-  const provider = createReviewMemoryGatewayProvider({
+  const provider = await createReviewMemoryGatewayProvider({
     owner: input.owner,
     actor,
     userAgent: input.userAgent,

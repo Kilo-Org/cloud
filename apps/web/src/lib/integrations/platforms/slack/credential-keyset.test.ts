@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const rsa = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -18,17 +19,9 @@ const ec = generateKeyPairSync('ec', {
 });
 const KEY_ID = 'slack-credential-key-v1';
 
-const mockConfig: { keyset: string | undefined } = { keyset: undefined };
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get SLACK_CREDENTIAL_KEYSET_JSON() {
-    return mockConfig.keyset;
-  },
-}));
-
 import {
   SlackCredentialKeysetError,
-  isSlackCredentialEncryptionConfigured,
+  SlackCredentialKeysetReadError,
   requireSlackCredentialKeyset,
   resetSlackCredentialKeysetCacheForTests,
 } from './credential-keyset';
@@ -43,82 +36,139 @@ function validKeyset() {
 describe('Slack credential keyset', () => {
   beforeEach(() => {
     resetSlackCredentialKeysetCacheForTests();
-    mockConfig.keyset = JSON.stringify(validKeyset());
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SLACK_CREDENTIAL_KEYSET_JSON: JSON.stringify(validKeyset()),
+    });
   });
 
-  it('accepts raw JSON', () => {
-    expect(requireSlackCredentialKeyset().active.keyId).toBe(KEY_ID);
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
-  it('accepts base64-encoded JSON', () => {
-    mockConfig.keyset = Buffer.from(JSON.stringify(validKeyset()), 'utf8').toString('base64');
-
-    expect(requireSlackCredentialKeyset().active.keyId).toBe(KEY_ID);
+  it('accepts raw JSON', async () => {
+    expect((await requireSlackCredentialKeyset()).active.keyId).toBe(KEY_ID);
   });
 
-  it('exposes the active key ID as the only private-key slot lookup target', () => {
-    const keyset = requireSlackCredentialKeyset();
+  it('accepts base64-encoded JSON', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = Buffer.from(
+      JSON.stringify(validKeyset()),
+      'utf8'
+    ).toString('base64');
+
+    expect((await requireSlackCredentialKeyset()).active.keyId).toBe(KEY_ID);
+  });
+
+  it('exposes the active key ID as the only private-key slot lookup target', async () => {
+    const keyset = await requireSlackCredentialKeyset();
 
     expect(keyset.privateKeys.active).toEqual({ keyId: KEY_ID });
     expect(keyset.privateKeys.decrypt).toEqual([{ keyId: KEY_ID, privateKeyPem: rsa.privateKey }]);
   });
 
-  it('reports unconfigured rather than throwing from the probe', () => {
-    mockConfig.keyset = undefined;
+  it('reports an unconfigured environment keyset', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = '';
 
-    expect(isSlackCredentialEncryptionConfigured()).toBe(false);
-    expect(() => requireSlackCredentialKeyset()).toThrow(SlackCredentialKeysetError);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
+
+  it.each([
+    ['unavailable', SlackCredentialKeysetReadError],
+    ['missing', SlackCredentialKeysetError],
+    ['not_granted', SlackCredentialKeysetError],
+    ['denied', SlackCredentialKeysetError],
+  ] as const)(
+    'classifies selected keyset failure %s, even when cached',
+    async (reason, ErrorClass) => {
+      const envKeyset = await requireSlackCredentialKeyset();
+      const originalReader = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(
+          async () => {
+            throw Object.assign(new Error('synthetic-private-detail'), { reason });
+          },
+          { fromSts: () => true }
+        )
+      );
+
+      try {
+        const read = requireSlackCredentialKeyset();
+        await expect(read).rejects.toBeInstanceOf(ErrorClass);
+        await expect(read).rejects.not.toHaveProperty('cause');
+        await expect(read).rejects.not.toThrow('synthetic-private-detail');
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalReader;
+      }
+      await expect(requireSlackCredentialKeyset()).resolves.toBe(envKeyset);
+    }
+  );
+
+  it.each(['', ' \t', 'synthetic-invalid-keyset'])(
+    'rejects unusable selected keyset %j',
+    async raw => {
+      const originalReader = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(Object.assign(async () => raw, { fromSts: () => true }));
+      try {
+        const read = requireSlackCredentialKeyset();
+        await expect(read).rejects.toBeInstanceOf(SlackCredentialKeysetError);
+        await expect(read).rejects.not.toHaveProperty('cause');
+        await expect(read).rejects.not.toThrow('synthetic-invalid-keyset');
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalReader;
+      }
+    }
+  );
 
   it.each([
     ['unparseable input', 'not json at all !!'],
     ['a missing active key', JSON.stringify({ decrypt: [] })],
-  ])('rejects %s', (_label, raw) => {
-    mockConfig.keyset = raw;
+  ])('rejects %s', async (_label, raw) => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = raw;
 
-    expect(() => requireSlackCredentialKeyset()).toThrow(SlackCredentialKeysetError);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 
-  it('rejects private key material in the active public key', () => {
-    mockConfig.keyset = JSON.stringify({
+  it('rejects private key material in the active public key', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = JSON.stringify({
       active: { keyId: KEY_ID, publicKeyPem: rsa.privateKey },
       decrypt: [{ keyId: KEY_ID, privateKeyPem: rsa.privateKey }],
     });
 
-    expect(() => requireSlackCredentialKeyset()).toThrow(SlackCredentialKeysetError);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 
-  it('rejects a non-RSA active key', () => {
-    mockConfig.keyset = JSON.stringify({
+  it('rejects a non-RSA active key', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = JSON.stringify({
       active: { keyId: KEY_ID, publicKeyPem: ec.publicKey },
       decrypt: [{ keyId: KEY_ID, privateKeyPem: rsa.privateKey }],
     });
 
-    expect(() => requireSlackCredentialKeyset()).toThrow(SlackCredentialKeysetError);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 
-  it('rejects a keyset that can encrypt but not decrypt its own writes', () => {
-    mockConfig.keyset = JSON.stringify({
+  it('rejects a keyset that can encrypt but not decrypt its own writes', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = JSON.stringify({
       active: { keyId: KEY_ID, publicKeyPem: rsa.publicKey },
       decrypt: [{ keyId: 'some-older-key', privateKeyPem: rsa.privateKey }],
     });
 
-    expect(() => requireSlackCredentialKeyset()).toThrow(SlackCredentialKeysetError);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 
-  it('rejects an active private key that does not match the active public key', () => {
-    mockConfig.keyset = JSON.stringify({
+  it('rejects an active private key that does not match the active public key', async () => {
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = JSON.stringify({
       active: { keyId: KEY_ID, publicKeyPem: rsa.publicKey },
       decrypt: [{ keyId: KEY_ID, privateKeyPem: otherRsa.privateKey }],
     });
 
-    expect(() => requireSlackCredentialKeyset()).toThrow(SlackCredentialKeysetError);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 
-  it('memoizes so repeated calls do not re-validate', () => {
-    const first = requireSlackCredentialKeyset();
-    mockConfig.keyset = 'now invalid';
+  it('memoizes so repeated calls do not re-validate', async () => {
+    const first = await requireSlackCredentialKeyset();
+    await expect(requireSlackCredentialKeyset()).resolves.toBe(first);
+    process.env.SLACK_CREDENTIAL_KEYSET_JSON = 'now invalid';
 
-    expect(requireSlackCredentialKeyset()).toBe(first);
+    await expect(requireSlackCredentialKeyset()).rejects.toThrow(SlackCredentialKeysetError);
   });
 });

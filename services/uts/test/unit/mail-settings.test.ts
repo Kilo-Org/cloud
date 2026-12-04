@@ -11,8 +11,8 @@ const config: UtsConfig = {
   environment: 'staging',
   endpoints: UTS_ENDPOINTS.staging,
   jurisdiction: 'eu',
-  secretsSource: 'worker',
   relyingParty: { rpId: 'staging-app.kilo.ai', origins: ['https://uts-staging.kiloapps.io'] },
+  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -73,7 +73,7 @@ describe('sender', () => {
 });
 
 describe('sign-in email text', () => {
-  const link = 'https://uts-staging.kiloapps.io/signin/email/link?token=T';
+  const link = 'https://uts-staging.kiloapps.io/signin/email/link#t=T';
   const expiresAt = new Date('2026-11-27T09:05:00Z');
 
   it('names the link, the code and the expiry', () => {

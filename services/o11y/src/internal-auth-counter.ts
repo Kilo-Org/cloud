@@ -4,7 +4,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
-import { readO11ySecret, type O11ySecretsEnv } from './secrets';
+import { readO11yAnalyticsToken, type O11ySecretsEnv } from './secrets';
 
 /**
  * Item 9 of the secrets design (section 9.4), read side. `notifications` and `usage-ingest` also
@@ -95,7 +95,7 @@ export async function summarizeInternalAuthCounter(
   const window = windowStartSeconds(scheduledTimeMs);
   let token: string;
   try {
-    token = await readO11ySecret(env, 'O11Y_CF_AE_API_TOKEN', ctx);
+    token = await readO11yAnalyticsToken(env, ctx);
   } catch {
     log('o11y_internal_auth_summary_failed', { reason: 'token' });
     return;

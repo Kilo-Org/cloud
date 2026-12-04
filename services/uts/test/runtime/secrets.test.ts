@@ -2,22 +2,23 @@ import { createExecutionContext } from 'cloudflare:test';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type Env, readConfig } from '../../src/env';
+import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { readUtsSecrets, type UtsSecrets } from '../../src/secrets';
 import { mailSettingsFor, signInConfigFor } from '../../src/signin/providers/config';
 import { config, env } from './test-env';
 
 /**
- * The runtime secrets (src/secrets.ts): the `worker` source reads only the Worker secrets, the `sts`
- * source only the UTS bundle, and a bundle STS cannot deliver makes the methods that need it answer
- * 503 while every other route keeps working. Synthetic values only; each source holds a different
- * value, so a read that reached the other source cannot pass.
+ * The runtime secrets (src/secrets.ts) come only from the UTS bundle: a bundle STS cannot deliver
+ * makes the methods that need it answer 503 while every other route keeps working, and no read
+ * ever reaches the legacy Worker secrets. Synthetic values only; the env also holds a legacy Worker
+ * secret of a different value for the same names, so a read that reached it cannot pass.
  */
 
 const WORKER_VALUE = 'worker-github-secret-fixture';
 const BUNDLE_VALUE = 'bundle-github-secret-fixture';
 const DEVICE_KEY = 'D'.repeat(43);
+const STAGING = { environment: 'staging' } as const;
 
 function okBundle(
   secrets: Record<string, string>,
@@ -58,14 +59,17 @@ function stsBinding(...answers: BundleResult[]) {
 
 const lifetime = () => ({ waitUntil: vi.fn() });
 
-/** The GitHub sign-in turned on by its client id, with a different secret in each source. */
-function sourcesEnv(source: 'worker' | 'sts', binding: BundleBinding): Env {
+/**
+ * The GitHub sign-in turned on by its client id, STS bound, and legacy Worker secrets of the
+ * GitHub and Google names still set, as in a deployed environment until they are deleted.
+ */
+function sourcesEnv(binding: BundleBinding) {
   return {
     ...env,
-    SECRETS_SOURCE: source,
     STS: binding,
     SIGNIN_GITHUB_CLIENT_ID: 'github-client-fixture',
     SIGNIN_GITHUB_CLIENT_SECRET: WORKER_VALUE,
+    SIGNIN_GOOGLE_CLIENT_SECRET: 'worker-google-secret-fixture',
     DEVICE_USER_CODE_KEY: DEVICE_KEY,
   };
 }
@@ -82,38 +86,7 @@ afterEach(() => {
 });
 
 describe('readUtsSecrets', () => {
-  it('reads the Worker secrets under the worker source and never calls STS', async () => {
-    const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }));
-    const read = await readUtsSecrets(
-      sourcesEnv('worker', sts.binding),
-      { secretsSource: 'worker' },
-      lifetime()
-    );
-    expect(read).toMatchObject({ status: 'read', source: 'worker' });
-    if (read.status !== 'read') return;
-    expect(read.values.SIGNIN_GITHUB_CLIENT_SECRET).toBe(WORKER_VALUE);
-    expect(sts.getBundle).not.toHaveBeenCalled();
-  });
-
-  it('reads secrets-store, the shared rollback value, as the worker source', async () => {
-    const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }));
-    const target: Env = { ...sourcesEnv('worker', sts.binding), SECRETS_SOURCE: 'secrets-store' };
-    const parsed = readConfig(target);
-    expect(parsed.secretsSource).toBe('worker');
-    const read = await readUtsSecrets(target, parsed, lifetime());
-    expect(read).toMatchObject({
-      status: 'read',
-      source: 'worker',
-      values: { SIGNIN_GITHUB_CLIENT_SECRET: WORKER_VALUE },
-    });
-    expect(sts.getBundle).not.toHaveBeenCalled();
-  });
-
-  it('refuses to start with any other source', () => {
-    expect(() => readConfig({ ...env, SECRETS_SOURCE: 'foo' })).toThrow(/SECRETS_SOURCE/);
-  });
-
-  it('reads only the bundle under the sts source; a missing or ungranted name is absent', async () => {
+  it('reads only the bundle; a missing or ungranted name is absent, never the Worker secret', async () => {
     const sts = stsBinding(
       okBundle(
         {
@@ -125,12 +98,8 @@ describe('readUtsSecrets', () => {
       )
     );
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const read = await readUtsSecrets(
-      sourcesEnv('sts', sts.binding),
-      { secretsSource: 'sts' },
-      lifetime()
-    );
-    expect(read).toMatchObject({ status: 'read', source: 'sts' });
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
+    expect(read).toMatchObject({ status: 'read' });
     if (read.status !== 'read') return;
     expect(read.values.SIGNIN_GITHUB_CLIENT_SECRET).toBe(BUNDLE_VALUE);
     expect(read.values).not.toHaveProperty('SIGNIN_GOOGLE_CLIENT_SECRET');
@@ -151,9 +120,7 @@ describe('readUtsSecrets', () => {
     vi.useFakeTimers();
     const sts = stsBinding(UNAVAILABLE);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const read = await pastFirstLoad(
-      readUtsSecrets(sourcesEnv('sts', sts.binding), { secretsSource: 'sts' }, lifetime())
-    );
+    const read = await pastFirstLoad(readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime()));
     expect(read).toEqual({ status: 'unavailable' });
   });
 
@@ -162,13 +129,13 @@ describe('readUtsSecrets', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }), UNAVAILABLE);
-    const target = sourcesEnv('sts', sts.binding);
-    const read = () => readUtsSecrets(target, { secretsSource: 'sts' }, lifetime());
+    const target = sourcesEnv(sts.binding);
+    const read = () => readUtsSecrets(target, STAGING, lifetime());
     expect(await read()).toMatchObject({ status: 'read' });
 
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
     const stale = await pastFirstLoad(read());
-    expect(stale).toMatchObject({ status: 'read', source: 'sts' });
+    expect(stale).toMatchObject({ status: 'read' });
     if (stale.status === 'read')
       expect(stale.values.SIGNIN_GITHUB_CLIENT_SECRET).toBe(BUNDLE_VALUE);
 
@@ -179,27 +146,28 @@ describe('readUtsSecrets', () => {
   it('keeps reading a copy STS reports stale', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }, [], true));
-    const read = await readUtsSecrets(
-      sourcesEnv('sts', sts.binding),
-      { secretsSource: 'sts' },
-      lifetime()
-    );
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
     expect(read).toMatchObject({
       status: 'read',
+      stale: true,
       values: { SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE },
     });
   });
 
-  it('reads no values when STS refuses the workload or STS is not bound', async () => {
+  it('reads no values when STS refuses the workload or staging has no STS binding', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const denied = stsBinding({ status: 'denied', reason: 'unknown_workload' });
-    expect(
-      await readUtsSecrets(sourcesEnv('sts', denied.binding), { secretsSource: 'sts' }, lifetime())
-    ).toEqual({ status: 'read', source: 'sts', values: {} });
-    const { STS: _sts, ...unbound } = sourcesEnv('sts', denied.binding);
-    expect(await readUtsSecrets(unbound, { secretsSource: 'sts' }, lifetime())).toEqual({
+    expect(await readUtsSecrets(sourcesEnv(denied.binding), STAGING, lifetime())).toEqual({
       status: 'read',
-      source: 'sts',
+      values: {},
+    });
+    // A local bundle var is ignored outside development.
+    const { STS: _sts, ...unbound } = {
+      ...sourcesEnv(denied.binding),
+      UTS_LOCAL_SECRETS: JSON.stringify({ SIGNIN_GITHUB_CLIENT_SECRET: 'local-fixture' }),
+    };
+    expect(await readUtsSecrets(unbound, STAGING, lifetime())).toEqual({
+      status: 'read',
       values: {},
     });
     const reasons = errors.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown);
@@ -207,6 +175,52 @@ describe('readUtsSecrets', () => {
       { event: 'uts.secrets.unavailable', source: 'sts', reason: 'denied' },
       { event: 'uts.secrets.unavailable', source: 'sts', reason: 'not_bound' },
     ]);
+  });
+});
+
+describe('the local bundle of a development run', () => {
+  it('reads UTS_LOCAL_SECRETS through the bundle client where STS is not bound', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { STS: _sts, ...local } = {
+      ...sourcesEnv(stsBinding(UNAVAILABLE).binding),
+      UTS_LOCAL_SECRETS: JSON.stringify({ SIGNIN_GITHUB_CLIENT_SECRET: 'local-github-fixture' }),
+    };
+    expect(await readUtsSecrets(local, config, lifetime())).toEqual({
+      status: 'read',
+      values: { SIGNIN_GITHUB_CLIENT_SECRET: 'local-github-fixture' },
+    });
+  });
+
+  it('reads no values while UTS_LOCAL_SECRETS is unset, never the Worker secrets', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { STS: _sts, ...local } = sourcesEnv(stsBinding(UNAVAILABLE).binding);
+    expect(await readUtsSecrets(local, config, lifetime())).toEqual({
+      status: 'read',
+      values: {},
+    });
+  });
+
+  it('refuses a UTS_LOCAL_SECRETS that is not JSON or names an unknown secret, naming no value', async () => {
+    for (const value of ['{', JSON.stringify({ SIGNIN_GITHUB_CLIENT_SECRT: 'local-fixture' })]) {
+      const read = readUtsSecrets({ UTS_LOCAL_SECRETS: value }, config, lifetime());
+      await expect(read).rejects.toThrow(/UTS_LOCAL_SECRETS/);
+      await expect(read).rejects.not.toThrow(/local-fixture/);
+    }
+  });
+
+  it('quotes no part of a UTS_LOCAL_SECRETS that is not JSON, in the error or its cause', async () => {
+    const secret = 'gh-local-secret-fixture';
+    const malformed = `{"SIGNIN_GITHUB_CLIENT_SECRET":${secret}}`;
+    // The runtime's own parse error quotes the input around the bad token, the value included.
+    expect(() => JSON.parse(malformed)).toThrow(/gh-local/);
+    const error = await readUtsSecrets({ UTS_LOCAL_SECRETS: malformed }, config, lifetime()).catch(
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) return;
+    expect(error.message).toBe('UTS_LOCAL_SECRETS is not JSON');
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message} ${String(error.cause)}`).not.toContain('gh-local');
   });
 });
 
@@ -237,7 +251,6 @@ describe('sign-in provider states from the secrets read', () => {
   it('turns a provider on from its bundle secret', () => {
     const github = settings({
       status: 'read',
-      source: 'sts',
       values: { SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE },
     }).github;
     expect(github).toMatchObject({
@@ -247,7 +260,7 @@ describe('sign-in provider states from the secrets read', () => {
   });
 
   it('makes a provider whose secret is absent from the bundle misconfigured, naming it', () => {
-    const providers = settings({ status: 'read', source: 'sts', values: {} });
+    const providers = settings({ status: 'read', values: {} });
     expect(providers.google).toEqual({
       status: 'misconfigured',
       missing: ['SIGNIN_GOOGLE_CLIENT_SECRET'],
@@ -262,7 +275,7 @@ describe('sign-in provider states from the secrets read', () => {
   });
 });
 
-describe('the mint Worker under the sts source', () => {
+describe('the mint Worker on its STS bundle', () => {
   const fetchMint = (path: string, target: Env, init?: RequestInit) =>
     handleRequest(
       new Request(`${config.endpoints.issuer}${path}`, init),
@@ -270,12 +283,42 @@ describe('the mint Worker under the sts source', () => {
       createExecutionContext()
     );
 
-  it('answers a provider start 503 while STS gives no bundle, never using the Worker secret', async () => {
+  const appleEnv = (enabled?: string): Env => ({
+    ...sourcesEnv(stsBinding(okBundle({ SIGNIN_APPLE_PRIVATE_KEY: 'apple-key-fixture' })).binding),
+    SIGNIN_APPLE_ENABLED: enabled,
+    SIGNIN_APPLE_CLIENT_ID: 'apple-client-fixture',
+    SIGNIN_APPLE_TEAM_ID: 'APPLE_TEAM',
+    SIGNIN_APPLE_KEY_ID: 'APPLE_KEY',
+  });
+
+  it.each([undefined, 'false', 'yes'])(
+    'hides Apple and returns 404 for its start and form callback with the switch set to %s',
+    async enabled => {
+      const target = appleEnv(enabled);
+      const page = await fetchMint('/signin/done', target);
+      expect(page.status).toBe(200);
+      expect(await page.text()).not.toContain('/signin/oauth/apple/start');
+      expect((await fetchMint('/signin/oauth/apple/start', target)).status).toBe(404);
+      const callback = await fetchMint('/signin/oauth/apple/callback', target, {
+        method: 'POST',
+        body: new URLSearchParams({ code: 'fixture', state: 'S'.repeat(43) }),
+      });
+      expect(callback.status).toBe(404);
+    }
+  );
+
+  it('lists Apple when the switch is exactly true and its credentials are available', async () => {
+    const page = await fetchMint('/signin/done', appleEnv('true'));
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('href="/signin/oauth/apple/start?');
+  });
+
+  it('answers a provider start 503 while STS gives no bundle, never using the legacy Worker secret', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const sts = stsBinding(UNAVAILABLE);
     const response = await pastFirstLoad(
-      fetchMint('/signin/oauth/github/start', sourcesEnv('sts', sts.binding))
+      fetchMint('/signin/oauth/github/start', sourcesEnv(sts.binding))
     );
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).not.toBeNull();
@@ -284,7 +327,7 @@ describe('the mint Worker under the sts source', () => {
   it('answers the device grant 503 and leaves it out of uncached metadata while STS gives no bundle', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const target = sourcesEnv('sts', stsBinding(UNAVAILABLE).binding);
+    const target = sourcesEnv(stsBinding(UNAVAILABLE).binding);
     const device = await pastFirstLoad(
       fetchMint('/device_authorization', target, {
         method: 'POST',
@@ -301,12 +344,12 @@ describe('the mint Worker under the sts source', () => {
     expect(await metadata.json()).not.toHaveProperty('device_authorization_endpoint');
   });
 
-  it('lists the device grant from the bundle key under the sts source', async () => {
+  it('lists the device grant from the bundle key', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ DEVICE_USER_CODE_KEY: DEVICE_KEY }));
     const metadata = await fetchMint(
       '/.well-known/oauth-authorization-server',
-      sourcesEnv('sts', sts.binding)
+      sourcesEnv(sts.binding)
     );
     expect(metadata.headers.get('Cache-Control')).toBe('public, max-age=300');
     expect(await metadata.json()).toHaveProperty('device_authorization_endpoint');
@@ -314,7 +357,7 @@ describe('the mint Worker under the sts source', () => {
 
   it('serves a refresh without reading the secrets', async () => {
     const sts = stsBinding(UNAVAILABLE);
-    const response = await fetchMint('/token', sourcesEnv('sts', sts.binding), {
+    const response = await fetchMint('/token', sourcesEnv(sts.binding), {
       method: 'POST',
       body: new URLSearchParams({ grant_type: 'refresh_token' }),
     });

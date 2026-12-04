@@ -1,14 +1,16 @@
 import { after } from 'next/server';
 import {
   O11Y_API_METRICS_SENDER_AUTH,
-  O11Y_KILO_GATEWAY_CLIENT_SECRET,
   O11Y_SERVICE_URL,
+  STS_URL,
 } from '@kilocode/web-shared/lib/config.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { resolveApiMetricsSender } from './api-metrics-sender';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
 
 export type ApiMetricsTokens = {
@@ -148,12 +150,18 @@ const apiMetricsSender = (() => {
   return resolveApiMetricsSender({
     auth: O11Y_API_METRICS_SENDER_AUTH,
     url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
-    secret: O11Y_KILO_GATEWAY_CLIENT_SECRET,
     runtime: process.env,
   });
 })();
 
-const sends = apiMetricsSender.kind === 'legacy' || apiMetricsSender.kind === 'sts';
+function sends(): boolean {
+  return (
+    apiMetricsSender.kind === 'sts' ||
+    (apiMetricsSender.kind === 'legacy' &&
+      (serverSecretFromSts('O11Y_KILO_GATEWAY_CLIENT_SECRET') ||
+        Boolean(getEnvVariable('O11Y_KILO_GATEWAY_CLIENT_SECRET'))))
+  );
+}
 
 let senderStateReported = false;
 
@@ -228,10 +236,17 @@ async function stsAuthorization(
 ): Promise<{ authorization: string } | null> {
   let read: ApiMetricsTokenRead;
   try {
-    // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
-    // Vercel OIDC exchange or the STS contracts on this hot path.
-    const { apiMetricsToken } = await import('./api-metrics-sts');
-    read = await apiMetricsToken(environment);
+    // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client or the
+    // Vercel OIDC exchange.
+    const [{ apiMetricsToken }, { stsIssuerOfDeployment }] = await Promise.all([
+      import('./api-metrics-sts'),
+      import('@kilocode/web-shared/lib/sts-secret-transport'),
+    ]);
+    // o11y's local origin verifies the issuer this deployment names (`sts-local`'s loopback one on
+    // a local run); a deployment that names none mints from its environment's.
+    read = await apiMetricsToken(
+      stsIssuerOfDeployment(process.env, STS_URL) ?? STS_ISSUERS[environment]
+    );
   } catch (error) {
     read = {
       kind: 'failed',
@@ -245,11 +260,15 @@ async function stsAuthorization(
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'legacy' && sender.kind !== 'sts') return;
-  const credential =
-    sender.kind === 'legacy'
-      ? { 'X-O11Y-ADMIN-TOKEN': sender.secret }
-      : await stsAuthorization(sender.environment);
-  if (credential === null) return;
+  let credential;
+  if (sender.kind === 'legacy') {
+    const secret = await readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET').catch(() => null);
+    if (!secret) return;
+    credential = { 'X-O11Y-ADMIN-TOKEN': secret };
+  } else {
+    credential = await stsAuthorization(sender.environment);
+    if (credential === null) return;
+  }
 
   await fetch(sender.url, {
     method: 'POST',
@@ -266,7 +285,7 @@ async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
 }
 
 export function emitApiMetrics(params: ApiMetricsParams) {
-  if (!sends) {
+  if (!sends()) {
     reportSenderStateOnce();
     return;
   }
@@ -285,7 +304,7 @@ export function emitApiMetricsForResponse(
   statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null>,
   requestStartedAt: number
 ) {
-  if (!sends) {
+  if (!sends()) {
     reportSenderStateOnce();
     return;
   }

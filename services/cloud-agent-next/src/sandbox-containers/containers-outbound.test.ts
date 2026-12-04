@@ -14,20 +14,20 @@ vi.mock('../sandbox-outbound.js', () => ({
 
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
-import { ContainersOutbound, type ContainersOutboundProps } from './containers-outbound.js';
-import type { getSentryConfig } from '../shared/sentry.js';
+import {
+  ContainersOutbound,
+  type ContainersOutboundEnv,
+  type ContainersOutboundProps,
+} from './containers-outbound.js';
 import {
   RUNTIME_PROXY_ORIGIN_HEADER,
   runtimeProxyOriginProof,
 } from '../runtime-credential-proxy-origin.js';
 
-function outbound(
-  props: ContainersOutboundProps,
-  env: Partial<Cloudflare.Env> & Parameters<typeof getSentryConfig>[0] = {}
-) {
+function outbound(props: ContainersOutboundProps, env: Partial<ContainersOutboundEnv> = {}) {
   return new ContainersOutbound(
     { props } as ExecutionContext<ContainersOutboundProps>,
-    env as Cloudflare.Env & Parameters<typeof getSentryConfig>[0]
+    env as ContainersOutboundEnv
   );
 }
 
@@ -46,7 +46,7 @@ function auditFixture() {
   const recordEgressRequest = vi.fn(async (_input: unknown) => undefined);
   const get = vi.fn(() => ({ recordEgressRequest }));
   const idFromString = vi.fn((id: string) => id);
-  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as Cloudflare.Env;
+  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as ContainersOutboundEnv;
   const props = {
     containerId: 'container-1',
     allocationRef: 'allocation-1',
@@ -415,7 +415,7 @@ describe('ContainersOutbound egress enforcement', () => {
       {
         props: { containerId: 'container-1', egressAllowlist: [] },
       } as unknown as ExecutionContext<ContainersOutboundProps>,
-      { EGRESS_ALLOWLIST: 'example.com' } as unknown as Cloudflare.Env
+      { EGRESS_ALLOWLIST: 'example.com' } as unknown as ContainersOutboundEnv
     );
     const response = await worker.fetch(
       new Request('https://example.com/', {
@@ -605,7 +605,7 @@ describe('ContainersOutbound egress enforcement', () => {
     const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
     const worker = outbound(
       { containerId: 'container-1', egressAllowlist: ['session-sync.kiloapps.io'] },
-      { SESSION_SYNC: { fetch: sessionSync } } as unknown as Partial<Cloudflare.Env>
+      { SESSION_SYNC: { fetch: sessionSync } } as unknown as Partial<ContainersOutboundEnv>
     );
     const synced = await worker.fetch(
       new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', { method: 'PUT' })
@@ -641,7 +641,7 @@ describe('ContainersOutbound runtime proxy origin', () => {
   const env = {
     NEXTAUTH_SECRET: 'origin-test-secret',
     WORKER_URL: 'https://control.example.com',
-  } as unknown as Cloudflare.Env;
+  } as Partial<ContainersOutboundEnv>;
 
   async function forwardedHeader(url: string): Promise<string | null | undefined> {
     await outbound({ containerId: 'container-1' }, env).fetch(
@@ -664,7 +664,7 @@ describe('ContainersOutbound runtime proxy origin', () => {
     const worker = outbound({ containerId: 'container-1' }, {
       ...env,
       SESSION_SYNC: { fetch: sessionSync },
-    } as unknown as Cloudflare.Env);
+    } as unknown as Partial<ContainersOutboundEnv>);
     await worker.fetch(
       new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic/batches', {
         method: 'POST',

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleQueue } from './consumer';
-import { secretsComparison } from './secrets-compare';
 import { resetStsReadMarkerForTest, STS_SOURCE_READ_EVENT } from './secrets';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
@@ -49,6 +48,8 @@ function createMockEnv(
       idFromName,
       get: vi.fn().mockReturnValue(idempotencyStub),
     },
+    // Local development reads the Secrets Store binding above.
+    WORKER_ENV: 'development',
   } as unknown as AppEnv;
   return { env, queueSend, idFromName };
 }
@@ -655,123 +656,11 @@ describe('handleQueue', () => {
     });
   });
 
-  describe('source comparison cue', () => {
-    it('hands over the key the status lookup sent only after KiloClaw accepts it', async () => {
-      const accepted = vi.spyOn(secretsComparison, 'accepted');
-      const kiloclawFetch = mockKiloclawResponses(
-        {
-          flyAppName: 'test-app',
-          flyMachineId: 'machine-abc',
-          status: 'running',
-          gmailNotificationsEnabled: true,
-        },
-        'gw-token-xyz'
-      );
-      const { env, queueSend } = createMockEnv(kiloclawFetch);
-      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
-      const msg = createMockMessage({
-        userId: TEST_USER,
-        pubSubBody: TEST_PUBSUB_BODY,
-        messageId: TEST_MESSAGE_ID,
-      });
-      const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
-
-      await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
-
-      expect(accepted).toHaveBeenCalledOnce();
-      const [acceptedEnv, lifetime, key] = accepted.mock.calls[0];
-      expect(acceptedEnv).toBe(env);
-      expect(lifetime()).toBe(ctx);
-      // The exact value the successful status lookup sent.
-      const [statusRequest] = kiloclawFetch.mock.calls[0] as [Request];
-      expect(new URL(statusRequest.url).pathname).toBe('/api/platform/status');
-      expect(key).toEqual({
-        route: 'queue',
-        selected: statusRequest.headers.get('x-internal-api-key'),
-      });
-      expect(key.selected).toBe('test-internal-secret');
-      // Comparison is off without SECRETS_COMPARE_ENABLED: nothing scheduled, delivery unchanged.
-      expect(ctx.waitUntil).not.toHaveBeenCalled();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      expect(msg.ack).toHaveBeenCalledOnce();
-      expect(queueSend).not.toHaveBeenCalled();
-    });
-
-    it('keeps an accepted message unchanged when waitUntil refuses the comparison', async () => {
-      const accepted = vi.spyOn(secretsComparison, 'accepted');
-      const kiloclawFetch = mockKiloclawResponses(
-        {
-          flyAppName: 'test-app',
-          flyMachineId: 'machine-abc',
-          status: 'running',
-          gmailNotificationsEnabled: true,
-        },
-        'gw-token-xyz'
-      );
-      const { env, queueSend } = createMockEnv(kiloclawFetch);
-      const getBundle = vi.fn();
-      Object.assign(env, { SECRETS_COMPARE_ENABLED: 'true', STS: { getBundle } });
-      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
-      const msg = createMockMessage({
-        userId: TEST_USER,
-        pubSubBody: TEST_PUBSUB_BODY,
-        messageId: TEST_MESSAGE_ID,
-      });
-      const waitUntil = vi.fn(() => {
-        throw new Error('waitUntil is not available');
-      });
-      const ctx = { waitUntil, passThroughOnException: vi.fn() };
-
-      await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
-
-      expect(accepted).toHaveBeenCalledOnce();
-      expect(waitUntil).toHaveBeenCalledOnce();
-      expect(getBundle).not.toHaveBeenCalled();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      // Status and gateway token; the fixture body carries no historyId to report.
-      expect(kiloclawFetch).toHaveBeenCalledTimes(2);
-      expect(msg.ack).toHaveBeenCalledOnce();
-      expect(msg.retry).not.toHaveBeenCalled();
-      expect(queueSend).not.toHaveBeenCalled();
-    });
-
-    it.each([403, 500])(
-      'starts no comparison after a status lookup answering %i and keeps the existing retry',
-      async status => {
-        const accepted = vi.spyOn(secretsComparison, 'accepted');
-        const kiloclawFetch = vi.fn(() => Promise.resolve(new Response('refused', { status })));
-        const { env, queueSend } = createMockEnv(kiloclawFetch);
-        // Comparison on, with a broker that would answer: only the acceptance guard can stop it.
-        const getBundle = vi.fn();
-        Object.assign(env, { SECRETS_COMPARE_ENABLED: 'true', STS: { getBundle } });
-        globalThis.fetch = vi.fn();
-        const msg = createMockMessage({
-          userId: TEST_USER,
-          pubSubBody: TEST_PUBSUB_BODY,
-          messageId: TEST_MESSAGE_ID,
-        });
-        const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
-
-        await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
-
-        expect(accepted).not.toHaveBeenCalled();
-        expect(ctx.waitUntil).not.toHaveBeenCalled();
-        expect(getBundle).not.toHaveBeenCalled();
-        expect(kiloclawFetch).toHaveBeenCalledOnce();
-        expect(globalThis.fetch).not.toHaveBeenCalled();
-        expect(queueSend).toHaveBeenCalledWith(
-          expect.objectContaining({ attempt: 1 }),
-          expect.objectContaining({ delaySeconds: 60 })
-        );
-        expect(msg.ack).toHaveBeenCalledOnce();
-      }
-    );
-  });
-
-  describe('under the production sts source', () => {
+  describe('in production', () => {
     /**
-     * The production source settings on `env`, a broker answering `served` (or refusing the
-     * name), and a legacy binding that must stay unread.
+     * Production's `WORKER_ENV` on `env`, a broker answering `served` (or refusing the name), and
+     * a legacy binding that must stay unread. The removed source switch and comparison flag are
+     * left set towards the Secrets Store and on, to show neither is read any more.
      */
     function useSts(env: AppEnv, served: string | null) {
       const getBundle = vi.fn(async () => ({
@@ -786,8 +675,9 @@ describe('handleQueue', () => {
       }));
       const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
       Object.assign(env, {
-        SECRETS_SOURCE: 'sts',
-        SECRETS_COMPARE_ENABLED: 'false',
+        WORKER_ENV: 'production',
+        SECRETS_SOURCE: 'secrets-store',
+        SECRETS_COMPARE_ENABLED: 'true',
         STS: { getBundle },
         INTERNAL_API_SECRET: { get: legacyGet },
       });
@@ -808,7 +698,6 @@ describe('handleQueue', () => {
 
     it('sends the bundle key on every KiloClaw call and acks the delivered message', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-      const accepted = vi.spyOn(secretsComparison, 'accepted');
       const kiloclawFetch = mockKiloclawResponses(
         {
           flyAppName: 'test-app',
@@ -845,9 +734,8 @@ describe('handleQueue', () => {
       expect(queueSend).not.toHaveBeenCalled();
       expect(sts.getBundle).toHaveBeenCalledOnce();
       expect(sts.legacyGet).not.toHaveBeenCalled();
-      // The selected-source marker, not a comparison: the switch turns the comparison off.
+      // The production marker, and no background comparison despite the leftover flag.
       expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
-      expect(accepted).toHaveBeenCalledOnce();
       expect(ctx.waitUntil).not.toHaveBeenCalled();
       expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal-secret');
     });
@@ -879,5 +767,71 @@ describe('handleQueue', () => {
       expect(globalThis.fetch).not.toHaveBeenCalled();
       expect(markerLines(log)).toEqual([]);
     });
+
+    it.each([403, 500])(
+      'keeps the backoff retry when the status lookup answers %i to the bundle key',
+      async status => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const kiloclawFetch = vi.fn((_req: Request) =>
+          Promise.resolve(new Response('refused', { status }))
+        );
+        const { env, queueSend } = createMockEnv(kiloclawFetch);
+        const sts = useSts(env, 'bundle-internal-secret');
+        globalThis.fetch = vi.fn();
+        const msg = createMockMessage({
+          userId: TEST_USER,
+          pubSubBody: TEST_PUBSUB_BODY,
+          messageId: TEST_MESSAGE_ID,
+        });
+        const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
+
+        await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
+
+        expect(kiloclawFetch).toHaveBeenCalledOnce();
+        expect(kiloclawFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBe(
+          'bundle-internal-secret'
+        );
+        expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+          { delaySeconds: 60 }
+        );
+        expect(msg.ack).toHaveBeenCalledOnce();
+        expect(msg.retry).not.toHaveBeenCalled();
+        expect(sts.legacyGet).not.toHaveBeenCalled();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expect(ctx.waitUntil).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([undefined, 'staging', 'sts'])(
+      'keeps the backoff retry without any read or lookup under WORKER_ENV %j',
+      async environment => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const kiloclawFetch = vi.fn();
+        const { env, queueSend } = createMockEnv(kiloclawFetch);
+        const sts = useSts(env, 'bundle-internal-secret');
+        Object.assign(env, { WORKER_ENV: environment });
+        globalThis.fetch = vi.fn();
+        const msg = createMockMessage({
+          userId: TEST_USER,
+          pubSubBody: TEST_PUBSUB_BODY,
+          messageId: TEST_MESSAGE_ID,
+        });
+
+        await handleQueue(createBatch([msg]), env);
+
+        expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+          { delaySeconds: 60 }
+        );
+        expect(msg.ack).toHaveBeenCalledOnce();
+        expect(msg.retry).not.toHaveBeenCalled();
+        expect(sts.getBundle).not.toHaveBeenCalled();
+        expect(sts.legacyGet).not.toHaveBeenCalled();
+        expect(kiloclawFetch).not.toHaveBeenCalled();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      }
+    );
   });
 });

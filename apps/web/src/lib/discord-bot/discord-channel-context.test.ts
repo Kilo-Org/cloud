@@ -1,11 +1,9 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'bot-token',
-}));
-
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+import { captureException } from '@sentry/nextjs';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   formatDiscordConversationContextForPrompt,
   getDiscordConversationContext,
@@ -14,6 +12,11 @@ import {
 
 describe('getDiscordConversationContext', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'bot-token' });
+  });
+
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 
@@ -76,6 +79,60 @@ describe('getDiscordConversationContext', () => {
       'https://discord.com/api/v10/channels/111111111111111111/messages?limit=1',
       { headers: { Authorization: 'Bot bot-token' } }
     );
+  });
+
+  it('reports malformed channel JSON and message shape with fixed Sentry diagnostics', async () => {
+    const marker = 'synthetic-discord-context-marker';
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(marker))
+      .mockResolvedValueOnce(Response.json([{ content: marker, author: null }]));
+
+    const result = await getDiscordConversationContext({
+      channelId: '111111111111111111',
+      guildId: '222222222222222222',
+      userId: '333333333333333333',
+      messageId: '444444444444444444',
+    });
+    expect(result).toEqual({
+      channel: null,
+      recentMessages: [],
+      errors: [
+        'channel info: Discord API returned invalid payload',
+        'channel messages: Discord API returned invalid payload',
+      ],
+    });
+    expect(captureException).toHaveBeenCalledWith(
+      new Error('Failed to fetch Discord conversation context'),
+      expect.objectContaining({ extra: expect.objectContaining({ errors: result.errors }) })
+    );
+    expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain(marker);
+  });
+
+  it('returns fixed errors without dispatching on a malformed selected token', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-bot\r\ninvalid', {
+        fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN',
+      })
+    );
+    try {
+      const result = await getDiscordConversationContext({
+        channelId: '111111111111111111',
+        guildId: '222222222222222222',
+        userId: '333333333333333333',
+        messageId: '444444444444444444',
+      });
+      expect(result.errors).toEqual([
+        'channel info: Discord API request failed',
+        'channel messages: Discord API request failed',
+      ]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
   });
 });
 

@@ -26,7 +26,7 @@ export async function createCallerForUser(
     controlPlaneStartedAt: opts?.controlPlaneStartedAt,
     headersList: new Headers({
       ...opts?.headers,
-      Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }
@@ -37,6 +37,8 @@ export async function createSessionCallerForUser(
   opts?: {
     webSessionId?: string;
     webSessionPepper?: string | null;
+    browserSessionFamily?: 'uts';
+    interactiveUtsBrowser?: true;
     headers?: Record<string, string>;
   }
 ) {
@@ -50,7 +52,34 @@ export async function createSessionCallerForUser(
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
+    ...(opts?.browserSessionFamily === 'uts' && {
+      browserSessionFamily: 'uts' as const,
+      scopedUtsBrowserSession: true as const,
+    }),
+    ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
     headersList: new Headers(opts?.headers),
+  });
+}
+
+/** Test-only caller for the mobile app's UTS access-token bearer. */
+export async function createUtsBearerCallerForUser(
+  userId: string,
+  opts?: { headers?: Record<string, string> }
+) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createCaller({
+    user,
+    credential: 'human_bearer',
+    authViaToken: true,
+    userBearerFamily: 'uts' as const,
+    headersList: new Headers(
+      opts?.headers ?? {
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      }
+    ),
   });
 }
 
@@ -65,7 +94,7 @@ export async function createBearerCallerForUser(userId: string) {
     credential: 'human_bearer',
     authViaToken: true,
     headersList: new Headers({
-      Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }
@@ -82,7 +111,7 @@ export async function createNativeCallerForUser(userId: string, deviceSessionId:
     credential: 'human_bearer',
     authViaToken: true,
     headersList: new Headers({
-      Authorization: `Bearer ${generateApiToken(user, { deviceSessionId }, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      Authorization: `Bearer ${await generateApiToken(user, { deviceSessionId }, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
   });
 }

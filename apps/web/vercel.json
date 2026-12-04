@@ -28,7 +28,7 @@
       "requestMethod": "GET"
     },
     "cleanup-api-request-log": {
-      "schedule": "*/5 * * * *",
+      "schedule": "0 * * * *",
       "path": "/api/cron/cleanup-api-request-log",
       "requestMethod": "GET"
     },
@@ -60,6 +60,16 @@
     "cleanup-device-auth": {
       "schedule": "0 3 * * *",
       "path": "/api/cron/cleanup-device-auth",
+      "requestMethod": "GET"
+    },
+    "reconcile-uts-browser-retirement": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/uts-browser-retirement",
+      "requestMethod": "GET"
+    },
+    "uts-web-authority": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/uts-web-authority",
       "requestMethod": "GET"
     },
     "cleanup-stale-analyses": {
@@ -242,9 +252,9 @@
       "path": "/api/cron/prune-spend-alert-hourly",
       "requestMethod": "GET"
     },
-    "leaderboard-usage-hourly-rollup": {
-      "schedule": "*/15 * * * *",
-      "path": "/api/cron/leaderboard-usage-hourly-rollup",
+    "usage-hourly-rollup": {
+      "schedule": "7,22,37,52 * * * *",
+      "path": "/api/cron/usage-hourly-rollup",
       "requestMethod": "GET"
     },
     "code-review-outcome-aggregate": {

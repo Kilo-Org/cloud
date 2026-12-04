@@ -13,8 +13,8 @@ export type InboundEmailQueueMessage = {
 
 export type AppEnv = Env & {
   INBOUND_EMAIL_QUEUE: Queue<InboundEmailQueueMessage>;
-  // `wrangler types` has not run for the SecretsBroker binding yet; this is its RPC shape
-  // (packages/secrets-client `BundleBinding`). Absent until the binding deploys.
+  // worker-configuration.d.ts predates the SecretsBroker binding and WORKER_ENV; this is the
+  // binding's RPC shape (packages/secrets-client `BundleBinding`).
   STS?: BundleBinding;
-  SECRETS_SOURCE?: string;
+  WORKER_ENV?: string;
 };

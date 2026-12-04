@@ -152,6 +152,22 @@ afterEach(() => {
 });
 
 describe('refreshMetadataCache', () => {
+  it('does not log a credential echoed by metadata transport errors', async () => {
+    const url = openRouterGatewayModelsSource.url;
+    respond(url, () => {
+      throw new Error('synthetic-credential-marker', {
+        cause: new Error('synthetic-credential-marker'),
+      });
+    });
+
+    await refreshMetadataCache();
+
+    expect(console.error).toHaveBeenCalledWith(`[refresh-metadata-cache] refreshing ${url} failed`);
+    expect(jest.mocked(console.error).mock.calls.flat().map(String).join()).not.toContain(
+      'synthetic-credential-marker'
+    );
+  });
+
   it('stores every fetched body once and bumps updated_at', async () => {
     const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
     const catalog = { ...modelsDevCatalog(), openrouter: { models: {} } };

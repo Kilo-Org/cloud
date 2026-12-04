@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server';
 import * as z from 'zod';
 import { MAX_SEMVER_LENGTH } from '@/lib/organizations/guardrails/version-spec';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   evaluateAndRecordMcpConnections,
   MCP_CONNECT_CLIENTS,
@@ -56,6 +57,7 @@ export async function POST(
   const organizationId = (await params).id;
   const { success, data, nextResponse } = await getAuthorizedOrgContext(organizationId, undefined, {
     requestMethod: request.method,
+    uts: KILO_API_UTS_SCOPES.organizationsWrite,
   });
   if (!success) {
     return nextResponse;

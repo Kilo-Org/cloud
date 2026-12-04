@@ -17,6 +17,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
     getDirectByokCatalogModelId: jest.fn().mockResolvedValue(null),
     getDirectByokModelChatApis: actual.getDirectByokModelChatApis,
     getDirectByokPolicyProviderId: actual.getDirectByokPolicyProviderId,
+    getDirectByokPolicyTarget: actual.getDirectByokPolicyTarget,
+    getByokPrivateProviders: actual.getByokPrivateProviders,
     supportsCatalogMode: jest.fn(() => true),
   };
 });
@@ -29,7 +31,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
     jest
       .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
       .isGatewayUserByokEligibleModel(modelId),
-  getByokCredentials: jest.fn().mockResolvedValue([]),
+  getByokCredentials: jest.fn().mockResolvedValue({ kind: 'credentials', credentials: [] }),
   getStoredByokKeys: jest.fn(async () => ({
     keys: [],
     decrypt: async () => {
@@ -43,6 +45,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
+  readOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),

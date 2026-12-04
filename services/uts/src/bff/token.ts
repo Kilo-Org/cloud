@@ -1,8 +1,12 @@
 import {
   UTS_ACCESS_TOKEN_TOKEN_TYPE,
+  UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_GRANT_TYPES,
   UTS_JWT_TOKEN_TYPE,
+  isPersonalRuntimeControlScope,
 } from '@kilocode/uts-contracts';
 import { failureResponse, oauthError } from '../oauth/errors';
 import { type Params, targetMismatch } from '../oauth/params';
@@ -25,13 +29,17 @@ import {
 import { tokenResponseBody } from '../token/mint';
 import {
   type JtiUse,
+  type ClientAuthentication,
+  type ClientKeys,
   type LegacySessionClaims,
   authenticateWebClient,
+  browserRecoveryCodeChallenge,
+  verifyBrowserRecoveryRequest,
   verifyLegacySessionToken,
 } from './client-auth';
 import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
-import { invalidClient, sessionFields, webClientUnavailable } from './responses';
+import { invalidClient, invalidSession, sessionFields, webClientUnavailable } from './responses';
 import type { WebSession } from './store';
 
 /**
@@ -57,8 +65,11 @@ function refuseDpop(request: Request): Response | null {
     : null;
 }
 
-/** A step-up scope is minted only by the browser-session token call, which checks the passkey. */
+/** Scopes restricted to a per-session mint are not accepted by browser exchanges. */
 function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response | null {
+  if (scopes.some(isPersonalRuntimeControlScope)) {
+    return oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session');
+  }
   return needsStepUp(scopes, deps.scopes)
     ? oauthError('invalid_scope', 400, 'a scope that needs a step-up is minted only per session')
     : null;
@@ -67,7 +78,7 @@ function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response
 /** Signs the session's tokens with the session id as `sid`, then answers with the session. */
 async function sessionGrant(
   deps: WebClientDeps,
-  minted: Minted,
+  minted: Minted & { mintTime: Date },
   session: WebSession,
   handle: string,
   extra: Record<string, string>
@@ -75,11 +86,24 @@ async function sessionGrant(
   // The code's own scopes, when the request names none, are checked here before signing.
   const stepUp = stepUpRefusal(minted.scopes, deps);
   if (stepUp !== null) return stepUp;
-  const signed = await signMinted(deps, WEB_CLIENT, session.sessionId, minted);
+  const signed = await signMinted(deps, WEB_CLIENT, session.sessionId, minted, {
+    now: deps.now,
+    issuedAtSeconds: Math.floor(minted.mintTime.getTime() / 1000),
+    deadlineSeconds: Math.floor(
+      Math.min(session.idleExpiresAt.getTime(), session.expiresAt.getTime()) / 1000
+    ),
+    ended: invalidSession,
+  });
   if (signed instanceof Response) return signed;
   return jsonResponse(
     {
-      ...tokenResponseBody(signed.claims, signed.tokens, null, signed.nowMs),
+      ...tokenResponseBody(
+        signed.claims,
+        signed.tokens,
+        null,
+        signed.nowMs,
+        Math.ceil(signed.nowMs / 1000)
+      ),
       ...extra,
       session_handle: handle,
       ...sessionFields(session),
@@ -93,7 +117,8 @@ async function exchangeWebCode(
   request: Request,
   params: Params,
   deps: WebClientDeps,
-  assertion: JtiUse
+  auth: Extract<ClientAuthentication, { status: 'authenticated' }>,
+  keys: ClientKeys
 ): Promise<Response> {
   const code = required(params, 'code');
   if (code instanceof Response) return code;
@@ -112,6 +137,30 @@ async function exchangeWebCode(
   if (stepUpRequested !== null) return stepUpRequested;
   if (!isRandomCredential(code)) return grantError('invalid_grant');
 
+  let codeChallenge = await s256Challenge(verifier);
+  let recovery: { subject: string; freshAfter: Date } | undefined;
+  const requestObject = params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM);
+  if (auth.recovery !== undefined) {
+    if (requestObject.status !== 'present') return grantError('invalid_grant');
+    const proof = await verifyBrowserRecoveryRequest(
+      requestObject.value,
+      keys,
+      `${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`,
+      deps.now()
+    );
+    if (
+      proof === null ||
+      proof.state !== auth.recovery.state ||
+      proof.codeChallenge !== codeChallenge
+    ) {
+      return grantError('invalid_grant');
+    }
+    codeChallenge = await browserRecoveryCodeChallenge(requestObject.value);
+    recovery = { subject: auth.recovery.subject, freshAfter: new Date(proof.freshAfterMs) };
+  } else if (requestObject.status !== 'absent') {
+    return grantError('invalid_grant');
+  }
+
   const handle = await browserSessionHandleOfExchange(code, verifier);
   const result = await deps.sessions(async sessions =>
     sessions.exchangeCode({
@@ -119,8 +168,9 @@ async function exchangeWebCode(
       codeHash: await sha256(code),
       clientId: WEB_CLIENT.clientId,
       redirectUri,
-      codeChallenge: await s256Challenge(verifier),
-      assertion,
+      codeChallenge,
+      assertion: auth.assertion,
+      ...(recovery === undefined ? {} : { recovery }),
       handleHash: await sha256(handle),
       ...selection,
     })
@@ -248,14 +298,27 @@ export async function handleWebClientToken(
     if (auth.status === 'refused') return invalidClient();
     switch (grantType) {
       case UTS_GRANT_TYPES.authorizationCode:
-        return await exchangeWebCode(request, params, deps, auth.assertion);
+        if (
+          auth.recovery !== undefined ||
+          params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM).status !== 'absent'
+        )
+          return grantError('invalid_grant');
+        return await exchangeWebCode(request, params, deps, auth, keys.keys);
+      case UTS_BROWSER_RECOVERY_GRANT_TYPE:
+        if (auth.recovery === undefined) return grantError('invalid_grant');
+        return await exchangeWebCode(request, params, deps, auth, keys.keys);
       case UTS_GRANT_TYPES.tokenExchange:
+        if (
+          auth.recovery !== undefined ||
+          params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM).status !== 'absent'
+        )
+          return invalidClient();
         return await bridgeLegacySession(request, params, deps, auth.assertion);
       default:
         return oauthError(
           'unauthorized_client',
           400,
-          'the web client uses the code and legacy-session exchanges only'
+          'the web client uses the code, browser recovery and legacy-session exchanges only'
         );
     }
   } catch (error) {

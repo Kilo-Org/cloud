@@ -2,9 +2,9 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import {
   type FlowIntent,
   type FlowProvider,
@@ -14,7 +14,13 @@ import {
 } from '../../src/signin/providers/store';
 import { newAccountId } from '../../src/signin/flows';
 import type { NetworkContext } from '../../src/signin/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertGatePass,
+  renewWebReadiness,
+  sqlStateOf,
+} from './harness';
 
 /**
  * The provider, SSO and email sign-in functions (migrations 0009 and 0018) through the Worker's
@@ -109,7 +115,12 @@ async function startFlow(
   return { flow, result };
 }
 
-async function complete(flow: Flow, identity: Partial<ProviderIdentity>, binder = flow.binder) {
+async function complete(
+  flow: Flow,
+  identity: Partial<ProviderIdentity>,
+  binder = flow.binder,
+  accountId = newAccountId()
+) {
   const sessionToken = token();
   const result = await store.completeFlow({
     environment,
@@ -126,7 +137,7 @@ async function complete(flow: Flow, identity: Partial<ProviderIdentity>, binder 
     },
     sessionTokenHash: sha256(sessionToken),
     network,
-    newAccountId: newAccountId(),
+    newAccountId: accountId,
   });
   return { result, sessionToken };
 }
@@ -157,6 +168,48 @@ async function sessionSso(tokenValue: string) {
 }
 
 describe('provider sign-in', () => {
+  it('allows only the exact imported method during guided intake, regardless of mailbox', async () => {
+    const email = address();
+    const accountId = await accountWithEmail(email);
+    const subject = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'linkedin', $2, $3)`,
+      [accountId, subject, email]
+    );
+    const { flow } = await startFlow('linkedin');
+    expect(
+      (await complete(flow, { subject, email: address(), emailProven: true }, flow.binder, ''))
+        .result
+    ).toMatchObject({
+      outcome: 'signed_in',
+      signedIn: { accountId, accountCreated: false, methodLinked: false },
+    });
+    const freshEmail = address();
+    for (const presentedEmail of [email, freshEmail, null]) {
+      const { flow: unknown } = await startFlow('linkedin');
+      const refusal = await complete(
+        unknown,
+        { email: presentedEmail, emailProven: true },
+        unknown.binder,
+        ''
+      );
+      expect(refusal.result.outcome).toBe('migration_required');
+      expect(await sessionRow(refusal.sessionToken)).toBeUndefined();
+    }
+    expect(
+      (
+        await owner.query(
+          'SELECT provider_subject FROM uts.sign_in_methods WHERE account_id = $1',
+          [accountId]
+        )
+      ).rows
+    ).toEqual([{ provider_subject: subject }]);
+    expect(
+      (await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [freshEmail])).rows
+    ).toEqual([]);
+  });
+
   it('creates an account for a proven address, opens a session and audits both', async () => {
     const email = address();
     const subject = randomUUID();
@@ -329,7 +382,7 @@ describe('linking inside a session', () => {
     const { flow, result } = await linkFlow('gitlab', session, gatePassId);
     expect(result.outcome).toBe('started');
     // The provider's address belongs to nobody here and is not proven: a link needs neither.
-    const linked = await complete(flow, { email: address(), emailProven: false });
+    const linked = await complete(flow, { email: address(), emailProven: false }, flow.binder, '');
     expect(linked.result).toEqual({ outcome: 'linked', returnTo: '/signin/done' });
     const pass = await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [
       gatePassId,
@@ -476,6 +529,205 @@ describe('WorkOS SSO', () => {
     await ssoFlow();
   });
 
+  it('does not enroll a WorkOS method when its organization is held after flow start', async () => {
+    const email = `link-${randomUUID()}@${domain}`;
+    const accountId = await accountWithEmail(email);
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow, result } = await startFlow('workos', {
+      ssoDomain: domain,
+      intent: { kind: 'link', sessionTokenHash: sha256(session.token), gatePassId },
+    });
+    expect(result).toEqual({ outcome: 'started', workosConnectionId: connection });
+    const intentId = randomUUID();
+    await renewWebReadiness(owner, environment);
+    const prepare = await app.query<{ outcome: string; batch_digest: string }>(
+      'SELECT * FROM uts.organization_authority_hold($1, $2, $3)',
+      [
+        environment,
+        'web',
+        {
+          action: 'prepare',
+          app_organization_id: orgId,
+          intent_id: intentId,
+          predecessor_version: 1,
+          mutation_digest: 'c'.repeat(64),
+          domains: [domain],
+          effect: {
+            kind: 'sync',
+            actor: 'system:workos-hold-test',
+            workos_organization_id: 'org_fixture',
+            workos_connection_ids: [connection],
+            verified_domains: [domain],
+            enforcement: 'required',
+          },
+        },
+      ]
+    );
+    expect(prepare.rows[0]?.outcome).toBe('prepared');
+    const identity = { subject: randomUUID(), email, workosConnectionId: connection };
+    try {
+      await expect(complete(flow, identity)).rejects.toMatchObject({ sqlState: '40001' });
+      expect(
+        (await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId]))
+          .rows
+      ).toEqual([]);
+      expect(
+        (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [gatePassId])).rows
+      ).toEqual([{ status: 'open' }]);
+    } finally {
+      await app.query('SELECT * FROM uts.organization_authority_hold($1, $2, $3)', [
+        environment,
+        'web',
+        {
+          action: 'abort',
+          app_organization_id: orgId,
+          intent_id: intentId,
+          batch_digest: prepare.rows[0]?.batch_digest,
+        },
+      ]);
+    }
+    expect((await complete(flow, identity)).result.outcome).toBe('linked');
+  });
+
+  it.each(['connection', 'domain'] as const)(
+    'rechecks the WorkOS %s when a policy commit wins the callback race',
+    async changed => {
+      const org = randomUUID();
+      const oldDomain = `${randomUUID()}.example.org`;
+      const oldConnection = `conn_${randomUUID()}`;
+      const workosOrg = `org_${randomUUID()}`;
+      const email = `link@${oldDomain}`;
+      await owner.query(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [org, oldConnection, workosOrg]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+         VALUES ($1, $2, 'verified', $3, now())`,
+        [org, oldDomain, randomBytes(32)]
+      );
+      const accountId = await accountWithEmail(email);
+      const session = await browserSession(accountId);
+      const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+      const { flow, result } = await startFlow('workos', {
+        ssoDomain: oldDomain,
+        intent: { kind: 'link', sessionTokenHash: sha256(session.token), gatePassId },
+      });
+      expect(result).toEqual({ outcome: 'started', workosConnectionId: oldConnection });
+      const intent = { app_organization_id: org, intent_id: randomUUID() };
+      const newDomain = changed === 'domain' ? `new-${oldDomain}` : oldDomain;
+      const newConnection = changed === 'connection' ? `conn_${randomUUID()}` : oldConnection;
+      const holdSql = 'SELECT * FROM uts.organization_authority_hold($1, $2, $3)';
+      await renewWebReadiness(owner, environment);
+      const prepared = await app.query<{ batch_digest: string; outcome: string }>(holdSql, [
+        environment,
+        'web',
+        {
+          ...intent,
+          action: 'prepare',
+          predecessor_version: 0,
+          mutation_digest: 'd'.repeat(64),
+          domains: [...new Set([oldDomain, newDomain])],
+          effect: {
+            kind: 'sync',
+            actor: 'system:workos-hold-test',
+            workos_organization_id: workosOrg,
+            workos_connection_ids: [newConnection],
+            verified_domains: [newDomain],
+            enforcement: 'required',
+          },
+        },
+      ]);
+      expect(prepared.rows[0]?.outcome).toBe('prepared');
+      const writer = await db.connect('uts_app_a');
+      const {
+        rows: [{ pid }],
+      } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      let callback: ReturnType<typeof complete> | undefined;
+      try {
+        await writer.query('BEGIN');
+        const committed = await writer.query(holdSql, [
+          environment,
+          'web',
+          {
+            ...intent,
+            action: 'commit',
+            batch_digest: prepared.rows[0]?.batch_digest,
+          },
+        ]);
+        expect(committed.rows[0]).toMatchObject({ outcome: 'committed' });
+        // Both arms wait on the committing writer's connection lock, but only the
+        // new arm waits before reading the active connection and exact domain.
+        callback = complete(flow, { email, workosConnectionId: oldConnection });
+        void callback.catch(() => undefined);
+        await vi.waitFor(
+          async () => {
+            const { rows } = await owner.query(
+              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+             AND $1 = ANY(pg_blocking_pids(pid))`,
+              [pid]
+            );
+            expect(rows).toHaveLength(1);
+          },
+          { timeout: 2000, interval: 20 }
+        );
+        await writer.query('COMMIT');
+        // A commit releases the writer's row locks, which wakes the callback, before its
+        // transaction-level advisory locks. A callback that reaches the organization fence in
+        // between still finds the organization held and gets the fence's retryable 40001, with
+        // the flow left issued. Either way nothing is linked, and the flow is refused after.
+        const raced = await callback.then(
+          ({ result }) => result.outcome,
+          (error: unknown) => {
+            if (error instanceof IdentityStoreError && error.sqlState === '40001') {
+              return error.failure;
+            }
+            throw error;
+          }
+        );
+        expect(['sso_refused', 'retryable']).toContain(raced);
+        const settled =
+          raced === 'retryable'
+            ? (await complete(flow, { email, workosConnectionId: oldConnection })).result.outcome
+            : raced;
+        expect(settled).toBe('sso_refused');
+        expect(
+          (
+            await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
+              accountId,
+            ])
+          ).rows
+        ).toEqual([]);
+        expect(
+          (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [gatePassId])).rows
+        ).toEqual([{ status: 'open' }]);
+      } finally {
+        await writer.query('ROLLBACK');
+        await callback?.catch(() => undefined);
+      }
+    }
+  );
+
+  it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {
+    const email = `guided-${randomUUID()}@${domain}`;
+    const accountId = await accountWithEmail(email);
+    const flow = await ssoFlow();
+    const refusal = await complete(
+      flow,
+      { email, workosConnectionId: connection },
+      flow.binder,
+      ''
+    );
+    expect(refusal.result.outcome).toBe('migration_required');
+    expect(await sessionRow(refusal.sessionToken)).toBeUndefined();
+    expect(
+      (await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId]))
+        .rows
+    ).toEqual([]);
+  });
+
   it('creates an SSO account for a new address of the verified domain, with the profile ids', async () => {
     const flow = await ssoFlow();
     const { result, sessionToken } = await complete(flow, {
@@ -609,7 +861,12 @@ describe('email sign-in', () => {
     return { link, result };
   }
 
-  async function enter(email: string, code: string, from: NetworkContext = network) {
+  async function enter(
+    email: string,
+    code: string,
+    from: NetworkContext = network,
+    accountId = newAccountId()
+  ) {
     const sessionToken = token();
     const result = await store.verifyEmailCode({
       environment,
@@ -617,13 +874,17 @@ describe('email sign-in', () => {
       codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
       sessionTokenHash: sha256(sessionToken),
       network: from,
-      newAccountId: newAccountId(),
+      newAccountId: accountId,
     });
     return { result, sessionToken };
   }
 
   /** Opens the link in the browser that asked for it, or in another one. */
-  async function follow(link: string, browser: 'same' | 'other' | 'other_confirmed' = 'same') {
+  async function follow(
+    link: string,
+    browser: 'same' | 'other' | 'other_confirmed' = 'same',
+    accountId = newAccountId()
+  ) {
     const binder = binders.get(link);
     return await store.completeEmailLink({
       environment,
@@ -632,9 +893,37 @@ describe('email sign-in', () => {
       otherBrowser: browser === 'other_confirmed',
       sessionTokenHash: sha256(token()),
       network,
-      newAccountId: newAccountId(),
+      newAccountId: accountId,
     });
   }
+
+  it('consumes valid codes and links without attaching an email method or creating a session', async () => {
+    const email = address();
+    const accountId = await accountWithEmail(email);
+    const { link: codeLink } = await sendEmail(email);
+    const verified = await enter(email, '123456', network, '');
+    expect(verified.result.outcome).toBe('migration_required');
+    expect(await sessionRow(verified.sessionToken)).toBeUndefined();
+    expect((await follow(codeLink)).outcome).toBe('invalid_link');
+    const { link } = await sendEmail(email);
+    expect((await follow(link, 'same', '')).outcome).toBe('migration_required');
+    expect((await follow(link)).outcome).toBe('invalid_link');
+    expect(
+      (await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId]))
+        .rows
+    ).toEqual([]);
+
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [accountId, email, email]
+    );
+    await sendEmail(email);
+    expect((await enter(email, '123456', network, '')).result).toMatchObject({
+      outcome: 'signed_in',
+      signedIn: { accountId, accountCreated: false },
+    });
+  });
 
   it('refuses a code entry without a code hash, and leaves the code pending (migration 0022)', async () => {
     const email = address();

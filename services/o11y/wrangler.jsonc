@@ -19,7 +19,7 @@
   // `@kilocode/verify` verifies JOSE tokens; before 2026-03-03 this flag is not on by default
   // (design section 7). It changes when Workerd reports unhandled rejections, not verification.
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
-  "dev": { "port": 8801 },
+  "dev": { "port": 8829 },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   /**
    * Smart Placement
@@ -90,35 +90,25 @@
     "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] }],
-  /**
-   * `ADMIN_CREDENTIAL_ACCEPT` is unset here, which means `legacy-only`: the admin routes accept
-   * only X-O11Y-ADMIN-TOKEN, exactly as before (src/admin-middleware.ts). Accepting STS service
-   * tokens needs the `o11y` scopes registered and granted, then a separate change that sets it
-   * and STS_ENVIRONMENT. Rollback is a redeploy with it unset or `legacy-only`.
-   * `API_METRICS_CREDENTIAL_ACCEPT`, also unset, takes the same values for
-   * POST /ingest/api-metrics alone and otherwise follows ADMIN_CREDENTIAL_ACCEPT; the alerting
-   * routes never read it. Any STS mode on either needs STS_ENVIRONMENT `production` here.
-   */
   "vars": {
+    "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
   },
   /**
    * Alert deployment requirements:
-   * - O11Y_CF_AE_API_TOKEN needs account Analytics Read access.
-   * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts. The STS value does. Keep the
-   *   old Secrets Store webhook for a deliberate return to the legacy source only.
+   * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
+   * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
   /**
    * Secrets Store
    * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   * Every secret read goes through STS. Keep these bindings and values for rollback until
-   * separately approved cleanup. Reverting this change restores the reader with
-   * SECRETS_SOURCE=sts. Setting it to secrets-store in the reverted reader restores the older
-   * ticket webhook and containers token.
+   * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
+   * cleanup; they are not a rollback path for the production analytics lookup.
    * A store secret itself goes only once its last consumer reads it through STS (design C.5):
    * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET.
+   * O11Y_KILO_GATEWAY_CLIENT_SECRET. The o11y admin routes stopped reading that name when they
+   * became STS-only (#13678); its binding stays for the rollback deployment.
    */
   "secrets_store_secrets": [
     {
@@ -186,8 +176,12 @@
         "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
       },
       "vars": {
+        "O11Y_ENVIRONMENT": "local",
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
+        // The local run verifies STS tokens from the simulated broker bound below.
+        "STS_ENVIRONMENT": "staging",
+        "STS_ISSUER": "http://localhost:8825",
       },
       // Canonical secret names (design 4.7) in a local placeholder store, never the production
       // one. Nothing reads them: the local run reads sts-local. `pnpm dev:env` still seeds them.

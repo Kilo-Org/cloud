@@ -18,7 +18,7 @@ jobs:
       github.event.comment.user.login == 'kilo-code-bot[bot]' &&
       github.event.comment.user.type == 'Bot' &&
       contains(github.event.comment.body, '<!-- meta-janitor-approve:v1 head=')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
       contents: read

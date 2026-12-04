@@ -440,9 +440,12 @@ async function main() {
   check(ErrorSchema.parse(pending.body).error === 'authorization_pending', 'pending');
   check(ErrorSchema.parse(tooSoon.body).error === 'slow_down', 'slow_down');
 
-  // A link with a wrong code only fills the page: nothing is looked up or counted. A POST from
-  // another site is refused.
+  // A link of the query form issued before the fragment form, with a wrong code, only fills the
+  // page: nothing is looked up or counted, and the code leaves the URL at once (303 to
+  // /device?flow=<id>, the code in that continuation's cookie, handed to the tab and ended). A
+  // POST from another site is refused.
   await page.goto(new URL('/device?user_code=BBBB-BBBB', base).toString());
+  const landed = new URL(page.url());
   const filled = await page.getByLabel('Code shown on your device').inputValue();
   const crossSite = await context.request.post(new URL('/device', base).toString(), {
     form: { user_code: 'BBBB-BBBB' },
@@ -454,18 +457,37 @@ async function main() {
     [ACCOUNT]
   );
   check(
+    landed.pathname === '/device' && landed.search === '',
+    'the device page drops the code from the URL'
+  );
+  check(
     filled === 'BBBB-BBBB' && crossSite.status() === 403 && counted.rows.length === 0,
     'GET fills only, cross-site POST refused, nothing counted'
   );
   log('4 linked wrong code and cross-site POST', {
+    landedSearch: landed.search,
     filled,
     crossSiteStatus: crossSite.status(),
     wrongCodesCounted: counted.rows.length,
   });
 
-  // The code from the link needs a passkey step-up, though the sign-in is recent.
+  // The code from the link (in the fragment) needs a passkey step-up, though the sign-in is recent.
+  // The tab is already on /device, so only the fragment changes and the page loads again, filled.
   const approvalUrl = new URL(authorization.verification_uri_complete);
-  await page.goto(new URL(`${approvalUrl.pathname}${approvalUrl.search}`, base).toString());
+  check(
+    approvalUrl.search === '' && approvalUrl.hash !== '',
+    'the device link keeps the code in its fragment'
+  );
+  await page.goto(new URL(`${approvalUrl.pathname}${approvalUrl.hash}`, base).toString());
+  const codeField = page.getByLabel('Code shown on your device');
+  for (
+    let wait = 0;
+    wait < 50 && (await codeField.inputValue()) !== authorization.user_code;
+    wait++
+  ) {
+    await sleep(100);
+  }
+  check(new URL(page.url()).hash === '', 'the device page drops the fragment');
   await page.getByRole('button', { name: 'Continue' }).click();
   const linkedSource = await page.locator('#device-user-code').getAttribute('data-code-source');
   const approvalTitle = await page.title();

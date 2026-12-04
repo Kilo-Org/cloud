@@ -3,11 +3,17 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admin_action_audit_logs, credit_transactions, kilocode_users } from '@kilocode/db/schema';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import * as promoCategories from '@kilocode/web-shared/lib/promoCreditCategories';
+import { PromoCreditKeyUnavailableError } from '@kilocode/web-shared/lib/promoCreditEncryption';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { eq } from 'drizzle-orm';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
+  __esModule: true,
+  ...jest.requireActual<typeof promoCategories>('@kilocode/web-shared/lib/promoCreditCategories'),
+}));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
@@ -72,6 +78,51 @@ describe('POST /admin/api/users/add-credit', () => {
     return credits.filter(credit => credit.amount_microdollars < 0);
   }
 
+  it.each([
+    ['custom', 2],
+    ['manual_decrement', -2],
+  ])(
+    'leaves the ledger untouched for %s when the selected promo key is denied',
+    async (category, amount) => {
+      const recipient = await fundedRecipient();
+      const readLedger = () =>
+        db
+          .select({
+            amount: credit_transactions.amount_microdollars,
+            retired: credit_transactions.retired_microdollars,
+          })
+          .from(credit_transactions)
+          .where(eq(credit_transactions.kilo_user_id, recipient.id));
+      const before = await readLedger();
+      expect(before).toEqual([{ amount: 10_000_000, retired: 0 }]);
+
+      const keyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+      const originalRead = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(
+          async (name: string, envValue: string) => {
+            if (name === keyName) throw new Error('denied');
+            return envValue;
+          },
+          { fromSts: (name: string) => name === keyName }
+        )
+      );
+      try {
+        const result = await POST(
+          request({
+            email: recipient.google_user_email,
+            credit_category: category,
+            amount_usd: amount,
+          })
+        ).catch((error: unknown) => error);
+        expect(await readLedger()).toEqual(before);
+        expect(result).toBeInstanceOf(PromoCreditKeyUnavailableError);
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalRead;
+      }
+    }
+  );
+
   it.each(['debit_unregistered', 'credits_expired', 'admin-cancel-refund-kilo-pass', 'custom'])(
     'rejects a debit under %s, which is not an operator-facing negative-amount category',
     async category => {
@@ -111,17 +162,19 @@ describe('POST /admin/api/users/add-credit', () => {
 
   it('replays an idempotent negative-amount category without a second debit', async () => {
     const category = `idempotent_decrement_${crypto.randomUUID()}`;
-    const lookup = promoCreditCategoriesByKey.get.bind(promoCreditCategoriesByKey);
-    const spy = jest.spyOn(promoCreditCategoriesByKey, 'get').mockImplementation(key =>
-      key === category
-        ? {
-            credit_category: category,
-            adminUI_label: 'Idempotent decrement',
-            expect_negative_amount: true,
-            is_idempotent: true,
-          }
-        : lookup(key)
-    );
+    const lookup = promoCategories.getPromoCreditCategory;
+    const spy = jest
+      .spyOn(promoCategories, 'getPromoCreditCategory')
+      .mockImplementation(async key =>
+        key === category
+          ? {
+              credit_category: category,
+              adminUI_label: 'Idempotent decrement',
+              expect_negative_amount: true,
+              is_idempotent: true,
+            }
+          : lookup(key)
+      );
     try {
       const recipient = await fundedRecipient();
       const debit = {
@@ -172,19 +225,21 @@ describe('POST /admin/api/users/add-credit', () => {
 
   it('reports an already applied idempotent grant instead of a past expiry on replay', async () => {
     const categoryKey = `expiry-replay-${crypto.randomUUID()}`;
-    const lookup = promoCreditCategoriesByKey.get.bind(promoCreditCategoriesByKey);
-    const template = lookup('custom');
-    const spy = jest.spyOn(promoCreditCategoriesByKey, 'get').mockImplementation(key =>
-      key === categoryKey && template
-        ? {
-            ...template,
-            credit_category: categoryKey,
-            adminUI_label: 'Expiry replay grant',
-            expect_negative_amount: false,
-            is_idempotent: true,
-          }
-        : lookup(key)
-    );
+    const lookup = promoCategories.getPromoCreditCategory;
+    const template = await lookup('custom');
+    const spy = jest
+      .spyOn(promoCategories, 'getPromoCreditCategory')
+      .mockImplementation(async key =>
+        key === categoryKey && template
+          ? {
+              ...template,
+              credit_category: categoryKey,
+              adminUI_label: 'Expiry replay grant',
+              expect_negative_amount: false,
+              is_idempotent: true,
+            }
+          : lookup(key)
+      );
     try {
       const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
       const recipient = await insertTestUser();
@@ -219,19 +274,21 @@ describe('POST /admin/api/users/add-credit', () => {
 
   it('treats a category row that cannot conflict on insert as not yet applied', async () => {
     const categoryKey = `expiry-replay-stale-${crypto.randomUUID()}`;
-    const lookup = promoCreditCategoriesByKey.get.bind(promoCreditCategoriesByKey);
-    const template = lookup('custom');
-    const spy = jest.spyOn(promoCreditCategoriesByKey, 'get').mockImplementation(key =>
-      key === categoryKey && template
-        ? {
-            ...template,
-            credit_category: categoryKey,
-            adminUI_label: 'Expiry replay stale grant',
-            expect_negative_amount: false,
-            is_idempotent: true,
-          }
-        : lookup(key)
-    );
+    const lookup = promoCategories.getPromoCreditCategory;
+    const template = await lookup('custom');
+    const spy = jest
+      .spyOn(promoCategories, 'getPromoCreditCategory')
+      .mockImplementation(async key =>
+        key === categoryKey && template
+          ? {
+              ...template,
+              credit_category: categoryKey,
+              adminUI_label: 'Expiry replay stale grant',
+              expect_negative_amount: false,
+              is_idempotent: true,
+            }
+          : lookup(key)
+      );
     try {
       const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
       const recipient = await insertTestUser();
@@ -407,11 +464,11 @@ describe('POST /admin/api/users/add-credit', () => {
 
   it('allows an expiry_hours of zero, which means no hours-based expiry', async () => {
     const categoryKey = `expiry-hours-zero-${crypto.randomUUID()}`;
-    const lookup = promoCreditCategoriesByKey.get.bind(promoCreditCategoriesByKey);
-    const template = lookup('custom');
+    const lookup = promoCategories.getPromoCreditCategory;
+    const template = await lookup('custom');
     const spy = jest
-      .spyOn(promoCreditCategoriesByKey, 'get')
-      .mockImplementation(key =>
+      .spyOn(promoCategories, 'getPromoCreditCategory')
+      .mockImplementation(async key =>
         key === categoryKey && template
           ? { ...template, credit_category: categoryKey }
           : lookup(key)

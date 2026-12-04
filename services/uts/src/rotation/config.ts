@@ -1,6 +1,8 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { Env, UtsConfig } from '../env';
 import { type ManagerConfig, managerConfig } from '../manager/config';
+import { rotationSecretBinding } from './secrets';
 
 /**
  * The identity-store login rotation (design 5.2). Each pool is one Hyperdrive config with two
@@ -152,6 +154,7 @@ export type RotationSettings =
       status: 'on';
       timing: RotationTiming;
       manager: ManagerConfig;
+      credentials: BundleBinding;
       cloudflare: {
         baseUrl: string;
         accountId: string;
@@ -174,20 +177,28 @@ export function rotationSettings(env: Env, config: UtsConfig): RotationSettings 
   const manager = managerConfig(config);
   if (manager === null) missing.push('MANAGER_BASE_URL');
   const development = config.environment === 'development';
-  if (development ? env.UTS_LOCAL_SECRETS === undefined : env.STS === undefined) {
-    missing.push(development ? 'UTS_LOCAL_SECRETS' : 'STS');
+  const credentials = rotationSecretBinding(env, config.environment);
+  if (credentials === undefined) {
+    missing.push(development ? 'UTS_LOCAL_ROTATION_SECRETS' : 'STS_ROTATION');
   }
   const baseUrl = development ? config.loginRotation.cloudflareBaseUrl : CLOUDFLARE_API;
   if (baseUrl === null) missing.push('CLOUDFLARE_API_BASE_URL');
   const pins = ORIGIN_PINS[config.environment];
   if (pins === null) missing.push('ORIGIN_PINS');
-  if (manager === null || baseUrl === null || pins === null || missing.length > 0) {
+  if (
+    manager === null ||
+    credentials === undefined ||
+    baseUrl === null ||
+    pins === null ||
+    missing.length > 0
+  ) {
     return { status: 'misconfigured', missing };
   }
   return {
     status: 'on',
     timing: development ? developmentTiming(config.loginRotation.periodMs) : DEPLOYED_TIMING,
     manager,
+    credentials,
     cloudflare: {
       baseUrl,
       accountId: CLOUDFLARE_ACCOUNT_ID,

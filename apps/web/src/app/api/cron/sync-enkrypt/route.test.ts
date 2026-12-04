@@ -1,9 +1,3 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get CRON_SECRET() {
-    return mockCronSecret;
-  },
-}));
-
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   ...jest.requireActual('@kilocode/worker-utils/scheduled-job-observability'),
   createScheduledJobRun: jest.fn(options => ({
@@ -28,7 +22,6 @@ import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
 import { syncEnkryptBenchmarks } from '@/lib/model-stats/sync-enkrypt';
 import { GET, maxDuration } from './route';
 
-let mockCronSecret: string | undefined = 'cron-secret';
 const mockSync = jest.mocked(syncEnkryptBenchmarks);
 const counts = {
   fetchedCount: 6,
@@ -71,8 +64,11 @@ describe('GET /api/cron/sync-enkrypt', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSync.mockReset();
-    mockCronSecret = 'cron-secret';
-    jest.replaceProperty(process, 'env', { NODE_ENV: 'test', VERCEL_ENV: 'preview' });
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      VERCEL_ENV: 'preview',
+      CRON_SECRET: 'cron-secret',
+    });
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -103,7 +99,8 @@ describe('GET /api/cron/sync-enkrypt', () => {
   });
 
   it.each([undefined, ''])('rejects an unconfigured secret %p', async secret => {
-    mockCronSecret = secret;
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
     const response = await GET(request(`Bearer ${secret}`));
 
     expect(response.status).toBe(401);

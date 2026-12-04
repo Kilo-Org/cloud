@@ -39,6 +39,8 @@ import {
   defaultGranularityForPeriod,
   granularityOptionsForPeriod,
   periodToDateRange,
+  rangeStartsBeforeCoverage,
+  useUsageCoverage,
   useResolveOrgUsers,
   useBenchmarkCharges,
   useUsageBreakdown,
@@ -70,6 +72,7 @@ import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation } from './UsageViewNavigation';
 import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
 import { ComputeUsageSection } from './ComputeUsageSection';
+import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { projectDisplayLabel } from './project-labels';
 
@@ -290,6 +293,15 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return Array.from(ids);
   }, [isAllOrgsScope, organizationId, childOrganizations]);
 
+  const { data: coverageState } = useUsageCoverage({
+    organizationId: effectiveOrgId,
+    organizationIds: effectiveOrganizationIds,
+  });
+  const showHistoryNotice =
+    coverageState !== undefined &&
+    coverageState.historyIncomplete &&
+    rangeStartsBeforeCoverage(dateRange, coverageState.coverage);
+
   const effectivePersonalScope: 'personal-only' | 'include-orgs' =
     isOrgContext || personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only';
 
@@ -361,6 +373,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       filters,
       personalScope: effectivePersonalScope,
       viewAs: effectiveViewAs,
+      // The backfill notice at the top says when history is incomplete.
+      allowPartialHistory: true,
     }),
     [
       effectiveOrgId,
@@ -378,7 +392,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: summary,
     isLoading: summaryLoading,
     isError: summaryError,
-    error: summaryFailure,
     refetch: refetchSummary,
   } = useUsageSummary({
     ...commonArgs,
@@ -463,7 +476,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: tableData,
     isLoading: tableLoading,
     isError: tableError,
-    error: tableFailure,
     refetch: refetchTable,
   } = useUsageTable({
     ...commonArgs,
@@ -539,10 +551,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     hasActiveFilters: activeFilters.length > 0,
     summary,
     tableRowCount: tableData?.rows.length,
-    // The two queries a workspace cannot show usage without decide whether a
-    // failure is the terminal "no usage source" state or an ordinary one.
-    summaryError: summaryFailure,
-    tableError: tableFailure,
     queries: [
       usageQueryOutcome({
         isLoading: summaryLoading,
@@ -758,6 +766,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       isOrgWideView={isOrgWideView}
       period={period}
       onPeriodChange={handlePeriodChange}
+      coverage={coverageState?.coverage}
       granularity={granularity}
       onGranularityChange={(v: Granularity) => setState({ granularity: v })}
       granularityOptions={granularityOptions}
@@ -860,6 +869,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
               </div>
             ) : (
               <>
+                {showHistoryNotice && coverageState && (
+                  <UsageHistoryNotice coverage={coverageState.coverage} />
+                )}
                 <UsageWarning />
 
                 {/* Spend-alert settings belong to this spend view's owner and
@@ -890,8 +902,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
                 {usageDashboardState === 'error' ? (
                   <UsageDataErrorState onRetry={retryUsageQueries} />
-                ) : usageDashboardState === 'unavailable' ? (
-                  <UsageDataErrorState variant="unavailable" />
                 ) : usageDashboardState === 'pending' ? (
                   <UsageDataPendingState />
                 ) : (

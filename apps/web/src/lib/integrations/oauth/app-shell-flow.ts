@@ -37,13 +37,15 @@ function stateFingerprint(state: string): string {
  * The flow carries the shell session that started it, pepper binding included,
  * so a session revocation during the provider round trip also ends the flow.
  */
-export function createAppShellFlowToken(input: {
+export async function createAppShellFlowToken(input: {
   session: AppShellSession;
   state: string;
-}): string {
-  return createSignedToken({
+}): Promise<string> {
+  const { utsSessionId, ...binding } = input.session;
+  return await createSignedToken({
     purpose: APP_SHELL_FLOW_PURPOSE,
-    ...input.session,
+    ...binding,
+    ...(utsSessionId === null ? {} : { utsSessionId }),
     stateHash: stateFingerprint(input.state),
   });
 }
@@ -69,12 +71,12 @@ export function appShellFlowCookieOptions(): {
  * cookie is missing, forged, expired, not a flow token, or minted for another
  * attempt.
  */
-export function verifyAppShellFlowToken(
+export async function verifyAppShellFlowToken(
   request: NextRequest,
   state: string
-): AppShellSession | null {
+): Promise<AppShellSession | null> {
   const token = request.cookies.get(APP_SHELL_FLOW_COOKIE)?.value ?? null;
-  return verifySignedToken(token, {
+  return await verifySignedToken(token, {
     ttlSeconds: APP_SHELL_FLOW_TTL_SECONDS,
     parse: payload => {
       if (payload.purpose !== APP_SHELL_FLOW_PURPOSE) return null;

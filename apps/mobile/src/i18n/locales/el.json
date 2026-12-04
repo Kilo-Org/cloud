@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Σύνδεση με ChatGPT)",
         "xiaomi": "Xiaomi (χρέωση ανά χρήση)",
-        "zai": "Z.ai (χρέωση ανά χρήση)",
-        "bedrockByok": "Amazon Bedrock (απευθείας)",
-        "vertexByok": "Google Vertex AI (απευθείας)"
+        "zai": "Z.ai (χρέωση ανά χρήση)"
       },
       "modelMappings": "Αντιστοιχίσεις μοντέλων",
       "modelMappingsDescription": "Δρομολόγησε ένα μοντέλο του gateway σε ένα προσαρμοσμένο όνομα deployment.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Εγκατάστησε την εφαρμογή Kilo για το GitHub για να συγχρονίζεις αυτόματα τις ειδοποιήσεις Dependabot και να διαχειρίζεσαι τα ευρήματα ασφάλειας στα αποθετήριά σου.",
-      "connectOwnerOnly": "Ζήτησε από έναν κάτοχο ή διαχειριστή του οργανισμού να συνδέσει το {{platform}}.",
       "connectTitle": "Σύνδεσε το GitHub για να ξεκινήσεις",
       "couldNotLoad": "Δεν ήταν δυνατή η φόρτωση του πράκτορα ασφάλειας.",
       "installApp": "Εγκατάσταση εφαρμογής GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Κορυφαία μοντέλα",
     "topFeatures": "Κορυφαίες λειτουργίες",
     "emptyTitle": "Καμία χρήση σε αυτή την περίοδο",
-    "unavailableTitle": "Η χρήση δεν είναι διαθέσιμη",
-    "unavailableDescription": "Η χρήση δεν έχει ρυθμιστεί για αυτόν τον χώρο εργασίας. Επικοινωνήστε με την υποστήριξη αν περιμένετε να βλέπετε χρήση εδώ.",
     "orgSelfNotice": "Βλέπετε τη δική σας χρήση σε αυτόν τον οργανισμό.",
+    "historyPartialNotice": "Η χρήση πριν από τις {{date}} δεν είναι διαθέσιμη ακόμη, επομένως αυτά τα σύνολα ίσως είναι ελλιπή.",
+    "historyNotBuiltNotice": "Το ιστορικό χρήσης δεν είναι διαθέσιμο ακόμη.",
     "viewDetails": "Προβολή λεπτομερειών χρήσης",
     "orgSelfEntryTitle": "Η χρήση σας"
   },

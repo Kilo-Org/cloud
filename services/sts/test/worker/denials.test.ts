@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { utcMinute, type Denial } from '../../src/audit/denials';
+import { AuditLog } from '../../src/audit/log';
 import { MAX_DISTINCT_PER_MINUTE } from '../../src/dos/DenialDO';
 import { getDenialStub } from '../../src/dos/stubs';
 import { stubOfflineNetwork } from './manager';
@@ -10,6 +11,10 @@ import { config, env } from './test-env';
 beforeEach(async () => {
   stubOfflineNetwork();
   await resetDenialObject(getDenialStub(env, config));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 const now = (): string => utcMinute(Date.now());
@@ -156,6 +161,30 @@ describe('denial stream', () => {
       count: 4,
       windowStart: `${threeMinutesAgo}:00.000Z`,
     });
+  });
+
+  it('keeps late counts that arrive while the same closed window is being audited', async () => {
+    const stub = getDenialStub(env, config);
+    const entry = {
+      denial: githubDenial('refs/heads/main'),
+      count: 4,
+      overflow: false,
+      minute: utcMinute(Date.now() - 3 * 60_000),
+    };
+    await stub.record([entry]);
+    await runInDurableObject(stub, async instance => {
+      const prepareAppend = AuditLog.prototype.prepareAppend;
+      vi.spyOn(AuditLog.prototype, 'prepareAppend').mockImplementationOnce(async function (
+        this: AuditLog,
+        ...args
+      ) {
+        await instance.record([{ ...entry, count: 2 }]);
+        return await prepareAppend.apply(this, args);
+      });
+      await instance.alarm();
+      await instance.alarm();
+    });
+    expect((await events()).map(event => event.data.attributes.count)).toEqual([4, 2]);
   });
 
   it('files a future or hours-old minute under the current one', async () => {

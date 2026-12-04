@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Konekte ak ChatGPT)",
         "xiaomi": "Xiaomi (peye selon itilizasyon)",
-        "zai": "Z.ai (peye selon itilizasyon)",
-        "bedrockByok": "Amazon Bedrock (dirèk)",
-        "vertexByok": "Google Vertex AI (dirèk)"
+        "zai": "Z.ai (peye selon itilizasyon)"
       },
       "modelMappings": "Korespondans modèl",
       "modelMappingsDescription": "Voye yon modèl gateway bay yon non deplwaman pèsonalize.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Enstale aplikasyon GitHub Kilo a pou senkronize alèt Dependabot yo otomatikman epi jere konsta sekirite nan tout depo ou yo.",
-      "connectOwnerOnly": "Mande yon pwopriyetè òganizasyon oswa yon administratè pou konekte {{platform}}.",
       "connectTitle": "Konekte GitHub pou kòmanse",
       "couldNotLoad": "Nou pa t ka chaje Ajan sekirite a.",
       "installApp": "Enstale aplikasyon GitHub la",
@@ -4985,9 +4982,9 @@
     "topModels": "Modèl ki pi itilize",
     "topFeatures": "Fonksyon ki pi itilize",
     "emptyTitle": "Pa gen itilizasyon nan peryòd sa a",
-    "unavailableTitle": "Itilizasyon pa disponib",
-    "unavailableDescription": "Itilizasyon pa konfigire pou espas travay sa a. Kontakte sipò si ou panse ou ta dwe wè itilizasyon isit la.",
     "orgSelfNotice": "W ap wè pwòp itilizasyon pa w nan òganizasyon sa a.",
+    "historyPartialNotice": "Itilizasyon anvan {{date}} poko disponib, kidonk total sa yo ka pa konplè.",
+    "historyNotBuiltNotice": "Istwa itilizasyon poko disponib.",
     "viewDetails": "Wè detay itilizasyon",
     "orgSelfEntryTitle": "Itilizasyon ou"
   },

@@ -15,7 +15,8 @@ import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organizat
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 
 async function getInitializedBot() {
-  const { bot } = await import('@/lib/bot');
+  const { getBot } = await import('@/lib/bot');
+  const bot = await getBot('slack');
   await bot.initialize();
   return bot;
 }

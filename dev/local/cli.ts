@@ -2,6 +2,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { localGitEnvelopeVars } from './auth/state';
 import {
   applyPortOffset,
   candidatePortOffsets,
@@ -20,8 +21,6 @@ import {
   writePersistedPortOffset,
   resolveSessionNextAuthUrl,
   resolveDeletionMockSessionEnv,
-  resolveFakeLlmSessionEnv,
-  resolveE2eInternalSecretSessionEnv,
   services,
 } from './services';
 import { acquireProcessLock, withProcessLockAsync } from './process-lock';
@@ -461,7 +460,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   const envLocalExists = fs.existsSync(envLocalPath);
   if (!envLocalExists) {
     console.warn('⚠ .env.local not found — worker secrets will use defaults.');
-    console.warn('  To sync from Vercel: vercel env pull .env.local');
   }
 
   // Always start core (always-on) groups; additional targets are merged in
@@ -703,6 +701,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     PATH: sessionPath,
     WRANGLER_REGISTRY_PATH: wranglerRegistryPath,
   };
+  if (serviceNames.includes('nextjs')) Object.assign(sessionEnv, localGitEnvelopeVars(true));
   for (const key of ['PNPM_HOME', 'COREPACK_HOME', 'npm_execpath']) {
     const value = process.env[key];
     if (value !== undefined && value !== '') {
@@ -745,10 +744,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     mockPort: getService('deletion-mock').port,
   });
   if (deletionMockEnv) Object.assign(sessionEnv, deletionMockEnv);
-  const fakeLlmEnv = resolveFakeLlmSessionEnv({ serviceNames });
-  if (fakeLlmEnv) Object.assign(sessionEnv, fakeLlmEnv);
-  const e2eInternalSecretEnv = resolveE2eInternalSecretSessionEnv({ serviceNames });
-  if (e2eInternalSecretEnv) Object.assign(sessionEnv, e2eInternalSecretEnv);
   createSession(sessionName, sessionEnv);
 
   const SIDEBAR_WIDTH = 40;
@@ -764,9 +759,18 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     'fake-llm-worker',
   ]);
   const captureServices = serviceNames.filter(n => captureServiceSet.has(n));
-  const otherServices = serviceNames.filter(n => !captureServiceSet.has(n));
+  const authServices = serviceNames.filter(name => getService(name).group === 'local-auth');
+  const otherServices = serviceNames.filter(
+    n => !captureServiceSet.has(n) && !authServices.includes(n)
+  );
   const startedServices: string[] = [];
   let kiloclawTunnelCaptured = true;
+
+  for (const name of authServices) {
+    startServiceInTmux(sessionName, name, sessionEnv, serviceNames);
+    startedServices.push(name);
+    await waitForPort(getService(name).port, name, CAPTURE_TIMEOUT_MS);
+  }
 
   if (captureServices.length > 0) {
     const oldValues = new Map<string, string | undefined>();
@@ -1313,10 +1317,8 @@ async function cmdRestart(serviceName: string, repoRoot: string): Promise<void> 
 
   console.log(`Restarting ${serviceName} (waiting for the old process to shut down)...`);
   // The relaunch and any recreate rebuild the command from the selection, so it
-  // has to be the one the stack started with: without it the web app loses the
-  // Snowflake mock's `NODE_EXTRA_CA_CERTS` export and every usage read fails
-  // with a certificate error. A missing or empty manifest falls back to the
-  // always-on core group — visible on stderr, because a start narrowed with
+  // has to be the one the stack started with. A missing or empty manifest falls
+  // back to the always-on core group — visible on stderr, because a start narrowed with
   // `--without` would rebuild a wider command than it ran.
   const manifest = readManifest(repoRoot);
   const selection = restartSelection(repoRoot);

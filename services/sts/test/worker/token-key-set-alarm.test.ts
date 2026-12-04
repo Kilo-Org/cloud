@@ -38,9 +38,12 @@ it('never stores again a list a newer read pushed out during the alarm, nor push
   const [first, second, third] = [unusedKid(), unusedKid(), unusedKid()];
   await keySet().read([first]);
   await keySet().read([second]);
-  // Both kept documents go stale, so the alarm rebuilds both.
-  await keySet().invalidate(0);
-  await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+  // Both kept documents go stale, so the alarm rebuilds both. In one turn of the object, so its
+  // own alarm cannot rebuild them before the explicit call below.
+  await runInDurableObject(keySet(), async (instance, state) => {
+    await instance.invalidate(0);
+    await state.storage.deleteAlarm();
+  });
 
   // While the alarm rebuilds the first list, a read of a third list arrives and pushes it out.
   const getJwks = TokenSignerDO.prototype.getJwks;
@@ -58,4 +61,15 @@ it('never stores again a list a newer read pushed out during the alarm, nor push
 
   // The pushed-out first list was not stored again, and the third (current) list was kept.
   expect(await storedLists()).toEqual([second, third].sort());
+});
+
+it('reschedules refresh when an invalidation is replayed after the alarm was lost', async () => {
+  const stub = keySet();
+  await stub.read([unusedKid()]);
+  await runInDurableObject(stub, async (instance, state) => {
+    await instance.invalidate(0);
+    await state.storage.deleteAlarm();
+    await instance.invalidate(0);
+    expect(await state.storage.getAlarm()).not.toBeNull();
+  });
 });

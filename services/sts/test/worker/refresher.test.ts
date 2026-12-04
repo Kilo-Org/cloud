@@ -1,11 +1,27 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import o11yPolicy from '../../policy/o11y.yaml';
+import { z } from 'zod';
+import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../../src/crypto/aes';
+import { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
-import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
-import { loadPolicies } from '../../src/policy/load';
-import type { FillResult } from '../../src/types';
+import {
+  bundleObjectName,
+  getBundleStub,
+  getRefresherStub,
+  getSignerStub,
+} from '../../src/dos/stubs';
+import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
+import type { FillResult, PutBundleResult, VersionedWorkloadBundle } from '../../src/types';
+import {
+  LegacyBundleReceiverDO,
+  PinnedLegacyWorkloadBundleSchema,
+} from '../fixtures/legacy-bundle';
+import {
+  FolderCopySchema as PreAliasFolderCopySchema,
+  resolveWorkloadSecrets as preAliasResolveWorkloadSecrets,
+} from '../fixtures/pre-alias-folder-reader';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
 import { config, env } from './test-env';
@@ -59,9 +75,66 @@ function refresherEvents(): Promise<string[]> {
 }
 
 async function o11yBundle() {
-  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
+  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
+}
+
+function withPolicy<R>(
+  policies: PolicyIndex,
+  run: (refresher: RefresherDO) => Promise<R>
+): Promise<R> {
+  class PolicyRefresherDO extends RefresherDO {
+    static override readonly policies = policies;
+  }
+  return runInDurableObject(getRefresherStub(env, config), async (_instance, state) =>
+    run(new PolicyRefresherDO(state, env))
+  );
+}
+
+function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: string) {
+  class PolicyBundleDO extends BundleDO {
+    static override readonly policies = policies;
+  }
+  return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) =>
+    new PolicyBundleDO(state, env).getBundle(workload, 'staging', { ifNoneMatch })
+  );
+}
+
+function o11yAliasPolicy(target?: string): string {
+  const aliases =
+    target === undefined
+      ? ''
+      : `environmentGrants:
+  staging:
+    aliases:
+      O11Y_CF_AE_API_TOKEN: ${target}
+`;
+  return `
+workload: o11y
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: [O11Y_CF_AE_API_TOKEN, O11Y_CF_CONTAINERS_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET, O11Y_SLACK_WEBHOOK_PAGE, O11Y_SLACK_WEBHOOK_TICKET]
+${aliases}`;
+}
+
+function readPinnedManagerSnapshots() {
+  return runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+    const key = await state.storage.get<string>('refresher-seal-key');
+    if (key === undefined) throw new Error('expected a manager snapshot seal key');
+    const rows = state.storage.sql
+      .exec<SealedPayload & { folder: string }>('SELECT folder, iv, ciphertext FROM manager_folder')
+      .toArray();
+    return new Map(
+      await Promise.all(
+        rows.map(
+          async row =>
+            [row.folder, PreAliasFolderCopySchema.parse(await openJson(key, row))] as const
+        )
+      )
+    );
+  });
 }
 
 describe('manager login', () => {
@@ -85,7 +158,7 @@ describe('manager login', () => {
       {
         issuer: `${config.issuer}/manager-auth`,
         audience: 'https://manager.sts-test.invalid/identities/test-identity-id',
-        subject: 'sts:development:refresher',
+        subject: 'sts:staging:refresher',
         algorithms: ['ES256'],
       }
     );
@@ -103,7 +176,7 @@ describe('manager login', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(4);
+    expect(manager.reads).toHaveLength(6);
   });
 
   it('logs in again when the token has less than a minute left', async () => {
@@ -116,14 +189,15 @@ describe('manager login', () => {
 });
 
 describe('manager reads', () => {
-  it('reads /workloads and /shared recursively with references and imports off', async () => {
+  it('reads /workloads, /shared and /ci recursively with references and imports off', async () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();
 
-    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
+    // Staging serves GitHub policies, so the refresher reads /ci as well.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/ci', '/shared', '/workloads']);
     for (const read of manager.reads) {
       expect(read.url.searchParams.get('projectId')).toBe('test-project-id');
-      expect(read.url.searchParams.get('environment')).toBe('development');
+      expect(read.url.searchParams.get('environment')).toBe('staging');
       expect(read.url.searchParams.get('recursive')).toBe('true');
       expect(read.url.searchParams.get('expandSecretReferences')).toBe('false');
       expect(read.url.searchParams.get('includeImports')).toBe('false');
@@ -148,7 +222,7 @@ describe('manager reads', () => {
 
     const auditRelay = await getBundleStub(env, config, 'audit-relay').getBundle(
       'audit-relay',
-      'development',
+      'staging',
       {}
     );
     if (auditRelay.status !== 'ok') throw new Error('expected ok');
@@ -158,14 +232,54 @@ describe('manager reads', () => {
     });
   });
 
+  it('reports a shared-only local grant missing and retains other shared grants', async () => {
+    installManager({
+      secrets: [
+        secret('/shared', 'O11Y_SLACK_WEBHOOK_PAGE', 'shared-only-fixture'),
+        secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ordinary-shared-fixture'),
+      ],
+    });
+    const baseline = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
+    const policies = loadPolicies({
+      'o11y.yaml': `${o11yAliasPolicy()}localOnlySecrets: [O11Y_SLACK_WEBHOOK_PAGE]\n`,
+    });
+    expect(await policies.workloadHash('staging', 'o11y')).not.toBe(
+      await baseline.workloadHash('staging', 'o11y')
+    );
+    expect(await policies.hash('staging')).not.toBe(await baseline.hash('staging'));
+    await withPolicy(baseline, refresher => refresher.refreshAll());
+    const before = await policyBundle(baseline, 'o11y');
+    if (before.status !== 'ok') throw new Error(`expected ok, got ${before.status}`);
+    expect(before.secrets.O11Y_SLACK_WEBHOOK_PAGE?.value).toBe('shared-only-fixture');
+
+    const warm = await policyBundle(policies, 'o11y', before.etag);
+    if (warm.status !== 'ok') throw new Error(`expected ok, got ${warm.status}`);
+    expect(warm.etag).not.toBe(before.etag);
+    expect(warm.missing).toContain('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(warm.secrets).not.toHaveProperty('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(warm.secrets.O11Y_SLACK_WEBHOOK_TICKET?.value).toBe('ordinary-shared-fixture');
+
+    const result = await withPolicy(policies, refresher =>
+      refresher.buildBundleV2({ workload: 'o11y', fillId: 1 })
+    );
+    if (result.status !== 'built') throw new Error(`expected built, got ${result.status}`);
+    expect(result.bundle.missing).toContain('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(result.bundle.secrets).not.toHaveProperty('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(result.bundle.secrets.O11Y_SLACK_WEBHOOK_TICKET).toMatchObject({
+      value: 'ordinary-shared-fixture',
+      source: 'shared',
+    });
+  });
+
   it('revalidates each folder with its ETag and builds from the stored copy on 304', async () => {
     const manager = installManager({ secrets: MANAGER });
     const refresher = getRefresherStub(env, config);
     await refresher.refreshAll();
     await refresher.refreshAll();
 
-    const revalidations = manager.reads.slice(2);
+    const revalidations = manager.reads.slice(3);
     expect(revalidations.map(read => read.ifNoneMatch).sort()).toEqual([
+      '"ci-1"',
       '"shared-1"',
       '"workloads-1"',
     ]);
@@ -173,6 +287,191 @@ describe('manager reads', () => {
     if (built.status !== 'built') throw new Error('expected a built bundle');
     expect(built.bundle.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
     expect(built.bundle.stale).toBe(false);
+  });
+
+  it('accepts old string fill callers and returns the legacy bundle shape', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    const result = await refresher.buildBundle('o11y');
+    if (result.status !== 'built') throw new Error(`expected built, got ${result.status}`);
+    expect(PinnedLegacyWorkloadBundleSchema.parse(result.bundle)).toMatchObject({
+      workload: 'o11y',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(result.bundle).not.toHaveProperty('generation');
+    expect(result.provenance).toMatchObject({
+      O11Y_CF_AE_API_TOKEN: { source: 'own' },
+      O11Y_SLACK_WEBHOOK_TICKET: { source: 'shared' },
+    });
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads).toHaveLength(3);
+  });
+
+  it('does not replay manager work for a claimed fill after an interrupted commit and reset', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await runInDurableObject(refresher, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER interrupt_snapshot BEFORE INSERT ON manager_folder
+        WHEN NEW.folder = '/workloads' BEGIN SELECT RAISE(ABORT, 'snapshot interrupted'); END`);
+    });
+    const request = { workload: 'o11y', fillId: 1 };
+    await expect(Promise.resolve(refresher.buildBundleV2(request))).rejects.toThrow(
+      'snapshot interrupted'
+    );
+    const snapshot = await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+      state.storage.sql.exec('DROP TRIGGER interrupt_snapshot');
+      return {
+        folders: state.storage.sql
+          .exec<{ count: number }>('SELECT count(*) AS count FROM manager_folder')
+          .one().count,
+        generation: state.storage.kv.get('manager-generation') ?? null,
+      };
+    });
+    expect(snapshot).toEqual({ folders: 0, generation: null });
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('test restart after interrupted snapshot')
+    ).catch(() => undefined);
+
+    const restarted = getRefresherStub(env, config);
+    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'retry_soon' });
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads).toHaveLength(3);
+
+    expect(await restarted.buildBundleV2({ ...request, fillId: 2 })).toMatchObject({
+      status: 'built',
+      bundle: { generation: expect.any(Number) },
+    });
+    expect(manager.reads).toHaveLength(6);
+  });
+
+  it('keeps the captured generation when a refresh commits during snapshot decryption', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+
+    await runInDurableObject(refresher, async (instance, state) => {
+      const before = state.storage.kv.get<number>('manager-generation');
+      const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+      vi.spyOn(crypto.subtle, 'decrypt').mockImplementationOnce(async (...args) => {
+        manager.setFolderSecrets('/workloads', [
+          secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated-fixture', { version: 2 }),
+        ]);
+        await instance.refreshAll();
+        return await decrypt(...args);
+      });
+
+      const captured = await instance.buildBundleV2({ workload: 'o11y', fillId: 1 });
+      const after = state.storage.kv.get<number>('manager-generation');
+      expect(after).toBeGreaterThan(before ?? 0);
+      expect(captured).toMatchObject({
+        status: 'built',
+        bundle: {
+          generation: before,
+          secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+        },
+      });
+      expect(await instance.buildBundleV2({ workload: 'o11y', fillId: 2 })).toMatchObject({
+        status: 'built',
+        bundle: {
+          generation: after,
+          secrets: { O11Y_CF_AE_API_TOKEN: { value: 'rotated-fixture', version: 2 } },
+        },
+      });
+    });
+  });
+
+  it.each(['newer push', 'missing v2 method'] as const)(
+    'preserves a committed replica after a lost v2 push reply (%s)',
+    async afterLostReply => {
+      const manager = installManager({ secrets: MANAGER });
+      const attempts: Array<{
+        stub: DurableObjectStub<BundleDO>;
+        bundle: VersionedWorkloadBundle;
+        status?: PutBundleResult['status'];
+      }> = [];
+      const legacy = vi.fn();
+      await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+        const namespace = new Proxy(env.STS_BUNDLE_DO, {
+          get(target, property) {
+            if (property !== 'getByName') return Reflect.get(target, property);
+            return (name: string) => {
+              const stub = target.getByName(name);
+              if (name !== 'staging:o11y') return stub;
+              return new Proxy(stub, {
+                get(stub, method) {
+                  if (method === 'putBundle') return legacy;
+                  if (method !== 'putBundleV2') return Reflect.get(stub, method);
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    const attempt: (typeof attempts)[number] = { stub, bundle };
+                    attempts.push(attempt);
+                    const index = attempts.length;
+                    if (index === 2) {
+                      if (afterLostReply === 'missing v2 method') {
+                        throw new TypeError('The RPC receiver does not implement "putBundleV2".');
+                      }
+                      manager.setSecrets([
+                        ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
+                        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', {
+                          version: 2,
+                        }),
+                      ]);
+                      await refresher.refreshAll();
+                    }
+                    const result = await stub.putBundleV2(bundle);
+                    attempt.status = result.status;
+                    if (index !== 1) return result;
+                    (result as Partial<Disposable>)[Symbol.dispose]?.();
+                    throw Object.assign(new Error('replica reply lost'), { retryable: true });
+                  };
+                },
+              });
+            };
+          },
+        });
+        const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+        await refresher.refreshAll();
+      });
+
+      expect(legacy).not.toHaveBeenCalled();
+      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
+      expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
+      const newest = afterLostReply === 'newer push';
+      expect(attempts.map(attempt => attempt.status)).toStrictEqual(
+        newest ? ['stored', 'superseded', 'stored'] : ['stored', undefined]
+      );
+      if (newest) {
+        expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
+      }
+      const bundle = getBundleStub(env, config, 'o11y');
+      expect(
+        await runInDurableObject(bundle, (_instance, state) =>
+          state.storage.kv.get('bundle-generation')
+        )
+      ).toBe(attempts[newest ? 2 : 0]?.bundle.generation);
+      expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+        value: newest ? 'rotated' : 'ae-token',
+        version: newest ? 2 : 1,
+      });
+    }
+  );
+
+  it('stores the strict legacy build payload through the pinned one-argument receiver', async () => {
+    const name = bundleObjectName(config.environment, 'o11y');
+    await resetRefresherObject(env.COMPAT_REFRESHER_DO.getByName(config.environment));
+    await resetBundleObject(env.LEGACY_PUSH_BUNDLE_DO.getByName(name));
+    const receiver = env.LEGACY_PUSH_BUNDLE_DO.getByName(name);
+    installManager({ secrets: MANAGER });
+    await env.COMPAT_REFRESHER_DO.getByName(config.environment).pushLegacyBundle('o11y');
+
+    // Confirm the push stored a row before readBundle could fall back to a cold fill.
+    expect(
+      await runInDurableObject(receiver, (_object, state) =>
+        state.storage.sql.exec('SELECT workload FROM bundle').toArray()
+      )
+    ).toEqual([{ workload: 'o11y' }]);
+    expect(await receiver.readBundle('o11y')).toMatchObject({
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
   });
 
   it('treats a folder the manager does not have as empty, not unreachable', async () => {
@@ -228,8 +527,9 @@ describe('manager reads', () => {
       version: 2,
     });
 
-    const refusals = (await refresherEvents()).filter(event =>
-      event.includes('ai.kilo.sts.manager.reference_refused')
+    const refusals = (await refresherEvents()).filter(
+      row =>
+        AuditEventSchema.parse(JSON.parse(row)).type === 'ai.kilo.sts.manager.reference_refused'
     );
     expect(refusals).toHaveLength(1);
     expect(refusals[0]).toContain('O11Y_CF_AE_API_TOKEN');
@@ -239,6 +539,349 @@ describe('manager reads', () => {
     );
     expect(logged).toHaveLength(1);
     expect(JSON.stringify(logged)).not.toContain('OTHER_TOKEN');
+  });
+
+  it('commits both folders’ refusal events and snapshot together after an interrupted audit insert', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+    const snapshot = () =>
+      runInDurableObject(getRefresherStub(env, config), (_instance, state) => ({
+        folders: state.storage.sql
+          .exec<{ folder: string; etag: string | null; ciphertext: string }>(
+            'SELECT folder, etag, ciphertext FROM manager_folder ORDER BY folder'
+          )
+          .toArray(),
+        sidecars: Object.fromEntries(
+          state.storage.kv.list({ prefix: 'manager-folder-sidecar-v1:' })
+        ),
+        generation: state.storage.kv.get<number>('manager-generation'),
+        schedule: state.storage.sql
+          .exec('SELECT failures, next_refresh_at, ci_failed_at FROM refresher_state')
+          .one(),
+        refusals: state.storage.sql
+          .exec<{ path: string; secret: string }>(`SELECT
+          json_extract(event, '$.data.attributes.path') AS path,
+          json_extract(event, '$.data.attributes.secret') AS secret
+          FROM audit_event WHERE json_extract(event, '$.type') = 'ai.kilo.sts.manager.reference_refused'
+          ORDER BY path`)
+          .toArray(),
+      }));
+    const changed = MANAGER.map(entry => {
+      const refused =
+        (entry.path === '/workloads/o11y' && entry.name === 'O11Y_CF_AE_API_TOKEN') ||
+        (entry.path === '/shared' && entry.name === 'O11Y_SLACK_WEBHOOK_TICKET');
+      return refused ? { ...entry, value: '${shared.OTHER_TOKEN}', version: 2 } : entry;
+    });
+    manager.setSecrets(changed);
+    await runInDurableObject(refresher, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE refresher_state SET failures = 1, next_refresh_at = ?, ci_failed_at = ?',
+        Date.now() + 60_000,
+        Date.now()
+      );
+      state.storage.sql.exec(`CREATE TRIGGER interrupt_second_refusal BEFORE INSERT ON audit_event
+        WHEN json_extract(NEW.event, '$.type') = 'ai.kilo.sts.manager.reference_refused'
+          AND json_extract(NEW.event, '$.data.attributes.path') = '/workloads/o11y'
+        BEGIN SELECT RAISE(ABORT, 'second refusal interrupted'); END`);
+    });
+    const before = await snapshot();
+    try {
+      await expect(Promise.resolve(refresher.refreshAll())).rejects.toThrow(
+        'second refusal interrupted'
+      );
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER interrupt_second_refusal');
+      });
+    }
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('restart after interrupted refusal audit')
+    ).catch(() => undefined);
+
+    const restarted = getRefresherStub(env, config);
+    await restarted.refreshAll();
+    const committed = await snapshot();
+    expect(committed.generation).toBeGreaterThan(before.generation ?? 0);
+    expect(committed.schedule).toMatchObject({ failures: 0, ci_failed_at: null });
+    expect(committed.folders.map(({ folder, etag }) => ({ folder, etag }))).toEqual([
+      { folder: '/ci', etag: '"ci-2"' },
+      { folder: '/shared', etag: '"shared-2"' },
+      { folder: '/workloads', etag: '"workloads-2"' },
+      { folder: 'ci-shared', etag: null },
+    ]);
+    expect(committed.refusals).toEqual([
+      { path: '/shared', secret: 'O11Y_SLACK_WEBHOOK_TICKET' },
+      { path: '/workloads/o11y', secret: 'O11Y_CF_AE_API_TOKEN' },
+    ]);
+
+    // Force changed replies again with the same refused versions, not a 304 short-circuit.
+    manager.setSecrets([...changed]);
+    await restarted.refreshAll();
+    expect((await snapshot()).refusals).toEqual(committed.refusals);
+  });
+
+  it.each([
+    ['another environment', '${production.shared.CANONICAL}'],
+    ['another workload', '${staging.workloads.audit-relay.CANONICAL}'],
+    ['a shared subfolder', '${staging.shared.nested.CANONICAL}'],
+    ['a minting folder', '${staging.ci.minting.CANONICAL}'],
+    ['a name found only under minting', '${staging.shared.MINT_ONLY}', 'MINT_ONLY'],
+    [
+      'a name found only in a shared subfolder',
+      '${staging.shared.SUBFOLDER_ONLY}',
+      'SUBFOLDER_ONLY',
+    ],
+    ['a local name', '${CANONICAL}'],
+    ['an invalid secret name', '${staging.shared.canonical}'],
+    ['a missing target', '${staging.shared.ABSENT}', 'ABSENT'],
+    ['a different target than the policy approves', '${staging.shared.OTHER}'],
+    ['an embedded interpolation', 'prefix-${staging.shared.CANONICAL}'],
+    ['a trailing suffix', '${staging.shared.CANONICAL}-suffix'],
+    ['a trailing newline', '${staging.shared.CANONICAL}\n'],
+    ['a second reference', '${staging.shared.CANONICAL}${staging.shared.CANONICAL}'],
+  ])(
+    'refuses %s without falling through to the shared secret of the same name',
+    async (_label, value, approved = 'CANONICAL') => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const name = 'O11Y_CF_AE_API_TOKEN';
+      installManager({
+        secrets: [
+          secret('/workloads/o11y', name, value),
+          secret('/shared', name, 'must-not-fall-through'),
+          secret('/shared', 'CANONICAL', 'canonical-fixture'),
+          secret('/shared/nested', 'CANONICAL', 'nested-fixture'),
+          secret('/shared/nested', 'SUBFOLDER_ONLY', 'nested-only-fixture'),
+          secret('/shared', 'OTHER', 'unapproved-fixture'),
+          secret('/ci/minting', 'CANONICAL', 'minting-fixture'),
+          secret('/ci/minting/nested', 'MINT_ONLY', 'minting-only-fixture'),
+        ],
+      });
+      const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(approved) });
+      await withPolicy(policies, refresher => refresher.refreshAll());
+
+      const bundle = await o11yBundle();
+      expect(bundle.secrets).not.toHaveProperty(name);
+      expect(bundle.missing).toContain(name);
+      const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+      expect(
+        events.filter(event => event.type === 'ai.kilo.sts.manager.reference_refused')
+      ).toMatchObject([
+        {
+          data: {
+            attributes: { path: '/workloads/o11y', secret: name, version: 1, keptLastGood: false },
+          },
+        },
+      ]);
+    }
+  );
+
+  it('refuses a reference in /shared and will not resolve aliases from its last-good value', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const alias = secret(
+      '/workloads/o11y',
+      'O11Y_CF_AE_API_TOKEN',
+      '${staging.shared.O11Y_SLACK_WEBHOOK_TICKET}'
+    );
+    const canonical = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
+    const other = secret('/shared', 'OTHER', 'other-fixture');
+    const manager = installManager({ secrets: [canonical, other] });
+    const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(canonical.name) });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+
+    manager.setSecrets([
+      alias,
+      { ...canonical, value: '${staging.shared.OTHER}', version: 2 },
+      { ...other, name: 'O11Y_SLACK_WEBHOOK_PAGE', version: 2 },
+      other,
+    ]);
+    await withPolicy(policies, refresher => refresher.refreshAll());
+
+    const bundle = await o11yBundle();
+    expect(bundle.secrets).toEqual({
+      O11Y_SLACK_WEBHOOK_TICKET: { value: canonical.value, version: 1 },
+      O11Y_SLACK_WEBHOOK_PAGE: { value: other.value, version: 2 },
+    });
+    expect(bundle.missing).toContain(alias.name);
+    const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+    expect(
+      events.filter(event => event.type === 'ai.kilo.sts.manager.reference_refused')
+    ).toMatchObject([
+      { data: { attributes: { path: '/shared', secret: canonical.name, keptLastGood: true } } },
+      {
+        data: { attributes: { path: '/workloads/o11y', secret: alias.name, keptLastGood: false } },
+      },
+    ]);
+  });
+
+  it('keeps a resolved alias last-good when its target disappears and recovers on 304', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const canonical = secret('/shared', 'CANONICAL', 'first-fixture', { version: 7 });
+    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}');
+    const other = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
+    const manager = installManager({ secrets: [canonical, alias, other] });
+    const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(canonical.name) });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+
+    manager.setFolderSecrets('/shared', [{ ...other, version: 2 }]);
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const lastGood = await policyBundle(policies, 'o11y');
+    if (lastGood.status !== 'ok') throw new Error('expected a retained alias');
+    expect(lastGood.secrets).toEqual({
+      [alias.name]: { value: canonical.value, version: 7 },
+      [other.name]: { value: other.value, version: 2 },
+    });
+    const events = (await refresherEvents()).map(row => AuditEventSchema.parse(JSON.parse(row)));
+    expect(
+      events.filter(event => event.type === 'ai.kilo.sts.manager.reference_refused')
+    ).toMatchObject([
+      { data: { attributes: { secret: alias.name, version: 1, keptLastGood: true } } },
+    ]);
+
+    manager.setFolderSecrets('/shared', [{ ...canonical, value: 'recovered-fixture', version: 8 }]);
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const recovered = await policyBundle(policies, 'o11y');
+    if (recovered.status !== 'ok') throw new Error('expected a recovered alias');
+    expect(recovered.secrets[alias.name]).toEqual({
+      value: 'recovered-fixture',
+      version: 8,
+    });
+    expect(
+      manager.reads
+        .filter(read => read.folder === '/workloads')
+        .slice(1)
+        .every(read => read.notModified)
+    ).toBe(true);
+  });
+
+  it.each([false, true])(
+    'drops a cached alias when the policy removes approval (retained plain=%s)',
+    async retainedPlain => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const name = 'O11Y_CF_AE_API_TOKEN';
+      const alias = secret('/workloads/o11y', name, '${staging.shared.CANONICAL}', { version: 2 });
+      const fallback = secret('/shared', name, 'same-name-fixture');
+      const manager = installManager({
+        secrets: retainedPlain
+          ? [fallback, secret('/workloads/o11y', name, 'retained-fixture')]
+          : [alias, fallback, secret('/shared', 'CANONICAL', 'canonical-fixture')],
+      });
+      const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+      await withPolicy(policies, refresher => refresher.refreshAll());
+      if (retainedPlain) {
+        manager.setFolderSecrets('/workloads', [alias]);
+        await withPolicy(policies, refresher => refresher.refreshAll());
+      }
+      const approved = await policyBundle(policies, 'o11y');
+      if (approved.status !== 'ok') throw new Error('expected the approved bundle');
+      expect(approved.secrets[name]?.value).toBe(
+        retainedPlain ? 'retained-fixture' : 'canonical-fixture'
+      );
+
+      const base = getRefresherStub(env, config);
+      const priorReads = manager.reads.length;
+      const built = await base.buildBundle('o11y');
+      if (built.status !== 'built') throw new Error('expected a fill from stored folders');
+      expect(built.bundle.missing).toContain(name);
+      const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {
+        ifNoneMatch: approved.etag,
+      });
+      expect(manager.reads).toHaveLength(priorReads);
+      if (reply.status !== 'ok') throw new Error('expected an updated bundle, not 304');
+      expect(reply.secrets).not.toHaveProperty(name);
+      expect(reply.missing).toContain(name);
+
+      await base.refreshAll();
+      expect(manager.reads.slice(priorReads)).toHaveLength(3);
+      expect(
+        manager.reads
+          .slice(priorReads)
+          .filter(read => read.notModified)
+          .map(read => read.folder)
+          .sort()
+      ).toEqual(['/shared', '/workloads']);
+      expect((await o11yBundle()).secrets).not.toHaveProperty(name);
+    }
+  );
+
+  it('opens and normalizes deployed inline aliases even when the manager is unavailable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    installManager({ secrets: [], readStatus: 503 });
+    const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+
+    const canonical = secret('/shared', 'CANONICAL', 'inline-fixture', { version: 4 });
+    const alias = 'O11Y_CF_AE_API_TOKEN';
+    const plain = secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'plain-fixture');
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const key = createEncryptionKey();
+      await state.storage.put('refresher-seal-key', key);
+      const workload = await sealJson(key, {
+        entries: [
+          plain,
+          { ...canonical, path: plain.path, name: alias, sharedTarget: canonical.name },
+        ],
+        refused: [],
+        references: [{ path: plain.path, name: alias, version: 1, target: canonical.name }],
+      });
+      const shared = await sealJson(key, { entries: [canonical], refused: [], references: [] });
+      for (const [folder, sealed] of [
+        ['/workloads', workload],
+        ['/shared', shared],
+      ] as const) {
+        state.storage.sql.exec(
+          'INSERT INTO manager_folder (folder, fetched_at, iv, ciphertext) VALUES (?, ?, ?, ?)',
+          folder,
+          Date.now(),
+          sealed.iv,
+          sealed.ciphertext
+        );
+      }
+    });
+
+    await expect(readPinnedManagerSnapshots()).rejects.toThrow();
+    const fill = await withPolicy(policies, refresher => refresher.buildBundle('o11y'));
+    expect(fill).toMatchObject({
+      status: 'built',
+      bundle: { stale: true, secrets: { [plain.name]: { value: plain.value } } },
+      provenance: { [alias]: { value: canonical.value, sharedTarget: canonical.name } },
+    });
+    const legacy = await readPinnedManagerSnapshots();
+    expect(legacy.get('/workloads')).toEqual({ entries: [plain], refused: [] });
+    expect(legacy.get('/shared')).toEqual({ entries: [canonical], refused: [] });
+  });
+
+  it('does not keep an interpolation as last-good from a pre-upgrade snapshot', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const legacy = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'prefix-${LOCAL}');
+    const manager = installManager({ secrets: [legacy] });
+    const refresher = getRefresherStub(env, config);
+    await runInDurableObject(refresher, async (_instance, state) => {
+      const key = createEncryptionKey();
+      await state.storage.put('refresher-seal-key', key);
+      const sealed = await sealJson(key, { entries: [legacy], refused: [] });
+      state.storage.sql.exec(
+        'INSERT INTO manager_folder (folder, etag, fetched_at, iv, ciphertext) VALUES (?, ?, ?, ?, ?)',
+        '/workloads',
+        '"workloads-1"',
+        Date.now(),
+        sealed.iv,
+        sealed.ciphertext
+      );
+    });
+    await refresher.refreshAll();
+    const bundle = await o11yBundle();
+    expect(bundle.secrets).not.toHaveProperty(legacy.name);
+    expect(bundle.missing).toContain(legacy.name);
+    expect(manager.reads.find(read => read.folder === '/workloads')?.ifNoneMatch).toBeNull();
+    const refused = (await refresherEvents())
+      .map(row => AuditEventSchema.parse(JSON.parse(row)))
+      .filter(event => event.type === 'ai.kilo.sts.manager.reference_refused');
+    expect(refused).toMatchObject([
+      { data: { attributes: { secret: legacy.name, keptLastGood: false } } },
+    ]);
   });
 });
 
@@ -290,10 +933,10 @@ describe('manager failures', () => {
 
 describe('the /ci folder', () => {
   const ciPolicies = loadPolicies({
-    'o11y.yaml': o11yPolicy,
+    'o11y.yaml': o11yAliasPolicy('CANONICAL'),
     'ci-release.yaml': `
 workload: ci-release
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: acme/repo
@@ -302,7 +945,10 @@ identity:
   environment: release
   jobWorkflowRefs: [acme/repo/.github/workflows/publish.yml@refs/heads/main]
   events: [workflow_dispatch]
-secrets: [CI_RELEASE_KEY]
+secrets: [CI_RELEASE_KEY, CI_ALIAS, CANONICAL]
+environmentGrants:
+  staging:
+    aliases: { CI_RELEASE_KEY: CANONICAL, CI_ALIAS: CANONICAL }
 `,
   });
   const CI_MANAGER: MockSecret[] = [
@@ -310,25 +956,357 @@ secrets: [CI_RELEASE_KEY]
     secret('/ci/ci-release', 'CI_RELEASE_KEY', 'ci-key'),
   ];
 
-  /** The refresher with a GitHub policy in force, so its reads include `/ci`. */
-  class CiRefresherDO extends RefresherDO {
-    static override readonly policies = ciPolicies;
-  }
-
-  /** Runs on a `CiRefresherDO` over the refresher's own storage. */
   function withCiPolicy<R>(run: (refresher: RefresherDO) => Promise<R>): Promise<R> {
-    return runInDurableObject(getRefresherStub(env, config), async (_instance, state) =>
-      run(new CiRefresherDO(state, env))
-    );
+    return withPolicy(ciPolicies, run);
   }
 
-  function ciBundleRow(): Promise<{ stale: number; fetched_at: string }> {
+  function ciBundleRow(): Promise<{ stale: number; fetched_at: string; etag: string }> {
     return runInDurableObject(getBundleStub(env, config, 'ci-release'), (_instance, state) =>
       state.storage.sql
-        .exec<{ stale: number; fetched_at: string }>('SELECT stale, fetched_at FROM bundle')
+        .exec<{ stale: number; fetched_at: string; etag: string }>(
+          'SELECT stale, fetched_at, etag FROM bundle'
+        )
         .one()
     );
   }
+
+  it('serves a written snapshot with the pinned old reader while the manager is unavailable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const own = secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'plain-fixture');
+    const shared = secret('/shared', 'CANONICAL', 'canonical-fixture', { version: 6 });
+    const ci = secret('/ci/ci-release', 'CI_RELEASE_KEY', 'ci-fixture');
+    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}');
+    const manager = installManager({ secrets: [own, shared, ci, alias] });
+    await withCiPolicy(refresher => refresher.refreshAll());
+    manager.setReadStatus(503);
+    await withCiPolicy(refresher => refresher.refreshAll());
+
+    const legacy = await readPinnedManagerSnapshots();
+    expect([...legacy.keys()].sort()).toEqual(['/ci', '/shared', '/workloads', 'ci-shared']);
+    const workloadCopy = legacy.get('/workloads');
+    const sharedCopy = legacy.get('/shared');
+    const ciCopy = legacy.get('/ci');
+    if (!workloadCopy || !sharedCopy || !ciCopy) throw new Error('missing rollback snapshots');
+    expect(
+      preAliasResolveWorkloadSecrets(own.path, [own.name, alias.name], workloadCopy, sharedCopy)
+    ).toEqual({
+      secrets: { [own.name]: { id: own.id, version: own.version, value: own.value } },
+      missing: [alias.name],
+    });
+    expect(
+      preAliasResolveWorkloadSecrets(ci.path, [ci.name, shared.name], ciCopy, sharedCopy)
+    ).toEqual({
+      secrets: {
+        [ci.name]: { id: ci.id, version: ci.version, value: ci.value },
+        [shared.name]: { id: shared.id, version: shared.version, value: shared.value },
+      },
+      missing: [],
+    });
+
+    const fill = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+    expect(fill).toMatchObject({
+      status: 'built',
+      bundle: { stale: true },
+      provenance: { [alias.name]: { value: shared.value, sharedTarget: shared.name } },
+    });
+
+    // A rollback refresher can reseal a legacy snapshot and leave the older sidecar behind.
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const key = await state.storage.get<string>('refresher-seal-key');
+      if (key === undefined) throw new Error('expected a manager snapshot seal key');
+      const resealed = await sealJson(key, workloadCopy);
+      state.storage.sql.exec(
+        "UPDATE manager_folder SET iv = ?, ciphertext = ? WHERE folder = '/workloads'",
+        resealed.iv,
+        resealed.ciphertext
+      );
+    });
+    const rolledForward = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+    expect(rolledForward).toMatchObject({
+      status: 'built',
+      bundle: { stale: true, missing: expect.arrayContaining([alias.name]) },
+    });
+    expect(rolledForward).not.toHaveProperty(['provenance', alias.name]);
+  });
+
+  it.each(['same-name shared value', 'retained plain last-good'] as const)(
+    'requires a verified plain refresh before rollback with a %s',
+    async scenario => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const name = 'O11Y_CF_AE_API_TOKEN';
+      const path = '/workloads/o11y';
+      const alias = secret(path, name, '${staging.shared.CANONICAL}', { version: 2 });
+      const canonical = secret('/shared', 'CANONICAL', 'canonical-fixture');
+      const fallback = secret('/shared', name, 'different-shared-fixture');
+      const retained = secret(path, name, 'retained-fixture');
+      const keepLastGood = scenario === 'retained plain last-good';
+      const manager = installManager({
+        secrets: keepLastGood ? [retained] : [alias, canonical, fallback],
+      });
+      await withCiPolicy(refresher => refresher.refreshAll());
+      if (keepLastGood) {
+        manager.setFolderSecrets('/workloads', [alias]);
+        await withCiPolicy(refresher => refresher.refreshAll());
+      }
+
+      const readPinnedValue = async () => {
+        const snapshots = await readPinnedManagerSnapshots();
+        const workload = snapshots.get('/workloads');
+        const shared = snapshots.get('/shared');
+        if (!workload || !shared) throw new Error('missing rollback snapshots');
+        return preAliasResolveWorkloadSecrets(path, [name], workload, shared);
+      };
+
+      manager.setReadStatus(503);
+      await withCiPolicy(refresher => refresher.refreshAll());
+      const current = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+      expect(current).toMatchObject({
+        status: 'built',
+        bundle: { stale: true, missing: expect.arrayContaining([name]) },
+        provenance: {
+          [name]: keepLastGood
+            ? { value: retained.value, aliasTarget: canonical.name }
+            : { value: canonical.value, sharedTarget: canonical.name },
+        },
+      });
+      const unsafe = await readPinnedValue();
+      if (keepLastGood) {
+        expect(unsafe).toEqual({ secrets: {}, missing: [name] });
+      } else {
+        // The pinned resolver cannot represent this block. Rollback is not safe yet.
+        expect(unsafe.secrets[name]?.value).toBe(fallback.value);
+      }
+
+      const restored = secret(path, name, 'restored-plain-fixture', { version: 3 });
+      manager.setFolderSecrets('/workloads', [restored]);
+      manager.setReadStatus(200);
+      await withCiPolicy(refresher => refresher.refreshAll());
+      manager.setReadStatus(503);
+
+      expect((await readPinnedValue()).secrets[name]?.value).toBe(restored.value);
+      const replica = await runInDurableObject(
+        getBundleStub(env, config, 'o11y'),
+        (_instance, state) => new LegacyBundleReceiverDO(state, env).readBundle('o11y')
+      );
+      expect(replica).toMatchObject({ secrets: { [name]: { value: restored.value } } });
+      expect(replica?.missing).not.toContain(name);
+    }
+  );
+
+  it('rolls back the canonical rows and paired sidecars together when a refresh commit fails', async () => {
+    const manager = installManager({ secrets: CI_MANAGER });
+    await withCiPolicy(refresher => refresher.refreshAll());
+    const snapshot = () =>
+      runInDurableObject(getRefresherStub(env, config), (_instance, state) => ({
+        rows: state.storage.sql.exec('SELECT * FROM manager_folder ORDER BY folder').toArray(),
+        sidecars: Object.fromEntries(
+          state.storage.kv.list({ prefix: 'manager-folder-sidecar-v1:' })
+        ),
+      }));
+    const before = await snapshot();
+    expect(before.rows).toHaveLength(4);
+    expect(Object.keys(before.sidecars)).toHaveLength(4);
+    manager.setFolderSecrets('/shared', [secret('/shared', 'CANONICAL', 'next-fixture')]);
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+      state.storage.sql
+        .exec(`CREATE TRIGGER interrupt_snapshot BEFORE UPDATE OF ci_failed_at ON refresher_state
+        BEGIN SELECT RAISE(ABORT, 'snapshot commit interrupted'); END`);
+    });
+    try {
+      await expect(withCiPolicy(refresher => refresher.refreshAll())).rejects.toThrow(
+        'snapshot commit interrupted'
+      );
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER interrupt_snapshot');
+      });
+    }
+  });
+
+  it('uses the canonical id and version and rotates both dependent bundles on 304', async () => {
+    const alias = 'O11Y_CF_AE_API_TOKEN';
+    const ref = '${staging.shared.CANONICAL}';
+    const canonical = secret('/shared', 'CANONICAL', 'first-fixture', {
+      version: 6,
+      id: 'canonical-id',
+    });
+    const manager = installManager({
+      secrets: [
+        canonical,
+        secret('/workloads/o11y', alias, ref, { version: 3, id: 'alias-id' }),
+        secret('/ci/ci-release', 'CI_RELEASE_KEY', ref),
+        secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'own-fixture'),
+        secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'shared-fixture'),
+      ],
+    });
+    const { built, versioned } = await withCiPolicy(async refresher => {
+      await refresher.refreshAll();
+      return {
+        built: await refresher.buildBundle('o11y'),
+        versioned: await refresher.buildBundleV2({ workload: 'o11y', fillId: 1 }),
+      };
+    });
+    if (built.status !== 'built') throw new Error('expected a built workload bundle');
+    expect(built.bundle.secrets[alias]).toBeUndefined();
+    expect(built.bundle.missing).toContain(alias);
+    expect(built.provenance?.[alias]).toEqual({
+      value: canonical.value,
+      version: 6,
+      id: 'canonical-id',
+      sharedTarget: 'CANONICAL',
+      source: 'own',
+    });
+    if (versioned.status !== 'built') throw new Error('expected a built versioned bundle');
+    expect(versioned.bundle.generation).toBeGreaterThan(0);
+    expect(versioned.bundle.secrets[alias]).toEqual(built.provenance?.[alias]);
+    expect(versioned.bundle.missing).not.toContain(alias);
+    const first = await policyBundle(ciPolicies, 'o11y');
+    if (first.status !== 'ok') throw new Error('expected a delivered alias');
+    const firstCiEtag = (await ciBundleRow()).etag;
+    const delivery = await runInDurableObject(
+      getBundleStub(env, config, 'o11y'),
+      (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+          .one();
+        return AuditEventSchema.parse(JSON.parse(row.event));
+      }
+    );
+    const { secrets, sources } = delivery.data.attributes;
+    if (!Array.isArray(secrets) || !Array.isArray(sources)) {
+      throw new Error('expected delivery versions and sources');
+    }
+    expect(Object.fromEntries(secrets.map((entry, i) => [entry, sources[i]]))).toEqual({
+      [`${alias}:6`]: 'ref:/shared/CANONICAL',
+      'O11Y_KILO_GATEWAY_CLIENT_SECRET:1': 'own',
+      'O11Y_SLACK_WEBHOOK_TICKET:1': 'shared',
+    });
+    expect(JSON.stringify(delivery)).not.toMatch(
+      /first-fixture|own-fixture|shared-fixture|canonical-id/
+    );
+
+    manager.setFolderSecrets('/shared', [
+      { ...canonical, value: 'second-fixture', version: 7 },
+      secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'shared-fixture'),
+    ]);
+    const ci = await withCiPolicy(async refresher => {
+      await refresher.refreshAll();
+      return await refresher.buildBundle('ci-release');
+    });
+
+    expect(
+      manager.reads
+        .slice(3)
+        .filter(read => read.notModified)
+        .map(read => read.folder)
+        .sort()
+    ).toEqual(['/ci', '/workloads']);
+    const next = await policyBundle(ciPolicies, 'o11y');
+    if (next.status !== 'ok') throw new Error('expected a rotated delivery');
+    expect(next.etag).not.toBe(first.etag);
+    expect(next.secrets[alias]).toEqual({ value: 'second-fixture', version: 7 });
+    expect((await ciBundleRow()).etag).not.toBe(firstCiEtag);
+    if (ci.status !== 'built') throw new Error('expected a built CI bundle');
+    expect(ci.bundle.secrets.CI_RELEASE_KEY).toBeUndefined();
+    expect(ci.bundle.missing).toContain('CI_RELEASE_KEY');
+    expect(ci.provenance?.CI_RELEASE_KEY).toEqual({
+      value: 'second-fixture',
+      version: 7,
+      id: 'canonical-id',
+      sharedTarget: 'CANONICAL',
+      source: 'own',
+    });
+  });
+
+  it('reports duplicate memberships and reference mappings without including any values', async () => {
+    const logs = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const value = 'synthetic-equal-value';
+    const rows = [
+      secret('/shared', 'CANONICAL', value),
+      secret('/workloads/o11y/nested', 'DUPLICATE', value),
+      secret('/ci/ci-release', 'CI_RELEASE_KEY', value),
+      secret('/ci/ci-release/nested', 'OTHER_DUPLICATE', 'synthetic-other-value'),
+      secret('/shared/nested', 'OTHER_DUPLICATE', 'synthetic-other-value'),
+      secret('/ci/minting', 'MINT_ROOT', value),
+      secret('/ci/minting/nested', 'MINT_CHILD', value),
+      secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}'),
+      secret('/ci/ci-release', 'CI_ALIAS', '${staging.shared.CANONICAL}'),
+      secret('/workloads/o11y', 'EMPTY_A', ''),
+      secret('/shared', 'EMPTY_B', ''),
+    ];
+    const manager = installManager({ secrets: rows });
+    const reports = async () =>
+      (await refresherEvents())
+        .map(row => AuditEventSchema.parse(JSON.parse(row)))
+        .filter(event => event.type === 'ai.kilo.sts.manager.duplicate_values');
+
+    await withCiPolicy(async refresher => {
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      manager.setSecrets(
+        rows.map(row => (row.value === value ? { ...row, value: 'synthetic-joint-rotation' } : row))
+      );
+      await refresher.refreshAll();
+    });
+
+    const initial = await reports();
+    expect(initial.map(event => event.data.attributes)).toEqual([
+      {
+        count: 2,
+        environment: 'staging',
+        duplicateGroups: [
+          '1:/ci/ci-release/CI_RELEASE_KEY',
+          '1:/shared/CANONICAL',
+          '1:/workloads/o11y/nested/DUPLICATE',
+          '2:/ci/ci-release/nested/OTHER_DUPLICATE',
+          '2:/shared/nested/OTHER_DUPLICATE',
+        ],
+        duplicateGroupsTruncated: false,
+        resolvedReferences: [
+          '/ci/ci-release/CI_ALIAS -> /shared/CANONICAL',
+          '/workloads/o11y/O11Y_CF_AE_API_TOKEN -> /shared/CANONICAL',
+        ],
+        resolvedReferencesTruncated: false,
+      },
+    ]);
+    expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
+      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+    ]);
+    expect(JSON.stringify(initial)).not.toMatch(/synthetic-|MINT_|EMPTY_/);
+  });
+
+  it('reports changed membership even at the same count and excludes refused rows’ last-good values', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'synthetic-duplicate');
+    const canonical = secret('/shared', 'CANONICAL', first.value);
+    const manager = installManager({ secrets: [first, canonical] });
+    const refresher = getRefresherStub(env, config);
+    await refresher.refreshAll();
+    const refused = { ...first, value: '${MISSING}', version: 2 };
+    manager.setFolderSecrets('/workloads', [
+      refused,
+      secret('/workloads/o11y/nested', 'DUPLICATE', first.value),
+    ]);
+    await refresher.refreshAll();
+    manager.setFolderSecrets('/workloads', [refused]);
+    await refresher.refreshAll();
+    await refresher.refreshAll();
+
+    const reports = (await refresherEvents())
+      .map(row => AuditEventSchema.parse(JSON.parse(row)))
+      .filter(event => event.type === 'ai.kilo.sts.manager.duplicate_values');
+    expect(reports.map(event => event.data.attributes.count)).toEqual([1, 1, 0]);
+    expect(reports.map(event => event.data.attributes.duplicateGroups)).toEqual([
+      ['1:/shared/CANONICAL', '1:/workloads/o11y/O11Y_CF_AE_API_TOKEN'],
+      ['1:/shared/CANONICAL', '1:/workloads/o11y/nested/DUPLICATE'],
+      [],
+    ]);
+    expect((await o11yBundle()).secrets[first.name]).toEqual({ value: first.value, version: 1 });
+  });
 
   it('keeps refreshing /workloads and /shared while /ci reads fail, and marks CI bundles stale', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -352,11 +1330,69 @@ secrets: [CI_RELEASE_KEY]
     const o11y = await o11yBundle();
     expect(o11y.stale).toBe(false);
     expect(o11y.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'rotated-token', version: 2 });
-    expect(await ciBundleRow()).toEqual({ stale: 1, fetched_at: firstCopy.fetched_at });
+    expect(await ciBundleRow()).toEqual({ ...firstCopy, stale: 1 });
     expect(warn).toHaveBeenCalledWith(
       'sts: /ci read failed; CI bundles keep their last copy, marked stale',
-      expect.objectContaining({ environment: 'development' })
+      expect.objectContaining({ environment: 'staging' })
     );
+  });
+
+  it('preserves a coherent CI snapshot from before upgrade for pushes and cold fills during outage', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const canonical = secret('/shared', 'CANONICAL', 'first-ci-fixture', { version: 3 });
+    const manager = installManager({
+      secrets: [
+        canonical,
+        secret('/ci/ci-release', 'CI_RELEASE_KEY', '${staging.shared.CANONICAL}'),
+      ],
+    });
+    await withCiPolicy(refresher => refresher.refreshAll());
+    const sidecars = () =>
+      runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+        Object.fromEntries(state.storage.kv.list({ prefix: 'manager-folder-sidecar-v1:' }))
+      );
+    const originalSidecars = await sidecars();
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM manager_folder WHERE folder = 'ci-shared'");
+    });
+    manager.setFolderStatus('/ci', 403);
+    manager.setFolderSecrets('/shared', [{ ...canonical, value: 'next-ci-fixture', version: 4 }]);
+    await withCiPolicy(refresher => refresher.refreshAll());
+    const pairedSidecars = await sidecars();
+    expect(Object.keys(pairedSidecars).sort()).toEqual(Object.keys(originalSidecars).sort());
+    expect(pairedSidecars['manager-folder-sidecar-v1:ci-shared']).toEqual(
+      originalSidecars['manager-folder-sidecar-v1:/shared']
+    );
+    expect(pairedSidecars['manager-folder-sidecar-v1:/shared']).not.toEqual(
+      pairedSidecars['manager-folder-sidecar-v1:ci-shared']
+    );
+    expect(pairedSidecars['manager-folder-sidecar-v1:/ci']).toEqual(
+      originalSidecars['manager-folder-sidecar-v1:/ci']
+    );
+
+    const pushed = await policyBundle(ciPolicies, 'ci-release');
+    if (pushed.status !== 'ok') throw new Error('expected a stale CI delivery');
+    expect(pushed.stale).toBe(true);
+    expect(pushed.secrets).toEqual({
+      CI_RELEASE_KEY: { value: 'first-ci-fixture', version: 3 },
+      CANONICAL: { value: 'first-ci-fixture', version: 3 },
+    });
+    await resetBundleObject(getBundleStub(env, config, 'ci-release'));
+    const cold = await withCiPolicy(refresher => refresher.buildBundle('ci-release'));
+    if (cold.status !== 'built') throw new Error('expected a CI fill from the saved generation');
+    expect(cold.bundle.stale).toBe(true);
+    expect(cold.bundle.secrets.CANONICAL).toMatchObject(pushed.secrets.CANONICAL);
+    expect(cold.provenance?.CI_RELEASE_KEY).toMatchObject(pushed.secrets.CI_RELEASE_KEY);
+
+    manager.setFolderStatus('/ci', 200);
+    await withCiPolicy(refresher => refresher.refreshAll());
+    const recovered = await policyBundle(ciPolicies, 'ci-release');
+    if (recovered.status !== 'ok') throw new Error('expected a recovered CI delivery');
+    expect(recovered.stale).toBe(false);
+    expect(recovered.secrets).toEqual({
+      CI_RELEASE_KEY: { value: 'next-ci-fixture', version: 4 },
+      CANONICAL: { value: 'next-ci-fixture', version: 4 },
+    });
   });
 
   it('fills other bundles when /ci has never been read, and leaves CI bundles unavailable', async () => {
@@ -490,6 +1526,86 @@ describe('policy audit stream', () => {
     expect(added.filter(workload => policies.registered().includes(workload))).toEqual([]);
     expect(event.data.attributes.removedWorkloads).toEqual([]);
   });
+
+  it('records one durable policy event when concurrent callers start the refresher', async () => {
+    const refresher = getRefresherStub(env, config);
+    await runInDurableObject(refresher, async instance => {
+      await Promise.all([instance.ensureStarted(), instance.ensureStarted()]);
+    });
+    expect(await refresherEvents()).toHaveLength(1);
+  });
+
+  it('audits alias adds, retargets and removals across deployments without changing the legacy snapshot', async () => {
+    const legacySnapshot = z.array(
+      z.strictObject({
+        workload: z.string(),
+        environments: z.array(z.string()),
+        identity: z.string(),
+        secrets: z.array(z.string()),
+        audiences: z.array(z.string()).default([]),
+        scopes: z.array(z.string()).default([]),
+        dynamic: z.array(z.string()).optional(),
+      })
+    );
+    const plain = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
+    const before = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+    const after = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('OTHER') });
+    installManager({ secrets: [] });
+    await withPolicy(plain, refresher => refresher.refreshAll());
+    await withPolicy(before, refresher => refresher.refreshAll());
+    await withPolicy(after, refresher => refresher.refreshAll());
+
+    const persisted = await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ hash: string; snapshot: string }>('SELECT hash, snapshot FROM policy_state')
+        .one()
+    );
+    expect(legacySnapshot.parse(JSON.parse(persisted.snapshot))).toEqual([
+      { ...before.snapshot('staging')[0], audiences: [], scopes: [] },
+    ]);
+    expect(persisted.hash).toBe(await after.hash('staging'));
+    expect(persisted.hash).not.toBe(await before.hash('staging'));
+    await withPolicy(plain, refresher => refresher.refreshAll());
+    const events = (await refresherEvents())
+      .map(row => AuditEventSchema.parse(JSON.parse(row)))
+      .filter(event => event.type === 'ai.kilo.sts.policy.changed');
+    const canonical = 'staging:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
+    const other = 'staging:o11y:O11Y_CF_AE_API_TOKEN->OTHER';
+    expect(events.map(event => event.data.attributes)).toMatchObject([
+      { addedAliases: [], removedAliases: [], aliasBaselineUnknown: true },
+      { addedAliases: [canonical], removedAliases: [], aliasBaselineUnknown: false },
+      { addedAliases: [other], removedAliases: [canonical], aliasBaselineUnknown: false },
+      { addedAliases: [], removedAliases: [other], aliasBaselineUnknown: false },
+    ]);
+  });
+
+  it.each(['missing', 'mismatched'] as const)(
+    'rebuilds a %s alias baseline without inferring removals',
+    async scenario => {
+      const approved = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
+      const plain = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
+      const alias = 'staging:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
+      installManager({ secrets: [] });
+      await withPolicy(approved, refresher => refresher.refreshAll());
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+        if (scenario === 'missing') {
+          state.storage.kv.delete('policy-aliases-v1');
+        } else {
+          state.storage.sql.exec('UPDATE policy_state SET hash = ?', 'older-worker-hash');
+        }
+      });
+      await withPolicy(approved, refresher => refresher.refreshAll());
+      await withPolicy(plain, refresher => refresher.refreshAll());
+
+      const events = (await refresherEvents())
+        .map(row => AuditEventSchema.parse(JSON.parse(row)))
+        .filter(event => event.type === 'ai.kilo.sts.policy.changed');
+      expect(events.slice(1).map(event => event.data.attributes)).toMatchObject([
+        { addedAliases: [alias], removedAliases: [], aliasBaselineUnknown: true },
+        { addedAliases: [], removedAliases: [alias], aliasBaselineUnknown: false },
+      ]);
+    }
+  );
 
   it('relays the refresher stream and advances its own watermark', async () => {
     const manager = installManager({ secrets: MANAGER });

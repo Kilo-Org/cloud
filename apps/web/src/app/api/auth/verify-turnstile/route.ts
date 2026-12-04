@@ -1,5 +1,7 @@
-import { NEXTAUTH_SECRET, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { TURNSTILE_SECRET_KEY } from '@/lib/web-config.server';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
@@ -7,9 +9,6 @@ import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import type { TurnstileJwtPayload } from '@/lib/user/next-auth-options';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
-
-// JWT secret for signing Turnstile verification tokens
-const JWT_SECRET = NEXTAUTH_SECRET;
 
 export async function POST(request: NextRequest) {
   const body: unknown = await request.json().catch(() => undefined);
@@ -33,13 +32,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Client address unavailable' }, { status: 500 });
   }
 
+  const turnstileSecret = requireEnv(
+    'TURNSTILE_SECRET_KEY',
+    await readServerSecret('TURNSTILE_SECRET_KEY')
+  );
   const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      secret: TURNSTILE_SECRET_KEY,
+      secret: turnstileSecret,
       response: token,
       remoteip: clientIP,
     }),
@@ -53,7 +56,6 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   }
-
   const jwtPayload: TurnstileJwtPayload = {
     guid: randomUUID(), // Unique identifier to prevent reuse, will be used as user id
     ip: clientIP,
@@ -61,9 +63,7 @@ export async function POST(request: NextRequest) {
     exp: Math.floor(Date.now() / 1000) + 60 * 60,
   };
 
-  const verificationJWT = jwt.sign(jwtPayload, JWT_SECRET, {
-    algorithm: 'HS256',
-  });
+  const verificationJWT = jwt.sign(jwtPayload, await readNextAuthSecret(), { algorithm: 'HS256' });
 
   const res = NextResponse.json({ success: true });
   const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;

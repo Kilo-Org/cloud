@@ -416,19 +416,22 @@ async function main(): Promise<void> {
     ATTEST_APPLE_BUNDLE_ID: BUNDLE_ID,
     ATTEST_PLAY_INTEGRITY_PACKAGE_NAME: PACKAGE,
     ATTEST_PLAY_INTEGRITY_CERT_DIGESTS: DIGEST.toString('hex'),
-    ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: JSON.stringify({
-      type: 'service_account',
-      project_id: 'example-project',
-      private_key_id: randomBytes(20).toString('hex'),
-      private_key: await exportPKCS8(serviceAccount.privateKey),
-      client_email: clientEmail,
+    // The runtime secret, as the local bundle a development run reads in place of STS.
+    UTS_LOCAL_SECRETS: JSON.stringify({
+      ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: JSON.stringify({
+        type: 'service_account',
+        project_id: 'example-project',
+        private_key_id: randomBytes(20).toString('hex'),
+        private_key: await exportPKCS8(serviceAccount.privateKey),
+        client_email: clientEmail,
+      }),
     }),
     ATTEST_DEV_ENDPOINTS: JSON.stringify({
       appleRootCertificate: Buffer.from(ca.root).toString('base64'),
       playIntegrityOrigin: GOOGLE,
     }),
   };
-  const { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: _withheld, ...incomplete } = complete;
+  const { UTS_LOCAL_SECRETS: _withheld, ...incomplete } = complete;
 
   const mint = startMint('mint', PORT, complete, store.urls);
   const refusing = startMint('mint-refusing', PORT + 2, incomplete, store.urls);

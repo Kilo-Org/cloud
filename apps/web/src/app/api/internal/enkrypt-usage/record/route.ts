@@ -49,7 +49,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       ? await taggedWriterAdmission.acquire('queue', usageId, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
-          writerClass: 'non_llm',
         })
       : null;
   if (admission && !admission.admitted) {

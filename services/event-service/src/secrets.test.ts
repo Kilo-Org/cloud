@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  readBundleSecret,
   readEventServiceSecret,
   resetStsReadMarkerForTest,
   secretRefusal,
@@ -42,61 +41,60 @@ function storeSecret(value: string) {
 }
 
 describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
+  it('reads STS in production and the Secrets Store binding in development', () => {
+    expect(secretsSource({ WORKER_ENV: 'production' })).toBe('sts');
+    expect(secretsSource({ WORKER_ENV: 'development' })).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
+  it.each([undefined, '', 'staging', 'test', 'Production'])(
+    'names no source for WORKER_ENV %j',
+    environment => {
+      expect(secretsSource({ WORKER_ENV: environment })).toBeUndefined();
+    }
+  );
 
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
-  });
-
-  it('labels an unknown source as invalid instead of echoing it', () => {
-    expect(secretsSourceLabel({})).toBe('secrets-store');
-    expect(secretsSourceLabel({ SECRETS_SOURCE: 'sts' })).toBe('sts');
-    expect(secretsSourceLabel({ SECRETS_SOURCE: 'infisical' })).toBe('invalid');
+  it('labels an unsupported environment as invalid instead of echoing it', () => {
+    expect(secretsSourceLabel({ WORKER_ENV: 'production' })).toBe('sts');
+    expect(secretsSourceLabel({ WORKER_ENV: 'development' })).toBe('secrets-store');
+    expect(secretsSourceLabel({ WORKER_ENV: 'staging' })).toBe('invalid');
   });
 });
 
 describe('readEventServiceSecret', () => {
   it.each(NAMES)(
-    'reads %s from its binding by default and from the bundle under sts',
+    'reads %s from the bundle in production and from its binding in development',
     async name => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
       const env = { NEXTAUTH_SECRET: store.secret, STS: sts.binding };
 
-      expect(await readEventServiceSecret(env, name)).toBe('legacy-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
-
-      expect(await readEventServiceSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe(
+      expect(await readEventServiceSecret({ ...env, WORKER_ENV: 'production' }, name)).toBe(
         'bundle-value'
       );
-      expect(store.get).toHaveBeenCalledOnce();
+      expect(store.get).not.toHaveBeenCalled();
       expect(sts.getBundle).toHaveBeenCalledOnce();
 
-      // Flipping the variable back reads the legacy binding again.
-      expect(await readEventServiceSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)).toBe(
+      expect(await readEventServiceSecret({ ...env, WORKER_ENV: 'development' }, name)).toBe(
         'legacy-value'
       );
-      expect(store.get).toHaveBeenCalledTimes(2);
+      expect(store.get).toHaveBeenCalledOnce();
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
 
-  it('reads a plain Worker secret, which arrives as a string', async () => {
+  it('reads a plain development secret, which arrives as a string', async () => {
     expect(
-      await readEventServiceSecret({ NEXTAUTH_SECRET: 'plain-value' }, 'NEXTAUTH_SECRET')
+      await readEventServiceSecret(
+        { WORKER_ENV: 'development', NEXTAUTH_SECRET: 'plain-value' },
+        'NEXTAUTH_SECRET'
+      )
     ).toBe('plain-value');
   });
 
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
-    const env = { NEXTAUTH_SECRET: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { NEXTAUTH_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
 
     await expect(readEventServiceSecret(env, 'NEXTAUTH_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -104,28 +102,43 @@ describe('readEventServiceSecret', () => {
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('refuses every read without the STS binding or on an unknown source', async () => {
+  it('refuses every production read without the STS binding', async () => {
     const store = storeSecret('legacy-value');
-    const env = { NEXTAUTH_SECRET: store.secret, SECRETS_SOURCE: 'sts' };
 
-    await expect(readEventServiceSecret(env, 'NEXTAUTH_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
     await expect(
-      readEventServiceSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'NEXTAUTH_SECRET')
-    ).rejects.toThrow(/SECRETS_SOURCE/);
+      readEventServiceSecret(
+        { NEXTAUTH_SECRET: store.secret, WORKER_ENV: 'production' },
+        'NEXTAUTH_SECRET'
+      )
+    ).rejects.toThrow(/STS service binding is missing/);
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
-    await expect(readEventServiceSecret({}, 'NEXTAUTH_SECRET')).rejects.toThrow(
-      /NEXTAUTH_SECRET is not configured/
-    );
+  it.each([undefined, 'staging'])(
+    'reads neither source for WORKER_ENV %j and never echoes it',
+    async environment => {
+      const store = storeSecret('legacy-value');
+      const sts = stsBinding();
+      const read = readEventServiceSecret(
+        { NEXTAUTH_SECRET: store.secret, STS: sts.binding, WORKER_ENV: environment },
+        'NEXTAUTH_SECRET'
+      );
+
+      await expect(read).rejects.toThrow('WORKER_ENV must be either "production" or "development"');
+      expect(store.get).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed in development when the binding is absent', async () => {
+    await expect(
+      readEventServiceSecret({ WORKER_ENV: 'development' }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
   });
 
-  it('serves every read in an isolate from one bundle call', async () => {
+  it('serves every production read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: sts.binding, WORKER_ENV: 'production' };
 
     expect(await readEventServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(await readEventServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
@@ -146,15 +159,18 @@ describe('the selected STS read marker', () => {
     return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
   }
 
-  it('logs once, on the first non-empty value the sts source serves', async () => {
+  it('logs once, on the first non-empty value production serves', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const empty = stsBinding(okBundle({ NEXTAUTH_SECRET: '' }));
     const served = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
 
-    await readEventServiceSecret({ STS: empty.binding, SECRETS_SOURCE: 'sts' }, 'NEXTAUTH_SECRET');
+    await readEventServiceSecret(
+      { STS: empty.binding, WORKER_ENV: 'production' },
+      'NEXTAUTH_SECRET'
+    );
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: served.binding, WORKER_ENV: 'production' };
     await readEventServiceSecret(env, 'NEXTAUTH_SECRET');
     await readEventServiceSecret(env, 'NEXTAUTH_SECRET');
 
@@ -162,34 +178,36 @@ describe('the selected STS read marker', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-nextauth');
   });
 
-  it('is never logged by the legacy source or a raw bundle read', async () => {
+  it('is never logged by a development read', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
 
     await readEventServiceSecret(
-      { NEXTAUTH_SECRET: 'legacy-value', STS: sts.binding },
+      { NEXTAUTH_SECRET: 'legacy-value', STS: sts.binding, WORKER_ENV: 'development' },
       'NEXTAUTH_SECRET'
     );
-    expect(await readBundleSecret(sts.binding, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
 
     expect(markerLines(log)).toEqual([]);
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });
 
 describe('secretRefusal', () => {
   const store = { get: async () => 'legacy-value' };
   const sts = stsBinding().binding;
+  const production = { WORKER_ENV: 'production', STS: sts };
 
   it.each<[string, EventServiceSecretsEnv, unknown]>([
-    ['invalid_source', { SECRETS_SOURCE: 'infisical', NEXTAUTH_SECRET: store }, new Error('x')],
-    ['binding_missing', {}, new Error('x')],
-    ['binding_missing', { SECRETS_SOURCE: 'sts' }, new Error('x')],
-    ['read_failed', { NEXTAUTH_SECRET: store }, new Error('x')],
-    ['missing', { SECRETS_SOURCE: 'sts', STS: sts }, new SecretUnavailableError('missing')],
-    ['not_granted', { SECRETS_SOURCE: 'sts', STS: sts }, new SecretUnavailableError('not_granted')],
-    ['denied', { SECRETS_SOURCE: 'sts', STS: sts }, new SecretUnavailableError('denied')],
-    ['unavailable', { SECRETS_SOURCE: 'sts', STS: sts }, new SecretUnavailableError('unavailable')],
-    ['read_failed', { SECRETS_SOURCE: 'sts', STS: sts }, new Error('x')],
+    ['unsupported_environment', { NEXTAUTH_SECRET: store, STS: sts }, new Error('x')],
+    ['unsupported_environment', { WORKER_ENV: 'staging', STS: sts }, new Error('x')],
+    ['binding_missing', { WORKER_ENV: 'development' }, new Error('x')],
+    ['binding_missing', { WORKER_ENV: 'production', NEXTAUTH_SECRET: store }, new Error('x')],
+    ['read_failed', { WORKER_ENV: 'development', NEXTAUTH_SECRET: store }, new Error('x')],
+    ['missing', production, new SecretUnavailableError('missing')],
+    ['not_granted', production, new SecretUnavailableError('not_granted')],
+    ['denied', production, new SecretUnavailableError('denied')],
+    ['unavailable', production, new SecretUnavailableError('unavailable')],
+    ['read_failed', production, new Error('x')],
   ])('names %s from fixed values only', (reason, env, error) => {
     expect(secretRefusal(env, 'NEXTAUTH_SECRET', error)).toBe(reason);
   });

@@ -45,7 +45,7 @@ export function formatUserCode(normalized: string): string {
 export type UserCodeKey = CryptoKey;
 
 /**
- * The environment's user-code secret, `DEVICE_USER_CODE_KEY` from the selected secrets source
+ * The environment's user-code secret, `DEVICE_USER_CODE_KEY` from the UTS bundle
  * (src/secrets.ts): `off` where it is unset or empty (a manager placeholder), `misconfigured` where
  * it is not 32 bytes in base64url, `unavailable` where STS gave no usable bundle. It never throws:
  * in each of these cases the device grant is not served, and a bad value cannot fail the token,

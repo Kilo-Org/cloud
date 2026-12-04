@@ -6,12 +6,12 @@ import { verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import {
   APPLE_APP_BUNDLE_ID,
   GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET,
   GOOGLE_IOS_CLIENT_ID,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { captureMessage } from '@sentry/nextjs';
 
 /** Thrown when a native (mobile) ID token fails verification — maps to 401 INVALID_TOKEN. */
@@ -99,7 +99,8 @@ async function recordSingleUseToken(params: {
 }): Promise<void> {
   let recorded: string | null = null;
   try {
-    recorded = await redisClient.set(params.recordKey, '1', {
+    const redis = await getRedisClient();
+    recorded = await redis.set(params.recordKey, '1', {
       nx: true,
       ex: params.ttlSeconds,
     });
@@ -153,7 +154,8 @@ async function recordSingleUseAppleNonceAcceptance(
   const ex = recordTtlSeconds(exp, NONCE_TTL_CAP_SECONDS);
   let results: [string | null, string | null] = [null, null];
   try {
-    results = (await redisClient
+    const redis = await getRedisClient();
+    results = (await redis
       .multi()
       .set(`auth:apple-signin-nonce:${nonceDigest}`, '1', { nx: true, ex })
       .set(appleTokenRecordKey(idToken), '1', { nx: true, ex })
@@ -326,11 +328,12 @@ export async function verifyNativeGoogleIdToken(idToken: string): Promise<Verifi
 export async function exchangeNativeGoogleAuthCode(
   serverAuthCode: string
 ): Promise<VerifiedGoogleIdToken> {
-  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('GOOGLE_CLIENT_SECRET');
+  if (!GOOGLE_CLIENT_ID || !clientSecret) {
     throw new Error('GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured');
   }
 
-  const client = new OAuth2Client(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET);
+  const client = new OAuth2Client(GOOGLE_CLIENT_ID, clientSecret);
 
   // Fetch the signing certificates BEFORE the code is redeemed. The code is
   // single-use: if a certificate fetch happened after `getToken`, a transient
@@ -351,9 +354,9 @@ export async function exchangeNativeGoogleAuthCode(
     // Google with a response body.  Network or infrastructure failures have no
     // response — propagate those as server errors so the route returns 5xx.
     if (hasResponse(error)) {
-      throw new NativeIdTokenError('Google authorization code exchange failed', { cause: error });
+      throw new NativeIdTokenError('Google authorization code exchange failed');
     }
-    throw error;
+    throw new Error('Google authorization code exchange unavailable');
   }
 
   const idToken = tokenResponse.tokens.id_token;

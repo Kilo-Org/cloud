@@ -31,11 +31,13 @@ const DURABLE_OBJECTS = {
   bindings: [
     ...STAGING_DURABLE_OBJECTS.bindings,
     { name: 'CONNECTION_TICKET_DO', class_name: 'ConnectionTicketDO' },
+    { name: 'TENANT_CONNECTION_DO', class_name: 'TenantConnectionDO' },
   ],
 };
 const MIGRATIONS = [
   ...STAGING_MIGRATIONS,
   { tag: 'v3', new_sqlite_classes: ['ConnectionTicketDO'] },
+  { tag: 'v4', new_sqlite_classes: ['TenantConnectionDO'] },
 ];
 
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
@@ -82,7 +84,7 @@ function boundKinds(effective: Effective): string[] {
 }
 
 describe('session-ingest wrangler.jsonc', () => {
-  it('keeps the production render as it was, plus the admission observation flag', () => {
+  it('renders the production UTS verifier, feed binding and existing Worker configuration', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('session-ingest');
@@ -101,8 +103,14 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.vars).toEqual({
       ...VARS,
-      SECRETS_SOURCE: 'secrets-store',
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
+      WORKER_ENV: 'production',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://ingest.kilosessions.ai',
+      SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: 'sts-only',
+      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      SESSION_INGEST_LIVE_ROSTER: 'on',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',
@@ -146,6 +154,12 @@ describe('session-ingest wrangler.jsonc', () => {
         binding: 'STS',
         service: 'sts',
         entrypoint: 'SecretsBroker',
+        props: { caller: 'session-ingest' },
+      },
+      {
+        binding: 'UTS_FEED',
+        service: 'uts-feed',
+        entrypoint: 'FeedReader',
         props: { caller: 'session-ingest' },
       },
     ]);
@@ -198,6 +212,7 @@ describe('session-ingest wrangler.jsonc', () => {
       '"notifications"',
       // No v3 class change and no ticket namespace until the isolated staging change.
       'ConnectionTicketDO',
+      'TenantConnectionDO',
       '"v3"',
     ]) {
       expect(rendered).not.toContain(absentValue);

@@ -14,13 +14,14 @@ import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
+  allowsAnonymousCustomLlm,
   findCustomLlm,
   isPublicCustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -39,12 +40,15 @@ import { logUnrewrittenResponse } from '@kilocode/web-shared/lib/ai-gateway/rewr
 import { isAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
 import { AUTO_DECISION_HEADER } from '@kilocode/auto-routing-contracts';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import {
-  getMaxTokens,
-  hasMiddleOutTransform,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
+import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { redactProviderHints } from '@kilocode/auto-routing-contracts';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  byokOwner,
+  getStoredByokKeys,
+  NO_STORED_BYOK_KEYS,
+  type StoredByokKeys,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import { evaluateEffectiveModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
@@ -79,6 +83,7 @@ import {
   readGatewayBalance,
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
+  gatewayValidatedBotRateLimitRejection,
   resolveGatewayCaller,
   resolveBenchmarkCaller,
   type GatewayCaller,
@@ -91,7 +96,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import { recordTerminalNoChargeReceipt } from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import type { BenchmarkGatewayAssignment } from '@kilocode/auto-routing-contracts';
 
 /**
@@ -162,16 +166,37 @@ export async function handleLlmProxyRequest(
   // A benchmark case request is authenticated by its signed assignment and is bounded by the
   // Worker's per-case concurrency, so it is not subject to the per-account inference cap: its
   // bearer is not a user token and an IP-keyed allowance would count every case as one account.
+  // Direct installation grants serve only bot chat completions. A bot runtime lease
+  // arrives through the Cloud Agent proxy with the caller's own feature header (or
+  // none) and on whichever inference endpoint the model uses, so it gets its own
+  // route on all three; the lease branch itself stays selector-gated.
+  const bearerRoute =
+    request.method !== 'POST'
+      ? undefined
+      : path === '/chat/completions'
+        ? request.headers.get(FEATURE_HEADER) === 'bot'
+          ? 'bot-chat'
+          : 'ci-chat'
+        : path === '/responses'
+          ? 'responses'
+          : path === '/messages'
+            ? 'other-chat'
+            : undefined;
+  const gatewayBearer = benchmark
+    ? undefined
+    : await resolveGatewayBearer(request.headers, bearerRoute);
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses
     // buys one allowance per address; this one counts the account itself.
     //
-    // The cap has to sit above `getUserFromAuth`, not below it. Auth resolves the
-    // account with a read-replica query, so a cap placed after auth still spends a
-    // connection on every flooded request. The key comes from the signed token
-    // instead, which costs no query.
-    const accountRateLimited = await gatewayAccountRateLimitRejection(request, rawIpAddress);
+    // Account authorization reads the replica, so the cap must run before that
+    // query. A signed legacy bearer or a verified UTS subject keys the cap.
+    const accountRateLimited = await gatewayAccountRateLimitRejection(
+      request,
+      rawIpAddress,
+      gatewayBearer
+    );
     if (accountRateLimited) return accountRateLimited;
   }
 
@@ -183,10 +208,7 @@ export async function handleLlmProxyRequest(
   // this function runs.
   const callerPromise: Promise<GatewayCaller> = benchmark
     ? resolveBenchmarkCaller(benchmark.assignment)
-    : getUserFromAuth({
-        adminOnly: false,
-        expectedAudience: KILO_GATEWAY_AUDIENCE,
-      }).then(auth =>
+    : getGatewayUserFromAuth(request.headers, gatewayBearer).then(auth =>
         resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: rawIpAddress })
       );
   // Invalid requests return before anything awaits auth. Keep those paths from
@@ -204,6 +226,20 @@ export async function handleLlmProxyRequest(
     // The exact signed concrete model, never a routed alias and never a virtual auto model.
     if (signedModelViolation(benchmark.assignment, requestedModel)) {
       return benchmarkRefusalResponse('payer_unavailable', false);
+    }
+  }
+
+  // A bot bearer was IP-capped before authorization. Charge the linked account as
+  // soon as authorization resolves — before funding, routing, or guardrail work
+  // starts — so an over-cap request is refused without incurring scan charges.
+  if (gatewayBearer?.kind === 'uts-bot' || gatewayBearer?.kind === 'uts-bot-runtime') {
+    const botCaller = await callerPromise;
+    if (botCaller.kind === 'signed-in') {
+      const botAccountRateLimited = await gatewayValidatedBotRateLimitRejection(
+        request,
+        gatewayBearer
+      );
+      if (botAccountRateLimited) return botAccountRateLimited;
     }
   }
 
@@ -245,6 +281,14 @@ export async function handleLlmProxyRequest(
   const organizationGroupPolicyPromise = organizationGroupContextPromise.then(
     context => context && evaluateEffectiveModelAccessPolicy(context)
   );
+  // Model resolution and provider selection both consult the caller's keys; read them once, lazily.
+  let storedByokKeys: Promise<StoredByokKeys> | undefined;
+  const loadStoredByokKeys = () =>
+    (storedByokKeys ??= callerPromise.then(caller =>
+      caller.kind === 'signed-in'
+        ? getStoredByokKeys(readDb, byokOwner(caller.user.id, caller.organizationId))
+        : NO_STORED_BYOK_KEYS
+    ));
   // Some early returns do not await organization policy. Keep those paths from
   // surfacing policy-context failures as unhandled rejections.
   void organizationGroupPolicyPromise.catch(() => {});
@@ -331,6 +375,8 @@ export async function handleLlmProxyRequest(
     callerPromise,
     balanceAndSettingsPromise,
     organizationGroupPolicyPromise,
+    loadStoredByokKeys,
+    feature,
   });
   // An unavailable router yields to the caller's auth failure and still owes classifier cost, so
   // it is answered after admission.
@@ -360,8 +406,16 @@ export async function handleLlmProxyRequest(
   const servedModelLowerCased = (
     await resolveOpenRouterModelAlias(effectiveModelIdLowerCased)
   ).toLowerCase();
-  // Anonymous callers cannot use private custom LLMs, so those are never publicly free.
-  const isPubliclyFreeModel = !isPrivateCustomLlm && isFreeModel(servedModelLowerCased);
+  // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
+  // neither are ids a BYOK key's owner pays for.
+  const isPubliclyFreeModel =
+    !isPrivateCustomLlm &&
+    (await isFreeModel(servedModelLowerCased)) &&
+    !(await isOwnerByokModelId(effectiveModelIdLowerCased));
+  // A free public custom LLM can still require authentication; signed-in callers keep the free
+  // model rate limits.
+  const allowsAnonymousCaller =
+    isPubliclyFreeModel && (customLlm === null || allowsAnonymousCustomLlm(customLlm.definition));
 
   // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
   // the report-only decide call and the usage event, which share this request.
@@ -370,6 +424,9 @@ export async function handleLlmProxyRequest(
   if (isPubliclyFreeModel) {
     const freeModelCaller = await callerPromise;
     if (freeModelCaller.kind === 'rejected') return freeModelCaller.response;
+    if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
+      return paidModelAuthRequiredResponse();
+    }
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller: freeModelCaller,
@@ -383,7 +440,7 @@ export async function handleLlmProxyRequest(
   const caller = await callerPromise;
   authSpan.end();
   if (caller.kind === 'rejected') return caller.response;
-  if (caller.kind === 'anonymous' && !isPubliclyFreeModel) return paidModelAuthRequiredResponse();
+  if (caller.kind === 'anonymous' && !allowsAnonymousCaller) return paidModelAuthRequiredResponse();
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
@@ -454,6 +511,7 @@ export async function handleLlmProxyRequest(
     markPayerRefusal: benchmark
       ? (reason: 'payment_refused' | 'payer_unavailable') => benchmarkRefusalResponse(reason, false)
       : undefined,
+    loadStoredByokKeys,
   });
   if (!providerPolicy.ok) return providerPolicy.response;
   const { route, failoverRoutes, isNonTrialEnterprise, dataRegion } = providerPolicy;
@@ -485,13 +543,13 @@ export async function handleLlmProxyRequest(
     custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
     max_tokens: getMaxTokens(requestBodyParsed),
-    has_middle_out_transform: hasMiddleOutTransform(requestBodyParsed),
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
     user_byok: !!route.userByok,
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
     feature,
     auto_model: autoModel,
+    routing_usage: modelResolution.kind === 'routed' ? modelResolution.routingUsage : null,
     clientRequestId: headers.clientRequestId,
     usageId,
     providerMetadataCapture,
@@ -571,10 +629,7 @@ export async function handleLlmProxyRequest(
       // benchmark case sends. Refuse instead of silently forwarding an unbounded request.
       return benchmarkRefusalResponse('pre_upstream_refused', false);
     }
-    // Read only for a benchmark case. A failed read sends no callback: the empty secret refuses as
-    // `admission_unavailable` before any request, and the error is neither logged nor returned.
-    const secret = await readInternalApiSecret().catch(() => '');
-    const refusal = await requestBenchmarkAdmission(benchmark.assignment, { secret });
+    const refusal = await requestBenchmarkAdmission(benchmark.assignment);
     if (refusal) return benchmarkRefusalResponse(refusal.reason, refusal.retryable);
     benchmark.state.admitted = true;
   }

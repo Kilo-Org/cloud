@@ -42,6 +42,7 @@ import {
   BrowserSessionTokenSchema,
   DeviceRevokeSchema,
   LegacyBridgeGrantSchema,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
   UTS_JWT_TOKEN_TYPE,
@@ -474,6 +475,7 @@ async function run(admin: pg.Client) {
   const readBody = BrowserSessionReadSchema.parse(read.body);
   const unknownRead = await sessionCall('read', keep(randomBytes(32).toString('base64url')));
   const minted = await sessionCall('token', grant.session_handle, {
+    [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
     scope: BOOTSTRAP,
     resource: issuer,
   });
@@ -811,7 +813,9 @@ async function main() {
   KEY = await webKey();
   BRIDGE_KEY = await webKey('kilo-bridge-');
   const vars = {
-    SIGNIN_EMAIL_HASH_KEY: keep(randomBytes(32).toString('base64url')),
+    UTS_LOCAL_SECRETS: JSON.stringify({
+      SIGNIN_EMAIL_HASH_KEY: keep(randomBytes(32).toString('base64url')),
+    }),
     KILO_WEB_CLIENT_JWKS: KEY.jwks,
     KILO_WEB_BRIDGE_JWKS: BRIDGE_KEY.jwks,
   };

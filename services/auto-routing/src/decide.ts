@@ -6,6 +6,7 @@ import {
   taxonomyRouteKey,
   type AutoRoutingDecision,
   type AutoRoutingDecisionResponse,
+  type AutoRoutingLabelSource,
   type AutoRoutingMode,
   type CustomRouterDefinition,
   type CustomRouterReference,
@@ -50,17 +51,19 @@ import {
   computeShadowDecision,
   isLowConfidence,
   type DecisionIncumbent,
+  type DecisionSelection,
   type ShadowDecision,
 } from './decision-engine';
 import { ClassifierRunError, classifyNormalizedInput } from './model-classifier';
 import type { ClassifierRunResult } from './model-classifier';
 import { requestContext } from './secrets';
 import { getRoutingTable } from './routing-table';
-import { getAutoRoutingMode } from './routing-mode';
+import { resolveAutoRoutingMode, type AutoRoutingModeSource } from './routing-mode';
 import type { HonoEnv } from './hono-env';
 import { getModelCapabilities } from './model-capabilities';
 import type { ModelCapabilities, ModelCapabilitiesMap } from './model-capabilities';
 import { recordClassifierUsage, type ClassifierCallKind } from './classifier-usage';
+import { withRoutingRecord } from './routing-record';
 
 function stickyToIncumbent(sticky: StickyDecision | null): DecisionIncumbent | null {
   if (!sticky) return null;
@@ -346,6 +349,8 @@ function recordDecision(
 
 export type RoutingPrerequisites = {
   routingMode: AutoRoutingMode;
+  // Where routingMode came from; reported only for Auto Efficient and Frontier.
+  routingModeSource?: AutoRoutingModeSource;
   capabilities: ModelCapabilitiesMap;
   routingTable: RoutingTable | null;
   shadowRoutingTable: RoutingTable | null;
@@ -375,12 +380,12 @@ function platformTarget(c: Context<HonoEnv>, payload: MirrorPayload): DecisionTa
     requestedModel: payload.input.requestedModel,
     deniedModelIds: new Set(payload.routingPolicy?.deniedModelIds ?? []),
     loadRouting: async timings => {
-      const [routingMode, [routingTable, shadowRoutingTable], capabilities] = await Promise.all([
-        getAutoRoutingMode(c.env, payload),
+      const [configuredMode, [routingTable, shadowRoutingTable], capabilities] = await Promise.all([
+        resolveAutoRoutingMode(c.env, payload),
         (async () => {
           const startedAt = performance.now();
           const tables = await Promise.all([
-            getRoutingTable(c.env, router),
+            getRoutingTable(c.env, router, requestContext(c)),
             router === 'efficient' ? getShadowRoutingTable(c.env) : null,
           ]);
           timings.tableMs = performance.now() - startedAt;
@@ -399,7 +404,8 @@ function platformTarget(c: Context<HonoEnv>, payload: MirrorPayload): DecisionTa
             })(),
       ]);
       return {
-        routingMode,
+        routingMode: configuredMode.mode,
+        routingModeSource: configuredMode.source,
         capabilities,
         routingTable,
         shadowRoutingTable,
@@ -446,7 +452,12 @@ export async function runDecision(
       requestedModel: target.requestedModel,
     };
     try {
-      const classifier = await classifyNormalizedInput(c.env, payload.input, classifierModel);
+      const classifier = await classifyNormalizedInput(
+        c.env,
+        payload.input,
+        classifierModel,
+        c.executionCtx
+      );
       c.executionCtx.waitUntil(
         recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
       );
@@ -471,13 +482,18 @@ export async function runDecision(
     speculative: ClassificationRun | null;
     outcome:
       | DecisionOutcome
-      | { kind: 'sticky_immediate'; classifierModel: string; decision: AutoRoutingDecision };
+      | {
+          kind: 'sticky_immediate';
+          classifierModel: string;
+          decision: AutoRoutingDecision;
+          selection: DecisionSelection | null;
+        };
   }> => {
     const prepStartedAt = performance.now();
     const [hashes, userIdHash, classifierModel, successSampleRate] = await Promise.all([
       computeContentHashes(payload.input),
       hashIdentifierForTelemetry(payload.userId),
-      getClassifierModel(c.env),
+      getClassifierModel(c.env, requestContext(c)),
       getDecisionLogSampleRate(c.env),
     ]);
     timings.prepMs = performance.now() - prepStartedAt;
@@ -536,6 +552,7 @@ export async function runDecision(
       const classification = classificationFromRouteKey(sticky.routeKey);
       if (classification) {
         const routing = await routingPrerequisites;
+        let selection: DecisionSelection | null = null;
         const decision = computeDecision(
           classification,
           routing.routingTable,
@@ -548,6 +565,9 @@ export async function runDecision(
             contextTokens: payload.constraints?.promptTokensEstimate,
             capabilityMap: hasConstraints || routing.customTable ? routing.capabilities : undefined,
             failClosedOnInactive: routing.customTable,
+            onSelection: run => {
+              selection = run;
+            },
           }
         );
         if (
@@ -558,7 +578,7 @@ export async function runDecision(
             ctx,
             sticky,
             speculative,
-            outcome: { kind: 'sticky_immediate', classifierModel, decision },
+            outcome: { kind: 'sticky_immediate', classifierModel, decision, selection },
           };
         }
       }
@@ -576,9 +596,35 @@ export async function runDecision(
   );
 
   const [routing, prepared] = await Promise.all([routingPrerequisites, preparedClassification]);
-  const { routingMode, capabilities, routingTable, shadowRoutingTable, customTable } = routing;
+  const {
+    routingMode,
+    routingModeSource,
+    capabilities,
+    routingTable,
+    shadowRoutingTable,
+    customTable,
+  } = routing;
   const { ctx, sticky, speculative, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
+  // Only Auto Efficient and Frontier decisions carry the routing record.
+  const reported = (
+    decision: AutoRoutingDecision | null,
+    labelSource: AutoRoutingLabelSource,
+    selection: DecisionSelection | null
+  ) =>
+    customTable || routingModeSource === undefined
+      ? decision
+      : withRoutingRecord(
+          decision,
+          labelSource,
+          incumbent,
+          { mode: routingMode, source: routingModeSource },
+          selection
+        );
+  let selection: DecisionSelection | null = null;
+  const captureSelection = (run: DecisionSelection) => {
+    selection = run;
+  };
   const decisionOptions = {
     constraints: payload.constraints,
     contextTokens: payload.constraints?.promptTokensEstimate,
@@ -586,6 +632,7 @@ export async function runDecision(
     failClosedOnInactive: customTable,
   };
   if (outcome.kind === 'sticky_immediate') {
+    const responseDecision = reported(outcome.decision, 'sticky', outcome.selection);
     const responseDurationMs = performance.now() - startedAt;
     const backgroundCtx = { ...ctx, timings: { ...timings, totalMs: responseDurationMs } };
     c.executionCtx.waitUntil(
@@ -681,7 +728,7 @@ export async function runDecision(
       })()
     );
     return {
-      response: { cost: 0, decision: outcome.decision, classifierResult: null },
+      response: { cost: 0, decision: responseDecision, classifierResult: null },
       routingTable,
       capabilities,
       constraints,
@@ -692,6 +739,7 @@ export async function runDecision(
     const decision = computeDecision(cached, routingTable, incumbent, deniedModelIds, routingMode, {
       ...decisionOptions,
       confidence: cached.confidence,
+      onSelection: captureSelection,
     });
     if (decision) {
       c.executionCtx.waitUntil(
@@ -753,7 +801,7 @@ export async function runDecision(
       );
     }
     return {
-      response: decisionResponse(cached, payload.input, decision),
+      response: decisionResponse(cached, payload.input, reported(decision, 'cached', selection)),
       routingTable,
       capabilities,
       constraints,
@@ -779,7 +827,11 @@ export async function runDecision(
       incumbent,
       deniedModelIds,
       routingMode,
-      { ...decisionOptions, confidence: classifier.classification.confidence }
+      {
+        ...decisionOptions,
+        confidence: classifier.classification.confidence,
+        onSelection: captureSelection,
+      }
     );
     if (decision) {
       c.executionCtx.waitUntil(
@@ -818,7 +870,11 @@ export async function runDecision(
           )
     );
     return {
-      response: decisionResponse(classifier.classification, payload.input, decision),
+      response: decisionResponse(
+        classifier.classification,
+        payload.input,
+        reported(decision, 'fresh', selection)
+      ),
       routingTable,
       capabilities,
       constraints,

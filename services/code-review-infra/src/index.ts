@@ -11,8 +11,8 @@
  * - POST /reviews/:reviewId/retry-fresh - Retry a review on a fresh session
  * - GET /health - Health check endpoint
  *
- * Every route needs web's credential (`src/backend-auth.ts`): the `BACKEND_AUTH_TOKEN` bearer, or
- * under `BACKEND_CREDENTIAL_ACCEPT` an STS service token for the route's scope.
+ * Every review route needs web's STS service token (`src/backend-auth.ts`) for the route's scope;
+ * `/health` and unmatched paths keep the `BACKEND_AUTH_TOKEN` bearer.
  *
  * Features:
  * - Durable Objects dispatch Cloud Agent Next sessions with callback completion
@@ -38,6 +38,10 @@ import {
   CodeReviewOrchestrator as CodeReviewOrchestratorBase,
   isBitbucketCloudReviewSessionInput,
 } from './code-review-orchestrator';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 // Export Durable Object (with Sentry instrumentation in production)
 export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
@@ -75,15 +79,17 @@ app.get(
 app.use(
   '*',
   createBackendAuth<HonoEnv>(c =>
-    readCodeReviewInfraSecret(c.env, 'BACKEND_AUTH_TOKEN', requestContext(c)).catch(error => {
-      // Name only: an outage means one line per request, and the name is enough to tell an outage
-      // from a bad token. The error's message names the secret, never its value.
-      console.warn(
-        '[CodeReviewWorker] BACKEND_AUTH_TOKEN unavailable',
-        error instanceof Error ? error.name : 'unknown'
-      );
-      return undefined;
-    })
+    readCodeReviewInfraSecret(c.env, 'CODE_REVIEW_WORKER_AUTH_TOKEN', requestContext(c)).catch(
+      error => {
+        // Name only: an outage means one line per request, and the name is enough to tell an outage
+        // from a bad token. The error's message names the secret, never its value.
+        console.warn(
+          '[CodeReviewWorker] CODE_REVIEW_WORKER_AUTH_TOKEN unavailable',
+          error instanceof Error ? error.name : 'unknown'
+        );
+        return undefined;
+      }
+    )
   )
 );
 
@@ -298,4 +304,13 @@ app.onError(createErrorHandler());
 // 404 handler
 app.notFound(createNotFoundHandler());
 
-export default app;
+export { app };
+
+export default {
+  fetch(request, env, ctx) {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return app.fetch(request, env, ctx);
+    return exportSecrets(request, env, 'workers/kilo-code-review-worker').then(
+      response => response ?? app.fetch(request, env, ctx)
+    );
+  },
+} satisfies ExportedHandler<Env>;

@@ -4,7 +4,8 @@ import { desc, eq } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { user_feedback } from '@kilocode/db/schema';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
-import { SLACK_USER_FEEDBACK_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { waitUntil } from '@vercel/functions';
 import { enforceFeedbackRateLimit } from '@/lib/feedback/rate-limit';
 import { feedbackPlainTextBlocks } from '@/lib/feedback/slack';
 
@@ -49,8 +50,9 @@ const RATE_LIMIT_NAMESPACE = 'user_feedback_rate_limit';
  * URL so it is not coupled to any user/org Slack installation, and never blocks
  * or fails the submission.
  */
-function notifySlack(input: SubmitUserFeedbackInput): void {
-  if (!SLACK_USER_FEEDBACK_WEBHOOK_URL) return;
+async function notifySlack(input: SubmitUserFeedbackInput): Promise<void> {
+  const url = await readServerSecret('SLACK_USER_FEEDBACK_WEBHOOK_URL');
+  if (!url) return;
 
   const textLines = [
     'New user feedback:',
@@ -62,7 +64,7 @@ function notifySlack(input: SubmitUserFeedbackInput): void {
     input.feedbackText || '<empty>',
   ].filter((line): line is string => !!line);
 
-  fetch(SLACK_USER_FEEDBACK_WEBHOOK_URL, {
+  await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -73,8 +75,6 @@ function notifySlack(input: SubmitUserFeedbackInput): void {
       unfurl_media: false,
       blocks: feedbackPlainTextBlocks(textLines.join('\n')),
     }),
-  }).catch(error => {
-    console.error('[UserFeedback] Failed to post to Slack webhook', error);
   });
 }
 
@@ -121,7 +121,11 @@ export async function submitUserFeedback(
     return row;
   });
 
-  notifySlack(input);
+  waitUntil(
+    notifySlack(input).catch(() => {
+      console.error('[UserFeedback] Failed to post to Slack webhook');
+    })
+  );
 
   return { id: inserted.id };
 }

@@ -6,6 +6,8 @@ interface __BaseEnv_Env {
 	AI: Ai;
 	SEARCH_RATE_LIMITER: RateLimit;
 	WEB_BASE_URL: "http://localhost:3000" | "https://app.kilo.ai";
+	WORKER_ENV: "development" | "production";
+	KILO_MCP_AUTHORIZATION_SERVER: "legacy";
 	KILO_MCP_OAUTH_STORE: DurableObjectNamespace<import("./src/index").KiloMcpOAuthStore>;
 	NEXT_PUBLIC_POSTHOG_KEY?: "phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z";
 	OAUTH_KV: KVNamespace;
@@ -21,6 +23,8 @@ declare namespace Cloudflare {
 		AI: Ai;
 		SEARCH_RATE_LIMITER: RateLimit;
 		WEB_BASE_URL: "http://localhost:3000";
+		WORKER_ENV: "development";
+		KILO_MCP_AUTHORIZATION_SERVER: "legacy";
 		KILO_MCP_OAUTH_STORE: DurableObjectNamespace<import("./src/index").KiloMcpOAuthStore>;
 		OAUTH_KV: KVNamespace;
 		OAUTH_PROVIDER: import('@cloudflare/workers-oauth-provider').OAuthHelpers;
@@ -32,7 +36,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "WEB_BASE_URL" | "NEXT_PUBLIC_POSTHOG_KEY">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "WEB_BASE_URL" | "WORKER_ENV" | "KILO_MCP_AUTHORIZATION_SERVER" | "NEXT_PUBLIC_POSTHOG_KEY">> {}
 }
 
 // Begin runtime types

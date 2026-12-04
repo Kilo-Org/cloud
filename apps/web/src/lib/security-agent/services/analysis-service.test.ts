@@ -56,9 +56,9 @@ jest.mock('@/lib/security-agent/db/security-analysis', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: () => false,
 }));
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
-}));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
+});
 
 jest.mock('./triage-service', () => ({
   triageSecurityFinding: mockTriageSecurityFinding,
@@ -111,8 +111,8 @@ describe('analysis-service', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockTryAcquireAnalysisStartLease.mockResolvedValue(true);
-    mockGenerateCloudAgentWorkflowToken.mockReturnValue('cloud-agent-token');
-    mockGenerateWorkflowGatewayToken.mockReturnValue('gateway-token');
+    mockGenerateCloudAgentWorkflowToken.mockResolvedValue('cloud-agent-token');
+    mockGenerateWorkflowGatewayToken.mockResolvedValue('gateway-token');
   });
 
   it('does not start when start lease cannot be acquired', async () => {
@@ -208,7 +208,7 @@ describe('analysis-service', () => {
       confidence: 'high',
       triageAt: new Date().toISOString(),
     });
-    mockGenerateApiToken.mockReturnValue('test-token');
+    mockGenerateApiToken.mockResolvedValue('test-token');
     mockPrepareSession.mockResolvedValue({
       cloudAgentSessionId: 'ses-agent-123',
       kiloSessionId: 'ses_kilo-123',
@@ -328,7 +328,7 @@ describe('analysis-service', () => {
       confidence: 'high',
       triageAt: new Date().toISOString(),
     });
-    mockGenerateApiToken.mockReturnValue('test-token');
+    mockGenerateApiToken.mockResolvedValue('test-token');
     mockPrepareSession.mockResolvedValue({
       cloudAgentSessionId: 'agent-session-split',
       kiloSessionId: 'ses_kilo-split',
@@ -389,7 +389,7 @@ describe('analysis-service', () => {
       confidence: 'medium',
       triageAt: new Date().toISOString(),
     });
-    mockGenerateApiToken.mockReturnValue('test-token');
+    mockGenerateApiToken.mockResolvedValue('test-token');
     mockPrepareSession.mockResolvedValue({
       cloudAgentSessionId: 'agent-session-abc',
       kiloSessionId: 'ses_kilo-abc',
@@ -447,7 +447,7 @@ describe('analysis-service', () => {
       confidence: 'high',
       triageAt: new Date().toISOString(),
     });
-    mockGenerateApiToken.mockReturnValue('test-token');
+    mockGenerateApiToken.mockResolvedValue('test-token');
 
     const result = await startSecurityAnalysis({
       findingId,
@@ -494,7 +494,7 @@ describe('analysis-service', () => {
       confidence: 'medium',
       triageAt: new Date().toISOString(),
     });
-    mockGenerateApiToken.mockReturnValue('test-token');
+    mockGenerateApiToken.mockResolvedValue('test-token');
     mockPrepareSession.mockResolvedValue({
       cloudAgentSessionId: 'agent-session-xyz',
       kiloSessionId: 'ses_kilo-xyz',
@@ -555,7 +555,7 @@ describe('analysis-service', () => {
         mockFinding as Awaited<ReturnType<typeof mockGetSecurityFindingById>>
       );
       mockUpdateAnalysisStatus.mockResolvedValue(true);
-      mockGenerateApiToken.mockReturnValue('test-token');
+      mockGenerateApiToken.mockResolvedValue('test-token');
       mockPrepareSession.mockResolvedValue({
         cloudAgentSessionId: 'ses-agent-mode',
         kiloSessionId: 'ses_kilo-mode',

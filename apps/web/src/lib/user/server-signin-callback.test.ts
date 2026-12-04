@@ -4,7 +4,14 @@ import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
-  headers: async () => new Headers({ 'x-forwarded-for': '203.0.113.7' }),
+  headers: async () => {
+    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const cookie = [...cookieStore.values()]
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; ');
+    if (cookie) headers.set('cookie', cookie);
+    return headers;
+  },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
     set: (name: string, value: string) => cookieStore.set(name, { name, value }),
@@ -12,9 +19,40 @@ jest.mock('next/headers', () => ({
     getAll: () => [...cookieStore.values()],
   }),
 }));
+// Stand in for browser admission while the callbacks exercise link ownership and policy.
+let mockCredentialSession: { id: string; claims: Partial<JWT> } | null = null;
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(async () => {
+      if (!cookieStore.has('next-auth.session-token') || mockCredentialSession === null) {
+        return { user: null };
+      }
+      const { id, claims } = mockCredentialSession;
+      const user = await findUserById(id);
+      if (!user || user.web_session_pepper !== (claims.webSessionPepper ?? null)) {
+        return { user: null };
+      }
+      return {
+        user,
+        credential: 'session',
+        browserSessionFamily: 'nextauth',
+        webSessionId: claims.webSessionId,
+        webSessionPepper: claims.webSessionPepper,
+      };
+    }),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/constants') as object),
   allow_fake_login: true,
+}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/config.server') as object),
+  GOOGLE_CLIENT_ID: 'local-google-registration',
 }));
 jest.mock('@/lib/user', () => ({
   ...(jest.requireActual('@/lib/user') as object),
@@ -47,11 +85,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility', () =
 }));
 import jwt from 'jsonwebtoken';
 import { encode, type JWT } from 'next-auth/jwt';
+import type { NextAuthOptions } from 'next-auth';
 import { NextRequest } from 'next/server';
-import { authOptions, nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
 import { createOrUpdateUser, getUserAuthProviders, linkAccountToExistingUser } from '@/lib/user';
 import type * as UserModule from '@/lib/user';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -72,6 +111,7 @@ import {
   setAuthActionSinkForTest,
   type AuthActionEvent,
 } from '@/lib/auth/auth-audit';
+import { utsAuthMethodReceipt } from '@/lib/auth/uts-account-import';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockLinkAccountToExistingUser = jest.mocked(linkAccountToExistingUser);
@@ -80,7 +120,12 @@ const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomai
 const mockGetUserOrgMemberships = jest.mocked(getUserOrgMemberships);
 const mockGetOrganizationById = jest.mocked(getOrganizationById);
 
-const signIn = authOptions.callbacks!.signIn!;
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
+const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> = params =>
+  authOptions.callbacks!.signIn!(params);
 
 /** The organization a shared-services linking session targets. */
 const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
@@ -88,7 +133,7 @@ const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, NEXTAUTH_SECRET, {
+    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithm: 'HS256',
       expiresIn: '5m',
     }),
@@ -97,10 +142,11 @@ function setValidTurnstileCookie() {
 
 /** Signs in the request as `userId` with a real NextAuth session cookie. */
 async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
+  mockCredentialSession = { id: userId, claims };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
       token: { kiloUserId: userId, sub: randomUUID(), ...claims },
     }),
   });
@@ -155,9 +201,13 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 // address arrives in the forwarded header, and no platform label rewrites it.
 const originalEnv = process.env;
 beforeEach(() => {
+  mockCredentialSession = null;
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
+  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
+  // The deployment still serves UTS, so the account-import receipts are recorded as before.
+  delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
   process.env = originalEnv;
@@ -1110,7 +1160,9 @@ describe('the NextAuth callback for an account link', () => {
   /** Posts the fake-login credentials callback with a valid CSRF pair. */
   async function postFakeLoginCallback(email: string): Promise<Response> {
     const csrfToken = randomUUID();
-    const csrfHash = createHash('sha256').update(`${csrfToken}${NEXTAUTH_SECRET}`).digest('hex');
+    const csrfHash = createHash('sha256')
+      .update(`${csrfToken}${getEnvVariable('NEXTAUTH_SECRET')}`)
+      .digest('hex');
     cookieStore.set('next-auth.csrf-token', {
       name: 'next-auth.csrf-token',
       value: `${csrfToken}|${csrfHash}`,
@@ -1197,7 +1249,7 @@ describe('sign-in audit rows', () => {
   });
 
   async function rowsForEmail(email: string) {
-    const hash = authAuditEmailHash(email);
+    const hash = await authAuditEmailHash(email);
     if (hash === null) throw new Error('the test environment has no email hash key');
     return db.select().from(auth_audit_logs).where(eq(auth_audit_logs.subject_email_hash, hash));
   }
@@ -1220,6 +1272,97 @@ describe('sign-in audit rows', () => {
       session: undefined,
     } as never);
   }
+
+  it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
+    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
+    const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
+    const subject = randomUUID();
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: subject,
+      email: user.google_user_email,
+      avatar_url: '',
+      hosted_domain: 'example.test',
+    });
+    const callback = (hd?: string): SignInParams => {
+      const claims = {
+        sub: subject,
+        iss: 'https://accounts.google.com',
+        email: user.google_user_email,
+        email_verified: true,
+        hd,
+      };
+      return {
+        user: { id: subject, email: claims.email, name: 'Google fixture', image: '' },
+        account: { provider: 'google', providerAccountId: subject, type: 'oauth' },
+        profile: claims,
+      };
+    };
+    const stalled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settled = { success: true, user, isNew: false } as const;
+    mockCreateOrUpdateUser
+      .mockImplementationOnce(async () => {
+        stalled.resolve();
+        await release.promise;
+        return settled;
+      })
+      .mockResolvedValueOnce(settled);
+    const older = callback('example.test');
+    const newer = callback();
+    const fixedTime = new Date().toISOString();
+    const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
+    const allowReservation = Promise.withResolvers<void>();
+    const transaction = db.transaction.bind(db);
+    const holdReservation = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce((...args) =>
+        allowReservation.promise.then(() => transaction(...args))
+      );
+    setValidTurnstileCookie();
+    const olderResult = signIn(older);
+    try {
+      await stalled.promise;
+      expect(holdReservation).toHaveBeenCalledTimes(1);
+      holdReservation.mockRestore();
+      setValidTurnstileCookie();
+      await expect(signIn(newer)).resolves.toBe(true);
+      await issueSession(newer);
+      const newerReceipt = newer.account && (await utsAuthMethodReceipt(newer.account));
+      expect(newerReceipt).toMatchObject({
+        observedAt: fixedTime,
+        receiptOrder: expect.any(String),
+      });
+      allowReservation.resolve();
+      const olderReceipt = older.account && (await utsAuthMethodReceipt(older.account));
+      if (!olderReceipt?.receiptOrder || !newerReceipt?.receiptOrder)
+        throw Error('Missing receipts');
+      expect(BigInt(olderReceipt.receiptOrder)).toBeGreaterThan(BigInt(newerReceipt.receiptOrder));
+    } finally {
+      holdReservation.mockRestore();
+      allowReservation.resolve();
+      release.resolve();
+      try {
+        await expect(olderResult).resolves.toBe(true);
+        await issueSession(older);
+      } finally {
+        clock.mockRestore();
+      }
+    }
+    expect(
+      await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.provider_account_id, subject),
+      })
+    ).toMatchObject({
+      uts_import_proof: {
+        provider: 'google',
+        googleHostedDomain: null,
+        verifiedEmail: user.google_user_email,
+      },
+    });
+  });
 
   it('records a sign-in once its session is issued, with the account and only a hash of the email', async () => {
     const { account, callback } = await insertAccountWithGoogleIdentity();
@@ -1283,7 +1426,8 @@ describe('sign-in audit rows', () => {
   it('records a magic link that authorize refuses as the log line only, since it names no account', async () => {
     // A Credentials provider keeps its configured id and authorize under
     // `options`; next-auth's provider type does not expose that authorize.
-    const provider = authOptions.providers.find(
+    const emailOptions = await readAuthOptions('email');
+    const provider = emailOptions.providers.find(
       candidate =>
         'options' in candidate &&
         typeof candidate.options === 'object' &&

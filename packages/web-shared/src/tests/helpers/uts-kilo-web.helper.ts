@@ -1,5 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { UTS_CLIENT_ASSERTION_TYPE, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  SubjectOperationRequestSchema,
+  UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_CLIENT_ASSERTION_TYPE,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 
 /**
@@ -62,6 +67,12 @@ export type FakeUts = {
   failNext(path: string, status: number, body: unknown, headers?: HeadersInit): void;
   /** Ages every session so its idle clock is due to move. */
   ageIdle(seconds: number): void;
+  /** Each subject end's operation id, in call order. */
+  subjectOperations: string[];
+  /** The next subject end commits, then fails to publish its feed entries and answers 503. */
+  failSubjectPublishNext(): void;
+  /** The sessions whose end a subject end published to the feed. */
+  published: Set<string>;
 };
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -75,6 +86,11 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
   const calls: FakeUtsCall[] = [];
   const forced = new Map<string, { status: number; body: unknown; headers?: HeadersInit }>();
   let touches = 0;
+  /** Each committed operation id's batch; a repeated id replays it without ending more. */
+  const committed = new Map<string, string[]>();
+  const published = new Set<string>();
+  const subjectOperations: string[] = [];
+  let failPublish = false;
 
   const json = (status: number, body: unknown, headers?: HeadersInit) =>
     new Response(JSON.stringify(body), {
@@ -128,8 +144,9 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       const code = form.get('code') ?? '';
       const pending = codes.get(code);
       const verifier = form.get('code_verifier') ?? '';
+      const grant = form.get('grant_type');
       if (
-        form.get('grant_type') !== 'authorization_code' ||
+        (grant !== 'authorization_code' && grant !== UTS_BROWSER_RECOVERY_GRANT_TYPE) ||
         pending === undefined ||
         pending.redirectUri !== form.get('redirect_uri') ||
         pending.challenge !== sha256(verifier)
@@ -188,16 +205,80 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
         first ? { status: 'ended', session_id: session.session_id } : { status: 'ended' }
       );
     }
+    if (path === '/account/browser-sessions/end-all') {
+      // A dead or unknown handle ends nothing more, as the issuer answers a repeat.
+      let ended = 0;
+      if (live) {
+        for (const other of sessions.values()) {
+          if (other.subject === session.subject && !other.ended) {
+            other.ended = true;
+            ended += 1;
+          }
+        }
+      }
+      return json(200, { status: 'ended', ended });
+    }
     return json(404, { error: 'not_found' });
+  }
+
+  /**
+   * `POST /internal/subjects/end-browser-sessions` with an STS bearer, as UTS answers the Web
+   * workload: `sign_out` asked by the subject itself, or one of the outbox's reasons, ends every
+   * browser session of the subject. A repeated operation id replays its committed batch
+   * (`already_applied`).
+   */
+  function endSubjectSessions(headers: Headers, rawBody: unknown): Response {
+    if (!headers.get('authorization')?.startsWith('Bearer ')) {
+      return json(401, { error: 'invalid_token' });
+    }
+    const request = SubjectOperationRequestSchema.safeParse(
+      typeof rawBody === 'string' ? JSON.parse(rawBody) : null
+    );
+    if (!request.success) return json(400, { error: 'invalid_request' });
+    const { operation_id, subject, reason, actor } = request.data;
+    subjectOperations.push(operation_id);
+    const allowed =
+      reason === 'sign_out'
+        ? actor === `user:${subject}`
+        : reason === 'apple_consent_revoked' || reason === 'workos_relink';
+    if (!allowed) return json(409, { outcome: 'refused', error: 'reason_not_allowed' });
+    let batch = committed.get(operation_id);
+    const outcome = batch === undefined ? 'applied' : 'already_applied';
+    if (batch === undefined) {
+      batch = [];
+      for (const [id, session] of sessions) {
+        if (session.subject === subject && !session.ended) {
+          session.ended = true;
+          batch.push(id);
+        }
+      }
+      committed.set(operation_id, batch);
+    }
+    if (failPublish) {
+      failPublish = false;
+      return json(503, { error: 'temporarily_unavailable' }, { 'Retry-After': '1' });
+    }
+    for (const id of batch) published.add(id);
+    return json(200, { outcome, operation_id });
   }
 
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!url.startsWith(`${issuer}/`)) throw new Error(`unexpected request to ${url}`);
+    const path = url.slice(issuer.length);
+    if (path === '/internal/subjects/end-browser-sessions') {
+      const override = forced.get(path);
+      forced.delete(path);
+      const response = override
+        ? json(override.status, override.body, override.headers)
+        : endSubjectSessions(new Headers(init?.headers), init?.body);
+      calls.push({ path, status: response.status });
+      return response;
+    }
     if (init?.redirect !== 'manual') throw new Error('redirects must not be followed');
     const body = init.body instanceof URLSearchParams ? init.body : new URLSearchParams();
     const response = await handle(url, body);
-    calls.push({ path: url.slice(issuer.length), status: response.status });
+    calls.push({ path, status: response.status });
     return response;
   };
 
@@ -218,5 +299,10 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
     ageIdle(seconds: number): void {
       for (const session of sessions.values()) session.idle_expires_at -= seconds;
     },
+    subjectOperations,
+    failSubjectPublishNext(): void {
+      failPublish = true;
+    },
+    published,
   };
 }

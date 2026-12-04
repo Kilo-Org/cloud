@@ -558,7 +558,7 @@ check(
 check(
   rows.every(
     event =>
-      event.stream === 'sts:development:leases' &&
+      event.stream === 'sts:staging:leases' &&
       event.attributes.replica === 'LEASE_SWEEP_REPLICA_E2E'
   ),
   'every sweep row comes from the lease stream and names the replica by its binding'

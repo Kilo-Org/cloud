@@ -307,6 +307,7 @@ function ChatGptSharedServicesCardConnected({
         () =>
           linkMutation.mutateAsync({
             provider: 'openai',
+            openAiIntent: 'connect',
             organizationId,
             chatGptScope: 'shared_services',
             code,

@@ -102,6 +102,21 @@ describe('Android native alert title', () => {
     );
   });
 
+  it('excludes the SecureStore preference file and its interrupted-write copy from all backup modes', async () => {
+    await generateResources();
+    const full = readFileSync(join(resDir, 'xml/kilo_backup_rules.xml'), 'utf8');
+    const extraction = readFileSync(join(resDir, 'xml/kilo_data_extraction_rules.xml'), 'utf8');
+    const sidecar = '<exclude domain="sharedpref" path="SecureStore.xml.bak"/>';
+    expect(full).toContain('<exclude domain="sharedpref" path="SecureStore"/>');
+    expect(full).toContain(sidecar);
+    for (const mode of ['cloud-backup', 'device-transfer']) {
+      const [, settings] = extraction.split(`<${mode}>`);
+      const section = settings?.split(`</${mode}>`)[0];
+      expect(section).toContain('<exclude domain="sharedpref" path="SecureStore"/>');
+      expect(section).toContain(sidecar);
+    }
+  });
+
   it('keeps the override Android-only, where the bundled title layout lacks the capability', () => {
     // The plugin comment names Android as the platform that lacks the
     // capability. This pins the other half of the fork: iOS bundles no title

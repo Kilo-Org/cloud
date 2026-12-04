@@ -11,6 +11,7 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { KILO_MCP_URL } from '@/lib/config';
 import { getItem, removeItem, setItem, setItemWithSignal } from '@/lib/persist/encrypted-kv';
+import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
 import { KILO_MCP_SERVER_ID } from './mcp-server-namespace';
 import { type ChatPlace } from './scope';
 
@@ -208,7 +209,7 @@ async function connect(place: ChatPlace, timeoutMs: number, id: number): Promise
   }
   const state = await Effect.runPromise(
     remoteMcpTools(kiloServer(url), {
-      fetch,
+      fetch: withMcpSseProbeMarking(fetch),
       token: kiloToken,
       discoverTimeoutMs: timeoutMs,
       onCallFailure: lostConnection(started, id),

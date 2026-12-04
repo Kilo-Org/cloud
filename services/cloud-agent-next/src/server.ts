@@ -1,3 +1,6 @@
+import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
+import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { byocVercelOwnerSchema } from './byoc/vercel-owner.js';
 import { Hono } from 'hono';
 import { billingSubjectSchema } from '@kilocode/container-usage';
@@ -12,14 +15,14 @@ import { validateStreamTicket, STREAM_TICKET_AUDIENCE, TERMINAL_TICKET_AUDIENCE 
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret } from './secrets.js';
 import { requestContext } from './request-context.js';
+import { createTrpcContext } from './trpc-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
-import { createNotFoundHandler } from '@kilocode/worker-utils';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { internalCallerMiddleware } from './internal-caller-auth.js';
+import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
+import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -30,20 +33,24 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
-import { authMiddleware } from './middleware/auth.js';
+import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
+import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
+import { hostedCliAuth } from './middleware/hosted-cli-auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { getPgDb } from './db/pg.js';
 import {
   KILO_FACADE_AUTH_TOKEN_HEADER,
+  KILO_FACADE_TENANT_HEADER,
   KILO_FACADE_USER_ID_HEADER,
 } from './kilo-facade/user-kilo-facade.js';
+import type { HostedTenant } from './hosted-tenant.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { isControlSession } from './session-identity.js';
+import { redeemUtsEntryTicket, selectsUtsEntryTicket } from './uts-entry-ticket.js';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
@@ -62,6 +69,8 @@ import {
   runtimeCredentialProxyUpstream,
   type RuntimeProxyHandleClaims,
   verifyRuntimeCredentialProxyHandle,
+  isUtsRuntimeHandle,
+  RuntimeHandleVerificationUnavailable,
 } from './runtime-credential-proxy.js';
 import {
   parseRuntimeProxyOriginProof,
@@ -75,6 +84,7 @@ import {
 import { deriveKiloSandboxTargets, deriveLoopbackFacadeTargets } from './kilo/kilo-targets.js';
 import {
   classifyRuntimeCredentialProxyPath,
+  runtimeProxyGatewayInferencePath,
   inferRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyScopeIngestRoute,
   resolveRuntimeCredentialProxyScopedIngestRoute,
@@ -87,7 +97,7 @@ import {
   forwardCloudAgentSessionScopeRequest,
   forwardCloudAgentSessionScopeV2Request,
 } from './cloud-agent-session-scope-proxy.js';
-import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
+import type { RuntimeProxyGrantResolution } from './runtime-credential-proxy-rpc.js';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
@@ -110,6 +120,10 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 const app = new Hono<HonoContext>();
 
@@ -157,6 +171,22 @@ function createTerminalForwardRequest(
   return new Request(url, { method: 'GET', headers });
 }
 
+function webSocketUnavailable(
+  error: unknown,
+  route: '/stream' | '/terminal',
+  stage: 'ticket' | 'upgrade'
+): Response {
+  if (!isTransientDurableObjectFailure(error)) throw error;
+
+  const message =
+    stage === 'ticket'
+      ? 'WebSocket ticket verification temporarily unavailable'
+      : 'WebSocket upgrade temporarily unavailable';
+  logger.withFields({ route, stage }).warn(message);
+  captureCloudAgentException(error, { operation: `${route}:${stage}` });
+  return new Response(message, { status: 503 });
+}
+
 // TODO: the name is not very clear. I thought it is a termination of a websocket, not that websocket is for PTY
 async function handleTerminalWebSocket(
   request: Request,
@@ -194,6 +224,37 @@ async function handleTerminalWebSocket(
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: Missing ticket');
     return new Response('Missing ticket', { status: 401 });
+  }
+
+  if (selectsUtsEntryTicket(env, ticket)) {
+    if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
+    const redeemed = await redeemUtsEntryTicket(env, ticket, {
+      purpose: 'terminal',
+      cloudAgentSessionId,
+      ptyId,
+    });
+    if (redeemed instanceof Response) {
+      logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
+      return redeemed;
+    }
+    try {
+      await requireCurrentSessionAccess({
+        env,
+        kiloUserId: redeemed.userId,
+        cloudAgentSessionId,
+        expectedOrganizationId: redeemed.organizationId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
+    try {
+      return await getSandboxSessionStub(env, redeemed.userId, cloudAgentSessionId).fetch(
+        forwardRequest
+      );
+    } catch (error) {
+      return webSocketUnavailable(error, '/terminal', 'upgrade');
+    }
   }
 
   const nextAuthSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
@@ -254,7 +315,12 @@ async function handleTerminalWebSocket(
     logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Missing ticket nonce');
     return new Response('Missing ticket nonce', { status: 401 });
   }
-  const consumed = await consumeStreamTicketNonce(env, nonce, ticketResult.payload.exp * 1000);
+  let consumed: boolean;
+  try {
+    consumed = await consumeStreamTicketNonce(env, nonce, ticketResult.payload.exp * 1000);
+  } catch (error) {
+    return webSocketUnavailable(error, '/terminal', 'ticket');
+  }
   if (!consumed) {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Ticket nonce already used');
     return new Response('Ticket nonce already used', { status: 401 });
@@ -262,9 +328,12 @@ async function handleTerminalWebSocket(
 
   logger.withFields({ cloudAgentSessionId, userId, ptyId }).info('/terminal: WebSocket authorized');
 
-  return getSandboxSessionStub(env, userId, cloudAgentSessionId).fetch(
-    createTerminalForwardRequest(request, '/terminal/browser', ptyId)
-  );
+  const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
+  try {
+    return await getSandboxSessionStub(env, userId, cloudAgentSessionId).fetch(forwardRequest);
+  } catch (error) {
+    return webSocketUnavailable(error, '/terminal', 'upgrade');
+  }
 }
 
 app.use('*', async (c: Context<HonoContext>, next: Next) => {
@@ -299,7 +368,8 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   if (path.startsWith('/api/runtime-credential-proxy/')) return next();
   const handle = runtimeProxyAuthorization(c.req.raw);
   if (!handle) return next();
-  const claims = await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+  const claims = await verifyRuntimeProxyIngress(c, handle, facadeBase);
+  if (claims instanceof Response) return claims;
   if (!claims) return next();
   const route = inferRuntimeCredentialProxyRoute(path);
   if (!route) return c.text('Not found', 404);
@@ -307,6 +377,15 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
 });
 
 registerVercelEgressRoute(app);
+registerAwsStackProxyRoute(app);
+
+// RFC 9728 metadata of the STS service-token resource; 404 unless some guard admits STS.
+app.get(
+  INTERNAL_RESOURCE_METADATA_PATH,
+  (c: Context<HonoContext>) => internalResourceMetadata(c.env) ?? c.notFound()
+);
+
+app.get(RESOURCE_METADATA_PATH, sessionReaderResourceMetadata);
 
 app.get('/health', (c: Context<HonoContext>) => {
   return c.json({
@@ -319,40 +398,7 @@ app.get('/health', (c: Context<HonoContext>) => {
 // nor an upstream authority. Register before the broad facade routes.
 app.all('/api/runtime-credential-proxy/:route/*', routeRuntimeCredentialProxy);
 
-/**
- * The internal route families `requireInternalApi` guards. Registered literals only, so a request
- * path can never introduce a label outside this set.
- */
-const INTERNAL_ROUTE_FAMILIES: Readonly<Record<string, true>> = {
-  byoc: true,
-  'code-review': true,
-  containers: true,
-  streams: true,
-  widgets: true,
-};
-
-async function requireInternalApi(c: Context<HonoContext>): Promise<Response | null> {
-  const expected = await readCloudAgentNextSecret(
-    c.env,
-    'INTERNAL_API_SECRET',
-    requestContext(c)
-  ).catch(() => undefined);
-  if (!expected) {
-    return c.text('Internal API secret not configured', 500);
-  }
-  const internalApiKey = c.req.header('x-internal-api-key');
-  if (!internalApiKey || !timingSafeEqual(internalApiKey, expected)) {
-    return c.text('Invalid or missing internal API key', 401);
-  }
-  const family = c.req.path.split('/')[2] ?? '';
-  observeInternalAuth(
-    'cloud-agent-next',
-    INTERNAL_ROUTE_FAMILIES[family] === true ? family : 'other',
-    'legacy_shared_secret',
-    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
-  );
-  return null;
-}
+registerAwsSetupRoutes(app);
 
 registerControlLogRoutes(app);
 registerWorkspaceArtifactRoutes(app);
@@ -361,7 +407,7 @@ registerStartupFailureRoute(app);
 registerEnvironmentBuildRoutes(app);
 
 app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'codeReviewBillingRead');
   if (unauthorized) return unauthorized;
   const subject = billingSubjectSchema.safeParse({
     type: c.req.param('type'),
@@ -376,7 +422,7 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
 });
 
 app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'containerBillingRead');
   if (unauthorized) return unauthorized;
   const subject = billingSubjectSchema.safeParse({
     type: c.req.param('type'),
@@ -393,7 +439,7 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
 });
 
 app.get('/internal/byoc/vercel-enrollment/:organizationId', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocEnrollmentOrganizationRead');
   if (unauthorized) return unauthorized;
 
   const organizationId = z.uuid().safeParse(c.req.param('organizationId'));
@@ -405,7 +451,7 @@ app.get('/internal/byoc/vercel-enrollment/:organizationId', async (c: Context<Ho
 });
 
 app.get('/internal/byoc/vercel-enrollment/user/:userId', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocEnrollmentUserRead');
   if (unauthorized) return unauthorized;
 
   const userId = z.string().min(1).safeParse(c.req.param('userId'));
@@ -417,7 +463,7 @@ app.get('/internal/byoc/vercel-enrollment/user/:userId', async (c: Context<HonoC
 });
 
 app.get('/internal/byoc/vercel-runtime-identity', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocRuntimeIdentityRead');
   if (unauthorized) return unauthorized;
 
   try {
@@ -428,7 +474,7 @@ app.get('/internal/byoc/vercel-runtime-identity', async (c: Context<HonoContext>
 });
 
 app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocSnapshotBuildStart');
   if (unauthorized) return unauthorized;
 
   const input = SnapshotBuildStartInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -450,7 +496,7 @@ app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoCon
 });
 
 app.post('/internal/byoc/vercel-snapshot-build/cleanup', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocSnapshotBuildCleanup');
   if (unauthorized) return unauthorized;
 
   const input = SnapshotBuildCleanupInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -616,10 +662,35 @@ function sanitizeRuntimeProxyResponse(response: Response): Response {
   });
 }
 
+async function verifyRuntimeProxyIngress(
+  c: Context<HonoContext>,
+  handle: string,
+  facadeBase: string | null
+) {
+  if (
+    c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
+    isUtsRuntimeHandle(handle) &&
+    (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
+  ) {
+    return c.text('Unauthorized', 401);
+  }
+  try {
+    return await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+  } catch (error) {
+    if (!(error instanceof RuntimeHandleVerificationUnavailable)) throw error;
+    return c.text('Runtime credential proxy unavailable', 503, { 'Retry-After': '1' });
+  }
+}
+
 async function routeRuntimeCredentialProxy(c: Context<HonoContext>): Promise<Response> {
   const handle = runtimeProxyAuthorization(c.req.raw);
   if (!handle) return c.text('Unauthorized', 401);
-  const claims = await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+  const claims = await verifyRuntimeProxyIngress(
+    c,
+    handle,
+    c.env.WORKER_URL ? runtimeCredentialProxyFacadeBaseUrl(c.env.WORKER_URL) : null
+  );
+  if (claims instanceof Response) return claims;
   if (!claims) return c.text('Unauthorized', 401);
   const route = c.req.param('route');
   const prefix = `/api/runtime-credential-proxy/${route}/`;
@@ -663,6 +734,12 @@ async function forwardRuntimeCredentialProxy(
   const classified = classifyRuntimeCredentialProxyPath(route, pathname);
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
+  const inferencePath = runtimeProxyGatewayInferencePath(route, c.req.method, path);
+  const rootExport =
+    route === 'ingest' &&
+    c.req.method === 'GET' &&
+    path === `/api/session/${claims.kiloSessionId}/export` &&
+    new URL(c.req.url).search === '';
   let bodyText: string | undefined;
   // Session creation reads its body only on the literal path, as before. An
   // encoded alias gets no body, so every create allowlist refuses it.
@@ -670,20 +747,16 @@ async function forwardRuntimeCredentialProxy(
     bodyText = (await readBoundedBody(c.req.raw, 8192)) ?? undefined;
     if (bodyText === undefined) return rejectRoute(undefined);
   }
-  let credential: {
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView?: ScopeGrantView;
-  } | null;
+  let credential: RuntimeProxyGrantResolution;
   try {
     credential = await withDORetry(
       () => getSandboxSessionStub(c.env, claims.userId, claims.sessionId),
-      session =>
+      async session =>
         session.resolveRuntimeCredentialProxyGrant(
           handle,
           parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-          destination
+          rootExport ? 'ingest-binding' : destination,
+          ...(inferencePath === null ? [] : ([true] as const))
         ),
       'resolveRuntimeCredentialProxyGrant'
     );
@@ -691,6 +764,50 @@ async function forwardRuntimeCredentialProxy(
     return c.text('Credential unavailable', 503);
   }
   if (!credential) return c.text('Unauthorized', 401);
+  if ('type' in credential) {
+    return c.json(
+      { error: { code: 'runtime_authorization_denied', message: 'Runtime authorization denied' } },
+      403,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+  if (credential.utsInference) {
+    if (!inferencePath || destination !== 'kilo-gateway')
+      return rejectRoute(credential.organizationId);
+    const environment = UtsEnvironmentSchema.safeParse(c.env.ENVIRONMENT);
+    const origin = environment.success && resourceOriginOf(environment.data, destination);
+    if (!origin) return c.text('Credential unavailable', 503);
+    const upstream = new URL(inferencePath, origin);
+    upstream.search = new URL(c.req.url).search;
+    const headers = runtimeProxyHeaders(c.req.raw, credential.token, credential.organizationId);
+    headers.delete(RUNTIME_PROXY_ATTESTATION_HEADER);
+    try {
+      return sanitizeRuntimeProxyResponse(
+        await fetch(createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText), {
+          redirect: 'manual',
+        })
+      );
+    } catch {
+      return c.text('Upstream unavailable', 502);
+    }
+  }
+  if (rootExport && credential.botRuntime === true) {
+    // The wrapper restores this exact root over the trusted binding, not with a Gateway bearer.
+    try {
+      const response = await c.env.SESSION_INGEST.fetch(
+        new Request(
+          `https://session-ingest/internal/session/${encodeURIComponent(claims.kiloSessionId)}/export`,
+          {
+            headers: { 'X-Kilo-User-Id': credential.runtimeAuthorization.userId },
+            redirect: 'manual',
+          }
+        )
+      );
+      return sanitizeRuntimeProxyResponse(response);
+    } catch {
+      return c.text('Upstream unavailable', 502);
+    }
+  }
   if (!runtimeTokenFitsDestination(credential.token, destination)) {
     logRuntimeProxyRequestFailed({
       upstreamAttempted: false,
@@ -823,24 +940,38 @@ function stripPublicCredentialHeaders(headers: Headers): Headers {
   sanitized.delete('Cookie');
   sanitized.delete(KILO_FACADE_USER_ID_HEADER);
   sanitized.delete(KILO_FACADE_AUTH_TOKEN_HEADER);
+  sanitized.delete(KILO_FACADE_TENANT_HEADER);
   return sanitized;
 }
 
 async function routeToUserKiloFacade(
   c: Context<HonoContext>,
   userId: string,
-  authToken: string
+  authToken: string,
+  tenant?: HostedTenant
 ): Promise<Response> {
   const doId = c.env.USER_KILO_FACADE.idFromName(userId);
   const stub = c.env.USER_KILO_FACADE.get(doId);
   const headers = stripPublicCredentialHeaders(c.req.raw.headers);
   headers.set(KILO_FACADE_USER_ID_HEADER, userId);
   headers.set(KILO_FACADE_AUTH_TOKEN_HEADER, authToken);
+  if (tenant) headers.set(KILO_FACADE_TENANT_HEADER, tenant.organizationId ?? 'personal');
   const request = createSanitizedForwardRequest(c.req.raw, c.req.url, headers);
   return stub.fetch(request);
 }
 
 async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Response> {
+  const hosted = await hostedCliAuth(c, new URL(c.req.url));
+  if (hosted instanceof Response) return hosted;
+  if (hosted) {
+    const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
+    return hosted.bindStream ? hosted.bindStream(response) : response;
+  }
+  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
+  if (!acceptance) {
+    return c.text('User bearer authentication is unavailable', 503);
+  }
+  if (!acceptance.legacy) return c.text('Invalid or expired token', 401);
   const nextAuthSecret = await readCloudAgentNextSecret(
     c.env,
     'NEXTAUTH_SECRET',
@@ -884,6 +1015,35 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/stream: Missing ticket');
     return c.text('Missing ticket', 401);
+  }
+
+  if (selectsUtsEntryTicket(c.env, ticket)) {
+    if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
+    const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
+      purpose: 'stream',
+      cloudAgentSessionId,
+    });
+    if (redeemed instanceof Response) {
+      logger.withFields({ cloudAgentSessionId }).warn('/stream: UTS ticket refused');
+      return redeemed;
+    }
+    try {
+      await requireCurrentSessionAccess({
+        env: c.env,
+        kiloUserId: redeemed.userId,
+        cloudAgentSessionId,
+        expectedOrganizationId: redeemed.organizationId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    try {
+      return await getSandboxSessionStub(c.env, redeemed.userId, cloudAgentSessionId).fetch(
+        c.req.raw
+      );
+    } catch (error) {
+      return webSocketUnavailable(error, '/stream', 'upgrade');
+    }
   }
 
   const nextAuthSecret = await readCloudAgentNextSecret(
@@ -941,7 +1101,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/stream: Missing ticket nonce');
     return c.text('Missing ticket nonce', 401);
   }
-  const consumed = await consumeStreamTicketNonce(c.env, nonce, ticketResult.payload.exp * 1000);
+  let consumed: boolean;
+  try {
+    consumed = await consumeStreamTicketNonce(c.env, nonce, ticketResult.payload.exp * 1000);
+  } catch (error) {
+    return webSocketUnavailable(error, '/stream', 'ticket');
+  }
   if (!consumed) {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/stream: Ticket nonce already used');
     return c.text('Ticket nonce already used', 401);
@@ -949,7 +1114,11 @@ app.get('/stream', async (c: Context<HonoContext>) => {
 
   logger.withFields({ cloudAgentSessionId, userId }).info('/stream: WebSocket upgrade authorized');
 
-  return getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(c.req.raw);
+  try {
+    return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(c.req.raw);
+  } catch (error) {
+    return webSocketUnavailable(error, '/stream', 'upgrade');
+  }
 });
 
 app.get('/terminal', async (c: Context<HonoContext>) => {
@@ -960,7 +1129,7 @@ app.get('/terminal', async (c: Context<HonoContext>) => {
 const ORG_STREAM_CLOSE_CONCURRENCY = 8;
 
 app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'streamsClose');
   if (unauthorized) return unauthorized;
 
   const body = (await c.req.json().catch(() => null)) as {
@@ -1029,7 +1198,7 @@ app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
 // carries a one-way binding plus the pending request's command as one trimmed
 // line, never the raw permission or any mutation authority.
 app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
   if (unauthorized) return unauthorized;
 
   const parsed = widgetApprovalKeyRequestSchema.safeParse(await c.req.json().catch(() => null));
@@ -1050,6 +1219,7 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
+app.use('/trpc/*', internalCallerMiddleware);
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
 
@@ -1058,16 +1228,7 @@ app.use(
   trpcServer({
     router: appRouter,
     endpoint: '/trpc',
-    createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-      env: c.env,
-      executionCtx: requestContext(c),
-      userId: c.get('userId'),
-      authToken: c.get('authToken'),
-      cloudAgentAuthority: c.get('cloudAgentAuthority'),
-      botId: c.get('botId'),
-      validatedSessionAccess: c.get('validatedSessionAccess'),
-      request: c.req.raw,
-    }),
+    createContext: createTrpcContext,
     onError: ({
       error,
       path,
@@ -1111,26 +1272,33 @@ export const OUTCOME_AGGREGATE_CRON = '*/5 * * * *';
 // the collector floors `scheduledTime` to 5-minute buckets, so extra ticks only repeat a bucket.
 export const OUTCOME_AGGREGATE_CRONS = new Set([OUTCOME_AGGREGATE_CRON, '*/3 * * * *']);
 
+function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+  // The preview marker selects the physical sandbox DO's port path, so a client
+  // copy never passes ingress, whichever route later forwards the request.
+  const request = withoutPreviewMarkers(incoming);
+  const url = new URL(request.url);
+  if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
+    return handlePreviewRequest(request, env, undefined, ctx);
+  }
+  if (url.pathname === PREVIEW_OPEN_PATH) {
+    return handlePreviewOpen(request, env, ctx);
+  }
+  if (
+    url.pathname === '/terminal' &&
+    request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+  ) {
+    return handleTerminalWebSocket(request, env, ctx);
+  }
+
+  return app.fetch(request, env, ctx);
+}
+
 const worker = {
   fetch(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    // The preview marker selects the physical sandbox DO's port path, so a client
-    // copy never passes ingress, whichever route later forwards the request.
-    const request = withoutPreviewMarkers(incoming);
-    const url = new URL(request.url);
-    if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
-      return handlePreviewRequest(request, env, undefined, ctx);
-    }
-    if (url.pathname === PREVIEW_OPEN_PATH) {
-      return handlePreviewOpen(request, env, ctx);
-    }
-    if (
-      url.pathname === '/terminal' &&
-      request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-    ) {
-      return handleTerminalWebSocket(request, env, ctx);
-    }
-
-    return app.fetch(request, env, ctx);
+    if (!incoming.url.endsWith(SECRET_EXPORT_PATH)) return serve(incoming, env, ctx);
+    return exportSecrets(incoming, env, 'workers/cloud-agent-next').then(
+      response => response ?? serve(incoming, env, ctx)
+    );
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
@@ -1153,11 +1321,16 @@ const worker = {
       return;
     }
     if (OUTCOME_AGGREGATE_CRONS.has(controller.cron)) {
-      try {
-        await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
-      } finally {
-        await runCloudAgentOpenStockCollection(env);
-      }
+      await Promise.all([
+        reconcilePersonalSessionDeletes(env),
+        (async () => {
+          try {
+            await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
+          } finally {
+            await runCloudAgentOpenStockCollection(env);
+          }
+        })(),
+      ]);
       return;
     }
     logger.warn('Cloud Agent scheduled handler received an unrecognized cron', {

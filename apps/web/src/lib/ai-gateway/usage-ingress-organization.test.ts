@@ -27,9 +27,8 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-auth-secret',
+  NEXTAUTH_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -52,6 +51,7 @@ const user = {
   api_token_pepper: null,
   is_admin: false,
 } as User;
+const publishSecret = 'synthetic-secret';
 const send = jest
   .fn<Promise<void>, [LlmUsageQueueMessage, { contentType: 'json' }]>()
   .mockResolvedValue(undefined);
@@ -59,7 +59,11 @@ const send = jest
 const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
-    env: { USAGE_INGEST_PUBLISH_SECRET: string; USAGE_INGEST_QUEUE: { send: typeof send } }
+    env: {
+      STS_ENVIRONMENT: 'staging';
+      USAGE_INGEST_PUBLISH_SECRET: string;
+      USAGE_INGEST_QUEUE: { send: typeof send };
+    }
   ) => Promise<Response>;
 }>('../../../../../services/usage-ingest/src/publish-usage');
 const provider = jest.fn();
@@ -82,7 +86,6 @@ const context: MicrodollarUsageContext = {
   is_free: false,
   custom_llm_pricing: null,
   max_tokens: null,
-  has_middle_out_transform: null,
   isStreaming: false,
   prior_microdollar_usage: 0,
   project_id: null,
@@ -101,6 +104,12 @@ const context: MicrodollarUsageContext = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NEXTAUTH_SECRET: 'synthetic-auth-secret',
+    USAGE_PUBLISHER_AUTH: 'legacy',
+    USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+  });
   jest.clearAllMocks();
   jest.mocked(findUserById).mockResolvedValue(user);
   jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
@@ -110,7 +119,8 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
-      USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
+      STS_ENVIRONMENT: 'staging',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })
   );
@@ -157,10 +167,8 @@ async function authenticateThenPublish(
       hasError: false,
       responseContent: '',
       inference_provider: 'synthetic',
-      upstream_id: null,
       finish_reason: 'stop',
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       is_byok: false,
       streamed: false,
@@ -267,16 +275,22 @@ test('a signed organization is retained when the mutable header is absent', asyn
 });
 
 test('ingress still rejects a malformed organization identity without enqueueing', async () => {
-  await authenticateThenPublish(organizationId);
+  const { publication } = await authenticateThenPublish(organizationId);
+  expect(publication).toEqual({ kind: 'accepted' });
+  expect(send).toHaveBeenCalledTimes(1);
   const [payload] = send.mock.calls[0];
   send.mockClear();
   const response = await handleFetch(
     new Request('https://synthetic.invalid/usage', {
       method: 'POST',
-      headers: { Authorization: 'Bearer synthetic-secret', 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${publishSecret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, core: { ...payload.core, organization_id: '' } }),
     }),
-    { USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret', USAGE_INGEST_QUEUE: { send } }
+    {
+      STS_ENVIRONMENT: 'staging',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+      USAGE_INGEST_QUEUE: { send },
+    }
   );
   expect(response.status).toBe(400);
   expect(send).not.toHaveBeenCalled();

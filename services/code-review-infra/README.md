@@ -22,9 +22,47 @@ Copy `.dev.vars.example` to `.dev.vars` for local development. Required values a
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
 Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
-`SECRETS_SOURCE` selects where the runtime reads them: `secrets-store` (the bindings above) or `sts`
-(the bundle over the `STS` SecretsBroker binding). An unrecognised value refuses every read, and the
-`sts` source never falls back to the legacy binding.
+Production always reads its runtime secrets from the bundle over the `STS` SecretsBroker binding and
+never falls back to the legacy bindings. Outside production, `SECRETS_SOURCE` selects the source:
+`secrets-store` (the bindings above) or `sts` (the bundle); an absent value means `secrets-store`,
+and any other value refuses every read.
+
+### Cloud Agent Next caller credential
+
+Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
+shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
+and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
+Cloud Agent Next checks native props before customer JWT lookup on `prepareSession`,
+`updateSession`, and skip requests on `initiateFromKilocodeSessionV2` and `sendMessageV2`.
+The binding does not authorize other internal procedures or `/internal/*` routes.
+
+`sts` keeps the URL transport and sends the scoped service token for each call over the `STS`
+binding instead: `cloud-agent-next:session.prepare` for `prepareSession`,
+`cloud-agent-next:session.update` for `updateSession`, and
+`cloud-agent-next:balance.bypass` in `x-kilo-balance-bypass-authorization` wherever the skip
+flag is set (a skipped `prepareSession` needs both tokens; the authority preflight requires the
+bypass workload to match the action's). The customer bearer and skip flag stay unchanged, and a
+failed mint sends nothing. `services/sts/policy/kilo-code-review-worker.yaml` grants the three
+scopes to this workload.
+
+Prefer `sts` over `binding`: the binding's props travel in this Worker's own deployment, so a
+callee rollout can leave a window where they are not delivered, and the callee then refuses
+every call with `Invalid or missing internal API key`. The STS token travels in the request, so
+neither Worker's rollout affects it. `binding` remains for a rollback and needs the receiver's
+`INTERNAL_API_CALLER_ACCEPT` set to `legacy-and-binding`; `sts` needs
+`INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is `legacy-and-sts`). Keep the shared-key
+path while web, webhook ingestion, or security analysis still uses it.
+
+### Production secret rollback
+
+Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
+with `kilo-code-review-worker` version `f391521e-7097-4762-8c7b-7a1eaaf81c17`. This version uses
+the canonical STS names for its runtime reads. Do not redeploy the
+pre-cutover version `1cefbaac-65db-48f8-b5c1-bf4b816644e9` or any version that still reads the
+old STS names. This replaces the rollback allowance in the [pregrant](https://github.com/Kilo-Org/cloud/pull/13281)
+and [cutover](https://github.com/Kilo-Org/cloud/pull/13285).
+Outside production, the `secrets-store` selector still reads the original Worker bindings;
+those bindings are not the retired STS grants.
 
 ### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
 
@@ -33,30 +71,21 @@ The review Durable Object writes `running` and failure status to the web app's
 `CODE_REVIEW_STATUS_CALLBACK_AUTH` (`src/status-callback-auth.ts`):
 
 - absent, empty or `legacy`: the `X-Callback-Token` derived from `CALLBACK_TOKEN_SECRET`, as before;
-- `sts`: only a `web:code-review.status-callback` STS service
-  token in `Authorization: Bearer`, minted over the `STS` binding (`props.caller`
-  `kilo-code-review-worker`), never following a redirect. Without a token the write fails; it never
-  falls back to the derived token.
+- `sts`: a `web:code-review.status-callback` STS bearer minted over the `STS` binding
+  (`props.caller` `kilo-code-review-worker`) and the private review-attempt proof.
+  The request never follows redirects or falls back to the legacy credential.
 
-Production leaves it unset. Set `sts` only once the web route accepts that token; rollback is
-`legacy`. `wrangler.jsonc` binds `STS` and this Worker's worker-binding policy; the registry PR adds
-the status-write grant, and until it lands `sts` fails closed as denied (`unknown_scope`). The
-callback target handed to Cloud Agent Next keeps the derived token:
-Cloud Agent Next delivers that callback with its own credential. The test config
-(`wrangler.test.jsonc`) binds no STS and stays on `legacy`.
+Deploy the Web dual receiver and this Worker before enabling either sender. Cloud Agent Next has
+its own `CALLBACK_SENDER_AUTH_CODE_REVIEW` switch; do not enable it until callbacks registered
+before the attempt proof was introduced have drained. The status sender uses
+`CODE_REVIEW_STATUS_CALLBACK_AUTH`. Both selectors stay unset by default. Restore dual on the
+receiver before returning a sender to legacy.
 
-### Review route credentials (`BACKEND_CREDENTIAL_ACCEPT`)
+### Review route credentials
 
-Web calls the review routes with one credential in `Authorization: Bearer`, chosen by its own
-`CODE_REVIEW_WORKER_SENDER_AUTH`. `BACKEND_CREDENTIAL_ACCEPT` (`src/backend-auth.ts`) selects what
-the routes accept:
-
-- absent, empty or `legacy-only`: the `BACKEND_AUTH_TOKEN` bearer, exactly as before, with no
-  verifier and no key-set fetch;
-- `legacy-and-sts`: the bearer is compared with `BACKEND_AUTH_TOKEN` exactly first; any other value,
-  a malformed token included, must be an STS service token, and that refusal is final;
-- `sts-only`: only an STS service token; the shared secret is never read;
-- `disabled`: every review route answers 401. Any other value answers 500.
+Web calls the review routes with an STS service token in `Authorization: Bearer`
+(`CODE_REVIEW_WORKER_SENDER_AUTH=sts`, `src/backend-auth.ts`). The shared `BACKEND_AUTH_TOKEN`
+bearer is no longer accepted on the review routes; `/health` and unmatched paths keep it.
 
 The STS token must carry audience `code-review`, the scope of its route and the `web` workload,
 from the issuer of `STS_ENVIRONMENT` (`production`, or `development` for `wrangler dev`; there is
@@ -69,17 +98,12 @@ no staging deployment):
 | `POST /reviews/:reviewId/cancel` | `code-review:review.cancel` |
 | `POST /reviews/:reviewId/retry-fresh` | `code-review:review.retry-fresh` |
 
-`/health` and unmatched paths keep the `BACKEND_AUTH_TOKEN` check in every mode. In an STS mode,
 `GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS challenge
 names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `review`, as before,
-with `auth` `legacy_shared_secret` or `sts` and `caller`, which for `sts` is the verified workload;
-a refusal logs `code_review_backend_sts_refused` with the route name, status and rule. Neither
-carries a credential.
-
-Production leaves `BACKEND_CREDENTIAL_ACCEPT` unset until the scopes are registered and granted to
-`web`. The flip order is `legacy-and-sts` here, then `sts` on web, then `sts-only` here; rollback is
-`legacy-only`.
+with `auth` `sts` and `caller`, which for `sts` is the verified workload; a refusal logs
+`code_review_backend_sts_refused` with the route name, status and rule. Neither carries a
+credential.
 
 ## Development
 

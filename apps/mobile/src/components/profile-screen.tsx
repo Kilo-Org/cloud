@@ -218,14 +218,14 @@ function organizationSetting(organizationId: string | null, role: string | undef
 }
 
 export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetProps = {}) {
-  const { signOut, token } = useAuth();
+  const { signOut, token, utsUserId } = useAuth();
   const router = useRouter();
   const trpc = useTRPC();
   const deleteScrollRef = useRef<ScrollViewInstance>(null);
   const [deleteKeyboardOcclusion, setDeleteKeyboardOcclusion] = useState(0);
   const [deleteScrollFrameHeight, setDeleteScrollFrameHeight] = useState(0);
   const { organizationId, isLoaded: organizationContextLoaded } = useOrganization();
-  const isAuthenticated = token != null;
+  const isAuthenticated = token != null || utsUserId != null;
   const afterIdle = useAfterIdle();
   // Both destructive confirms on this screen go through the app's dialog: it
   // carries the destructive (red) affordance on iOS and Android alike, because
@@ -238,7 +238,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
     refetch: refetchProviders,
   } = useQuery({
     ...trpc.user.getAuthProviders.queryOptions(),
-    enabled: isAuthenticated && afterIdle,
+    enabled: token != null && afterIdle,
     // A paused read leaves the Linked accounts row with neither content nor an
     // error surface.
     ...SETTLE_WHILE_OFFLINE,

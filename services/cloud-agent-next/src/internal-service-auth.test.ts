@@ -1,0 +1,337 @@
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  BALANCE_BYPASS,
+  INTERNAL_PROCEDURES,
+  createServiceTokenVerifier,
+  credentialAcceptance,
+  decideBalanceBypass,
+} from './internal-service-auth.js';
+import {
+  serviceToken,
+  stubKeySet,
+  testSigner,
+  type TestSigner,
+  type TokenOverrides,
+} from './internal-service-auth.test-fixture.js';
+import type { Env } from './types.js';
+
+const SECRET = 'test-internal-secret';
+
+let signer: TestSigner;
+let otherSigner: TestSigner;
+
+beforeAll(async () => {
+  signer = await testSigner();
+  otherSigner = await testSigner();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const bypassToken = (overrides: TokenOverrides = {}, by?: TestSigner) =>
+  serviceToken(by ?? signer, { scope: BALANCE_BYPASS.scope, ...overrides });
+
+const USER = { userId: 'usr_1', authToken: 'verified-user-token' };
+const NO_USER = { userId: undefined, authToken: undefined };
+
+function decide(
+  headers: Record<string, string>,
+  mode: string | undefined,
+  actionWorkload?: string,
+  user: { userId: string | undefined; authToken: string | undefined } = USER,
+  delegatedAuthority = false
+) {
+  return decideBalanceBypass({
+    site: 'balance',
+    request: new Request('https://cloud-agent-next.test/trpc/start', { method: 'POST', headers }),
+    env: {
+      INTERNAL_API_SECRET: SECRET,
+      INTERNAL_CREDENTIAL_ACCEPT: mode,
+      STS_ENVIRONMENT: 'production',
+    } as Env,
+    executionCtx: undefined,
+    actionWorkload,
+    delegatedAuthority,
+    ...user,
+  });
+}
+
+describe('decideBalanceBypass under a delegated Cloud Agent authority', () => {
+  it('refuses a no-action bypass before verification, even with a valid token', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetch = stubKeySet(signer);
+    expect(
+      await decide(
+        { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
+        'legacy-and-sts',
+        undefined,
+        USER,
+        true
+      )
+    ).toEqual({ kind: 'refused', reason: 'delegated_authority' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('admits a same-workload bypass after an STS-admitted action', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect(
+      await decide(
+        { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
+        'legacy-and-sts',
+        'web',
+        USER,
+        true
+      )
+    ).toEqual({ kind: 'sts', workload: 'web' });
+  });
+});
+
+describe('decideBalanceBypass without an action token', () => {
+  it('admits only an authenticated user with a valid bypass token, and logs subject and workload', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    const credential = await bypassToken();
+    expect(await decide({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: credential }, 'sts-only')).toEqual(
+      { kind: 'sts', workload: 'web' }
+    );
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      {
+        event: 'cloud_agent_next_balance_bypass_admitted',
+        site: 'balance',
+        subject: 'usr_1',
+        workload: 'web',
+      },
+    ]);
+    expect(log.mock.calls.join('\n')).not.toContain(credential.slice(7));
+  });
+
+  it('refuses a bypass token alone, without an authenticated user, before verification', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetch = stubKeySet(signer);
+    for (const user of [NO_USER, { userId: 'usr_1', authToken: '' }]) {
+      expect(
+        await decide(
+          { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
+          'legacy-and-sts',
+          undefined,
+          user
+        )
+      ).toEqual({ kind: 'refused', reason: 'missing_user_context' });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses an authenticated user without a bypass token or with the wrong audience or scope', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect(await decide({}, 'sts-only')).toEqual({
+      kind: 'refused',
+      reason: 'missing_bypass_credential',
+    });
+    const wrongAudience = await bypassToken({ aud: 'o11y', scope: 'o11y:alerting.read' });
+    expect(
+      await decide({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: wrongAudience }, 'sts-only')
+    ).toEqual({ kind: 'refused', reason: 'audience' });
+    const wrongScope = await bypassToken({ scope: 'cloud-agent-next:session.cleanup' });
+    expect(await decide({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: wrongScope }, 'sts-only')).toEqual(
+      { kind: 'refused', reason: 'scope_mismatch' }
+    );
+  });
+
+  it('never downgrades an unverified action token to the user-only rule', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetch = stubKeySet(signer);
+    const headers = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await serviceToken(otherSigner, {
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+      }),
+      [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken(),
+    };
+    expect(await decide(headers, 'legacy-and-sts')).toEqual({
+      kind: 'refused',
+      reason: 'unverified_action_credential',
+    });
+    expect(
+      await decide(
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'Bearer x', 'x-internal-api-key': SECRET },
+        'legacy-and-sts'
+      )
+    ).toEqual({ kind: 'refused', reason: 'unverified_action_credential' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('credentialAcceptance', () => {
+  it('maps unset and empty to legacy-only and refuses values outside the closed set', () => {
+    expect(credentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
+    expect(credentialAcceptance('')).toEqual({ legacy: true, sts: false });
+    expect(credentialAcceptance('sts-only')).toEqual({ legacy: false, sts: true });
+    expect(credentialAcceptance('STS-ONLY')).toBeNull();
+    expect(credentialAcceptance('toString')).toBeNull();
+  });
+});
+
+describe('contracts', () => {
+  it('uses the registered scope names, one per action, and the expected callers', () => {
+    expect(INTERNAL_PROCEDURES).toEqual({
+      prepareSession: {
+        scope: 'cloud-agent-next:session.prepare',
+        workloads: [
+          'web',
+          'kilo-code-review-worker',
+          'security-auto-analysis',
+          'cloudflare-webhook-agent-ingest',
+        ],
+      },
+      updateSession: {
+        scope: 'cloud-agent-next:session.update',
+        workloads: ['kilo-code-review-worker'],
+      },
+      cleanupSession: { scope: 'cloud-agent-next:session.cleanup', workloads: ['web'] },
+    });
+    expect(BALANCE_BYPASS).toEqual({
+      scope: 'cloud-agent-next:balance.bypass',
+      workloads: ['web', 'kilo-code-review-worker'],
+    });
+  });
+});
+
+describe('verifyServiceToken', () => {
+  it('answers 503 when the key set is unavailable', async () => {
+    stubKeySet(signer, { up: false });
+    const verdict = await createServiceTokenVerifier()(
+      { STS_ENVIRONMENT: 'production' },
+      await bypassToken(),
+      BALANCE_BYPASS,
+      undefined
+    );
+    expect(verdict).toMatchObject({ ok: false, status: 503 });
+  });
+});
+
+describe('decideBalanceBypass', () => {
+  it('runs exactly the legacy comparison when unset, without reading the bypass header', async () => {
+    const fetch = stubKeySet(signer);
+    const credential = { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() };
+    expect(await decide({ 'x-internal-api-key': SECRET, ...credential }, undefined)).toEqual({
+      kind: 'legacy',
+      admitted: true,
+    });
+    expect(await decide({ 'x-internal-api-key': 'wrong' }, undefined)).toEqual({
+      kind: 'legacy',
+      admitted: false,
+    });
+    expect(await decide(credential, undefined)).toEqual({ kind: 'legacy', admitted: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('admits a balance.bypass token of an allowed workload', async () => {
+    stubKeySet(signer);
+    for (const workload of ['web', 'kilo-code-review-worker']) {
+      const headers = { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({ workload }) };
+      expect(await decide(headers, 'legacy-and-sts')).toEqual({ kind: 'sts', workload });
+      expect(await decide(headers, 'sts-only')).toEqual({ kind: 'sts', workload });
+    }
+  });
+
+  it('keeps the legacy path in legacy-and-sts when no bypass token is sent', async () => {
+    const fetch = stubKeySet(signer);
+    expect(await decide({ 'x-internal-api-key': SECRET }, 'legacy-and-sts')).toEqual({
+      kind: 'legacy',
+      admitted: true,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a mixed shared secret and bypass token before verification', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetch = stubKeySet(signer);
+    const credential = await bypassToken();
+    const decision = await decide(
+      { 'x-internal-api-key': SECRET, [BALANCE_BYPASS_AUTHORIZATION_HEADER]: credential },
+      'legacy-and-sts'
+    );
+    expect(decision).toEqual({ kind: 'refused', reason: 'mixed_credentials' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      {
+        event: 'cloud_agent_next_balance_bypass_refused',
+        site: 'balance',
+        reason: 'mixed_credentials',
+      },
+    ]);
+    expect(warn.mock.calls.join('\n')).not.toContain(credential.slice(7));
+  });
+
+  it('refuses a missing bypass token in sts-only even with a valid shared secret', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect(await decide({ 'x-internal-api-key': SECRET }, 'sts-only')).toEqual({
+      kind: 'refused',
+      reason: 'missing_bypass_credential',
+    });
+  });
+
+  it('never lets the shared secret grant a bypass after an STS-admitted action', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect(await decide({ 'x-internal-api-key': SECRET }, 'legacy-and-sts', 'web')).toEqual({
+      kind: 'refused',
+      reason: 'missing_bypass_credential',
+    });
+  });
+
+  it('refuses invalid bypass tokens: forged, expired, an action scope, a disallowed workload', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    const cases: Array<[string, string]> = [
+      [await bypassToken({}, otherSigner), 'signature'],
+      [await bypassToken({ expired: true }), 'expired'],
+      [await bypassToken({ scope: INTERNAL_PROCEDURES.prepareSession.scope }), 'scope_mismatch'],
+      [await bypassToken({ workload: 'ai-gateway' }), 'workload_not_allowed'],
+    ];
+    for (const [credential, reason] of cases) {
+      expect(
+        await decide({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: credential }, 'legacy-and-sts')
+      ).toEqual({ kind: 'refused', reason });
+    }
+  });
+  it('requires the bypass token to name the workload that admitted the action', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    const codeReview = {
+      [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({
+        workload: 'kilo-code-review-worker',
+      }),
+    };
+    expect(await decide(codeReview, 'legacy-and-sts', 'web')).toEqual({
+      kind: 'refused',
+      reason: 'workload_mismatch',
+    });
+    expect(await decide(codeReview, 'legacy-and-sts', 'kilo-code-review-worker')).toEqual({
+      kind: 'sts',
+      workload: 'kilo-code-review-worker',
+    });
+  });
+
+  it('refuses when disabled or misconfigured', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect(await decide({ 'x-internal-api-key': SECRET }, 'disabled')).toEqual({
+      kind: 'refused',
+      reason: 'accept_disabled',
+    });
+    expect(await decide({ 'x-internal-api-key': SECRET }, 'sts')).toEqual({
+      kind: 'refused',
+      reason: 'accept_mode',
+    });
+  });
+});

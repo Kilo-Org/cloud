@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parse } from 'jsonc-parser';
+import { z } from 'zod';
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const targetPath = join(packageDir, '.wrangler', 'wrangler.staging.json');
@@ -52,6 +53,8 @@ try {
     typeof verification.evidence === 'string' && verification.evidence.trim().length > 0,
     'verification.evidence must reference the reviewed nonsecret resource metadata and isolation evidence'
   );
+  const isolatedFeed = z.boolean().optional().safeParse(verification.utsFeedIsolated);
+  requireValue(isolatedFeed.success, 'verification.utsFeedIsolated must be a boolean when set');
   const errors = [];
   const source = parse(readFileSync(join(packageDir, 'wrangler.jsonc'), 'utf8'), errors, {
     allowTrailingComma: true,
@@ -84,14 +87,16 @@ try {
   );
   // Staging reads its own Secrets Store items below and binds no `STS`, so the source is pinned
   // here: inheriting a production flip to `sts` would refuse every staging read.
-  const vars = { ...source.vars, ENVIRONMENT: 'staging', SECRETS_SOURCE: 'secrets-store' };
+  const vars = { ...source.vars, ENVIRONMENT: 'staging' };
   // Q9 admission observation is production-only; staging never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
+  delete vars.USER_BEARER_ACCEPT;
+  const name = 'session-sync-staging';
   // Select only service code/runtime settings. Never inherit local credentials,
   // resource bindings, routes, environments, or a future production service binding.
   const config = {
     $schema: '../node_modules/wrangler/config-schema.json',
-    name: 'session-sync-staging',
+    name,
     account_id: manifest.accountID,
     main: '../src/index.ts',
     compatibility_date: source.compatibility_date,
@@ -101,6 +106,16 @@ try {
     workers_dev: true,
     preview_urls: false,
     vars,
+    ...(isolatedFeed.data === true && {
+      services: [
+        {
+          binding: 'UTS_FEED',
+          service: 'uts-feed-staging',
+          entrypoint: 'FeedReader',
+          props: { caller: name },
+        },
+      ],
+    }),
     ratelimits: source.ratelimits.map((binding, index) => ({
       ...binding,
       namespace_id: String(1028 + index),

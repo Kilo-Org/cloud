@@ -3,10 +3,9 @@
 # web:usage.classifier.record token over its `STS` SecretsBroker binding (WEB_INTERNAL_AUTH=sts),
 # and it reads the Auto Routing Benchmark's routing tables (src/benchmark-origin.ts) with an
 # auto-routing-benchmark:routing-tables.read token over the same binding.
-# It reads its runtime secrets over the same binding; SECRETS_SOURCE stays `secrets-store` (the
-# Secrets Store bindings) until secrets-cutover flips it. INTERNAL_API_SECRET, NEXTAUTH_SECRET,
-# OPENROUTER_API_KEY and O11Y_CF_AE_API_TOKEN resolve from /shared;
-# AUTO_ROUTING_DECISION_SECRET from /workloads/auto-routing.
+# It reads its runtime secrets over the same binding. All five resolve from /shared:
+# INTERNAL_API_SECRET, NEXTAUTH_SECRET, OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and
+# AUTO_ROUTING_DECISION_SECRET.
 workload: auto-routing
 environments:
   - production
@@ -21,6 +20,9 @@ secrets:
 audiences:
   - web
   - auto-routing-benchmark
+  - ai-gateway
 scopes:
   - web:usage.classifier.record
   - auto-routing-benchmark:routing-tables.read
+  - auto-routing-benchmark:client-eval.execute
+  - ai-gateway:auto-routing.denied-models.read

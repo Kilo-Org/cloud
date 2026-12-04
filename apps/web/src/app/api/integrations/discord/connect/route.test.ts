@@ -69,7 +69,7 @@ describe('GET /api/integrations/discord/connect', () => {
       ORGANIZATION_BILLING_ROLES
     );
     const state = mockedGetDiscordOAuthUrl.mock.calls[0]?.[0];
-    expect(verifyOAuthState(state ?? null)).toEqual(
+    expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({
         owner: `org_${ORGANIZATION_ID}`,
         userId: USER_ID,
@@ -110,7 +110,7 @@ describe('GET /api/integrations/discord/connect', () => {
 
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     const state = mockedGetDiscordOAuthUrl.mock.calls[0]?.[0];
-    expect(verifyOAuthState(state ?? null)).toEqual(
+    expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({ owner: `user_${USER_ID}`, userId: USER_ID })
     );
   });

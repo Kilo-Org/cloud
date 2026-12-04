@@ -1,5 +1,6 @@
 import { promoCategoriesOld } from '@kilocode/web-shared/lib/promoCreditCategoriesOld';
-import { buildSelfServicePromos, promoCreditCategories } from './promoCreditCategories';
+import { buildSelfServicePromos, getPromoCreditCategories } from './promoCreditCategories';
+import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
 import * as z from 'zod';
 
@@ -33,6 +34,12 @@ const PromoCreditCategoryConfigSchema = z.discriminatedUnion('is_user_selfservic
 ]);
 
 describe('promoCreditCategories', () => {
+  let promoCreditCategories: readonly PromoCreditCategoryConfig[];
+  beforeAll(async () => {
+    promoCreditCategories = await getPromoCreditCategories();
+    expect(promoCreditCategories.some(promo => promo.is_user_selfservicable)).toBe(true);
+  });
+
   describe('user self servicable', () => {
     it('all should be idempotent', () => {
       for (const promo of promoCreditCategories) {

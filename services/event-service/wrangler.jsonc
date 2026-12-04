@@ -12,17 +12,11 @@
   "placement": { "mode": "smart" },
   "dev": { "port": 8809 },
   "vars": {
+    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
+    // STS bundle over the `STS` binding and never falls back; `development` (local dev sets it in
+    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same NEXTAUTH_SECRET
-    // bytes, under either source (src/secrets-compare.ts): once per isolate, on the first accepted
-    // `/connect-ticket` bearer whose own read supplied the verified value. Only `true`
-    // turns it on, and only when WORKER_ENV is `production` (local dev sets `development`); it
-    // never changes the source, a response or the verifier's cache.
-    "SECRETS_COMPARE_ENABLED": "true",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "routes": [
     {
@@ -55,10 +49,7 @@
 
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // event-service.yaml grants NEXTAUTH_SECRET. SECRETS_SOURCE `sts` serves every read from it;
-  // the comparison keeps checking it against the Secrets Store binding below. Rollback restores
-  // SECRETS_SOURCE to `secrets-store` and keeps both bindings. Local dev pins `secrets-store`
-  // in .dev.vars.example, since no local STS runs.
+  // event-service.yaml grants NEXTAUTH_SECRET. Production reads its secrets only here.
   "services": [
     {
       "binding": "STS",
@@ -66,8 +57,17 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "event-service" },
     },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "event-service" },
+    },
   ],
 
+  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
+  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
+  // copy `pnpm dev:env` seeds.
   "secrets_store_secrets": [
     {
       "binding": "NEXTAUTH_SECRET",

@@ -11,7 +11,8 @@ import {
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
-import { INTERNAL_API_SECRET, STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   queueWriterAdmission,
@@ -30,8 +31,8 @@ import type { authorizeUsageRecordRequest as AuthorizeUsageRecordRequest } from 
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // STS_ISSUERS.development: outside Vercel this process's STS environment is development.
-  STS_URL: 'http://localhost:8825',
+  // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
+  STS_URL: 'https://sts-staging.kiloapps.io',
 }));
 
 // Counts every read of the internal API secret, so `sts` can show it never compares the secret.
@@ -54,7 +55,6 @@ jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => {
 
 const KID = 'usage-record-test';
 const ORIGIN = new URL(APP_URL).origin;
-const JWKS_URL = `${STS_ISSUERS.development}${JWKS_PATH}`;
 const ENV_NAMES = [
   'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
@@ -78,7 +78,8 @@ beforeAll(async () => {
   jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA' }] };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url !== JWKS_URL) return nativeFetch(input, init);
+    // Every issuer's key set, so a production deployment verifies against the same fixture.
+    if (!url.endsWith(JWKS_PATH)) return nativeFetch(input, init);
     keySetFetches.push(url);
     return keySetUp ? Response.json(jwks) : new Response(null, { status: 503 });
   }) as typeof fetch;
@@ -122,11 +123,11 @@ async function stsToken(options: TokenOptions = {}): Promise<string> {
   return await new SignJWT({
     client_id: workload,
     req: workload,
-    env: options.env ?? 'development',
+    env: options.env ?? 'staging',
     scope: options.scope ?? STS_USAGE_RECORD.scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(options.issuer ?? STS_ISSUERS.development)
+    .setIssuer(options.issuer ?? STS_ISSUERS.staging)
     .setSubject(`service:${workload}`)
     .setAudience(options.audience ?? STS_USAGE_RECORD.audience)
     .setJti(crypto.randomUUID())
@@ -139,7 +140,9 @@ async function bearer(options?: TokenOptions): Promise<Record<string, string>> {
   return { authorization: `Bearer ${await stsToken(options)}` };
 }
 
-const secret = { 'x-internal-api-key': INTERNAL_API_SECRET };
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
+const secret = { 'x-internal-api-key': internalApiSecret };
 const queue = { 'x-usage-write-source': 'queue' };
 
 const ROUTES = [
@@ -182,8 +185,8 @@ async function expectLegacyRefusal(result: Sent) {
   expect(result.response.headers.get('www-authenticate')).toBeNull();
 }
 
-it('pins the test deployment to the development issuer and a loopback origin', () => {
-  expect(STS_URL).toBe(STS_ISSUERS.development);
+it('pins the test deployment to the staging issuer and a loopback origin', () => {
+  expect(STS_URL).toBe(STS_ISSUERS.staging);
   expect(['localhost', '127.0.0.1']).toContain(new URL(ORIGIN).hostname);
 });
 
@@ -194,10 +197,10 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH absent, empty or legacy', (path
     if (mode !== undefined) process.env.USAGE_RECORD_AUTH = mode;
     await expectAdmitted(await send(path, post, secret));
     await expectAdmitted(
-      await send(path, post, { 'x-internal-secret': INTERNAL_API_SECRET, ...queue })
+      await send(path, post, { 'x-internal-secret': internalApiSecret, ...queue })
     );
     await expectLegacyRefusal(
-      await send(path, post, { 'x-internal-api-key': `${INTERNAL_API_SECRET}-wrong` })
+      await send(path, post, { 'x-internal-api-key': `${internalApiSecret}-wrong` })
     );
     await expectLegacyRefusal(await send(path, post, {}));
     // A valid STS token is not a credential here, and beside the secret it changes nothing.
@@ -220,7 +223,7 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     await expectAdmitted(
       await send(path, post, { ...secret, 'x-usage-write-source': 'region_handoff' })
     );
-    await expectAdmitted(await send(path, post, { 'x-internal-secret': INTERNAL_API_SECRET }));
+    await expectAdmitted(await send(path, post, { 'x-internal-secret': internalApiSecret }));
     expect(mockSecretChecks).toHaveLength(4);
   });
 
@@ -239,10 +242,10 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
   it('answers an empty or wrong secret exactly as before', async () => {
     await expectLegacyRefusal(await send(path, post, { 'x-internal-api-key': '', ...queue }));
     await expectLegacyRefusal(
-      await send(path, post, { 'x-internal-api-key': `${INTERNAL_API_SECRET}-wrong`, ...queue })
+      await send(path, post, { 'x-internal-api-key': `${internalApiSecret}-wrong`, ...queue })
     );
     await expectLegacyRefusal(
-      await send(path, post, { 'x-internal-secret': `${INTERNAL_API_SECRET}-wrong` })
+      await send(path, post, { 'x-internal-secret': `${internalApiSecret}-wrong` })
     );
   });
 
@@ -287,8 +290,8 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
   });
 
   it.each([
-    ['another environment', { env: 'staging' }],
-    ['another issuer', { issuer: STS_ISSUERS.staging }],
+    ['another environment', { env: 'production' }],
+    ['another issuer', { issuer: STS_ISSUERS.production }],
     ['an expired token', { issuedAt: Math.floor(Date.now() / 1000) - 1_000 }],
   ])('refuses %s with 401 and no fallback to the secret', async (_name, options) => {
     const result = await send(path, post, { ...(await bearer(options)), ...queue });
@@ -372,16 +375,96 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     }
   });
 
-  it('without an STS deployment refuses STS tokens with 503 and drops the challenge', async () => {
-    // Production labels select the production issuer, which is not this process's STS_URL.
+  it('in production ignores the switch: without a production STS deployment nothing is accepted', async () => {
+    // Production labels select the production issuer and app origin; this process's staging
+    // STS_URL and loopback origin are not that deployment, so no credential family is accepted.
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
-    const result = await send(path, post, { ...(await bearer()), ...queue });
-    expectRefusedEarly(result, 503);
-    expect(await result.response.json()).toEqual({ error: 'Service unavailable' });
-    await expectLegacyRefusal(await send(path, post, { ...queue }));
+    for (const headers of [{ ...(await bearer()), ...queue }, { ...secret, ...queue }, queue]) {
+      const result = await send(path, post, headers);
+      expectRefusedEarly(result, 503);
+      expect(await result.response.json()).toEqual({ error: 'Service unavailable' });
+    }
+    expect(mockSecretChecks).toEqual([]);
+
+    // The switch governs non-production: a staging/dev deployment keeps the dual legacy path.
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
     await expectAdmitted(await send(path, post, { ...secret, ...queue }));
+    await expectAdmitted(await send(path, post, { ...(await bearer()), ...queue }));
   });
+});
+
+describe('a production STS deployment', () => {
+  const PRODUCTION_ORIGIN = 'https://app.kilo.ai';
+  const CHALLENGE = `Bearer resource_metadata="${PRODUCTION_ORIGIN}/.well-known/oauth-protected-resource${EXA_USAGE_WRITE_PATH}"`;
+
+  it.each([undefined, 'legacy', 'dual'])(
+    'admits the scoped writer token and refuses the legacy secret with USAGE_RECORD_AUTH=%p',
+    async mode => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      if (mode === undefined) delete process.env.USAGE_RECORD_AUTH;
+      else process.env.USAGE_RECORD_AUTH = mode;
+
+      let authorize: typeof AuthorizeUsageRecordRequest | undefined;
+      try {
+        await jest.isolateModulesAsync(async () => {
+          // A fresh module instance, so its verifier holds no key set and reads this deployment:
+          // the production issuer and the canonical app origin. A static import cannot reload it.
+          jest.doMock('./internal-api-auth', () => ({
+            ...jest.requireActual<Record<string, unknown>>('./internal-api-auth'),
+            webStsDeployment: async () => ({
+              environment: 'production',
+              issuer: STS_ISSUERS.production,
+              origin: PRODUCTION_ORIGIN,
+            }),
+          }));
+          authorize = (await import('./usage-record-auth')).authorizeUsageRecordRequest;
+        });
+        if (authorize === undefined) throw new Error('module did not load');
+
+        const request = (headers: Record<string, string>) =>
+          new Request(`${PRODUCTION_ORIGIN}${EXA_USAGE_WRITE_PATH}`, { method: 'POST', headers });
+        const productionToken: TokenOptions = {
+          env: 'production',
+          issuer: STS_ISSUERS.production,
+        };
+
+        // The queue writer's own scope on its own source is admitted.
+        expect(
+          await authorize(
+            request({ ...(await bearer(productionToken)), ...queue }),
+            EXA_USAGE_WRITE_PATH
+          )
+        ).toBeNull();
+
+        // A valid production token of another scope is refused.
+        const wrongScope = await authorize(
+          request({
+            ...(await bearer({ ...productionToken, scope: 'web:sts.canary' })),
+            ...queue,
+          }),
+          EXA_USAGE_WRITE_PATH
+        );
+        expect(wrongScope?.status).toBe(403);
+        expect((await wrongScope?.json()) as unknown).toMatchObject({
+          error: 'insufficient_scope',
+        });
+
+        // The legacy secret and a missing credential are refused with the route's challenge.
+        for (const headers of [{ ...secret, ...queue }, queue]) {
+          const refused = await authorize(request(headers), EXA_USAGE_WRITE_PATH);
+          expect(refused?.status).toBe(401);
+          expect(await refused?.json()).toEqual({ error: 'Unauthorized' });
+          expect(refused?.headers.get('www-authenticate')).toBe(CHALLENGE);
+        }
+        expect(mockSecretChecks).toEqual([]);
+      } finally {
+        jest.dontMock('./internal-api-auth');
+      }
+    }
+  );
 });
 
 describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=sts', (path, post) => {
@@ -404,8 +487,8 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=sts', (path, post) => {
     ['the correct secret', secret],
     ['the correct secret with the queue source', { ...secret, ...queue }],
     ['the region handoff', { ...secret, 'x-usage-write-source': 'region_handoff' }],
-    ['x-internal-secret', { 'x-internal-secret': INTERNAL_API_SECRET }],
-    ['a wrong secret', { 'x-internal-api-key': `${INTERNAL_API_SECRET}-wrong`, ...queue }],
+    ['x-internal-secret', { 'x-internal-secret': internalApiSecret }],
+    ['a wrong secret', { 'x-internal-api-key': `${internalApiSecret}-wrong`, ...queue }],
     ['no credential', queue],
   ])('refuses %s with the 401 and the route challenge', async (_name, headers) => {
     const fetchesBefore = keySetFetches.length;
@@ -426,8 +509,8 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=sts', (path, post) => {
       'insufficient_scope',
     ],
     ['another web scope', { scope: 'web:sts.canary' }, 403, 'insufficient_scope'],
-    ['another issuer', { issuer: STS_ISSUERS.staging }, 401, 'invalid_token'],
-    ['another environment', { env: 'staging' }, 401, 'invalid_token'],
+    ['another issuer', { issuer: STS_ISSUERS.production }, 401, 'invalid_token'],
+    ['another environment', { env: 'production' }, 401, 'invalid_token'],
     ['a forged token', { key: otherKey }, 401, 'invalid_token'],
   ])('refuses %s with no fallback to the secret', async (_name, options, status, error) => {
     // `otherKey` is assigned in beforeAll, after `it.each` captured this table.
@@ -630,7 +713,7 @@ describe('protected-resource metadata', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}${path}`,
-      authorization_servers: [STS_ISSUERS.development],
+      authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: SCOPES_SUPPORTED[path],
       bearer_methods_supported: ['header'],
     });

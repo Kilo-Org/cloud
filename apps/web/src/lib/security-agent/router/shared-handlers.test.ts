@@ -636,14 +636,17 @@ describe('setEnabled', () => {
     });
   }
 
-  it('returns initial sync command correlation after enable', async () => {
+  it.each([
+    { repositorySelectionMode: 'all' as const, selectedRepositoryIds: [] },
+    { repositorySelectionMode: 'selected' as const, selectedRepositoryIds: [1] },
+  ])('returns initial sync in $repositorySelectionMode mode', async selection => {
     admitSyncLedgerRow();
     mockSubmitManualSecuritySync.mockResolvedValue(acceptedSync);
 
     await expect(
       createHandlers().setEnabled.handler({
         ctx: context,
-        input: { isEnabled: true, repositorySelectionMode: 'all', selectedRepositoryIds: [] },
+        input: { isEnabled: true, ...selection },
       })
     ).resolves.toEqual({
       success: true,
@@ -651,7 +654,14 @@ describe('setEnabled', () => {
       initialSyncAdmissionFailed: false,
     });
     expect(mockSaveSecurityAgentConfigWithRevision).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedRevision: null })
+      expect.objectContaining({
+        expectedRevision: null,
+        isEnabled: true,
+        config: {
+          repository_selection_mode: selection.repositorySelectionMode,
+          selected_repository_ids: selection.selectedRepositoryIds,
+        },
+      })
     );
     expect(mockSubmitManualSecuritySync).toHaveBeenCalledWith(
       expect.objectContaining({

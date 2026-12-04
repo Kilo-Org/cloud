@@ -1,4 +1,7 @@
 import {
+  GATEWAY_CI_INFERENCE,
+  isGatewayCiClientId,
+  KILO_API_PROFILE_READ_SCOPE,
   UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   type UtsEnvironment,
@@ -30,9 +33,7 @@ import type { ScopeRegistry } from '../scopes/policy';
  * - in production, `refs` is exactly `refs/heads/main`;
  * - `legacySubject` (GitHub's default subject, still bound to the ids) only for Kilo-Org/kilocode,
  *   which cannot switch to immutable subjects yet (design 6.2, Q62a);
- * - every scope is registered, PAT-eligible and needs no organization claim. A PAT carries such a
- *   scope for up to a year, so a 1-hour CI token with it holds no more than a PAT can; this keeps
- *   privileged, step-up, session-bound, staff and credential-changing scopes out of CI.
+ * - scopes must be registered grants on the CI access-token allowlist, without an organization claim.
  */
 
 /** The events a policy may list; every event a fork author can start is missing. */
@@ -50,9 +51,9 @@ export const CI_PRODUCTION_REF = 'refs/heads/main';
  * load rule.
  */
 export const CI_LEGACY_SUBJECT_REPOSITORY = {
-  repository: 'Kilo-Org/kilocode',
-  repositoryId: '946087422',
-  repositoryOwnerId: '201822503',
+  repository: GATEWAY_CI_INFERENCE.repository,
+  repositoryId: GATEWAY_CI_INFERENCE.repositoryId,
+  repositoryOwnerId: GATEWAY_CI_INFERENCE.repositoryOwnerId,
 } as const;
 
 const NumericIdSchema = z.string().regex(/^[0-9]{1,20}$/);
@@ -90,6 +91,11 @@ export type CiPolicy = z.infer<typeof CiPolicySchema>;
 
 const CiPoliciesSchema = z.array(CiPolicySchema).max(64);
 
+const CI_ACCESS_TOKEN_SCOPES: readonly string[] = [
+  KILO_API_PROFILE_READ_SCOPE,
+  GATEWAY_CI_INFERENCE.scope,
+];
+
 function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
 }
@@ -97,6 +103,26 @@ function hasDuplicates(values: readonly string[]): boolean {
 /** The workflow file of a `job_workflow_ref`: everything before its `@<ref>`. */
 export function workflowFile(jobWorkflowRef: string): string {
   return jobWorkflowRef.slice(0, jobWorkflowRef.indexOf('@'));
+}
+
+function isGatewayInferencePolicy(policy: CiPolicy): boolean {
+  if (!isGatewayCiClientId(policy.name)) return false;
+  const approved = GATEWAY_CI_INFERENCE.policies[policy.name];
+  return (
+    policy.repository === GATEWAY_CI_INFERENCE.repository &&
+    policy.repositoryId === GATEWAY_CI_INFERENCE.repositoryId &&
+    policy.repositoryOwnerId === GATEWAY_CI_INFERENCE.repositoryOwnerId &&
+    policy.environment === GATEWAY_CI_INFERENCE.environment &&
+    policy.refs.length === 1 &&
+    policy.refs[0] === GATEWAY_CI_INFERENCE.ref &&
+    policy.jobWorkflowRefs.length === 1 &&
+    policy.jobWorkflowRefs[0] === approved.workflowRef &&
+    policy.events.length === approved.events.length &&
+    approved.events.every(event => policy.events.includes(event)) &&
+    policy.scopes.length === 1 &&
+    policy.scopes[0] === GATEWAY_CI_INFERENCE.scope &&
+    policy.lifetimeSeconds === GATEWAY_CI_INFERENCE.lifetimeSeconds
+  );
 }
 
 /** The rules one policy breaks, each as a message that names no value. */
@@ -113,6 +139,12 @@ function policyProblems(
   }
   if (hasDuplicates(policy.events)) problems.push(`${at}: events contains a duplicate`);
   if (hasDuplicates(policy.scopes)) problems.push(`${at}: scopes contains a duplicate`);
+  if (
+    (isGatewayCiClientId(policy.name) || policy.scopes.includes(GATEWAY_CI_INFERENCE.scope)) &&
+    !isGatewayInferencePolicy(policy)
+  ) {
+    problems.push(`${at}: Gateway CI inference requires its exact approved workflow policy`);
+  }
   for (const entry of policy.jobWorkflowRefs) {
     if (!entry.startsWith(`${policy.repository}/.github/workflows/`)) {
       problems.push(`${at}: a job workflow is not a workflow file of the repository`);
@@ -144,8 +176,12 @@ function policyProblems(
     const entry = scopes(scope);
     if (entry === null) {
       problems.push(`${at}: a scope is not registered`);
-    } else if (!entry.patEligible || entry.requiresOrgClaim || entry.issuance !== 'grant') {
-      problems.push(`${at}: a scope is not PAT-eligible, or needs an organization claim`);
+    } else if (
+      !CI_ACCESS_TOKEN_SCOPES.includes(scope) ||
+      entry.requiresOrgClaim ||
+      entry.issuance !== 'grant'
+    ) {
+      problems.push(`${at}: a scope is not eligible for CI access tokens`);
     }
   }
   return problems;
@@ -160,6 +196,15 @@ export function ciPolicyProblems(
   const problems = policies.flatMap(policy => policyProblems(policy, environment, scopes));
   if (hasDuplicates(policies.map(policy => policy.name))) {
     problems.push('two policies share a name');
+  }
+  const inferenceSubjects = new Set(
+    policies.filter(policy => isGatewayCiClientId(policy.name)).map(policy => policy.subject)
+  );
+  const dedicatedSubjects = policies
+    .filter(policy => inferenceSubjects.has(policy.subject))
+    .map(policy => policy.subject);
+  if (hasDuplicates(dedicatedSubjects)) {
+    problems.push('a Gateway CI inference subject is shared by multiple policies');
   }
   const selectors = policies.flatMap(policy =>
     policy.jobWorkflowRefs.map(

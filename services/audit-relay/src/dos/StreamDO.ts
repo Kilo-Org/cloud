@@ -1,121 +1,51 @@
 import { DurableObject } from 'cloudflare:workers';
-import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
-import { SecretUnavailableError } from '@kilocode/secrets-client';
-import { withDORetry } from '@kilocode/worker-utils';
+import { AUDIT_BATCH_MAX_COMPRESSED_BYTES, decodeAuditBatch } from '@kilocode/sts-contracts';
+import type { AuditBatch } from '@kilocode/sts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
-import { pageOperator } from '../page';
-import {
-  ArchiveConflictError,
-  archiveObjectKey,
-  archiveStreamPrefix,
-  readArchivedObject,
-  writeArchivedBatch,
-} from '../relay/archive';
-import { ingestAuditEvents } from '../relay/axiom';
+import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
-import { GENESIS_HASH, chainHash } from '../relay/chain';
+import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
 import { errorName } from '../relay/error-name';
-import { secretsFor } from '../secrets';
-import { getRegistryDOStub } from './RegistryDO';
+import * as backup from './stream/dead-letter-backup';
 
-export type StreamHead = { seq: number; hash: string };
+/** Legacy custody rows one alarm delivers before it re-arms at once. */
+export const LEGACY_DRAIN_ROWS_PER_ALARM = 10;
+/** One alarm stops starting legacy rows after about this long and re-arms at once. */
+export const LEGACY_DRAIN_BUDGET_MS = 5_000;
+/** The safety-net wake kept while any legacy row remains, so a kill mid-run cannot strand it. */
+export const LEGACY_DRAIN_WATCHDOG_MS = 5 * 60 * 1000;
+/** A failed legacy delivery is retried from the alarm this long after the failed run. */
+export const LEGACY_DRAIN_RETRY_MS = 60 * 1000;
 
-const GAP_RETRY_SECONDS = 30;
-const ARCHIVE_RETRY_SECONDS = 60;
-/**
- * A gap pages once it has turned away this many batches AND persisted this long. Both must hold:
- * consumer concurrency routinely delivers a burst of later batches before the next one, which
- * reaches the attempt count in seconds, while a single stuck batch retried every 30 s reaches
- * both thresholds together after about 5 minutes, well before its 24 retries (about 12 minutes)
- * send it to the DLQ.
- */
-export const GAP_PAGE_ATTEMPTS = 10;
-export const GAP_PAGE_AFTER_MS = 5 * 60 * 1000;
-
-/** Owed hot-copy rows one alarm delivers before it re-arms; each is one R2 GET and one POST. */
-export const HOT_COPY_ROWS_PER_ALARM = 50;
-/** Alarm backoff after a failed delivery: 30 s doubling, with jitter, capped at 15 minutes. */
-export const HOT_COPY_BACKOFF_BASE_MS = 30_000;
-export const HOT_COPY_BACKOFF_CAP_MS = 15 * 60 * 1000;
-/** The safety-net alarm a commit arms, for a pending row whose inline ingest never finished. */
-export const PENDING_ROW_ALARM_MS = 5 * 60 * 1000;
-/**
- * A stream-wide hot-copy failure pages only once it is real: two failed alarm runs in a row, or
- * an owed row older than this. A blip that the next alarm run clears pages nothing.
- */
-export const HOT_COPY_PAGE_AFTER_MS = 5 * 60 * 1000;
-export const HOT_COPY_PAGE_AFTER_RUNS = 2;
-/** A paged failure that still owes a row older than this pages a second time, once. */
-export const OWED_ROW_PAGE_AGE_MS = 6 * 60 * 60 * 1000;
-/**
- * Hot-copy problem pages (start, age, parked row) of one stream go out at most once per this
- * window; the recovery page of a paged failure always goes out and restarts the window.
- */
-export const HOT_COPY_PAGE_INTERVAL_MS = 60 * 60 * 1000;
-/** Dead letters of one stream page at most once per this window. */
-export const DEAD_LETTER_PAGE_INTERVAL_MS = 60 * 60 * 1000;
-/**
- * Unreadable archive objects page outside the hot-copy cap, but at most once per this window per
- * stream: the first at once, then a summary of the rows found since, so a large backlog of them
- * cannot page every alarm run.
- */
-export const UNREADABLE_PAGE_INTERVAL_MS = 10 * 60 * 1000;
-
-const HEAD_KEY = 'head';
-const HEAD_ADVANCED_KEY = 'head_advanced_at';
-const GAP_KEY = 'gap';
 const HOT_STATE_KEY = 'hot_state';
 const UNREADABLE_KEY = 'unreadable';
-const DEAD_LETTER_PAGED_KEY = 'dead_letter_paged_at';
 const HOT_COPY_PREFIX = 'hot_copy:';
-const PARKED_PREFIX = 'hot_copy_parked:';
+const PENDING_STATE_KEY = 'pending_state';
+const PENDING_CURSOR_KEY = 'pending_cursor';
+const PENDING_COUNTERS_KEY = 'pending_counters';
+const PENDING_PREFIX = 'pending:';
+const LEGACY_CURSOR_KEY = 'legacy_cursor';
+const LEGACY_STREAM_KEY = 'legacy_stream';
+const LEGACY_DRAINED_KEY = 'legacy_drained';
 
 /**
- * Unreadable rows parked since the last unreadable page (`pending`, from `firstSeq` to
- * `lastSeq`), the stream's running `total`, and when that page went out.
+ * One batch a previous build held because it arrived ahead of a missing range, keyed
+ * `pending:<fromSeq, 12 digits>`: its exact envelope, range, content digest and admission time.
  */
-type UnreadableWatch = {
+type PendingRow = {
+  fromSeq: number;
+  toSeq: number;
   stream: string;
-  total: number;
-  pending: number;
-  firstSeq: number | null;
-  lastSeq: number | null;
-  lastPageAt: number | null;
+  digest: string;
+  envelope: Uint8Array;
+  admittedAt: number;
 };
 
-/**
- * The sequence the stream is waiting for, since when, and how many batches it turned away. A
- * record whose `expectedSeq` is not `head.seq + 1` belongs to a gap that has since closed.
- */
-type GapWatch = { expectedSeq: number; since: number; attempts: number; paged: boolean };
+/** Rows and envelope bytes in the legacy pending store, as the previous build accounted them. */
+type PendingCounters = { rows: number; bytes: number };
 
-/** One row per archived range, keyed by its `toSeq` so a listing is sequence order. */
-function hotCopyKey(toSeq: number): string {
-  return `${HOT_COPY_PREFIX}${String(toSeq).padStart(12, '0')}`;
-}
-
-/**
- * A row the alarm no longer retries, kept as a record under its own prefix: the archive holds the
- * range, the hot copy never will, and the row blocks nothing.
- */
-function parkedKey(toSeq: number): string {
-  return `${PARKED_PREFIX}${String(toSeq).padStart(12, '0')}`;
-}
-
-/**
- * Which failures can belong to one row rather than to the whole hot copy:
- *
- * - `archive_unreadable` (the row's archive object is missing, does not decode, or no longer
- *   starts at the row's `fromSeq`) is always about that row: it is parked at once and paged
- *   outside the hourly cap, because it means the archive changed under the relay.
- * - `axiom_rejected` (Axiom refused the payload: 400, 413, 422) is about the row only once a
- *   later row is delivered in the same alarm run; then the row is parked. A rejection with no
- *   delivery after it, or two rejections in a row, is a stream-wide failure (a dataset or schema
- *   problem), so the rows stay owed under backoff and paging.
- *
- * Every other reason, `axiom_refused` (any other 4xx, such as a missing dataset) included, is
- * stream-wide.
- */
+/** Why a previous build could mark one hot-copy row, or `pending` before its first ingest. */
 export type HotCopyFailureReason =
   | 'axiom_rejected'
   | 'axiom_refused'
@@ -125,13 +55,7 @@ export type HotCopyFailureReason =
   | 'archive_unreadable'
   | 'archive_unavailable';
 
-/**
- * One archived range whose Axiom delivery is owed. `pending` is written in the same storage write
- * as the head advance, before the ingest is attempted; a failure replaces it with the concrete
- * reason. The StreamDO alarm delivers every row from the archive and deletes it. Rows are the
- * archived ranges themselves, so they never overlap. `recordedAt` is when the range was archived
- * and stays fixed, so it measures how long the hot copy has owed it.
- */
+/** One archived range whose Axiom delivery a previous build still owed, keyed by its `toSeq`. */
 export type HotStoreGap = {
   stream: string;
   fromSeq: number;
@@ -141,30 +65,9 @@ export type HotStoreGap = {
 };
 
 /**
- * The hot copy's health for the stream. `failing` is the current stream-wide failure (cleared,
- * with a recovery page if it was paged, once the alarm has delivered every owed row); `attempts`
- * counts failed alarm runs in a row and drives the backoff; `lastPageAt` enforces the page cap
- * across failures.
- */
-type HotCopyState = {
-  stream: string;
-  attempts: number;
-  failing: {
-    reason: HotCopyFailureReason;
-    since: string;
-    paged: boolean;
-    agePaged: boolean;
-  } | null;
-  lastPageAt: number | null;
-};
-
-/**
- * One batch's fate. `accepted` means archived; `hotCopy` says whether Axiom has it yet or the
- * alarm owes it. `duplicate` means the batch was already archived and agrees with the archive;
- * `retry` asks the queue for another attempt (a gap, or an archive write that failed);
- * `gap_stalled` is a gap retry that also pages, once per gap; `dropped` is an archive conflict
- * that lost the batch entirely; `duplicate_mismatch` is a batch at or below the head that
- * disagrees with the archive and is paged and acked unused.
+ * The fate `acceptBatch` reports to a previous-build caller: exactly the `accepted` and `retry`
+ * shapes that build was written against, now meaning direct delivery to both sinks succeeded or
+ * failed.
  */
 export type StreamOutcome =
   | {
@@ -176,74 +79,240 @@ export type StreamOutcome =
       archive: 'written' | 'existing';
       hotCopy: 'delivered' | 'owed';
     }
-  | { kind: 'duplicate'; stream: string; toSeq: number; headSeq: number }
   | {
       kind: 'retry';
       stream: string;
       fromSeq: number;
       reason: 'gap' | 'archive';
       delaySeconds: number;
-      /** When the head last advanced (gap only), so a waiting dead letter can tell progress. */
       headAdvancedAt: number | null;
-    }
-  | { kind: 'dropped'; stream: string; fromSeq: number; reason: 'archive_conflict' }
-  | {
-      kind: 'gap_stalled';
-      stream: string;
-      fromSeq: number;
-      expectedSeq: number;
-      attempts: number;
-      stalledMs: number;
-      delaySeconds: number;
-      headAdvancedAt: number | null;
-    }
-  | {
-      kind: 'duplicate_mismatch';
-      stream: string;
-      fromSeq: number;
-      toSeq: number;
-      reason: DuplicateMismatchReason;
     };
 
+type DrainLane = { remaining: boolean; failed: boolean };
+
 /**
- * Why a batch at or below the head disagrees with the archive: `content` differs from the
- * archived events it overlaps, `unaligned` finds no archived object covering its `toSeq`,
- * `corrupt` finds one that does not decode.
+ * Where each legacy lane's next slice starts: the last key the previous slice attempted, per
+ * lane, persisted after every slice. A slice that finds nothing after its cursor wraps to the
+ * first key, so rows a slice could not deliver are retried on a later pass without ever hiding
+ * the rows behind them. `next` is which lane the next alarm runs first, flipped and persisted
+ * at the start of every alarm: one lane's slow first row can spend one alarm's shared deadline,
+ * but never two in a row.
  */
-export type DuplicateMismatchReason = 'content' | 'unaligned' | 'corrupt';
+type LegacyLane = 'pending' | 'hot';
+type LegacyCursor = { pending: string | null; hot: string | null; next: LegacyLane };
 
-type Delivery = { kind: 'delivered' } | { kind: 'failed'; reason: HotCopyFailureReason };
+/** The durable drained marker: written and logged once, after legacy work reaches zero. */
+type LegacyDrained = { stream: string; at: number };
 
 /**
- * The single writer for one audit stream: it owns the chain head, the archive object for the
- * batch, and the Axiom ingest, in that order. Queues deliver at least once and in no fixed order,
- * so every step is idempotent by chain hash and replayable by sequence range.
+ * The one-way drain of the state the previous relay build left in this object. New queue and DLQ
+ * deliveries no longer come here: they write directly to R2 and Axiom and ack only after both.
+ * What remains is three kinds of legacy custody, each finished on its own original terms and then
+ * deleted from this object's storage (never from R2):
  *
- * The archive is the evidence store: the head advances, and the message is acked, as soon as the
- * object is stored. Axiom is the hot copy and never holds a message: the head and the row that
- * owes the range to Axiom land in one storage write, the batch tries the ingest once, and a
- * failure leaves the row to the alarm, which retries with backoff and pages once per failure.
+ * - `pending:` rows, batches held whole because they arrived out of order. Each is validated
+ *   (envelope, stream and range identity, canonical content hash) and delivered to both sinks
+ *   with `deliverBatch`, in storage order and regardless of sequence order: the missing range a
+ *   row once waited for no longer matters. The row is deleted only after both sinks confirm.
+ * - `hot_copy:` rows, ranges already in the legacy chain archive whose Axiom copy was still
+ *   owed. Each is delivered from its original chain archive object, which is read but never
+ *   rewritten or deleted. `hot_copy_parked:` rows are a manual-resend record of the previous
+ *   build: they are left exactly as stored and never resent here.
+ * - dead-letter backup rows already held, drained to their existing immutable keys by
+ *   `stream/dead-letter-backup`. No new backup is admitted.
+ *
+ * Failures are logged and retried from the alarm; nothing here pages, orders, or stores a new
+ * batch. The class keeps its name so every existing actor, including streams no registry lists,
+ * is this code after deploy and drains itself from its stored alarm, its constructor watchdog,
+ * or `resumeLegacyDrain`.
+ *
+ * Quarantined old evidence is never disposed of here: an invalid held row, a `hot_copy_parked:`
+ * row and a parked dead-letter backup row keep their exact retained bytes. The one-time
+ * `legacy_drained` marker therefore means only that no deliverable legacy work remains — while
+ * any parked retained bytes remain in an actor, they bar removing this class (and its storage)
+ * until an operator has dealt with them.
  */
 export class StreamDO extends DurableObject<Env> {
-  // Serialises batches and alarm runs inside the instance: R2 and fetch awaits open the input
-  // gate, so without it two batches could read the same head, or the alarm could re-create a row
-  // a batch just delivered. A fresh instance reads storage, so eviction only replays idempotent work.
+  // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
+  // awaits open the input gate, so without it two runs could deliver and delete the same row.
   private tail: Promise<unknown> = Promise.resolve();
 
-  acceptBatch(batch: AuditBatch): Promise<StreamOutcome> {
-    return this.serialised(() => this.applyBatch(batch));
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Any legacy row must keep a wake across eviction: the alarm that would serve it may have
+    // been consumed by an unrelated run before this instance was evicted. One bounded listing
+    // per lane on cold initialisation only, never trusting a counter a crash could strand.
+    void ctx.blockConcurrencyWhile(async () => {
+      if (await this.hasLegacyWork()) {
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now());
+        }
+      } else {
+        // A crash between the last row's deletion and its marker heals here.
+        await this.noteDrainedIfDone();
+      }
+    });
+  }
+
+  /**
+   * Previous-build queue workers still in flight during the deploy call this RPC and must get a
+   * proper `accepted` outcome. It performs the same direct delivery as the new queue path (both
+   * sinks, no ordering, nothing stored here); `hash` is the batch's canonical content digest.
+   * A failed delivery answers `retry`, so that worker retries the message as it always did.
+   */
+  acceptBatch(batch: AuditBatch, _custody = false): Promise<StreamOutcome> {
+    return this.serialised(async () => {
+      const retry: StreamOutcome = {
+        kind: 'retry',
+        stream: batch.stream,
+        fromSeq: batch.fromSeq,
+        reason: 'archive',
+        delaySeconds: LEGACY_DRAIN_RETRY_MS / 1000,
+        headAdvancedAt: null,
+      };
+      // Only this stream's owner writes for it, as under the previous build: a misrouted call
+      // writes nothing and the caller retries the message.
+      if (!this.ownsStream(batch.stream)) {
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_accept_misrouted',
+            stream: batch.stream,
+            fromSeq: batch.fromSeq,
+            toSeq: batch.toSeq,
+          })
+        );
+        return retry;
+      }
+      try {
+        const { archive } = await deliverBatch(this.env, batch);
+        return {
+          kind: 'accepted',
+          stream: batch.stream,
+          fromSeq: batch.fromSeq,
+          toSeq: batch.toSeq,
+          hash: await sha256Hex(canonicalJson(batch)),
+          archive,
+          hotCopy: 'delivered',
+        } satisfies StreamOutcome;
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_accept_failed',
+            stream: batch.stream,
+            fromSeq: batch.fromSeq,
+            toSeq: batch.toSeq,
+            error: errorName(error),
+          })
+        );
+        return retry;
+      }
+    });
+  }
+
+  /**
+   * Re-arms this actor's drain for the hourly coordinator: an actor whose alarm was lost (or
+   * that no listing discovered at deploy) gets a wake now when it still holds legacy work. An
+   * actor with no work — for example one the coordinator found only through its old R2 keys,
+   * with zero rows ever held — records its one-time drained marker instead. `stream` is
+   * optional so previous-build fixtures keep calling it bare; when supplied it must name this
+   * object, and a misrouted call changes and marks nothing.
+   */
+  resumeLegacyDrain(stream?: string): Promise<void> {
+    return this.serialised(async () => {
+      if (stream !== undefined) {
+        if (!this.ownsStream(stream)) {
+          console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
+          return;
+        }
+        await this.noteStream(stream);
+      }
+      if (await this.hasLegacyWork()) {
+        // A retry of this wake must not replace a failed delivery's scheduled backoff.
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now());
+        }
+      } else {
+        await this.noteDrainedIfDone(stream);
+      }
+    });
   }
 
   async alarm(): Promise<void> {
-    await this.serialised(() => this.drainHotCopy());
+    await this.serialised(async () => {
+      // Before any I/O, keep a watchdog wake while rows remain: the alarm that woke this run is
+      // already consumed, and a kill mid-run must not strand custody.
+      if (await this.hasLegacyWork()) {
+        await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
+      }
+
+      try {
+        const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
+        const stored = await this.ctx.storage.get<Partial<LegacyCursor>>(LEGACY_CURSOR_KEY);
+        const cursor: LegacyCursor = {
+          pending: stored?.pending ?? null,
+          hot: stored?.hot ?? null,
+          next: stored?.next ?? 'pending',
+        };
+        const firstLane = cursor.next;
+        cursor.next = firstLane === 'pending' ? 'hot' : 'pending';
+        await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+        const runPending = (): Promise<DrainLane> =>
+          this.drainLane<PendingRow>(
+            'pending',
+            PENDING_PREFIX,
+            cursor,
+            deadline,
+            (key, row) => this.deliverPendingRow(key, row),
+            () => this.clearPendingBookkeeping()
+          );
+        const runHot = (): Promise<DrainLane> =>
+          this.drainLane<HotStoreGap>(
+            'hot',
+            HOT_COPY_PREFIX,
+            cursor,
+            deadline,
+            (key, row) => this.deliverHotRow(key, row),
+            () =>
+              Promise.all([
+                this.ctx.storage.delete(HOT_STATE_KEY),
+                this.ctx.storage.delete(UNREADABLE_KEY),
+              ]).then(() => undefined)
+          );
+        let pending: DrainLane;
+        let hot: DrainLane;
+        if (firstLane === 'pending') {
+          pending = await runPending();
+          hot = await runHot();
+        } else {
+          hot = await runHot();
+          pending = await runPending();
+        }
+        const lanes = [pending, hot];
+        const dues: number[] = [];
+        if (lanes.some(lane => lane.remaining && !lane.failed)) dues.push(Date.now());
+        if (lanes.some(lane => lane.failed)) dues.push(Date.now() + LEGACY_DRAIN_RETRY_MS);
+        if (lanes.some(lane => lane.remaining)) dues.push(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
+        if (dues.length > 0) await this.armAt(Math.min(...dues));
+      } finally {
+        // The backup lane is retention only and runs even when a drain lane threw, so a stuck
+        // stream never holds a dead letter's bytes back from R2.
+        const retained = await this.ctx.storage.get<backup.BackupCounters>(
+          backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
+        );
+        const due = await backup.drain(this.backupContext(), retained);
+        if (due !== null) await this.armAt(due);
+      }
+      await this.noteDrainedIfDone();
+    });
   }
 
-  /** True at most once per `DEAD_LETTER_PAGE_INTERVAL_MS` for this stream. */
-  async claimDeadLetterPage(now: number = Date.now()): Promise<boolean> {
-    const last = await this.ctx.storage.get<number>(DEAD_LETTER_PAGED_KEY);
-    if (last !== undefined && now - last < DEAD_LETTER_PAGE_INTERVAL_MS) return false;
-    await this.ctx.storage.put(DEAD_LETTER_PAGED_KEY, now);
-    return true;
+  private backupContext(): backup.BackupContext {
+    return {
+      storage: this.ctx.storage,
+      bucket: this.env.AUDIT_ARCHIVE,
+      ownsStream: name => this.ownsStream(name),
+      backoffMs,
+    };
   }
 
   private serialised<T>(work: () => Promise<T>): Promise<T> {
@@ -255,569 +324,347 @@ export class StreamDO extends DurableObject<Env> {
     return run;
   }
 
-  private async applyBatch(batch: AuditBatch): Promise<StreamOutcome> {
-    const head = await this.readHead();
-    if (batch.toSeq <= head.seq) return this.checkDuplicate(batch, head);
-    if (batch.fromSeq > head.seq + 1) return this.gapRetry(batch, head);
-
-    const fromSeq = Math.max(batch.fromSeq, head.seq + 1);
-    const trimmed: AuditBatch =
-      fromSeq === batch.fromSeq
-        ? batch
-        : { ...batch, fromSeq, events: batch.events.slice(fromSeq - batch.fromSeq) };
-    const hash = await chainHash(head.hash, trimmed);
-
-    let archive: 'written' | 'existing';
-    try {
-      archive = await writeArchivedBatch(this.env.AUDIT_ARCHIVE, {
-        batch: trimmed,
-        prevHash: head.hash,
-        hash,
+  /**
+   * One bounded slice of one legacy lane, shared by the pending and hot-copy drains. The slice
+   * starts after the lane's persisted cursor (the last key the previous slice attempted) and
+   * attempts at most `LEGACY_DRAIN_ROWS_PER_ALARM` rows within the alarm's deadline, always
+   * attempting its first row. The cursor is persisted after the slice — as the last attempted
+   * key, or null once the lane is empty — so a slice full of corrupt or rejected rows advances
+   * past them and the next alarm reaches their successors; a slice that finds nothing after
+   * its cursor wraps to the first key, where those rows are retried. A row counts delivered
+   * only once `deliver` has removed it; everything else stays exactly as stored.
+   */
+  private async drainLane<Row extends { stream: string }>(
+    lane: LegacyLane,
+    prefix: string,
+    cursor: LegacyCursor,
+    deadline: number,
+    deliver: (key: string, row: Row) => Promise<boolean>,
+    clearBookkeeping: () => Promise<void>
+  ): Promise<DrainLane> {
+    const after = cursor[lane];
+    let listed = await this.ctx.storage.list<Row>({
+      prefix,
+      limit: LEGACY_DRAIN_ROWS_PER_ALARM + 1,
+      ...(after !== null ? { startAfter: after } : {}),
+    });
+    if (listed.size === 0 && after !== null) {
+      listed = await this.ctx.storage.list<Row>({
+        prefix,
+        limit: LEGACY_DRAIN_ROWS_PER_ALARM + 1,
       });
+    }
+    const entries = [...listed.entries()];
+    if (entries.length === 0) {
+      cursor[lane] = null;
+      await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+      await clearBookkeeping();
+      return { remaining: false, failed: false };
+    }
+
+    let failed = false;
+    let attempted = 0;
+    let lastAttempted: string | null = null;
+    for (const [key, row] of entries.slice(0, LEGACY_DRAIN_ROWS_PER_ALARM)) {
+      if (attempted > 0 && Date.now() >= deadline) break;
+      attempted += 1;
+      lastAttempted = key;
+      if (!(await deliver(key, row))) failed = true;
+    }
+    cursor[lane] = lastAttempted;
+    await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+
+    const remaining = (await this.ctx.storage.list({ prefix, limit: 1 })).size > 0;
+    if (!remaining) {
+      cursor[lane] = null;
+      await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+      await clearBookkeeping();
+    }
+    return { remaining, failed };
+  }
+
+  /**
+   * Delivers one held `pending:` row to both sinks with no sequence condition: a row the
+   * previous build held behind a gap migrates now. True only once `deliverBatch` has proved
+   * both sinks and the row is deleted; any failure or invalid row stays exactly as stored for
+   * the retry wake.
+   */
+  private async deliverPendingRow(key: string, row: PendingRow): Promise<boolean> {
+    const batch = await this.validPendingBatch(key, row);
+    if (batch === null) return false;
+    await this.noteStream(row.stream);
+    try {
+      const { archive } = await deliverBatch(this.env, batch, row.envelope);
+      await this.removePendingRow(key, row);
+      console.log(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_delivered',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          archive,
+        })
+      );
+      return true;
     } catch (error) {
-      if (error instanceof ArchiveConflictError) {
-        return { kind: 'dropped', stream: trimmed.stream, fromSeq, reason: 'archive_conflict' };
-      }
       console.error(
         JSON.stringify({
-          event: 'audit_relay.archive_failed',
-          stream: trimmed.stream,
-          fromSeq,
+          event: 'audit_relay.legacy_pending_failed',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
           error: errorName(error),
         })
       );
-      return {
-        kind: 'retry',
-        stream: trimmed.stream,
-        fromSeq,
-        reason: 'archive',
-        delaySeconds: ARCHIVE_RETRY_SECONDS,
-        headAdvancedAt: null,
-      };
+      return false;
     }
+  }
 
-    await this.recordHead(trimmed.stream, trimmed.toSeq, hash);
-
-    const owed: HotStoreGap = {
-      stream: trimmed.stream,
-      fromSeq,
-      toSeq: trimmed.toSeq,
-      reason: 'pending',
-      recordedAt: new Date().toISOString(),
+  /**
+   * The batch a held row may deliver, or null when the row is not intact: its key must be its own
+   * `fromSeq` key in this (the owning) object, the envelope must decode to the row's stream and
+   * range, and that batch's canonical hash must equal the digest stored with the row. An invalid
+   * row is logged and kept byte for byte, never delivered and never dropped.
+   */
+  private async validPendingBatch(key: string, row: PendingRow): Promise<AuditBatch | null> {
+    const invalid = (reason: string): null => {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason,
+        })
+      );
+      return null;
     };
-    const [alarm, state] = await Promise.all([
-      this.ctx.storage.getAlarm(),
-      this.readHotState(trimmed.stream),
-    ]);
-    // One atomic write (no await between the calls): the head, the row that owes the range to
-    // Axiom, and, when nothing is scheduled, the alarm that delivers the row if this instance
-    // dies before the ingest below finishes.
-    const commit: Promise<unknown>[] = [
-      this.ctx.storage.put<StreamHead | HotStoreGap | number>({
-        [HEAD_KEY]: { seq: trimmed.toSeq, hash },
-        [HEAD_ADVANCED_KEY]: Date.now(),
-        [hotCopyKey(trimmed.toSeq)]: owed,
+    if (
+      !(row.envelope instanceof Uint8Array) ||
+      row.envelope.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES ||
+      key !== pendingKey(row.fromSeq) ||
+      !Number.isSafeInteger(row.fromSeq) ||
+      !Number.isSafeInteger(row.toSeq)
+    ) {
+      return invalid('payload');
+    }
+    let batch: AuditBatch;
+    try {
+      batch = await decodeAuditBatch(row.envelope);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason: 'undecodable',
+          error: errorName(error),
+        })
+      );
+      return null;
+    }
+    if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
+      return invalid('identity');
+    }
+    if (!this.ownsStream(row.stream)) return invalid('identity');
+    if ((await sha256Hex(canonicalJson(batch))) !== row.digest) return invalid('digest');
+    return batch;
+  }
+
+  /**
+   * Removes one delivered row and its accounting in one atomic write. Only the row's own key is
+   * deleted: R2 objects are evidence and are never deleted by this drain.
+   */
+  private async removePendingRow(key: string, row: PendingRow): Promise<void> {
+    const counters = (await this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY)) ?? {
+      rows: 0,
+      bytes: 0,
+    };
+    await Promise.all([
+      this.ctx.storage.delete(key),
+      this.ctx.storage.put<PendingCounters>(PENDING_COUNTERS_KEY, {
+        rows: Math.max(0, counters.rows - 1),
+        bytes: Math.max(0, counters.bytes - row.envelope.byteLength),
       }),
-    ];
-    if (alarm === null) commit.push(this.ctx.storage.setAlarm(Date.now() + PENDING_ROW_ALARM_MS));
-    await Promise.all(commit);
-
-    // While the whole hot copy is failing, a batch leaves its row to the alarm's backoff instead
-    // of adding one more doomed call per batch.
-    let hotCopy: 'delivered' | 'owed' = 'owed';
-    if (!state.failing) {
-      const delivery = await this.deliverRow(owed, trimmed.events);
-      if (delivery.kind === 'delivered') hotCopy = 'delivered';
-      else await this.noteFailure(state, delivery.reason, false, owed);
-    }
-    return {
-      kind: 'accepted',
-      stream: trimmed.stream,
-      fromSeq,
-      toSeq: trimmed.toSeq,
-      hash,
-      archive,
-      hotCopy,
-    };
+    ]);
   }
 
-  /** Retries a batch past a gap and pages, once per gap, when the gap stops closing. */
-  private async gapRetry(batch: AuditBatch, head: StreamHead): Promise<StreamOutcome> {
-    const expectedSeq = head.seq + 1;
-    const now = Date.now();
-    const [stored, headAdvancedAt] = await Promise.all([
-      this.ctx.storage.get<GapWatch>(GAP_KEY),
-      this.ctx.storage.get<number>(HEAD_ADVANCED_KEY),
+  /** Deletes the previous build's pending bookkeeping once no held row remains. */
+  private async clearPendingBookkeeping(): Promise<void> {
+    await Promise.all([
+      this.ctx.storage.delete(PENDING_COUNTERS_KEY),
+      this.ctx.storage.delete(PENDING_STATE_KEY),
+      this.ctx.storage.delete(PENDING_CURSOR_KEY),
     ]);
-    const watch: GapWatch =
-      stored?.expectedSeq === expectedSeq
-        ? { ...stored, attempts: stored.attempts + 1 }
-        : { expectedSeq, since: now, attempts: 1, paged: false };
-    const stalledMs = now - watch.since;
-    const stalled =
-      !watch.paged && watch.attempts >= GAP_PAGE_ATTEMPTS && stalledMs >= GAP_PAGE_AFTER_MS;
-    await this.ctx.storage.put<GapWatch>(GAP_KEY, { ...watch, paged: watch.paged || stalled });
-    if (stalled) {
-      return {
-        kind: 'gap_stalled',
-        stream: batch.stream,
-        fromSeq: batch.fromSeq,
-        expectedSeq,
-        attempts: watch.attempts,
-        stalledMs,
-        delaySeconds: GAP_RETRY_SECONDS,
-        headAdvancedAt: headAdvancedAt ?? null,
-      };
-    }
-    return {
-      kind: 'retry',
-      stream: batch.stream,
-      fromSeq: batch.fromSeq,
-      reason: 'gap',
-      delaySeconds: GAP_RETRY_SECONDS,
-      headAdvancedAt: headAdvancedAt ?? null,
-    };
   }
 
   /**
-   * A batch at or below the head was already archived, and its hot copy, if still owed, belongs
-   * to the alarm. It must agree with the archive: a redelivery is byte-identical, so a difference
-   * is a forged or corrupted message and is paged.
+   * Delivers one owed `hot_copy:` row from its original legacy chain archive object. The
+   * archive object is only read; its bytes stay as the previous build wrote them. True only
+   * once Axiom has proved the ingest and the row is deleted; a missing, corrupt or mismatched
+   * archive object keeps the row for the retry wake (logged, never parked here).
+   * `hot_copy_parked:` rows are not listed by the lane and never resent.
    */
-  private async checkDuplicate(batch: AuditBatch, head: StreamHead): Promise<StreamOutcome> {
-    let agreement: 'match' | DuplicateMismatchReason;
+  private async deliverHotRow(key: string, row: HotStoreGap): Promise<boolean> {
+    const batch = await this.legacyHotBatch(key, row);
+    if (batch === null) return false;
+    await this.noteStream(row.stream);
     try {
-      agreement = await this.compareWithArchive(batch);
+      // Axiom only: the range is already archived in its legacy chain object, and no new R2
+      // object is written for it.
+      await deliverAxiom(this.env, batch.events);
+      await this.ctx.storage.delete(key);
+      console.log(
+        JSON.stringify({
+          event: 'audit_relay.legacy_hot_copy_delivered',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+        })
+      );
+      return true;
     } catch (error) {
       console.error(
         JSON.stringify({
-          event: 'audit_relay.duplicate_check_failed',
-          stream: batch.stream,
-          toSeq: batch.toSeq,
+          event: 'audit_relay.legacy_hot_copy_failed',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
           error: errorName(error),
         })
       );
-      return {
-        kind: 'retry',
-        stream: batch.stream,
-        fromSeq: batch.fromSeq,
-        reason: 'archive',
-        delaySeconds: ARCHIVE_RETRY_SECONDS,
-        headAdvancedAt: null,
-      };
+      return false;
     }
-    if (agreement !== 'match') {
-      return {
-        kind: 'duplicate_mismatch',
-        stream: batch.stream,
-        fromSeq: batch.fromSeq,
-        toSeq: batch.toSeq,
-        reason: agreement,
-      };
-    }
-    return { kind: 'duplicate', stream: batch.stream, toSeq: batch.toSeq, headSeq: head.seq };
   }
 
   /**
-   * Compares a duplicate with the archive. When an object ends at the duplicate's `toSeq` and the
-   * duplicate covers it whole, the trimmed duplicate must re-hash to the stored chain hash; when it
-   * covers only a suffix of that object (the producer split differently), the overlapping events
-   * must serialise identically, which is the same test because the hash is
-   * `sha256(prevHash || canonicalJson(batch))`. When no object ends at `toSeq`, the duplicate is a
-   * shorter redelivery of a range a longer batch archived first (its send failed after the queue
-   * took it): the events it shares with the object covering `toSeq` must match. Throws on an R2
-   * failure, which a retry fixes.
+   * The archived batch one owed row may deliver, or null: the row must be stored under its own
+   * `toSeq` key in this (the owning) object, and the bounded read of its legacy chain archive
+   * object must decode to the row's exact stream and range. A read failure is logged and the
+   * row stays for the retry wake.
    */
-  private async compareWithArchive(batch: AuditBatch): Promise<'match' | DuplicateMismatchReason> {
-    const bucket = this.env.AUDIT_ARCHIVE;
-    const exact = await readArchivedObject(bucket, archiveObjectKey(batch.stream, batch.toSeq));
-    if (exact.kind === 'corrupt') return 'corrupt';
-    if (exact.kind === 'ok') {
-      const archived = exact.object;
-      if (archived.batch.toSeq !== batch.toSeq) return 'content';
-      if (batch.fromSeq > archived.batch.fromSeq) return overlapMatches(batch, archived.batch);
-      const trimmed: AuditBatch = {
-        ...batch,
-        fromSeq: archived.batch.fromSeq,
-        events: batch.events.slice(archived.batch.fromSeq - batch.fromSeq),
-      };
-      const hash = await chainHash(archived.prevHash, trimmed);
-      return hash === archived.hash ? 'match' : 'content';
-    }
-
-    // Keys are zero-padded, so the first key after `toSeq - 1` is the object covering `toSeq`.
-    const listed = await bucket.list({
-      prefix: archiveStreamPrefix(batch.stream),
-      startAfter: archiveObjectKey(batch.stream, batch.toSeq - 1),
-      limit: 1,
-    });
-    const coveringKey = listed.objects[0]?.key;
-    if (!coveringKey) return 'unaligned';
-    const covering = await readArchivedObject(bucket, coveringKey);
-    if (covering.kind === 'missing') return 'unaligned';
-    if (covering.kind === 'corrupt') return 'corrupt';
-    if (covering.object.batch.fromSeq > batch.toSeq) return 'unaligned';
-    return overlapMatches(batch, covering.object.batch);
-  }
-
-  /**
-   * Delivers owed rows, oldest first, from their archive objects. An unreadable archive object
-   * parks its row; a payload rejection parks its row once a later row is delivered; any other
-   * failure, or a rejection nothing delivered after, stops the run and re-arms with backoff. A
-   * full page of rows re-arms at once; a run that empties the queue clears the failure.
-   */
-  private async drainHotCopy(): Promise<void> {
-    const listed = await this.ctx.storage.list<HotStoreGap>({
-      prefix: HOT_COPY_PREFIX,
-      limit: HOT_COPY_ROWS_PER_ALARM,
-    });
-    const rows = [...listed.values()];
-    const first = rows[0];
-    if (!first) {
-      const [stored, watch] = await Promise.all([
-        this.ctx.storage.get<HotCopyState>(HOT_STATE_KEY),
-        this.ctx.storage.get<UnreadableWatch>(UNREADABLE_KEY),
-      ]);
-      if (stored?.failing) await this.recovered(stored);
-      if (watch) await this.noteUnreadable(watch.stream, []);
-      return;
-    }
-    let state = await this.readHotState(first.stream);
-    const unreadable: HotStoreGap[] = [];
-    // The oldest rejected row no delivery has followed yet in this run.
-    let suspect: HotStoreGap | null = null;
-
-    for (const row of rows) {
-      const delivery = await this.deliverFromArchive(row);
-      if (delivery.kind === 'delivered') {
-        if (suspect) state = await this.park(state, suspect, 'axiom_rejected');
-        suspect = null;
-        continue;
-      }
-      if (delivery.reason === 'archive_unreadable') {
-        await this.park(state, row, 'archive_unreadable');
-        unreadable.push(row);
-        continue;
-      }
-      if (delivery.reason === 'axiom_rejected' && suspect === null) {
-        await this.stampRow(row, 'axiom_rejected');
-        suspect = row;
-        continue;
-      }
-      // Every row before this one was delivered or parked, except a suspect, which is older.
-      await this.noteFailure(state, delivery.reason, true, suspect ?? row);
-      await this.noteUnreadable(first.stream, unreadable);
-      return;
-    }
-
-    if (suspect) {
-      await this.noteFailure(state, 'axiom_rejected', true, suspect);
-    } else if (rows.length === HOT_COPY_ROWS_PER_ALARM) {
-      await this.ctx.storage.put<HotCopyState>(HOT_STATE_KEY, { ...state, attempts: 0 });
-      await this.ctx.storage.setAlarm(Date.now());
-    } else {
-      await this.recovered(state);
-    }
-    await this.noteUnreadable(first.stream, unreadable);
-  }
-
-  /**
-   * An archive object that went missing or changed under the relay is evidence of tampering or
-   * loss, so its page never waits for the hourly hot-copy cap. The first page goes out at once;
-   * rows found within `UNREADABLE_PAGE_INTERVAL_MS` after it are summarised in the next page, which
-   * an alarm guarantees even when no other work is due. Runs after the scheduling decision, so its
-   * alarm only ever moves the next run earlier.
-   */
-  private async noteUnreadable(stream: string, rows: HotStoreGap[]): Promise<void> {
-    const stored = await this.ctx.storage.get<UnreadableWatch>(UNREADABLE_KEY);
-    if (rows.length === 0 && !stored?.pending) return;
-    const now = Date.now();
-    const base: UnreadableWatch = stored ?? {
-      stream,
-      total: 0,
-      pending: 0,
-      firstSeq: null,
-      lastSeq: null,
-      lastPageAt: null,
+  private async legacyHotBatch(key: string, row: HotStoreGap): Promise<AuditBatch | null> {
+    const invalid = (reason: string): null => {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_hot_copy_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason,
+        })
+      );
+      return null;
     };
-    const last = rows.at(-1);
-    const watch: UnreadableWatch = {
-      ...base,
-      total: base.total + rows.length,
-      pending: base.pending + rows.length,
-      firstSeq: base.firstSeq ?? rows[0]?.fromSeq ?? null,
-      lastSeq: last?.toSeq ?? base.lastSeq,
-    };
-
-    const dueAt = watch.lastPageAt === null ? now : watch.lastPageAt + UNREADABLE_PAGE_INTERVAL_MS;
-    if (now < dueAt) {
-      await this.ctx.storage.put<UnreadableWatch>(UNREADABLE_KEY, watch);
-      const scheduled = await this.ctx.storage.getAlarm();
-      if (scheduled === null || scheduled > dueAt) await this.ctx.storage.setAlarm(dueAt);
-      return;
+    if (
+      key !== hotCopyKey(row.toSeq) ||
+      !Number.isSafeInteger(row.fromSeq) ||
+      !Number.isSafeInteger(row.toSeq) ||
+      !this.ownsStream(row.stream)
+    ) {
+      return invalid('identity');
     }
-    await this.ctx.storage.put<UnreadableWatch>(UNREADABLE_KEY, {
-      ...watch,
-      pending: 0,
-      firstSeq: null,
-      lastSeq: null,
-      lastPageAt: now,
-    });
-    console.error(
-      JSON.stringify({
-        event: 'audit_relay.archive_unreadable',
-        stream,
-        rows: watch.pending,
-        total: watch.total,
-      })
-    );
-    await pageOperator(
-      this.env,
-      `audit stream ${stream}: ${watch.pending} archive objects missing, undecodable or changed under the relay (seq ${watch.firstSeq}..${watch.lastSeq}; ${watch.total} so far); their hot copy is parked, check the archive`,
-      this.ctx
-    );
-  }
-
-  private async deliverFromArchive(row: HotStoreGap): Promise<Delivery> {
-    let events: AuditEvent[];
+    let read: ArchivedRead;
     try {
-      const read = await readArchivedObject(
+      read = await readArchivedObjectBounded(
         this.env.AUDIT_ARCHIVE,
         archiveObjectKey(row.stream, row.toSeq)
       );
-      if (read.kind !== 'ok' || read.object.batch.fromSeq !== row.fromSeq) {
-        return { kind: 'failed', reason: 'archive_unreadable' };
-      }
-      events = read.object.batch.events;
-    } catch {
-      return { kind: 'failed', reason: 'archive_unavailable' };
-    }
-    return this.deliverRow(row, events);
-  }
-
-  /** One Axiom ingest of a row's events; success deletes the row. */
-  private async deliverRow(row: HotStoreGap, events: AuditEvent[]): Promise<Delivery> {
-    let token: string;
-    try {
-      token = await secretsFor(this.env).get('AUDIT_RELAY_AXIOM_TOKEN', this.ctx);
-    } catch (error) {
-      const denied = error instanceof SecretUnavailableError && !error.retryable;
-      return { kind: 'failed', reason: denied ? 'secrets_denied' : 'secrets_unavailable' };
-    }
-    const ingest = await ingestAuditEvents(
-      { url: this.env.AXIOM_URL, dataset: this.env.AXIOM_DATASET, token },
-      events,
-      fetch
-    );
-    switch (ingest.kind) {
-      case 'ok':
-        await this.ctx.storage.delete(hotCopyKey(row.toSeq));
-        return { kind: 'delivered' };
-      case 'unavailable':
-        return { kind: 'failed', reason: 'axiom_unavailable' };
-      case 'refused':
-        return { kind: 'failed', reason: 'axiom_refused' };
-      case 'payload_rejected':
-        return { kind: 'failed', reason: 'axiom_rejected' };
-    }
-  }
-
-  /**
-   * Records a stream-wide failure on `row`, the oldest row still owed, and makes sure an alarm is
-   * due within the backoff. A failed alarm run (`fromAlarm`) advances the backoff.
-   *
-   * Paging waits until the failure is real (`HOT_COPY_PAGE_AFTER_RUNS` failed runs in a row, or a
-   * row owed for `HOT_COPY_PAGE_AFTER_MS`), pages once per failure and once more past
-   * `OWED_ROW_PAGE_AGE_MS`, and never more than once per `HOT_COPY_PAGE_INTERVAL_MS`; a page the
-   * window holds back goes out at the next failed run after it. A change of reason is logged, not
-   * paged.
-   */
-  private async noteFailure(
-    state: HotCopyState,
-    reason: HotCopyFailureReason,
-    fromAlarm: boolean,
-    row: HotStoreGap
-  ): Promise<void> {
-    await this.stampRow(row, reason);
-    const now = Date.now();
-    const attempts = fromAlarm ? state.attempts + 1 : state.attempts;
-    let failing = state.failing
-      ? { ...state.failing, reason }
-      : { reason, since: new Date(now).toISOString(), paged: false, agePaged: false };
-    let lastPageAt = state.lastPageAt;
-    const owedMs = now - Date.parse(row.recordedAt);
-    const windowOpen = lastPageAt === null || now - lastPageAt >= HOT_COPY_PAGE_INTERVAL_MS;
-    let page: string | null = null;
-    if (
-      !failing.paged &&
-      windowOpen &&
-      (attempts >= HOT_COPY_PAGE_AFTER_RUNS || owedMs >= HOT_COPY_PAGE_AFTER_MS)
-    ) {
-      failing = { ...failing, paged: true };
-      lastPageAt = now;
-      page = `audit stream ${state.stream}: the Axiom hot copy is failing (${reason}) since ${failing.since}; every batch is still archived and the stream retries the hot copy with backoff`;
-    } else if (failing.paged && !failing.agePaged && windowOpen && owedMs >= OWED_ROW_PAGE_AGE_MS) {
-      failing = { ...failing, agePaged: true };
-      lastPageAt = now;
-      page = `audit stream ${state.stream}: the Axiom hot copy still owes seq ${row.fromSeq}.. since ${row.recordedAt} (${reason})`;
-    }
-    await this.ctx.storage.put<HotCopyState>(HOT_STATE_KEY, {
-      stream: state.stream,
-      attempts,
-      failing,
-      lastPageAt,
-    });
-    const due = now + backoffMs(Math.max(attempts, 1));
-    const scheduled = fromAlarm ? null : await this.ctx.storage.getAlarm();
-    if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
-    console.error(
-      JSON.stringify({
-        event: 'audit_relay.hot_copy_failed',
-        stream: state.stream,
-        reason,
-        attempts,
-        paged: page !== null,
-      })
-    );
-    if (page) await pageOperator(this.env, page, this.ctx);
-  }
-
-  /**
-   * Moves a row to `hot_copy_parked:`, where the alarm never retries it. A confirmed payload
-   * rejection pages within the hourly window; an unreadable archive object is paged by the caller,
-   * outside it.
-   */
-  private async park(
-    state: HotCopyState,
-    row: HotStoreGap,
-    reason: 'axiom_rejected' | 'archive_unreadable'
-  ): Promise<HotCopyState> {
-    const stored = await this.ctx.storage.get<HotStoreGap>(hotCopyKey(row.toSeq));
-    if (!stored) return state;
-    // No await between the two writes: the move is atomic.
-    const moves = [
-      this.ctx.storage.delete(hotCopyKey(row.toSeq)),
-      this.ctx.storage.put<HotStoreGap>(parkedKey(row.toSeq), { ...stored, reason }),
-    ];
-    await Promise.all(moves);
-
-    const now = Date.now();
-    const page =
-      reason === 'axiom_rejected' &&
-      (state.lastPageAt === null || now - state.lastPageAt >= HOT_COPY_PAGE_INTERVAL_MS);
-    const next: HotCopyState = page ? { ...state, lastPageAt: now } : state;
-    if (page) await this.ctx.storage.put<HotCopyState>(HOT_STATE_KEY, next);
-    console.error(
-      JSON.stringify({
-        event: 'audit_relay.hot_copy_parked',
-        stream: row.stream,
-        fromSeq: row.fromSeq,
-        toSeq: row.toSeq,
-        reason,
-        paged: page,
-      })
-    );
-    if (page) {
-      await pageOperator(
-        this.env,
-        `audit stream ${row.stream}: parked seq ${row.fromSeq}..${row.toSeq} (${reason}); Axiom refused this payload while later rows were delivered, so the archive keeps it and the hot copy will not have it`,
-        this.ctx
-      );
-    }
-    return next;
-  }
-
-  /** Clears the failure; a failure that paged its start also pages its recovery, always. */
-  private async recovered(state: HotCopyState): Promise<void> {
-    if (!state.failing && state.attempts === 0) return;
-    const paged = state.failing?.paged === true;
-    const now = Date.now();
-    await this.ctx.storage.put<HotCopyState>(HOT_STATE_KEY, {
-      stream: state.stream,
-      attempts: 0,
-      failing: null,
-      lastPageAt: paged ? now : state.lastPageAt,
-    });
-    if (!state.failing) return;
-    console.log(
-      JSON.stringify({
-        event: 'audit_relay.hot_copy_recovered',
-        stream: state.stream,
-        reason: state.failing.reason,
-        paged,
-      })
-    );
-    if (!paged) return;
-    await pageOperator(
-      this.env,
-      `audit stream ${state.stream}: the Axiom hot copy recovered from ${state.failing.reason} (failing since ${state.failing.since}); every owed row is delivered`,
-      this.ctx
-    );
-  }
-
-  // Get-then-put with no other I/O between: storage awaits keep the input gate closed, so a row
-  // deleted by a delivery is never re-created here. `recordedAt` stays the archive time.
-  private async stampRow(row: HotStoreGap, reason: HotCopyFailureReason): Promise<void> {
-    const key = hotCopyKey(row.toSeq);
-    const stored = await this.ctx.storage.get<HotStoreGap>(key);
-    if (stored) await this.ctx.storage.put<HotStoreGap>(key, { ...stored, reason });
-  }
-
-  private async readHotState(stream: string): Promise<HotCopyState> {
-    return (
-      (await this.ctx.storage.get<HotCopyState>(HOT_STATE_KEY)) ?? {
-        stream,
-        attempts: 0,
-        failing: null,
-        lastPageAt: null,
-      }
-    );
-  }
-
-  private async readHead(): Promise<StreamHead> {
-    return (await this.ctx.storage.get<StreamHead>(HEAD_KEY)) ?? { seq: 0, hash: GENESIS_HASH };
-  }
-
-  // The registry only indexes heads for the checkpoint and verify jobs. A failure there must not
-  // stall the stream, so the head still advances and the miss is logged; the next batch of the
-  // stream records the newer head.
-  private async recordHead(stream: string, seq: number, hash: string): Promise<void> {
-    try {
-      await withDORetry(
-        () => getRegistryDOStub(this.env),
-        stub => stub.recordHead(stream, seq, hash),
-        'recordHead'
-      );
     } catch (error) {
       console.error(
         JSON.stringify({
-          event: 'audit_relay.registry_record_failed',
-          stream,
-          seq,
+          event: 'audit_relay.legacy_hot_copy_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason: 'archive_unavailable',
           error: errorName(error),
         })
       );
+      return null;
     }
+    if (read.kind !== 'ok') return invalid(read.kind);
+    const { batch } = read.object;
+    if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
+      return invalid('identity');
+    }
+    return batch;
+  }
+
+  /**
+   * Remembers which stream this actor drains, from a validated row or an ownership-checked
+   * resume call. The object's id cannot be reversed to a name, so without this an actor that
+   * deleted its last row could no longer say whose drain finished.
+   */
+  private async noteStream(stream: string): Promise<void> {
+    if ((await this.ctx.storage.get<string>(LEGACY_STREAM_KEY)) !== stream) {
+      await this.ctx.storage.put(LEGACY_STREAM_KEY, stream);
+    }
+  }
+
+  /**
+   * The one-time drained marker. Written (durably, before the log line) only once legacy work
+   * is zero and the stream is known — from `streamHint`, a validated row recorded by
+   * `noteStream`, in that order. An actor with old R2 keys but no rows ever held is covered by
+   * the coordinator's `resumeLegacyDrain(stream)`; an actor that held only pending rows is
+   * covered by the stream its last delivered row recorded. Parked retained bytes do not block
+   * the marker and are never deleted to earn it: they bar later class removal, not this log.
+   */
+  private async noteDrainedIfDone(streamHint?: string): Promise<void> {
+    if ((await this.ctx.storage.get<LegacyDrained>(LEGACY_DRAINED_KEY)) !== undefined) return;
+    if (await this.hasLegacyWork()) return;
+    const stream = streamHint ?? (await this.ctx.storage.get<string>(LEGACY_STREAM_KEY));
+    if (stream === undefined) return;
+    await this.ctx.storage.put<LegacyDrained>(LEGACY_DRAINED_KEY, {
+      stream,
+      at: Date.now(),
+    });
+    console.log(JSON.stringify({ event: 'audit_relay.legacy_drained', stream, count: 0 }));
+  }
+
+  /** True while this actor holds any legacy row the alarm still owes work to. */
+  private async hasLegacyWork(): Promise<boolean> {
+    const [pending, hot, retained] = await Promise.all([
+      this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: 1 }),
+      this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: 1 }),
+      this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+    ]);
+    return pending.size > 0 || hot.size > 0 || backup.needsWake(retained);
+  }
+
+  /** This object is the namespace's stable id for `stream`; no network. */
+  private ownsStream(stream: string): boolean {
+    return this.ctx.id.equals(this.env.AUDIT_STREAM.idFromName(stream));
+  }
+
+  /** Moves the one alarm earlier when `due` is sooner; never delays an earlier wake. */
+  private async armAt(due: number): Promise<void> {
+    if (!Number.isFinite(due)) return;
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
   }
 }
 
-/** True when the duplicate's events equal the archived events of the range both cover. */
-function overlapMatches(batch: AuditBatch, archived: AuditBatch): 'match' | 'content' {
-  const from = Math.max(batch.fromSeq, archived.fromSeq);
-  const ours = batch.events.slice(from - batch.fromSeq, batch.toSeq - batch.fromSeq + 1);
-  const theirs = archived.events.slice(from - archived.fromSeq, batch.toSeq - archived.fromSeq + 1);
-  return canonicalJson(ours) === canonicalJson(theirs) ? 'match' : 'content';
+/** One held row's key: zero-padded so a listing is sequence order, as the previous build wrote it. */
+function pendingKey(fromSeq: number): string {
+  return `${PENDING_PREFIX}${String(fromSeq).padStart(12, '0')}`;
+}
+
+/** One owed hot-copy row's key, keyed by its `toSeq` as the previous build wrote it. */
+function hotCopyKey(toSeq: number): string {
+  return `${HOT_COPY_PREFIX}${String(toSeq).padStart(12, '0')}`;
 }
 
 /** 30 s, 60 s, 120 s … capped at 15 minutes, each scaled by a jitter in [0.5, 1). */
 export function backoffMs(attempts: number): number {
-  const exponential = HOT_COPY_BACKOFF_BASE_MS * 2 ** Math.min(attempts - 1, 20);
-  return Math.round(Math.min(HOT_COPY_BACKOFF_CAP_MS, exponential) * (0.5 + Math.random() * 0.5));
+  const capped = Math.min(30_000 * 2 ** Math.max(attempts - 1, 0), 15 * 60 * 1000);
+  return Math.floor(capped * (0.5 + Math.random() / 2));
 }
 
 export function getStreamDOStub(
   env: Pick<Env, 'AUDIT_STREAM'>,
   stream: string
 ): DurableObjectStub<StreamDO> {
-  return env.AUDIT_STREAM.get(env.AUDIT_STREAM.idFromName(stream));
+  return env.AUDIT_STREAM.getByName(stream);
 }

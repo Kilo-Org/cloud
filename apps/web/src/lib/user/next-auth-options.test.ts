@@ -47,7 +47,7 @@ jest.mock('@/lib/security-notices', () => ({
   scheduleSecurityNotice: jest.fn(),
 }));
 
-import { beforeEach, describe, test, expect } from '@jest/globals';
+import { beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
@@ -65,7 +65,7 @@ import {
   parseOpenAiProfile,
   profileProvesEmailOwnership,
   githubEmailsProveOwnership,
-  authOptions,
+  readAuthOptions,
   parseSignInRedirectContext,
   getInvitationTokenFromCallbackPath,
   preserveSignInRedirectContext,
@@ -89,10 +89,11 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, isNull } from 'drizzle-orm';
-import type { Account, Profile } from 'next-auth';
-import type { JWT } from 'next-auth/jwt';
+import type { Account, NextAuthOptions, Profile } from 'next-auth';
+import { encode as encodeNextAuthToken, type JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET, OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,
@@ -104,6 +105,12 @@ import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.help
 import { getOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
 
 /**
  * This test verifies the LinkedIn profile name parsing logic
@@ -164,8 +171,11 @@ describe('parseLinkedInProfileName', () => {
 });
 
 describe('Discord OAuth provider', () => {
-  test('configures the issuer for Discord authorization responses', () => {
-    expect(authOptions.providers.find(provider => provider.id === 'discord')).toMatchObject({
+  test('configures the issuer for Discord authorization responses', async () => {
+    const options = await readAuthOptions('discord');
+    expect(options.providers).toHaveLength(1);
+    expect(options.providers[0]).toMatchObject({
+      id: 'discord',
       authorization: 'https://discord.com/api/oauth2/authorize?scope=identify+email',
       token: 'https://discord.com/api/oauth2/token',
       userinfo: 'https://discord.com/api/users/@me',
@@ -221,8 +231,11 @@ describe('Anaconda OAuth provider', () => {
     expect(() => parseAnacondaProfile(profile)).toThrow();
   });
 
-  test('registers discovery, ID tokens, OIDC checks, and client secret POST authentication', () => {
-    expect(authOptions.providers.find(provider => provider.id === 'anaconda')).toMatchObject({
+  test('registers discovery, ID tokens, OIDC checks, and client secret POST authentication', async () => {
+    const options = await readAuthOptions('anaconda');
+    expect(options.providers).toHaveLength(1);
+    expect(options.providers[0]).toMatchObject({
+      id: 'anaconda',
       issuer: 'https://auth.anaconda.com/api/auth',
       wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
       authorization: { params: { scope: 'openid profile email' } },
@@ -271,8 +284,10 @@ describe('OpenAI (ChatGPT) OAuth provider', () => {
     expect(() => parseOpenAiProfile(profile)).toThrow();
   });
 
-  test('registers the registered callback path, ID tokens, OIDC checks and confidential-client auth', () => {
-    const provider = authOptions.providers.find(p => p.id === 'openai') as unknown as
+  test('registers the registered callback path, ID tokens, OIDC checks and confidential-client auth', async () => {
+    const options = await readAuthOptions('openai');
+    expect(options.providers).toHaveLength(1);
+    const provider = options.providers[0] as unknown as
       | {
           id: string;
           name: string;
@@ -304,11 +319,33 @@ describe('OpenAI (ChatGPT) OAuth provider', () => {
     expect(provider?.client.redirect_uris).toEqual([OPENAI_REDIRECT_URI]);
     expect(provider?.token.request).toBeInstanceOf(Function);
   });
+
+  test('reads the legacy client secret lazily without changing its bytes', async () => {
+    async function currentSecret() {
+      const options = await readAuthOptions('openai');
+      const provider = options.providers.find(p => p.id === 'openai');
+      if (provider?.type !== 'oauth') throw new Error('Expected an OpenAI OAuth provider');
+      return provider.clientSecret;
+    }
+    const secret = '  synthetic+client%:/=  ';
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OPENAI_CLIENT_SECRET: secret,
+    });
+    try {
+      await expect(currentSecret()).resolves.toBe(secret);
+      delete process.env.OPENAI_CLIENT_SECRET;
+      await expect(currentSecret()).resolves.toBe('');
+    } finally {
+      env.restore();
+    }
+  });
 });
 
 describe('sessionAuthOptions', () => {
   test('reads a session with the same configuration as authOptions', async () => {
-    expect(authOptions.secret).toBe(sessionAuthOptions.secret);
+    expect(authOptions.secret).toBe((await userServer.readSessionAuthOptions()).secret);
+    expect(authOptions.providers).toEqual([]);
     // Sign-in adds one step to `error`: it records an OAuth callback refusal.
     expect(authOptions.logger).toEqual({
       ...sessionAuthOptions.logger,
@@ -344,11 +381,85 @@ describe('sessionAuthOptions', () => {
     expect(browserSession).not.toHaveProperty('webSessionId');
     expect(browserSession).not.toHaveProperty('webSessionPepper');
   });
+
+  test('reads the OpenAI environment fallback without changing its bytes', async () => {
+    const previous = process.env.OPENAI_CLIENT_SECRET;
+    const legacy = '  legacy+openai=fixture  ';
+    process.env.OPENAI_CLIENT_SECRET = legacy;
+    try {
+      const options = await readAuthOptions('openai');
+      expect(options.providers.find(provider => provider.id === 'openai')).toMatchObject({
+        clientSecret: legacy,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+      else process.env.OPENAI_CLIENT_SECRET = previous;
+    }
+  });
+
+  test('decodes a browser session with the selected NextAuth signer', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = 'selected-session-fixture';
+    try {
+      installServerSecretRead(async (name, env) => (name === 'NEXTAUTH_SECRET' ? selected : env));
+
+      const signIn = await readAuthOptions();
+      if (!signIn.secret) throw new Error('Expected a session signer');
+      const token = await encodeNextAuthToken({
+        token: { sub: 'fixture-user' },
+        secret: signIn.secret,
+      });
+      const session = await userServer.readSessionAuthOptions();
+      await expect(session.jwt.decode({ token, secret: session.secret })).resolves.toMatchObject({
+        sub: 'fixture-user',
+      });
+      expect(session.secret).toBe(selected);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
+  test('uses selected session and provider credentials without falling back on a failed read', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const missing = new Error('Selected provider credential is missing');
+    try {
+      installServerSecretRead(async (name, env) => {
+        if (name === 'NEXTAUTH_SECRET') return 'selected-session-secret';
+        if (name === 'OPENAI_CLIENT_SECRET') return 'selected-openai-secret';
+        return env;
+      });
+      const options = await readAuthOptions('openai');
+      expect(options.secret).toBe('selected-session-secret');
+      expect(options.providers.find(provider => provider.id === 'openai')).toMatchObject({
+        clientSecret: 'selected-openai-secret',
+      });
+
+      installServerSecretRead(async (name, env) => {
+        if (name === 'DISCORD_OAUTH_CLIENT_SECRET') throw missing;
+        return env;
+      });
+      await expect(readAuthOptions('discord')).rejects.toBe(missing);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
 });
 
 describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
-  const jwtCallback = authOptions.callbacks?.jwt;
+  const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
+    authOptions.callbacks!.jwt!(params);
   const kms = useFakeByokKms();
+  const priorEnv = process.env;
+
+  // The sign-in is the legacy combined OAuth flow, which a serving deployment replaces with the
+  // scoped ChatGPT browser handoff.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
 
   async function seedOpenAiUser(sub: string) {
     const email = `openai-${crypto.randomUUID()}@example.com`;
@@ -771,6 +882,9 @@ describe('WorkOS sign-in callback', () => {
   };
 
   beforeEach(() => {
+    // This suite calls the callbacks directly, without the browser authority the sign-in route
+    // establishes; a serving deployment refuses that as SIGN-IN-UNFINISHED.
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const callbackUrl = getSignInCallbackUrl({ callbackPath });
     jest.mocked(cookies).mockResolvedValue({
       get: (name: string) => {
@@ -787,6 +901,7 @@ describe('WorkOS sign-in callback', () => {
   });
 
   afterEach(() => {
+    delete process.env.VERCEL_TARGET_ENV;
     jest
       .mocked(userLib.findAndSyncExistingUser)
       .mockImplementation(
@@ -902,6 +1017,7 @@ describe('Sign-in verification address', () => {
     process.env = { ...originalEnv };
     delete process.env.VERCEL;
     delete process.env.VERCEL_ENV;
+    process.env.VERCEL_TARGET_ENV = 'preview';
     mockSecurityLog.mockClear();
   });
 
@@ -913,7 +1029,11 @@ describe('Sign-in verification address', () => {
   async function signInWithTurnstile(
     turnstileIp: string,
     requestHeaders: Headers,
-    { token, domain = 'gmail.com' }: { token?: string; domain?: string } = {}
+    {
+      token,
+      domain = 'gmail.com',
+      callbackUrlCookie,
+    }: { token?: string; domain?: string; callbackUrlCookie?: string } = {}
   ) {
     const user = await insertTestUserAndGoogleAuth({
       google_user_email: `turnstile-${crypto.randomUUID()}@${domain}`,
@@ -924,12 +1044,17 @@ describe('Sign-in verification address', () => {
       token ??
       jwt.sign(
         { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
-        NEXTAUTH_SECRET,
+        getEnvVariable('NEXTAUTH_SECRET'),
         { algorithm: 'HS256' }
       );
 
     jest.mocked(cookies).mockResolvedValue({
-      get: (name: string) => (name === 'turnstile_jwt' ? { name, value: verification } : undefined),
+      get: (name: string) =>
+        name === 'turnstile_jwt'
+          ? { name, value: verification }
+          : name === 'next-auth.callback-url' && callbackUrlCookie !== undefined
+            ? { name, value: callbackUrlCookie }
+            : undefined,
       delete: jest.fn(),
     } as unknown as Awaited<ReturnType<typeof cookies>>);
     jest.mocked(headers).mockResolvedValue(requestHeaders as Awaited<ReturnType<typeof headers>>);
@@ -959,6 +1084,20 @@ describe('Sign-in verification address', () => {
       profile,
     });
   }
+
+  test('returns a guided refusal before proof creation to the move-account page with its flow', async () => {
+    delete process.env.VERCEL_TARGET_ENV;
+    const flow = crypto.randomUUID();
+    const callbackUrlCookie = `/users/after-sign-in?callbackPath=${encodeURIComponent(`/users/move-account?flow=${flow}`)}`;
+
+    const result = await signInWithTurnstile(
+      '203.0.113.7',
+      new Headers({ 'x-forwarded-for': '198.51.100.5, 10.0.0.1' }),
+      { callbackUrlCookie }
+    );
+
+    expect(result).toBe(`/users/move-account?result=failed&flow=${flow}`);
+  });
 
   test('accepts a forwarded chain whose client hop is the recorded address', async () => {
     await expect(
@@ -1093,14 +1232,15 @@ type PasskeyProviderConfig = {
   authorize?: (credentials: { ticket: string } | undefined) => unknown;
 };
 
+let passkeyOptions: NextAuthOptions;
+
 /**
  * next-auth v4 keeps a CredentialsProvider's user config under `options` until
- * the request-scoped normalization merges it onto the provider, so the raw
- * `authOptions.providers` entries for both `email` and `passkey` read
- * `id: 'credentials'`. Resolve the user config the way next-auth does.
+ * the request-scoped normalization merges it onto the provider. The raw
+ * entry reads `id: 'credentials'`.
  */
 function passkeyProviderConfigs(): PasskeyProviderConfig[] {
-  return authOptions.providers.map(candidate => ({
+  return passkeyOptions.providers.map(candidate => ({
     id: candidate.id,
     ...((candidate as { options?: PasskeyProviderConfig }).options ?? {}),
   }));
@@ -1117,11 +1257,30 @@ function getPasskeyAuthorize() {
 }
 
 describe('passkey provider', () => {
+  const priorEnv = process.env;
+
+  // The passkey callbacks are exercised directly; a serving deployment hands them to the scoped
+  // browser authority, which needs the sign-in route's browser authority.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
+
+  beforeAll(async () => {
+    passkeyOptions = await readAuthOptions('passkey');
+  });
+
   test('registers a passkey credentials provider that exchanges a ticket', () => {
-    expect(passkeyProviderConfigs().find(candidate => candidate.id === 'passkey')).toMatchObject({
-      name: 'Passkey',
-      credentials: { ticket: expect.anything() },
-    });
+    expect(passkeyProviderConfigs()).toEqual([
+      expect.objectContaining({
+        id: 'passkey',
+        name: 'Passkey',
+        credentials: { ticket: expect.anything() },
+      }),
+    ]);
   });
 
   test('a ticket authorizes its owner and a replayed ticket mints no session', async () => {
@@ -1215,7 +1374,7 @@ describe('passkey provider', () => {
         outcome: 'success',
         method: 'passkey',
         failure_reason: null,
-        subject_email_hash: authAuditEmailHash(user.google_user_email),
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
       }),
     ]);
   });
@@ -1269,7 +1428,8 @@ describe('passkey provider', () => {
 });
 
 describe('new sign-in check on browser sign-in', () => {
-  const jwtCallback = authOptions.callbacks!.jwt!;
+  const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
+    authOptions.callbacks!.jwt!(params);
   const mockRecordSignInContext = jest.mocked(recordSignInContext);
 
   beforeEach(() => {

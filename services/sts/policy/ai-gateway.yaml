@@ -1,13 +1,12 @@
 # The AI gateway (Vercel project kilocode-ai-gateway, apps/ai-gateway). It mints each service token
 # with the function's own OIDC token, exchanged for the STS audience. Production STS serves Vercel
-# production, staging STS the custom environment staging, development STS previews (design 6.2);
-# the Vercel development environment is never accepted. The grants below cover the three
+# production; staging STS serves this project's custom staging environment. The Vercel
+# development environment is never accepted. The grants below cover the three
 # dual-accept receivers it calls: the LLM and Enkrypt usage publish to usage-ingest, the API-metrics
 # write to o11y, and the provider forward to the AI Gateway Secure Proxy. Phase 4 activated the
 # gateway for Bouncer: its production grant is below.
 workload: ai-gateway
 environments:
-  - development
   - staging
   - production
 identity:
@@ -29,45 +28,97 @@ scopes:
   - usage-ingest:usage.publish
   - o11y:api-metrics.write
   - ai-gateway-secure-proxy:request.forward
-# Each grant belongs to one environment. The authenticated UTS HTTPS feed transport reads the
-# revocation feed with a uts-feed token, development only until phase 4's activation go. Bouncer
-# (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens: the
-# shared Bouncer client sends a bouncer:decide token with decide and release and a
-# bouncer:usage.write token with usage events, beside the legacy key while Bouncer runs
+# Each grant belongs to one environment. The UTS HTTPS feed and hash-only PAT lookup require STS
+# service tokens in staging and production. Bouncer (repo Kilo-Org/bouncer) runs in production only
+# and accepts only production STS tokens: the shared Bouncer client sends a bouncer:decide token
+# with decide and release and a bouncer:usage.write token with usage events, beside the legacy key while Bouncer runs
 # STS_AUTH=dual. The gateway sends no signup call, so it holds neither signup scope. In the US
 # region (sfo1; the web app runs in Frankfurt only) the gateway hands usage writes to the web app
-# and reads Claude payer states from it, a production grant: STS refuses the web workload its own
-# audience, so only the gateway holds these two web scopes. It also asks Auto Routing for routing
-# decisions (auto-routing:decide) and reads the Auto Routing Benchmark's routing tables
-# (auto-routing-benchmark:routing-tables.read), a production grant: both Workers serve production
-# only. It asks the Notifications Worker (production only) to push organization low-balance alerts
+# and reads Claude payer states from it in staging and production: STS refuses the web workload
+# its own audience, so only the gateway holds these two web scopes. It also asks Auto Routing for
+# routing decisions, reads the Auto Routing Benchmark's routing tables, and requests admission for
+# signed benchmark cases. Those are production grants: both Workers serve production only.
+# It asks the Notifications Worker (production only) to push organization low-balance alerts
 # (notifications:low-balance.dispatch), a production grant; it holds no notifications:internal.call,
 # which names only the web app. INTERNAL_API_SECRET, staging and production only: the internal API
-# secret read under SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews
-# keep `env`.
+# secret read under SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts).
+# The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
+# (packages/db/src/database-url.ts), and the three read replica URLs of
+# packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
+# connects with, for their read under SECRETS_SOURCE=sts; that reader change is in the
+# secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
+# reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
+# primary.
 environmentGrants:
-  development:
+  custom:env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV:
     audiences:
+      - usage-ingest
+      - o11y
+      - ai-gateway-secure-proxy
+      - web
       - uts-feed
+      - uts
     scopes:
+      - usage-ingest:usage.publish
+      - o11y:api-metrics.write
+      - ai-gateway-secure-proxy:request.forward
+      - web:usage.region-handoff.record
+      - web:claude-billing.payer-state.read
       - uts-feed:revocation.read
-  staging:
+      - uts:pats.lookup
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
   production:
     audiences:
+      - byok-kms
       - bouncer
       - web
       - auto-routing
       - auto-routing-benchmark
       - notifications
+      - uts-feed
+      - uts
     scopes:
+      - byok-kms:envelope.create
+      - byok-kms:envelope.decrypt
       - bouncer:decide
       - bouncer:usage.write
       - web:usage.region-handoff.record
       - web:claude-billing.payer-state.read
+      - web:bot-link.validate
       - auto-routing:decide
       - auto-routing-benchmark:routing-tables.read
+      - auto-routing-benchmark:case-inference
       - notifications:low-balance.dispatch
+      - uts-feed:revocation.read
+      - uts:pats.lookup
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
+      - AUTO_ROUTING_DECISION_SECRET
+      - MISTRAL_API_KEY
+      - NEXTAUTH_SECRET
+      - O11Y_KILO_GATEWAY_CLIENT_SECRET
+      - AI_GATEWAY_PROVIDER_API_KEY
+      - BYOK_KMS_SERVICE_TOKEN
+      - CLAUDE_FEDERATION_PRIVATE_KEY
+      - CREDIT_CATEGORIES_ENCRYPTION_KEY
+      - CREDIT_CATEGORIES_ENCRYPTION_KEY_V2
+      - ENKRYPT_API_KEY
+      - MAILGUN_API_KEY
+      - OPENAI_CHATGPT_API_KEY
+      - OPENAI_CLIENT_SECRET
+      - OPENROUTER_API_KEY
+      - R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY
+      - R2_API_REQUEST_LOG_SECRET_ACCESS_KEY
+      - SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
+      - STRIPE_SECRET_KEY
+      - UPSTASH_REDIS_REST_TOKEN
+      - USAGE_INGEST_PUBLISH_SECRET

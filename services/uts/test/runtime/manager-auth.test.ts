@@ -1,7 +1,8 @@
-import { createExecutionContext } from 'cloudflare:test';
+import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { getManagerAuthStub } from '../../src/dos/stubs';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH, managerConfig } from '../../src/manager/config';
@@ -38,8 +39,8 @@ const misnamedEnv: Env = {
   ...env,
   UTS_MANAGER_AUTH_DO: {
     jurisdiction: () => misnamedEnv.UTS_MANAGER_AUTH_DO,
-    idFromName: () => env.UTS_MANAGER_AUTH_DO.idFromName('staging:manager-auth'),
-    get: (id: DurableObjectId) => env.UTS_MANAGER_AUTH_DO.get(id),
+    getByName: (_name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) =>
+      env.UTS_MANAGER_AUTH_DO.getByName('staging:manager-auth', options),
   } as unknown as Env['UTS_MANAGER_AUTH_DO'],
 };
 
@@ -53,10 +54,9 @@ function counted(target: Env): { env: Env; stubs: () => number } {
   let stubs = 0;
   const wrapped = {
     jurisdiction: () => wrapped,
-    idFromName: (name: string) => namespace.idFromName(name),
-    get: (id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+    getByName: (name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
       stubs += 1;
-      return namespace.get(id, options);
+      return namespace.getByName(name, options);
     },
   } as unknown as Env['UTS_MANAGER_AUTH_DO'];
   return { env: { ...target, UTS_MANAGER_AUTH_DO: wrapped }, stubs: () => stubs };
@@ -100,8 +100,7 @@ describe('manager login key', () => {
       ...env,
       UTS_MANAGER_AUTH_DO: {
         jurisdiction: () => throwing.UTS_MANAGER_AUTH_DO,
-        idFromName: (name: string) => env.UTS_MANAGER_AUTH_DO.idFromName(name),
-        get: () => ({
+        getByName: () => ({
           jwks: async () => {
             throw new TypeError('transport detail');
           },
@@ -128,6 +127,35 @@ describe('manager login key', () => {
     }
   });
 
+  it('retries a failed JWKS read on a fresh stub, but never replays login signing', async () => {
+    const transient = Object.assign(new Error('lost response'), { retryable: true });
+    const jwks = async () => ({ status: 'ok', jwks: { keys: [] } });
+    const signLoginJwt = vi.fn(async () => {
+      throw transient;
+    });
+    const getByName = vi
+      .fn(() => ({ jwks, signLoginJwt }))
+      .mockImplementationOnce(() => ({
+        jwks: async () => {
+          throw transient;
+        },
+        signLoginJwt,
+      }));
+    const target = {
+      ...env,
+      UTS_MANAGER_AUTH_DO: { getByName } as unknown as Env['UTS_MANAGER_AUTH_DO'],
+    };
+
+    expect((await fetchKeySet(target)).status).toBe(200);
+    expect(getByName.mock.calls).toHaveLength(2);
+    expect(getByName).toHaveBeenNthCalledWith(2, 'development:manager-auth', {
+      locationHint: 'weur',
+    });
+    await expect(signManagerLoginJwt(target, config)).rejects.toBe(transient);
+    expect(getByName).toHaveBeenCalledTimes(3);
+    expect(signLoginJwt).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a method other than GET', async () => {
     const response = await fetchKeySet(env, { method: 'POST' });
     expect(response.status).toBe(405);
@@ -137,6 +165,20 @@ describe('manager login key', () => {
   it('signs a login JWT that verifies against the published set with the exact claims', async () => {
     // The isolate holds the empty set; the signed login drops it, so the next read has the key.
     expect(JwksSchema.parse(await (await fetchKeySet()).json())).toEqual({ keys: [] });
+    await runInDurableObject(getManagerAuthStub(env, config), async instance => {
+      const [first, keys, second] = await Promise.all([
+        instance.signLoginJwt(),
+        instance.jwks(),
+        instance.signLoginJwt(),
+      ]);
+      if (first.status !== 'signed' || second.status !== 'signed' || keys.status !== 'ok') {
+        throw new Error('concurrent manager login did not publish its key');
+      }
+      expect(first.jwt).not.toBe(second.jwt);
+      const kid = decodeProtectedHeader(first.jwt).kid;
+      expect(decodeProtectedHeader(second.jwt).kid).toBe(kid);
+      expect(keys.jwks.keys.map(key => key.kid)).toEqual([kid]);
+    });
     const signed = await signManagerLoginJwt(env, config);
     if (signed.status !== 'signed') throw new Error(`login JWT not signed: ${signed.status}`);
     const response = await fetchKeySet();

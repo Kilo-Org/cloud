@@ -11,6 +11,7 @@ import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
+  readWidgetGrantRevocations,
   userBearerAcceptance,
   type UserBearerEnv,
   type UtsFeedBinding,
@@ -24,9 +25,7 @@ import {
   secretsSource,
   secretsSourceLabel,
   type GuardRoute,
-  type NotificationsSecretsSource,
 } from './secrets';
-import { secretsComparison } from './secrets-compare';
 import { logger } from './util/logger';
 
 export type AuthContext = {
@@ -88,11 +87,19 @@ export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
 }
 
 /**
+ * Which stored widget grants the identity store no longer holds as active, read through the feed
+ * Worker's widget-specific lookup (never the shared short-lived revocation feed).
+ */
+export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
+  return readWidgetGrantRevocations(env.UTS_FEED, sids);
+}
+
+/**
  * Public HTTP auth for the notifications worker — humans only. Which bearer families it takes is
  * `USER_BEARER_ACCEPT` (default `legacy-only`, which runs only the legacy path below): a legacy
- * Kilo JWT verified with NEXTAUTH_SECRET from the selected secrets source, or a UTS access token
- * for the route's own scope from this environment's issuer, whose account must still exist and
- * be unblocked. A `/v1` request with no registered UTS route takes only the legacy path.
+ * Kilo JWT verified with NEXTAUTH_SECRET from the source `WORKER_ENV` fixes, or a UTS access
+ * token for the route's own scope from this environment's issuer, whose account must still exist
+ * and be unblocked. A `/v1` request with no registered UTS route takes only the legacy path.
  * Every legacy 401 logs one line of fixed labels: route, secret name, source and reason.
  *
  * The worker also exposes RPC methods to other workers (e.g. kilo-chat). RPC
@@ -185,19 +192,17 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  // The Secrets Store source hands the verifier its binding, which keeps the verifier's
-  // per-isolate cache and its refusal of an empty value. The STS source hands it the bundle
-  // value, refused here when empty. A failed read on either source answers 401, and so does a
-  // deployment that binds no signer (the closed staging environment), before the verifier or
-  // any database read.
-  let source: NotificationsSecretsSource;
+  // The Secrets Store source (staging and local development) hands the verifier its binding,
+  // which keeps the verifier's per-isolate cache and its refusal of an empty value. Production
+  // hands it the bundle value, refused here when empty. A failed read answers 401, and so do an
+  // unsupported environment and a deployment that binds no signer (the closed staging
+  // environment), before the verifier or any database read.
   let nextAuthSecret: string | SecretsStoreSecret | undefined;
   try {
-    source = secretsSource(c.env);
     nextAuthSecret =
-      source === 'sts'
-        ? await readNotificationsSecret(c.env, 'NEXTAUTH_SECRET', c.executionCtx)
-        : c.env.NEXTAUTH_SECRET;
+      secretsSource(c.env) === 'secrets-store'
+        ? c.env.NEXTAUTH_SECRET
+        : await readNotificationsSecret(c.env, 'NEXTAUTH_SECRET', c.executionCtx);
   } catch (error) {
     logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'NEXTAUTH_SECRET', error) });
     return c.json({ error: 'Unauthorized' }, 401);
@@ -223,17 +228,6 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
   }
   if (!auth) {
     logCredentialRefused({ ...labels, reason: 'invalid' });
-    // Only a value this check already read is compared (the `sts` source); the Secrets Store
-    // binding is the verifier's to read. At most one background check per isolate and route when
-    // enabled (src/secrets-compare.ts); it never changes this answer.
-    if (typeof nextAuthSecret === 'string') {
-      secretsComparison.refused(c.env, () => c.executionCtx, {
-        route,
-        source,
-        secret: 'NEXTAUTH_SECRET',
-        selected: nextAuthSecret,
-      });
-    }
     return c.json({ error: 'Unauthorized' }, 401);
   }
 

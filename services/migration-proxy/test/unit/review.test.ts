@@ -14,7 +14,12 @@ import { FakeGithub, type FakeReview } from '../support/fake-github';
 
 /** The owner-approval check (contract §5 step 5, R5-M1) against a fake GitHub. */
 
-const OWNER = { eshurakov: 54751, iscekic: 4062236, chrarnoldus: 12196001, johnnyeric: 2350930 };
+const OWNER = {
+  eshurakov: 54751,
+  iscekic: 4062236,
+  chrarnoldus: 12196001,
+  intentionallyLeftNil: 6687139,
+};
 const AUTHOR = 99_001;
 const SQL = `${MIGRATIONS_DIR}/0002_add_widgets.sql`;
 const JOURNAL = `${MIGRATIONS_DIR}/meta/_journal.json`;
@@ -156,8 +161,8 @@ describe('the owner-approval check', () => {
 
   it('fails when that owner later requested changes', async () => {
     const { merge } = await squashMerge(prFiles, branch => [
-      approve(OWNER.johnnyeric, branch),
-      { userId: OWNER.johnnyeric, state: 'CHANGES_REQUESTED', commitId: branch },
+      approve(OWNER.intentionallyLeftNil, branch),
+      { userId: OWNER.intentionallyLeftNil, state: 'CHANGES_REQUESTED', commitId: branch },
     ]);
     expect(new Set((await review(merge)).failed.map(item => item.reason))).toEqual(
       new Set(['no_owner_approval'])
@@ -265,21 +270,32 @@ describe('the owner-approval check', () => {
     );
   });
 
-  it('counts an approval by a pinned id whose login changed', async () => {
+  it('rejects the removed owner even when the review carries the new owner login', async () => {
     const { merge } = await squashMerge(prFiles, branch => [
-      approve(OWNER.eshurakov, branch, 'eshurakov-renamed'),
+      approve(2350930, branch, 'intentionally-left-nil'),
+    ]);
+    const result = await review(merge);
+    expect(result.passed).toEqual([]);
+    expect(new Set(result.failed.map(item => item.reason))).toEqual(new Set(['no_owner_approval']));
+  });
+
+  it('counts an approval by the new pinned id even when its login changed', async () => {
+    const { merge } = await squashMerge(prFiles, branch => [
+      approve(OWNER.intentionallyLeftNil, branch, 'renamed-owner'),
     ]);
     const result = await review(merge);
     expect(result.failed).toEqual([]);
-    expect(new Set(result.passed.map(item => item.approver))).toEqual(new Set(['eshurakov']));
+    expect(new Set(result.passed.map(item => item.approver))).toEqual(
+      new Set(['intentionally-left-nil'])
+    );
   });
 
   it('compares author ids: an owner approving their own PR under another login is author_only', async () => {
     const { merge } = await squashMerge(
       prFiles,
-      branch => [approve(OWNER.johnnyeric, branch, 'johnny-alt')],
+      branch => [approve(OWNER.intentionallyLeftNil, branch, 'renamed-owner')],
       7,
-      OWNER.johnnyeric
+      OWNER.intentionallyLeftNil
     );
     expect(new Set((await review(merge)).failed.map(item => item.reason))).toEqual(
       new Set(['author_only'])
@@ -317,19 +333,22 @@ describe('the owner-approval check', () => {
 describe('checkCodeowners (R5-M1)', () => {
   const line = (owners: string) =>
     `# owners\n/packages/db/src/migrations/  ${owners}\n/services/x/ @a\n`;
-  const pinned = '@eshurakov @iscekic @chrarnoldus @johnnyeric';
+  const pinned = '@iscekic @eshurakov @intentionally-left-nil @chrarnoldus';
 
   it('accepts the pinned logins in any order and case', () => {
     expect(checkCodeowners(line(pinned))).toBe('ok');
-    expect(checkCodeowners(line('@JohnnyEric @chrarnoldus @iscekic @eshurakov'))).toBe('ok');
+    expect(checkCodeowners(line('@Intentionally-Left-Nil @chrarnoldus @iscekic @eshurakov'))).toBe(
+      'ok'
+    );
   });
 
   it.each([
     ['one added', `${pinned} @pandemicsyn`],
     ['one removed', '@eshurakov @iscekic @chrarnoldus'],
     ['a team', '@eshurakov @iscekic @chrarnoldus @Kilo-Org/db'],
-    ['a renamed login', '@eshurakov @iscekic @chrarnoldus @johnny-eric'],
-    ['an email', '@eshurakov @iscekic @chrarnoldus johnny@example.com'],
+    ['a renamed login', '@eshurakov @iscekic @chrarnoldus @renamed-owner'],
+    ['the former roster', '@eshurakov @iscekic @chrarnoldus @johnnyeric'],
+    ['an email', '@eshurakov @iscekic @chrarnoldus owner@example.com'],
     ['no owners', ''],
   ])('refuses a migrations line with %s: owners_mismatch', (_label, owners) => {
     expect(checkCodeowners(line(owners))).toBe('owners_mismatch');

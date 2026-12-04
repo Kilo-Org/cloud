@@ -71,26 +71,25 @@ const grantCreditForCategoryMock = jest.mocked(grantCreditForCategory);
 
 type SendViaMailgunParams = { to: string; subject: string; html: string; replyTo?: string };
 const sendViaMailgunMock = jest.fn<Promise<boolean>, [SendViaMailgunParams]>(async () => true);
-const verifyEmailMock = jest.fn<Promise<boolean>, [string]>(async () => true);
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: (email: string) => email,
   sendViaMailgun: (params: SendViaMailgunParams) => sendViaMailgunMock(params),
 }));
 
-jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
-  verifyEmail: (email: string) => verifyEmailMock(email),
-}));
-
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     charges: { retrieve: jest.fn(async () => ({ receipt_url: null })) },
     invoices: { retrieve: jest.fn(async () => ({ hosted_invoice_url: null })) },
     paymentIntents: { retrieve: jest.fn(async () => ({ latest_charge: null })) },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
+
+const { client: stripeClient } = jest.requireMock<{ client: Stripe }>(
+  '@kilocode/web-shared/lib/stripe-client'
+);
 
 const stripeChargeRetrieveMock = jest.mocked(stripeClient.charges.retrieve);
 const stripeInvoiceRetrieveMock = jest.mocked(stripeClient.invoices.retrieve);
@@ -382,7 +381,6 @@ const CREDITS_TOPUP_AUTO_SUBJECT = 'Kilo auto top-up successful';
 describe('processTopUp credit top-up email', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset().mockResolvedValue({
       success: true,
@@ -394,7 +392,6 @@ describe('processTopUp credit top-up email', () => {
 
   afterEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset();
   });
@@ -743,7 +740,6 @@ describe('processTopUp credit top-up email', () => {
 describe('sendCreditsTopUpEmail payload', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
   });
 
   test('manual variant emits the canonical subject, formatted amounts, and a receipt link', async () => {
@@ -1002,21 +998,6 @@ describe('sendCreditsTopUpEmail payload', () => {
     expect(params.html).not.toContain('View your Stripe receipt');
   });
 
-  test('neverbounce rejection short-circuits before Mailgun is called', async () => {
-    verifyEmailMock.mockImplementationOnce(async () => false);
-
-    const result = await sendCreditsTopUpEmail({
-      to: 'bad@example.com',
-      variant: 'manual',
-      ...feeFreeTopUpCents(1000),
-      purchaseDate: new Date(),
-      receiptUrl: null,
-    });
-
-    expect(result).toEqual({ sent: false, reason: 'neverbounce_rejected' });
-    expect(sendViaMailgunMock).not.toHaveBeenCalled();
-  });
-
   test('mailgun misconfiguration surfaces as provider_not_configured', async () => {
     sendViaMailgunMock.mockImplementationOnce(async () => false);
 
@@ -1035,7 +1016,6 @@ describe('sendCreditsTopUpEmail payload', () => {
 describe('sendKiloClawSubscriptionStartedEmail payload', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
   });
 
   test('emits canonical subject, formatted price/date, and manage subscription URL', async () => {
@@ -1069,21 +1049,6 @@ describe('sendKiloClawSubscriptionStartedEmail payload', () => {
 
     const [params] = sendViaMailgunMock.mock.calls[0];
     expect(params.html).toContain('$0.00 USD');
-  });
-
-  test('neverbounce rejection short-circuits before Mailgun is called', async () => {
-    verifyEmailMock.mockImplementationOnce(async () => false);
-
-    const result = await sendKiloClawSubscriptionStartedEmail({
-      to: 'bad@example.com',
-      planName: 'KiloClaw Standard',
-      priceCents: 900,
-      billingPeriod: 'May 1, 2026 - June 1, 2026',
-      nextBillingDate: new Date('2026-06-01T00:00:00Z'),
-    });
-
-    expect(result).toEqual({ sent: false, reason: 'neverbounce_rejected' });
-    expect(sendViaMailgunMock).not.toHaveBeenCalled();
   });
 
   test('mailgun misconfiguration surfaces as provider_not_configured', async () => {
@@ -1196,7 +1161,6 @@ describe('KiloClaw subscription-started idempotency', () => {
 describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset().mockResolvedValue({
       success: true,
@@ -1208,7 +1172,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
 
   afterEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset();
   });
@@ -1479,7 +1442,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
     expect(await countEmailLogRows(user.id, instance.id)).toBe(1);
 
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
 
     await db
       .update(kiloclaw_subscriptions)
@@ -1681,7 +1643,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
     expect(countSubscriptionStartedSends()).toBe(1);
 
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
 
     await applyStripeFundedKiloClawPeriod({
       userId: user.id,
@@ -1735,7 +1696,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
         )
       );
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
 
     await applyStripeFundedKiloClawPeriod({
       userId: user.id,
@@ -1779,35 +1739,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
     expect(applied).toBe(true);
     expect(countSubscriptionStartedSends()).toBe(1);
     expect(await countEmailLogRows(user.id, instance.id)).toBe(0);
-  });
-
-  test('neverbounce_rejected keeps email log row so terminal addresses do not retry', async () => {
-    const user = await insertTestUser({});
-    const stripeSubscriptionId = `sub_neverbounce_rejected_${crypto.randomUUID()}`;
-    const { instance } = await seedSubscription({
-      userId: user.id,
-      status: 'trialing',
-      plan: 'trial',
-      stripeSubscriptionId,
-    });
-    verifyEmailMock.mockImplementationOnce(async () => false);
-
-    const applied = await applyStripeFundedKiloClawPeriod({
-      userId: user.id,
-      metadataInstanceId: instance.id,
-      stripeSubscriptionId,
-      stripePaymentId: `ch_${crypto.randomUUID()}`,
-      plan: 'standard',
-      priceVersion: CURRENT_KILOCLAW_PRICE_VERSION,
-      amountMicrodollars: 9_000_000,
-      periodStart: new Date().toISOString(),
-      periodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-    });
-
-    expect(applied).toBe(true);
-    expect(verifyEmailMock).toHaveBeenCalledWith(user.google_user_email);
-    expect(countSubscriptionStartedSends()).toBe(0);
-    expect(await countEmailLogRows(user.id, instance.id)).toBe(1);
   });
 });
 

@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -17,6 +18,7 @@ import {
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -78,6 +80,9 @@ async function exchangeForDeviceSession(
   request: Request,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   // Counted first, so the admission gate and attestation verification run
   // inside the caller's address budget. Both native credential endpoints
   // count this rule at this point. Only a rule that answered `allowed`
@@ -142,7 +147,8 @@ async function exchangeForDeviceSession(
         user: auth.user,
         verification,
       });
-      return NextResponse.json(
+      // The attested session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: combined.token,
           refreshToken: combined.refreshToken,
@@ -150,6 +156,11 @@ async function exchangeForDeviceSession(
         },
         { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_exchange', returnedRefresh: true });
+      }
+      return response;
     } catch (error) {
       if (error instanceof KeyCollisionError) {
         reportAttestedKeyCollision();
@@ -168,7 +179,8 @@ async function exchangeForDeviceSession(
     user: auth.user,
   });
 
-  return NextResponse.json(
+  // The device session and its signed pair are committed before this response exists.
+  const response = NextResponse.json(
     {
       token: credentials.token,
       refreshToken: credentials.refreshToken,
@@ -176,6 +188,11 @@ async function exchangeForDeviceSession(
     },
     { status: 200, headers: { 'Cache-Control': 'no-store' } }
   );
+  const record = credentialIssuanceRecorder();
+  if (record) {
+    await record({ route: 'native_exchange', returnedRefresh: true });
+  }
+  return response;
 }
 
 async function getSessionAuth(request: Request) {

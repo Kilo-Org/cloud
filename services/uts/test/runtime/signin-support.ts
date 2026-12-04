@@ -3,6 +3,7 @@ import type { DeviceDeps } from '../../src/signin/device/authorization';
 import type { SignInAccess, SignInStore } from '../../src/signin/store';
 import type { TicketDeps } from '../../src/tickets/routes';
 import type { TicketAccess, TicketStore } from '../../src/tickets/store';
+import { testScopes } from './oauth-support';
 import { config, noSignInMethods } from './test-env';
 
 /** Helpers for the sign-in runtime tests: recording sign-in and ticket stores, requests. */
@@ -29,6 +30,7 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
   const calls: Call[] = [];
   const store: SignInStore = {
     readSession: recorded('readSession', calls, implementation.readSession),
+    endSession: recorded('endSession', calls, implementation.endSession),
     createChallenge: recorded('createChallenge', calls, implementation.createChallenge),
     readAssertion: recorded('readAssertion', calls, implementation.readAssertion),
     completeSignIn: recorded('completeSignIn', calls, implementation.completeSignIn),
@@ -53,13 +55,14 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
 export const USER_CODE_SECRET = 'A'.repeat(43);
 
 export function deviceDeps(signIn: SignInDeps): DeviceDeps {
-  return { ...signIn, userCodeSecret: USER_CODE_SECRET };
+  return { ...signIn, userCodeSecret: USER_CODE_SECRET, scopes: testScopes };
 }
 
 export function fakeTickets(implementation: Partial<TicketStore> = {}) {
   const calls: Call[] = [];
   const store: TicketStore = {
     issue: recorded('issue', calls, implementation.issue),
+    issueForScope: recorded('issueForScope', calls, implementation.issueForScope),
     redeem: recorded('redeem', calls, implementation.redeem),
   };
   const access: TicketAccess = work => work(store);

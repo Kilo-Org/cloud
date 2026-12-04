@@ -27,7 +27,16 @@ export function sessionCookieValue(request: Request): string | null {
   return isRandomCredential(value) ? value : null;
 }
 
+function sessionSetCookie(value: string, maxAge: number): string {
+  return `${SESSION_COOKIE}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
+}
+
 /** The `Set-Cookie` value that starts a session. */
 export function sessionCookie(value: string): string {
-  return `${SESSION_COOKIE}=${value}; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
+  return sessionSetCookie(value, SESSION_MAX_AGE_SECONDS);
+}
+
+/** The `Set-Cookie` value that clears the issuer session. */
+export function endSessionCookie(): string {
+  return sessionSetCookie('', 0);
 }

@@ -1,5 +1,7 @@
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: jest.fn(async () => ({})),
+  UtsBrowserSessionRefusal: jest.requireActual<typeof Init>('@kilocode/web-shared/lib/trpc/init')
+    .UtsBrowserSessionRefusal,
 }));
 jest.mock('@kilocode/web-shared/lib/trpc/error-utils', () => ({
   logTRPCError: jest.fn(),
@@ -11,8 +13,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 import { describe, expect, it } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { NextResponse } from 'next/server';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { UtsBrowserSessionRefusal } from '@kilocode/web-shared/lib/trpc/init';
+import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
+import type * as Init from '@kilocode/web-shared/lib/trpc/init';
 import { createTRPCRouteHandler } from './route-handler';
 
 function handlerThrowing(error: TRPCError) {
@@ -126,4 +133,45 @@ describe('createTRPCRouteHandler step-up mapping', () => {
       message: 'Admin access required',
     });
   });
+});
+
+describe('createTRPCRouteHandler selected UTS browser session refusal', () => {
+  it.each([
+    [401, 'Reauthentication required', null],
+    [403, 'Access denied (fixture)', null],
+    [503, 'Session check unavailable', '60'],
+  ] as const)(
+    'forwards the shared %i answer unchanged and unlogged',
+    async (status, error, retry) => {
+      const shared = NextResponse.json(
+        { success: false, error },
+        {
+          status,
+          headers: { 'cache-control': 'no-store', ...(retry !== null && { 'retry-after': retry }) },
+        }
+      );
+      const { createTRPCContext } = jest.requireMock<{ createTRPCContext: jest.Mock }>(
+        '@kilocode/web-shared/lib/trpc/init'
+      );
+      jest.mocked(logTRPCError).mockClear();
+      createTRPCContext.mockRejectedValueOnce(
+        new UtsBrowserSessionRefusal(
+          { code: 'UNAUTHORIZED', message: 'fixture', cause: new AuthContextError() },
+          shared
+        )
+      );
+      const handle = createTRPCRouteHandler(() => ({ run: async () => 'unreached' }));
+
+      const response = await handle(new Request('http://localhost/api/test') as never, caller =>
+        caller.run()
+      );
+
+      expect(response).toBe(shared);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBe(retry);
+      expect(await response.json()).toEqual({ success: false, error });
+      expect(logTRPCError).not.toHaveBeenCalled();
+    }
+  );
 });

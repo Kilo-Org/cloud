@@ -1,20 +1,20 @@
 import {
   type DeviceAuthorizationResponse,
   UTS_DEVICE_VERIFICATION_PATH,
-  UTS_MAX_TOKENS_PER_CALL,
 } from '@kilocode/uts-contracts';
 import { requestFirstPartyClient } from '../../oauth/clients';
 import { failureResponse, oauthError } from '../../oauth/errors';
-import { parseScopes, readForm } from '../../oauth/params';
+import { MAX_PUBLIC_CLIENT_GRANT_SCOPES, parseScopes, readForm } from '../../oauth/params';
 import { jsonResponse } from '../../responses';
+import { type ScopeRegistry, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { randomCredential, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { formatUserCode, importUserCodeKey, newUserCode, userCodeHash } from './user-code';
 
-/** The device grant's dependencies: the sign-in store and the user-code secret. */
-export type DeviceDeps = SignInDeps & { userCodeSecret: string };
+/** The device grant's dependencies: the sign-in store, scope registry and the user-code secret. */
+export type DeviceDeps = SignInDeps & { userCodeSecret: string; scopes: ScopeRegistry };
 
 /** A new user code collides with a live one about once in 2^34 draws; three draws suffice. */
 const USER_CODE_DRAWS = 3;
@@ -40,11 +40,26 @@ export async function handleDeviceAuthorization(
   }
   const scopeParam = form.params.one('scope');
   const requested =
-    scopeParam.status === 'present' ? parseScopes(scopeParam.value, UTS_MAX_TOKENS_PER_CALL) : null;
+    scopeParam.status === 'present'
+      ? parseScopes(scopeParam.value, MAX_PUBLIC_CLIENT_GRANT_SCOPES)
+      : null;
   if (requested === null) {
-    return oauthError('invalid_scope', 400, 'scope must name 1 to 8 UTS scopes once each');
+    return oauthError(
+      'invalid_scope',
+      400,
+      `scope must name at most ${MAX_PUBLIC_CLIENT_GRANT_SCOPES} UTS scopes once each`
+    );
   }
-  const scopes = [...requested].sort();
+  const scopes = requested.sort();
+  if (
+    clientScopeRefusal(scopes, { kind: 'first_party', clientId: client.clientId }, deps.scopes) !==
+    null
+  ) {
+    return oauthError('invalid_scope', 400, 'a requested scope is not registered for this client');
+  }
+  if (orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
+    return oauthError('invalid_scope', 400, 'an organization scope requires browser authorization');
+  }
 
   const deviceCode = randomCredential();
   const network = requestNetwork(request);
@@ -83,7 +98,8 @@ export async function handleDeviceAuthorization(
         device_code: deviceCode,
         user_code: formatUserCode(userCode),
         verification_uri: verification,
-        verification_uri_complete: `${verification}?user_code=${formatUserCode(userCode)}`,
+        // The fragment never leaves the browser (src/signin/device/continuation.ts).
+        verification_uri_complete: `${verification}#user_code=${formatUserCode(userCode)}`,
         expires_in: Math.max(1, Math.floor((created.expiresAt.getTime() - Date.now()) / 1000)),
         interval: created.interval,
       };

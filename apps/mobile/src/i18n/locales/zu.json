@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ngena nge-ChatGPT)",
         "xiaomi": "Xiaomi (khokha njengoba usebenzisa)",
-        "zai": "Z.ai (khokha njengoba usebenzisa)",
-        "bedrockByok": "Amazon Bedrock (ngqo)",
-        "vertexByok": "Google Vertex AI (ngqo)"
+        "zai": "Z.ai (khokha njengoba usebenzisa)"
       },
       "modelMappings": "Ukufanisa amamodeli",
       "modelMappingsDescription": "Thumela imodeli ye-gateway kugama le-deployment langokwezifiso.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Faka uhlelo lokusebenza lwe-Kilo ku-GitHub ukuze uvumelanise izexwayiso ze-Dependabot ngokuzenzakalelayo futhi uphathe okutholakele kwezokuphepha ezinqolobaneni zakho zekhodi.",
-      "connectOwnerOnly": "Cela umnikazi wenhlangano noma umlawuli ukuthi axhume {{platform}}.",
       "connectTitle": "Xhuma ku-GitHub ukuze uqale",
       "couldNotLoad": "Asikwazanga ukulayisha i-ejenti yezokuphepha.",
       "installApp": "Faka uhlelo lokusebenza lwe-GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Amamodeli aphezulu",
     "topFeatures": "Izici eziphezulu",
     "emptyTitle": "Akukho ukusetshenziswa kulesi sikhathi",
-    "unavailableTitle": "Ukusetshenziswa akutholakali",
-    "unavailableDescription": "Ukusetshenziswa akukasethwa kule ndawo yokusebenza. Xhumana nosekelo uma ulindele ukubona ukusetshenziswa lapha.",
     "orgSelfNotice": "Ubona ukusetshenziswa kwakho kule nhlangano.",
+    "historyPartialNotice": "Ukusetshenziswa ngaphambi kwe-{{date}} akutholakali okwamanje, ngakho lezi zibalo zingase zingaphelele.",
+    "historyNotBuiltNotice": "Umlando wokusetshenziswa awutholakali okwamanje.",
     "viewDetails": "Buka imininingwane yokusetshenziswa",
     "orgSelfEntryTitle": "Ukusetshenziswa kwakho"
   },

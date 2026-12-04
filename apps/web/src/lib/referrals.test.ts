@@ -11,11 +11,13 @@ import {
   getReferralCodeUsages,
   processReferralTopUp,
 } from '@/lib/referral';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   referralRedeemingBonus,
   referralReferringBonus,
 } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { PromoCreditKeyUnavailableError } from '@kilocode/web-shared/lib/promoCreditEncryption';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ImpactReferralProduct } from '@kilocode/db/schema-types';
 import { REFERRAL_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -61,6 +63,50 @@ describe('referrals', () => {
   });
 
   describe('processReferralTopUp', () => {
+    it('leaves paid_at and both ledgers untouched when the selected promo key is denied', async () => {
+      const referrer = await insertTestUser();
+      const recipient = await insertTestUser();
+      const { code } = await getReferralCodeForUser(referrer.id);
+      await db.insert(referral_code_usages).values({
+        code,
+        redeeming_kilo_user_id: recipient.id,
+        referring_kilo_user_id: referrer.id,
+      });
+
+      const keyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+      const originalRead = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(
+          async (name: string, envValue: string) => {
+            if (name === keyName) throw new Error('denied');
+            return envValue;
+          },
+          { fromSts: (name: string) => name === keyName }
+        )
+      );
+      try {
+        const result = await processReferralTopUp(recipient.id).catch((error: unknown) => error);
+        const [usage] = await db
+          .select({
+            paidAt: referral_code_usages.paid_at,
+            amountUsd: referral_code_usages.amount_usd,
+          })
+          .from(referral_code_usages)
+          .where(eq(referral_code_usages.redeeming_kilo_user_id, recipient.id));
+        const credits = await db
+          .select({ category: credit_transactions.credit_category })
+          .from(credit_transactions)
+          .where(inArray(credit_transactions.kilo_user_id, [recipient.id, referrer.id]));
+        expect({ usage, credits }).toEqual({
+          usage: { paidAt: null, amountUsd: null },
+          credits: [],
+        });
+        expect(result).toBeInstanceOf(PromoCreditKeyUnavailableError);
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalRead;
+      }
+    });
+
     it('should respect custom max_redemptions value when set to 2', async () => {
       const referringUserId = 'referring-user-id-custom';
       const customCode = 'custom-referral-code';

@@ -29,6 +29,15 @@ import {
 let mockRequestHeaders = new Headers();
 jest.mock('next/headers', () => ({ headers: async () => mockRequestHeaders }));
 
+// Records the exact per-event capture arguments for the legacy and UTS warnings.
+const mockCaptureMessage = jest.fn();
+const mockCaptureEvent = jest.fn();
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+  captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+  captureEvent: (...args: unknown[]) => mockCaptureEvent(...args),
+}));
+
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
   else delete process.env.SUPPORT_ACCESS_ENABLED;
@@ -866,6 +875,151 @@ describe('getAuthorizedOrgContext', () => {
         expect(result.data.user).toEqual({ ...regularUser, role: 'member' });
         expect(result.data.organization.id).toBe(testOrganizationId);
       }
+    });
+  });
+
+  describe('UTS bearer', () => {
+    test('passes the route scope and the path organization to the bearer gate', async () => {
+      const member = await insertTestUser();
+      const calls: Parameters<typeof getUserFromAuth>[0][] = [];
+
+      await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async opts => {
+          calls.push(opts);
+          return { user: member, authFailedResponse: null };
+        },
+        uts: 'kilo-api:organizations.read',
+      });
+
+      expect(calls[0]?.uts).toEqual({
+        scope: 'kilo-api:organizations.read',
+        organizationId: testOrganizationId,
+      });
+    });
+
+    test('carries the UTS marker on a membership success, and only there', async () => {
+      const member = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+
+      const uts = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user: member,
+          authFailedResponse: null,
+          userBearerFamily: 'uts',
+        }),
+        uts: 'kilo-api:organizations.read',
+      });
+      expect(uts.success).toBe(true);
+      if (uts.success) expect(uts.data.userBearerFamily).toBe('uts');
+
+      const legacy = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user: member, authFailedResponse: null }),
+      });
+      expect(legacy.success).toBe(true);
+      if (legacy.success) expect(legacy.data.userBearerFamily).toBeUndefined();
+    });
+
+    /**
+     * What the bearer gate answers for a UTS user token whose membership the replica admitted:
+     * the account without any staff permission, marked as a UTS bearer.
+     */
+    function utsBearerAuth(user: User): typeof getUserFromAuth {
+      return async () => ({
+        user: { ...user, is_admin: false, is_super_admin: false },
+        authFailedResponse: null,
+        organizationId: testOrganizationId,
+        userBearerFamily: 'uts',
+      });
+    }
+
+    beforeEach(() => {
+      mockCaptureMessage.mockClear();
+      mockCaptureEvent.mockClear();
+    });
+
+    const denialEvent = {
+      message: 'UTS bearer refused: no qualifying organization membership',
+      level: 'warning',
+      tags: { source: 'org_auth', uts_org_auth_denial: 'true' },
+    };
+
+    test('a membership the replica admitted but the primary refuses gets 404 with a fixed reason', async () => {
+      // The gate's replica check passed (the override); the primary holds no membership row.
+      const user = await insertTestUser();
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsBearerAuth(user),
+        uts: 'kilo-api:organizations.read',
+        supportKey: '/api/organizations/[id]/defaults',
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(404);
+        expect(await result.nextResponse.json()).toEqual({ error: 'Organization not found' });
+      }
+      expect(mockCaptureEvent.mock.calls).toStrictEqual([
+        [
+          denialEvent,
+          {
+            data: {
+              utsOrgMembershipDenial: expect.any(Symbol),
+              routeTemplate: '/api/organizations/[id]/defaults',
+            },
+          },
+        ],
+      ]);
+      expect(mockCaptureMessage).not.toHaveBeenCalled();
+      const sent = JSON.stringify(mockCaptureEvent.mock.calls);
+      expect(sent).not.toContain(user.id);
+      expect(sent).not.toContain(testOrganizationId);
+    });
+
+    test('a primary role below the route requirement gets the same fixed reason', async () => {
+      const user = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, ['owner'], {
+        getUserFromAuthOverride: utsBearerAuth(user),
+        uts: 'kilo-api:organizations.write',
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.nextResponse.status).toBe(404);
+      expect(mockCaptureEvent.mock.calls).toStrictEqual([
+        [denialEvent, { data: { utsOrgMembershipDenial: expect.any(Symbol) } }],
+      ]);
+      expect(mockCaptureMessage).not.toHaveBeenCalled();
+      const sent = JSON.stringify(mockCaptureEvent.mock.calls);
+      expect(sent).not.toContain(user.id);
+      expect(sent).not.toContain(testOrganizationId);
+    });
+
+    test('a legacy caller keeps its existing refusal message', async () => {
+      const user = await insertTestUser({ is_admin: false });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user, authFailedResponse: null }),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.nextResponse.status).toBe(404);
+      expect(mockCaptureEvent).not.toHaveBeenCalled();
+      expect(mockCaptureMessage.mock.calls).toStrictEqual([
+        [
+          `User ${user.id} attempted to access organization ${testOrganizationId} without sufficient permissions`,
+          { level: 'warning', tags: { source: 'org_auth' }, extra: undefined },
+        ],
+      ]);
     });
   });
 });

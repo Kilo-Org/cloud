@@ -2,6 +2,8 @@ import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validatio
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdRequired,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
@@ -45,10 +47,12 @@ import {
 import {
   getSandboxAllocation,
   isSandboxAllocationAvailable,
+  sandboxSelectionCapabilitiesSchema,
   sandboxAllocationSchema,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
@@ -109,6 +113,7 @@ export const WebhookTriggerCreateInput = z
       .max(10000, 'Prompt template must be 10,000 characters or less'),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'Webhook auth header is required'),
@@ -268,6 +273,7 @@ export const WebhookTriggerUpdateInput = z
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().nullable().optional(),
     condenseOnComplete: z.boolean().nullable().optional(),
+    skipIfRunning: z.boolean().optional(),
     isActive: z.boolean().optional(),
     webhookAuth: z
       .object({
@@ -563,7 +569,7 @@ async function getSandboxSelection(
 ): Promise<SandboxSelectionCapabilities | undefined> {
   if (!organizationId) return undefined;
   const workflowUser = await prepareCloudAgentWorkflowUser(user);
-  const token = generateCloudAgentWorkflowToken(workflowUser, {
+  const token = await generateCloudAgentWorkflowToken(workflowUser, {
     tokenSource: 'webhook-trigger',
     expiresIn: TOKEN_EXPIRY.oneHour,
   });
@@ -624,6 +630,13 @@ async function assertSandboxAllocationAvailable(
   });
 }
 
+function assertSkipIfRunningTarget(target: string, skipIfRunning: boolean | undefined) {
+  if (skipIfRunning && !supportsSkipIfRunning(target)) {
+    console.warn({ event: 'webhook_trigger_skip_option_rejected' });
+    throw new TRPCError({ code: 'BAD_REQUEST', message: skipIfRunningUnsupported });
+  }
+}
+
 export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
@@ -673,8 +686,38 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
+      if (!input.organizationId) {
+        return { canSetSandboxAllocation: false, sandboxSelection: undefined };
+      }
+      await ensureOrganizationAccess(ctx, input.organizationId);
+      if (
+        process.env.WEBHOOK_SANDBOX_SELECTION_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true
+      ) {
+        const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
+        const unavailable = () =>
+          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
+        const query = await createScopedOrganizationQuery(
+          ctx,
+          {
+            scope: 'cloud-agent-next:allocation-offers.read',
+            org,
+          },
+          unavailable
+        );
+        try {
+          const capabilities = sandboxSelectionCapabilitiesSchema.safeParse(
+            await query('getSandboxSelectionOptions', sandboxSelectionInput(org, input.githubRepo))
+          );
+          if (!capabilities.success) throw unavailable();
+          return {
+            canSetSandboxAllocation: capabilities.data.enabled,
+            sandboxSelection: capabilities.data,
+          };
+        } catch (error) {
+          if (error instanceof TRPCError) throw error;
+          throw unavailable();
+        }
       }
       const sandboxSelection = await getSandboxSelection(
         ctx.user,
@@ -886,6 +929,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
   create: baseProcedure.input(WebhookTriggerCreateInput).mutation(async ({ ctx, input }) => {
+    assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
     const userId = ctx.user.id;
 
     // Verify org membership if organizationId provided
@@ -1037,6 +1081,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           bodySchema: input.bodySchema,
           autoCommit: input.autoCommit,
           condenseOnComplete: input.condenseOnComplete,
+          skipIfRunning: input.skipIfRunning,
           webhookAuth: input.webhookAuth,
           activationMode: input.activationMode,
           cronExpression: input.cronExpression,
@@ -1114,6 +1159,7 @@ export const webhookTriggersRouter = createTRPCRouter({
 
     // Verify ownership via PostgreSQL
     const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+    assertSkipIfRunningTarget(dbTrigger.target_type, input.skipIfRunning);
 
     let executionUserId: string | null = null;
     if (input.organizationId) {
@@ -1139,6 +1185,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       input.bodySchema,
       input.autoCommit,
       input.condenseOnComplete,
+      input.skipIfRunning,
       input.webhookAuth,
       input.cronExpression,
       input.cronTimezone,
@@ -1239,6 +1286,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       bodySchema: input.bodySchema,
       autoCommit: input.autoCommit,
       condenseOnComplete: input.condenseOnComplete,
+      skipIfRunning: input.skipIfRunning,
       webhookAuth: input.webhookAuth,
       cronExpression: isScheduledTrigger ? input.cronExpression : undefined,
       cronTimezone: isScheduledTrigger ? input.cronTimezone : undefined,
@@ -1344,6 +1392,12 @@ export const webhookTriggersRouter = createTRPCRouter({
     }
     if (result.status === 400) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'Trigger is not scheduled' });
+    }
+    if (result.runInProgress) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'A previous run is still in progress',
+      });
     }
     if (result.status === 409) {
       throw new TRPCError({ code: 'CONFLICT', message: 'Trigger is inactive' });

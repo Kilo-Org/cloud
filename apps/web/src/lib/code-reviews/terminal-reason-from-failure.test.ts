@@ -34,6 +34,25 @@ describe('terminalReasonFromCloudAgentFailure', () => {
     );
   });
 
+  it('groups a commit-read timeout with the workspace failure reason exactly', () => {
+    // The live public callback carries the legacy subtype with the specific
+    // sentence, so this new subtype is unreachable from the wire; it stays
+    // exhaustive and maps to the same terminal reason as the other unknown
+    // workspace setup causes.
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'commit_read_timeout',
+      })
+    ).toBe('workspace_setup_failed');
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'workspace_setup_unknown',
+      })
+    ).toBe('workspace_setup_failed');
+  });
+
   it.each(['base_branch_changed', 'base_branch_missing', 'base_branch_stale'] as const)(
     'classifies %s as a repository checkout failure',
     subtype => {
@@ -177,6 +196,23 @@ describe('terminalReasonFromCloudAgentFailure', () => {
         message: 'Assistant request was rate limited',
       })
     ).toBe(expected);
+  });
+
+  it.each([
+    ['chatgpt_usage_limit', 'assistant_chatgpt_usage_limit'],
+    ['organization_unavailable', 'organization_unavailable'],
+    ['variant_unsupported', 'model_variant_unsupported'],
+  ] as const)('maps assistant reason %s to %s for every ownership', (assistantReason, expected) => {
+    for (const providerOwnership of ['byok', 'managed', 'unknown', undefined] as const) {
+      expect(
+        terminalReasonFromCloudAgentFailure({
+          code: 'assistant_error',
+          assistantReason,
+          providerOwnership,
+          message: 'Assistant request was rate limited',
+        })
+      ).toBe(expected);
+    }
   });
 
   it('splits assistant failures by their safe message', () => {

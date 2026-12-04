@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -38,6 +38,11 @@ import {
   type BitbucketWebhookIdentity,
 } from '@/lib/integrations/platforms/bitbucket/webhook-events';
 import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
+import {
+  automatedReviewBranchExclusion,
+  type BranchExclusionScope,
+} from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 
 const BITBUCKET_PULL_REQUEST_EVENTS = new Set([
   'pullrequest:created',
@@ -88,10 +93,16 @@ type SelectedRepository = {
   fullName: string;
 };
 
+type CurrentLifecycleSelection = {
+  selectedRepository: SelectedRepository;
+  config: z.infer<typeof CodeReviewAgentConfigSchema>;
+};
+
 type TransactionResult = {
   cancelledReviews: CancelledReviewRow[];
   reviewId?: string;
   created: boolean;
+  branchExclusionScope?: BranchExclusionScope;
 };
 
 function normalizeBitbucketUuid(value: string | null): string | null {
@@ -101,17 +112,15 @@ function normalizeBitbucketUuid(value: string | null): string | null {
   return parsed.success ? parsed.data : null;
 }
 
-function selectedRepositoryFromConfig(
+function selectedRepositoryFromParsedConfig(
   integrationRepositories: unknown,
-  configValue: unknown,
+  config: z.infer<typeof CodeReviewAgentConfigSchema>,
   workspaceSlug: string,
   repositoryUuid: string
 ): SelectedRepository | null {
-  const config = CodeReviewAgentConfigSchema.safeParse(configValue);
   if (
-    !config.success ||
-    config.data.repository_selection_mode !== 'selected' ||
-    !config.data.selected_repository_ids?.includes(repositoryUuid)
+    config.repository_selection_mode !== 'selected' ||
+    !config.selected_repository_ids?.includes(repositoryUuid)
   ) {
     return null;
   }
@@ -135,6 +144,22 @@ function selectedRepositoryFromConfig(
   return { uuid: repository.id, fullName: repository.full_name };
 }
 
+function selectedRepositoryFromConfig(
+  integrationRepositories: unknown,
+  configValue: unknown,
+  workspaceSlug: string,
+  repositoryUuid: string
+): SelectedRepository | null {
+  const config = CodeReviewAgentConfigSchema.safeParse(configValue);
+  if (!config.success) return null;
+  return selectedRepositoryFromParsedConfig(
+    integrationRepositories,
+    config.data,
+    workspaceSlug,
+    repositoryUuid
+  );
+}
+
 async function selectedRepositoryFromCurrentLifecycleState(
   tx: DrizzleTransaction,
   input: {
@@ -145,7 +170,7 @@ async function selectedRepositoryFromCurrentLifecycleState(
     repositoryUuid: string;
     repositoryFullName: string;
   }
-): Promise<SelectedRepository | null> {
+): Promise<CurrentLifecycleSelection | null> {
   const [integration] = await tx
     .select()
     .from(platform_integrations)
@@ -183,13 +208,17 @@ async function selectedRepositoryFromCurrentLifecycleState(
     .limit(1);
   if (!config?.is_enabled) return null;
 
-  const selectedRepository = selectedRepositoryFromConfig(
+  const parsedConfig = CodeReviewAgentConfigSchema.safeParse(config.config);
+  if (!parsedConfig.success) return null;
+
+  const selectedRepository = selectedRepositoryFromParsedConfig(
     integration.repositories,
-    config.config,
+    parsedConfig.data,
     currentWorkspaceSlug.data,
     input.repositoryUuid
   );
-  return selectedRepository?.fullName === input.repositoryFullName ? selectedRepository : null;
+  if (selectedRepository?.fullName !== input.repositoryFullName) return null;
+  return { selectedRepository, config: parsedConfig.data };
 }
 
 async function safelyRecordFailure(
@@ -287,7 +316,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   let keyring;
   try {
-    keyring = parseBitbucketWebhookSigningKeyring(BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS);
+    keyring = parseBitbucketWebhookSigningKeyring(
+      await readServerSecret('BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS')
+    );
   } catch {
     return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
   }
@@ -430,7 +461,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         return { cancelledReviews: [], created: false };
       }
 
-      const currentSelectedRepository = await selectedRepositoryFromCurrentLifecycleState(tx, {
+      const currentLifecycle = await selectedRepositoryFromCurrentLifecycleState(tx, {
         organizationId,
         integrationId: integration.id,
         workspaceUuid,
@@ -438,10 +469,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
         repositoryUuid: selectedRepository.uuid,
         repositoryFullName: selectedRepository.fullName,
       });
-      if (!currentSelectedRepository) {
+      if (!currentLifecycle) {
         await completeBitbucketWebhookEventInTransaction(tx, event, observation);
         return { cancelledReviews: [], created: false };
       }
+      // Match against the config read inside this transaction, not the snapshot taken before it:
+      // an exclusion added while the provider read was in flight must still apply to this delivery.
+      const branchExclusionScope = automatedReviewBranchExclusion(currentLifecycle.config, {
+        repositoryId: currentLifecycle.selectedRepository.uuid,
+        headBranch: pullRequest.source.branch,
+      });
 
       const pullRequestLockKey = [
         'bitbucket-code-review',
@@ -477,18 +514,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
         return { cancelledReviews: [], created: false };
       }
 
-      const existingReview = await findExistingReviewInTransaction(
-        tx,
-        reviewScope,
-        pullRequest.source.sha
-      );
-      if (existingReview) {
-        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
-        return {
-          cancelledReviews: [],
-          reviewId: existingReview.id,
-          created: false,
-        };
+      if (branchExclusionScope === null) {
+        const existingReview = await findExistingReviewInTransaction(
+          tx,
+          reviewScope,
+          pullRequest.source.sha
+        );
+        if (existingReview) {
+          await completeBitbucketWebhookEventInTransaction(tx, event, observation);
+          return {
+            cancelledReviews: [],
+            reviewId: existingReview.id,
+            created: false,
+          };
+        }
       }
 
       const cancelledReviews = await cancelSupersededReviewsForPRInTransaction(
@@ -496,6 +535,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
         reviewScope,
         pullRequest.source.sha
       );
+      if (branchExclusionScope !== null) {
+        // Superseded cancellation runs first, exactly as for a reviewed push, so an excluded
+        // delivery still cancels stale reviews and never leaves one stuck. The exclusion result
+        // is carried out to be logged once, after this transaction commits.
+        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
+        return { cancelledReviews, created: false, branchExclusionScope };
+      }
       const createdReview = await createCodeReviewIfAbsentInTransaction(tx, reviewScope, {
         owner: ownerWithBot,
         platformIntegrationId: integration.id,
@@ -508,6 +554,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         headRef: pullRequest.source.branch,
         headSha: pullRequest.source.sha,
         platform: 'bitbucket',
+        providerRepositoryId: selectedRepository.uuid,
         triggerSource: 'webhook',
       });
       await completeBitbucketWebhookEventInTransaction(tx, event, observation);
@@ -524,6 +571,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   await interruptCancelledReviews(transactionResult.cancelledReviews);
   await settleCancelledReviews(transactionResult.cancelledReviews);
+  if (transactionResult.branchExclusionScope) {
+    logBranchExclusionSkip(reviewScope, transactionResult.branchExclusionScope);
+  }
   if (transactionResult.created) {
     if (transactionResult.reviewId) {
       // Best-effort ledger admission (P1-A-07c): the review row already

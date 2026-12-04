@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
-import { UtsScopeSchema } from './token';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from './scopes';
+import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, UtsScopeSchema } from './token';
 
 /**
  * The CI token exchange at the UTS token endpoint (design 5.3, 5.5 and 6.2; RFC 8693). A GitHub
@@ -24,6 +25,47 @@ export const GITHUB_ACTIONS_ISSUER = 'https://token.actions.githubusercontent.co
 
 /** Design 5.3: a CI token lives at most 1 hour; each trust policy sets its own lifetime up to it. */
 export const UTS_CI_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+
+/** The complete producer and receiver allowlist for the dedicated Gateway CI grant. */
+export const GATEWAY_CI_INFERENCE = {
+  repository: 'Kilo-Org/kilocode',
+  repositoryId: '946087422',
+  repositoryOwnerId: '201822503',
+  environment: 'agent',
+  ref: 'refs/heads/main',
+  scope: KILO_GATEWAY_INFERENCE_SCOPE,
+  lifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  policies: {
+    'ci-kilocode-docs-sync': {
+      workflowRef: 'Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main',
+      events: ['schedule', 'workflow_dispatch'],
+    },
+    'ci-kilocode-v2-port-tracker': {
+      workflowRef: 'Kilo-Org/kilocode/.github/workflows/v2-port-tracker.yml@refs/heads/main',
+      events: ['push', 'workflow_dispatch'],
+    },
+  },
+} as const;
+
+export type GatewayCiClientId = keyof typeof GATEWAY_CI_INFERENCE.policies;
+
+export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClientId {
+  return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
+}
+
+export const GATEWAY_CI_BOT_WORKLOADS = [
+  'ci-kilocode-docs-sync',
+  'ci-kilocode-v2-port-tracker',
+  'ci-kilocode-landing-review-bot',
+] as const;
+
+export function isGatewayCiBotWorkload(value: string): boolean {
+  return GATEWAY_CI_BOT_WORKLOADS.some(workload => workload === value);
+}
+
+export function gatewayCiBotAccountId(organizationId: string): string {
+  return `bot-ci-${organizationId.toLowerCase()}`;
+}
 
 /** The success answer (RFC 8693 section 2.2.1). No refresh token is issued. */
 export const CiTokenResponseSchema = z.strictObject({

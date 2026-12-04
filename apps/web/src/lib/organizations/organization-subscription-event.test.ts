@@ -32,13 +32,14 @@ if (STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID?.trim() === '') {
 // organization-seats.ts can verify the existing subscription without hitting
 // the real Stripe API. Return ended_at: null so the guard treats the existing
 // subscription as still active and rejects the duplicate.
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       retrieve: jest.fn().mockResolvedValue({ ended_at: null }),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 function createMockSubscription(overrides: Partial<Stripe.Subscription> = {}): Stripe.Subscription {
   const baseSubscription = {

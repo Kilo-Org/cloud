@@ -1,6 +1,7 @@
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './internal-service-token-audiences';
+import { sha256Hex } from './sha256';
 
 export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io';
 export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
@@ -9,6 +10,30 @@ export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
 export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
 export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
+export const SESSION_SYNC_LIVE_AUDIENCE = 'session-sync-live';
+export const SESSION_SYNC_LIVE_PURPOSE = 'stream';
+export const SESSION_SYNC_NOTIFICATION_RESOURCE = 'notifications:viewer';
+export const sessionSyncLiveRoleSchema = z.enum(['runner', 'viewer', 'controller']);
+export type SessionSyncLiveRole = z.infer<typeof sessionSyncLiveRoleSchema>;
+
+export function sessionSyncPresenceResource(role: SessionSyncLiveRole): string {
+  return `presence:${role}`;
+}
+
+// Hash the exact ID so even long and non-ASCII session IDs fit the issuer's resource format.
+export async function sessionSyncRelayResource(
+  role: SessionSyncLiveRole,
+  sessionID: string
+): Promise<string> {
+  return `relay:${role}:${await sha256Hex(sessionID)}`;
+}
+
+export const sessionSyncLiveResourceSchema = z.union([
+  z.literal(SESSION_SYNC_NOTIFICATION_RESOURCE),
+  z.templateLiteral(['presence:', sessionSyncLiveRoleSchema]),
+  z.templateLiteral(['relay:', sessionSyncLiveRoleSchema, ':', z.string().regex(/^[a-f0-9]{64}$/)]),
+]);
+
 export const cloudAgentSyncAuthorizationSchema = z.strictObject({
   userID: z.string().min(1).max(256),
   organizationID: z.uuid().optional(),
@@ -16,12 +41,21 @@ export const cloudAgentSyncAuthorizationSchema = z.strictObject({
 });
 
 export type CloudAgentSyncAuthorization = z.infer<typeof cloudAgentSyncAuthorizationSchema>;
+export const hostedRunnerInstanceIDSchema = z.templateLiteral(['hosted-', z.uuid()]);
+export const cloudAgentRunnerAuthorizationSchema = cloudAgentSyncAuthorizationSchema.extend({
+  instanceID: hostedRunnerInstanceIDSchema,
+});
+export type CloudAgentRunnerAuthorization = z.infer<typeof cloudAgentRunnerAuthorizationSchema>;
 export type CloudAgentSyncAuthorizationBinding = {
   authorizeUpload(input: {
     handle: string;
     sessionID?: string;
     originProof?: string;
   }): Promise<CloudAgentSyncAuthorization | null>;
+  authorizePresenceRunner?(input: {
+    handle: string;
+    originProof: string;
+  }): Promise<CloudAgentRunnerAuthorization | null>;
 };
 
 /** Classification only. The Cloud Agent binding verifies the signature and current runtime fence. */

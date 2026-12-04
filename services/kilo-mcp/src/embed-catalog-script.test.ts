@@ -141,7 +141,7 @@ describe('ensureIndex', () => {
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0);
   });
 
-  it('surfaces API errors with their HTTP status', async () => {
+  it('surfaces the HTTP status, numeric code and message for an API error', async () => {
     const fetchImpl = async () => ({
       ok: false,
       status: 403,
@@ -152,7 +152,7 @@ describe('ensureIndex', () => {
     });
     await expect(ensureIndex({ ...ENV, catalog: {}, fetchImpl })).rejects.toThrow(CfApiError);
     await expect(ensureIndex({ ...ENV, catalog: {}, fetchImpl })).rejects.toThrow(
-      'authentication error'
+      'failed (HTTP 403): code 10000: authentication error'
     );
   });
 });

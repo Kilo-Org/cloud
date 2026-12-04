@@ -70,7 +70,10 @@ describe('networkKey', () => {
 });
 
 describe('sign-in keys', () => {
-  const key = currentSignInContextKey();
+  let key: SignInContextKey;
+  beforeAll(async () => {
+    key = await currentSignInContextKey();
+  });
 
   test('hash to keyed HMAC-SHA-256 hex, differently per user and kind', () => {
     const one = hashSignInKey(key, 'user-a', 'network', 'DE 203.0.0.0/16');
@@ -137,8 +140,8 @@ async function kinds(userId: string) {
   return (await rows(userId)).map(row => row.kind).sort();
 }
 
-function laptopHash(userId: string) {
-  return hashSignInDevice(currentSignInContextKey(), userId, {
+async function laptopHash(userId: string) {
+  return hashSignInDevice(await currentSignInContextKey(), userId, {
     kind: 'browser_cookie',
     secret: 'laptop',
   });
@@ -174,7 +177,7 @@ describe('recordSignInContext', () => {
     });
     const recorded = await rows(user.id);
     expect(recorded.map(row => row.kind).sort()).toEqual(['device', 'history', 'network']);
-    const keyId = currentSignInContextKey().id;
+    const keyId = (await currentSignInContextKey()).id;
     expect(recorded.every(row => row.key_id === keyId)).toBe(true);
     expect(recorded.find(row => row.kind === 'history')?.key_hash).toBe(keyId);
   });
@@ -254,7 +257,7 @@ describe('recordSignInContext', () => {
 
   test('a first sign-in waits for one in flight and is decided against its rows', async () => {
     const user = await insertTestUser();
-    const key = currentSignInContextKey();
+    const key = await currentSignInContextKey();
     const seenAt = start.toISOString();
 
     // A first sign-in in flight: it holds the user row, as the check does,
@@ -271,7 +274,7 @@ describe('recordSignInContext', () => {
       const row = { user_id: user.id, key_id: key.id, first_seen_at: seenAt, last_seen_at: seenAt };
       await tx.insert(user_sign_in_contexts).values([
         { ...row, kind: 'history', key_hash: key.id },
-        { ...row, kind: 'device', key_hash: laptopHash(user.id) ?? '' },
+        { ...row, kind: 'device', key_hash: (await laptopHash(user.id)) ?? '' },
         {
           ...row,
           kind: 'network',
@@ -314,7 +317,7 @@ describe('recordSignInContext', () => {
 
   test('a capped sign-in records nothing, so its context can notify after the cap', async () => {
     const user = await insertTestUser();
-    const key = currentSignInContextKey();
+    const key = await currentSignInContextKey();
     await signIn(user.id, 'laptop', 'DE 203.0.0.0/16', start);
     await signIn(user.id, 'stranger-1', 'US 192.0.0.0/16', at(HOUR));
 
@@ -361,7 +364,8 @@ describe('recordSignInContext', () => {
     await expect(signIn(user.id, 'laptop', 'US 192.0.0.0/16', at(95 * DAY))).resolves.toEqual({
       kind: 'new_device_new_network',
     });
-    const laptop = (await rows(user.id)).find(row => row.key_hash === laptopHash(user.id));
+    const knownHash = await laptopHash(user.id);
+    const laptop = (await rows(user.id)).find(row => row.key_hash === knownHash);
     expect(new Date(laptop?.last_seen_at ?? 0).getTime()).toBe(at(95 * DAY).getTime());
   });
 
@@ -392,7 +396,7 @@ describe('recordSignInContext', () => {
       'history',
       'network',
     ]);
-    expect(byKey[currentSignInContextKey().id]).toHaveLength(3);
+    expect(byKey[(await currentSignInContextKey()).id]).toHaveLength(3);
   });
 
   test.each([
@@ -497,7 +501,10 @@ describe('recordSignInContext', () => {
 });
 
 describe('pruneSignInContexts', () => {
-  const key = currentSignInContextKey();
+  let key: SignInContextKey;
+  beforeAll(async () => {
+    key = await currentSignInContextKey();
+  });
 
   beforeEach(async () => {
     // The prune is table-wide: start each case from an empty table.
@@ -571,7 +578,7 @@ describe('pruneSignInContexts', () => {
 
   test('skips a row a sign-in holds, instead of waiting on it', async () => {
     const user = await insertTestUser();
-    const laptop = laptopHash(user.id);
+    const laptop = await laptopHash(user.id);
     await signIn(user.id, 'laptop', 'DE 203.0.0.0/16', start);
 
     const holderPid = Promise.withResolvers<number>();

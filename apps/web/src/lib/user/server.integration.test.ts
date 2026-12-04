@@ -36,7 +36,7 @@ describe('getUserFromAuth', () => {
       api_token_pepper: 'pre-grant-pepper',
     });
 
-    const preGrantToken = generateApiToken(target, undefined, {
+    const preGrantToken = await generateApiToken(target, undefined, {
       expiresIn: TOKEN_EXPIRY.thirtyDays,
     });
     mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${preGrantToken}` }));

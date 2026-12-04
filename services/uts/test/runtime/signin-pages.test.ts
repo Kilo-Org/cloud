@@ -12,8 +12,10 @@ import type { PendingDevice } from '../../src/signin/store';
 
 const RP_ID = 'app.kilo.ai';
 const PASSKEY_CONNECT = "connect-src 'self' https://app.kilo.ai/.well-known/webauthn;";
+const APPROVAL_SESSION = 'a'.repeat(43);
 
 const device: PendingDevice = {
+  accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
   createdAt: new Date('2026-11-26T10:00:00Z'),
@@ -36,6 +38,7 @@ function choices(
     providers: [],
     email: methods.email,
     sso: false,
+    device: null,
   };
 }
 
@@ -49,8 +52,8 @@ describe('sign-in page policy', () => {
     for (const response of [
       signInPage(choices({ email: RECORDING_EMAIL })),
       passkeysPage(RP_ID),
-      deviceApprovalPage('ABCD-EFGH', 'link', 'Kilo', device, RP_ID),
-      deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID),
+      deviceApprovalPage('ABCD-EFGH', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION),
     ]) {
       const policy = response.headers.get('Content-Security-Policy');
       expect(policy).toContain(PASSKEY_CONNECT);
@@ -89,7 +92,7 @@ describe('sign-in page policy', () => {
       '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
     );
     expect(html).toContain(
-      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response"></div>'
+      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark" data-size="compact"></div>'
     );
     for (const page of [
       signInPage(choices({ email: RECORDING_EMAIL })),
@@ -117,9 +120,9 @@ describe('passkey fallback markup', () => {
     const html = await signInPage(choices({ email: RECORDING_EMAIL })).text();
     expect(html).toContain('<body data-page="sign-in" data-rp-id="app.kilo.ai">');
     expect(html).toContain(
-      '<p id="passkey-unavailable" role="alert" hidden>This browser cannot use a Kilo passkey on this page. Sign in another way below.</p>'
+      '<p id="passkey-unavailable" class="notice notice-warning" role="alert" hidden>This browser cannot use a Kilo passkey on this page. Sign in another way below.</p>'
     );
-    expect(html).toContain('<div data-passkey>');
+    expect(html).toContain('<div class="stack" data-passkey>');
   });
 
   it('tells a sign-in page without other methods to change the browser', async () => {
@@ -130,13 +133,29 @@ describe('passkey fallback markup', () => {
   it('marks the passkey-only controls of the add and approve pages', async () => {
     const passkeys = await passkeysPage(RP_ID).text();
     expect(passkeys).toContain('This browser cannot add a passkey for your Kilo account');
-    expect(passkeys).toMatch(/<div data-passkey>\n<label for="passkey-name">/);
-    const link = await deviceApprovalPage('ABCD-EFGH', 'link', 'Kilo', device, RP_ID).text();
+    expect(passkeys).toMatch(
+      /<div class="stack" data-passkey>\n<div class="field">\n<label for="passkey-name">/
+    );
+    const link = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'link',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION
+    ).text();
     expect(link).toContain(
       '<button type="button" id="device-approve" data-passkey>Approve</button>'
     );
     expect(link).toContain('cannot approve a code that came in a link');
-    const typed = await deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID).text();
+    const typed = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION
+    ).text();
     expect(typed).toContain('<button type="button" id="device-approve">Approve</button>');
     expect(typed).toContain('more than 10 minutes ago');
   });
@@ -145,5 +164,36 @@ describe('passkey fallback markup', () => {
     const html = await deviceCodeEntryPage(null, null).text();
     expect(html).not.toContain('data-rp-id');
     expect(html).not.toContain('passkey-unavailable');
+  });
+});
+
+describe('device sign-in markup', () => {
+  it('escapes the signed-in account email as text', async () => {
+    const accountEmail = `<b>&"'@example.test`;
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, accountEmail },
+      RP_ID,
+      APPROVAL_SESSION
+    ).text();
+    expect(html).toContain('Signed in as <strong>&lt;b&gt;&amp;&quot;&#39;@example.test</strong>');
+    expect(html).not.toContain(accountEmail);
+  });
+
+  it("gives only the device page's email form the tab's code field, and returns to /device", async () => {
+    const device = await signInPage({
+      ...choices({ email: RECORDING_EMAIL }),
+      returnTo: '/device',
+      device: { handoff: 'BCDF-GHJK' },
+    }).text();
+    expect(device).toContain(
+      '<input type="hidden" name="return_to" value="/device">\n<input type="hidden" id="email-device-code" name="device_code" value="">'
+    );
+    expect(device).toContain('<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>');
+    const other = await signInPage(choices({ email: RECORDING_EMAIL })).text();
+    expect(other).not.toContain('device_code');
+    expect(other).not.toContain('device-code-handoff');
   });
 });

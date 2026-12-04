@@ -427,7 +427,7 @@ describe('POST /api/auth/native/exchange', () => {
           outcome: 'success',
           method: 'human_bearer',
           metadata: { client: 'native', exchange: true },
-          subject_email_hash: authAuditEmailHash(email),
+          subject_email_hash: await authAuditEmailHash(email),
         }),
       ]);
       const recorded = JSON.stringify({ rows, events });

@@ -8,10 +8,7 @@ import type {
   CreditCategoriesApiResponse,
 } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
-import {
-  promoCreditCategories,
-  promoCreditCategoriesByKey,
-} from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 
@@ -53,6 +50,11 @@ export async function GET(
       .where(whereCondition)
       .groupBy(credit_transactions.credit_category)
   ).sort((a, b) => b.total_dollars_last_week - a.total_dollars_last_week);
+
+  const promoCreditCategories = await getPromoCreditCategories();
+  const promoCreditCategoriesByKey = new Map(
+    promoCreditCategories.map(category => [category.credit_category, category])
+  );
 
   const creditCategoriesWithCounts: GuiCreditCategoryStatistics[] = creditCategoryStats.map(
     stats => {

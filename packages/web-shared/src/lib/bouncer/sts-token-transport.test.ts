@@ -81,6 +81,26 @@ function stsCalls(): MintRequest[] {
     .map(([, init]) => JSON.parse(init?.body as string) as MintRequest);
 }
 
+function expectNoBouncerSend(): void {
+  expect(
+    bouncerCalls().map(headers => ({
+      bearer: headers.has('authorization'),
+      legacy: headers.has('x-internal-api-key'),
+    }))
+  ).toEqual([]);
+}
+
+async function drainBackgroundMints(): Promise<void> {
+  // A route's read can register more work as it settles, including sibling-scope mints.
+  const work = jest.mocked(waitUntil).mock.calls;
+  let drained = 0;
+  while (drained < work.length) {
+    const pending = work.slice(drained);
+    drained = work.length;
+    await Promise.allSettled(pending.map(([promise]) => promise));
+  }
+}
+
 beforeEach(() => {
   mockStsUrl = STS_ISSUERS.production;
   mockExchangeHeld = true;
@@ -111,8 +131,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // A mint the call stopped waiting for runs on under `waitUntil`; let it end on the faked fetch.
-  await Promise.allSettled(jest.mocked(waitUntil).mock.calls.map(([promise]) => promise));
+  await drainBackgroundMints();
   global.fetch = realFetch;
   globalThis.__kilocodeBouncerAuth = undefined;
   setRuntime(savedRuntime);
@@ -172,6 +191,65 @@ describe('the installed Bouncer auth with the real transport', () => {
     }
   });
 
+  it('does not send a decide when a cold exchange exceeds the STS token wait', async () => {
+    mockExchangeHeld = false;
+    const exchange = Promise.withResolvers<string>();
+    mockIdentity.mockReturnValueOnce(exchange.promise);
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const request = { requestId: 'r-cold', tier: 'anonymous', ip: '203.0.113.7' } as const;
+      // Hold the exchange open until decide finishes its own wait.
+      const verdict = await decide(request, { timeoutMs: 1_000 });
+      expect(mockIdentity).toHaveBeenCalledTimes(1);
+      expect(stsCalls()).toEqual([]);
+      expectNoBouncerSend();
+      expect(verdict).toBeNull();
+      expect(log).toHaveBeenCalledWith('[bouncer] request failed', {
+        path: '/api/v1/decide',
+        status: null,
+        error: 'sts_token_unavailable',
+      });
+
+      exchange.resolve(IDENTITY_TOKEN);
+      mockExchangeHeld = true;
+      await drainBackgroundMints();
+      await expect(
+        decide({ ...request, requestId: 'r-warm' }, { timeoutMs: 1_000 })
+      ).resolves.toEqual({ enforced: false, spendWatch: false, flags: [] });
+      expect(bouncerCalls()).toHaveLength(1);
+      const [headers] = bouncerCalls();
+      expect(headers.get('authorization')).toBe('Bearer sts-decide-token');
+      expect(headers.has('x-internal-api-key')).toBe(false);
+    } finally {
+      exchange.resolve(IDENTITY_TOKEN);
+      mockExchangeHeld = true;
+      log.mockRestore();
+    }
+  });
+
+  it('does not send a decide when the STS mint answers unavailable', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ status: 'unavailable', retryAfterSeconds: 1 }, { status: 503 })
+    );
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const verdict = await decide(
+        { requestId: 'r-unavailable', tier: 'anonymous', ip: '203.0.113.7' },
+        { timeoutMs: 1_000 }
+      );
+      expect(stsCalls()).toEqual([{ tokens: [{ audience: 'bouncer', scope: 'bouncer:decide' }] }]);
+      expectNoBouncerSend();
+      expect(verdict).toBeNull();
+      expect(log).toHaveBeenCalledWith('[bouncer] request failed', {
+        path: '/api/v1/decide',
+        status: null,
+        error: 'sts_token_unavailable',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([600, 1_200])(
     'gets a signup its token inside 1,500 ms behind a %i ms exchange, with no jitter',
     async exchangeMs => {
@@ -221,34 +299,44 @@ describe('the installed Bouncer auth with the real transport', () => {
       return await stsAnswers(input, init);
     });
     const started = Date.now();
+    const results = [];
     for (let row = 0; row < 3; row += 1) {
-      await deliverUsageEventWireBody({ requestId: `r-outbox-${row}` });
+      results.push(await deliverUsageEventWireBody({ requestId: `r-outbox-${row}` }));
     }
-    // Three rows, each sent at once: well under one 250 ms token wait in total.
+    // Three rows, all returning in under one token wait, without contacting the receiver.
     expect(Date.now() - started).toBeLessThan(200);
-    expect(bouncerCalls()).toHaveLength(3);
-    for (const headers of bouncerCalls()) expect(headers.get('authorization')).toBeNull();
+    expectNoBouncerSend();
+    expect(results).toEqual(
+      Array.from({ length: 3 }, () => ({
+        delivered: false,
+        permanent: false,
+        status: null,
+        error: 'sts_token_unavailable',
+      }))
+    );
+    await drainBackgroundMints();
+    await expect(deliverUsageEventWireBody({ requestId: 'r-outbox-0' })).resolves.toEqual({
+      delivered: true,
+      status: 200,
+    });
+    expect(bouncerCalls()).toHaveLength(1);
+    const [headers] = bouncerCalls();
+    const scope = stsCalls()[0]?.tokens[0]?.scope;
+    expect(scope).toBe('bouncer:usage.write');
+    expect(headers.get('authorization')).toBe(
+      `Bearer sts-${scope?.slice('bouncer:'.length)}-token`
+    );
+    expect(headers.has('x-internal-api-key')).toBe(false);
   });
 
-  it('sends an outbox delivery without a credential while its token is not held yet', async () => {
-    const fetchWithSts = mockFetch.getMockImplementation();
-    if (!fetchWithSts) throw new Error('no fetch stand-in');
-    mockFetch.mockImplementation(async (input, init) =>
-      urlOf(input).startsWith('https://bouncer.kiloapps.io/') &&
-      !new Headers(init?.headers).has('authorization')
-        ? new Response(null, { status: 401 })
-        : await fetchWithSts(input, init)
-    );
+  it('does not send an outbox delivery while its token is not held yet, and lets the outbox retry', async () => {
     await expect(deliverUsageEventWireBody({ requestId: 'r-3' })).resolves.toEqual({
       delivered: false,
       permanent: false,
-      status: 401,
-      error: 'http_401',
+      status: null,
+      error: 'sts_token_unavailable',
     });
-    const [headers] = bouncerCalls();
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBeNull();
-    expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
+    expectNoBouncerSend();
   });
 
   it('never presents its identity to the STS of another environment', async () => {
@@ -258,13 +346,11 @@ describe('the installed Bouncer auth with the real transport', () => {
     await decide({ requestId: 'r-4', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 });
     expect(stsCalls()).toEqual([]);
     expect(mockIdentity).not.toHaveBeenCalled();
-    const [headers] = bouncerCalls();
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBeNull();
+    expectNoBouncerSend();
   });
 
   it.each([
-    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.development],
+    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
     ['staging', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
   ])(
     'makes no STS or Bouncer call from %s deployment, even with its own STS_URL',
@@ -302,7 +388,7 @@ describe('createBouncerTransportFor', () => {
     [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, STS_ISSUERS.staging],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.production],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.development],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
   ])('refuses %j with STS_URL %s', (runtime, stsUrl) => {
     connect.mockClear();
     expect(() => createBouncerTransportFor({ runtime, stsUrl, connect })).toThrow(
@@ -315,7 +401,7 @@ describe('createBouncerTransportFor', () => {
     expect(() =>
       createBouncerTransportFor({
         runtime: { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
-        stsUrl: STS_ISSUERS.development,
+        stsUrl: STS_ISSUERS.staging,
         connect,
       })
     ).toThrow(BouncerStsConfigError);

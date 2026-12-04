@@ -35,6 +35,7 @@ import {
 import Link from 'next/link';
 import { toast } from 'sonner';
 import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
 function BulkBlockTab() {
   const [rawIds, setRawIds] = useState('');
@@ -42,17 +43,21 @@ function BulkBlockTab() {
   const [result, setResult] = useState<BulkBlockResponse | null>(null);
 
   const ids = useMemo(() => [...new Set(rawIds.split(/\s+/).filter(Boolean))], [rawIds]);
+  const exceedsLimit = ids.length > BULK_BLOCK_MAX_IDENTIFIERS;
 
   const mutation = useMutation<BulkBlockResponse>({
     mutationFn: async () => {
       const res = await adminFetch('/admin/api/abuse/bulk-block', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kilo_user_emails_or_ids: ids.slice(0, 2000), block_reason: reason }),
+        body: JSON.stringify({ kilo_user_emails_or_ids: ids, block_reason: reason }),
       });
       return res.json() as Promise<BulkBlockResponse>;
     },
-    onSuccess: setResult,
+    onSuccess: response => {
+      setResult(response);
+      if (!response.success && response.batchFailure) setRawIds(response.foundIds.join('\n'));
+    },
     onError: err => setResult({ success: false, error: err.message, foundIds: [] }),
   });
 
@@ -67,11 +72,21 @@ function BulkBlockTab() {
             placeholder="e.g.&#10;usr_123 usr_456&#10;usr_789"
             value={rawIds}
             onChange={e => setRawIds(e.target.value)}
+            disabled={mutation.isPending}
             rows={8}
           />
           <div className="text-muted-foreground text-xs">
-            Parsed {ids.length.toLocaleString()} unique ids / emails (no more than 10 000).
+            Parsed {ids.length.toLocaleString()} unique IDs or emails. Limit:{' '}
+            {BULK_BLOCK_MAX_IDENTIFIERS.toLocaleString()} per request.
           </div>
+          {exceedsLimit && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                Split the list into requests of at most{' '}
+                {BULK_BLOCK_MAX_IDENTIFIERS.toLocaleString()} IDs or emails.
+              </AlertDescription>
+            </Alert>
+          )}
         </div>
 
         <div className="space-y-2">
@@ -89,13 +104,13 @@ function BulkBlockTab() {
                 setResult(null);
                 mutation.mutate();
               }}
-              disabled={!ids.length || !reason.trim() || mutation.isPending}
+              disabled={!ids.length || exceedsLimit || !reason.trim() || mutation.isPending}
               variant="destructive"
             >
               {mutation.isPending ? 'Blocking…' : 'Bulk Block'}
             </Button>
 
-            {result && !result.success && result.foundIds.length > 0 && (
+            {result && !result.success && !result.batchFailure && result.foundIds.length > 0 && (
               <Button
                 variant="outline"
                 onClick={() => {
@@ -118,7 +133,10 @@ function BulkBlockTab() {
             <Alert className="mt-2">
               <AlertDescription>
                 Updated {result.updatedCount.toLocaleString()} users with reason &ldquo;
-                {reason.trim()}&rdquo;.
+                {reason.trim()}&rdquo;. Already blocked:{' '}
+                {result.alreadyBlockedCount.toLocaleString()}.
+                {result.skippedCount > 0 &&
+                  ` No longer eligible: ${result.skippedCount.toLocaleString()}.`}
               </AlertDescription>
             </Alert>
           )}

@@ -7,9 +7,8 @@ import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
 import { logger, withLogTags } from './util/logger';
 import { formatError } from '@kilocode/worker-utils';
-import { authMiddleware } from './auth';
+import { authMiddleware, kiloChatUserGate } from './auth';
 import { botAuthMiddleware } from './auth-bot';
-import { internalApiMiddleware } from './auth-internal';
 import type { AuthContext } from './auth';
 import { decodeConversationCursor, type ConversationCursor } from '@kilocode/kilo-chat';
 import { registerConversationRoutes } from './routes/conversations';
@@ -78,6 +77,15 @@ app.use('*', async (c, next) => {
 
 app.get('/health', c => c.json({ ok: true }));
 
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  kiloChatUserGate.metadata({
+    mode: c.env.USER_BEARER_ACCEPT,
+    environment: c.env.WORKER_ENV,
+    feed: c.env.UTS_FEED,
+  })
+);
+
 app.use('/v1/*', authMiddleware);
 registerConversationRoutes(app);
 registerSandboxReadRoutes(app);
@@ -109,9 +117,9 @@ app.get('/v1/attachments/:id/url', handleAttachmentGetUrl);
 app.use('/bot/v1/sandboxes/:sandboxId/*', botAuthMiddleware);
 registerBotRoutes(app);
 
-// Internal HTTP routes — `x-internal-api-key` shared-secret auth, called
-// server-to-server by trusted callers (e.g. the Next.js cloud web app).
-app.use('/internal/*', internalApiMiddleware);
+// Internal HTTP routes, called server-to-server by trusted callers (e.g. the Next.js cloud web
+// app). `registerInternalRoutes` mounts their auth: post-message-as-user's own guard on that
+// operation, then the `x-internal-api-key` shared-secret middleware on the rest of `/internal/*`.
 registerInternalRoutes(app);
 
 export class KiloChatService extends WorkerEntrypoint<Env> {

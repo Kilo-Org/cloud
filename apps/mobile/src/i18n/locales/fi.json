@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Kirjaudu ChatGPT-tilillä)",
         "xiaomi": "Xiaomi (käytön mukaan)",
-        "zai": "Z.ai (käytön mukaan)",
-        "bedrockByok": "Amazon Bedrock (suora laskutus)",
-        "vertexByok": "Google Vertex AI (suora laskutus)"
+        "zai": "Z.ai (käytön mukaan)"
       },
       "modelMappings": "Mallien vastaavuudet",
       "modelMappingsDescription": "Ohjaa yhdyskäytävän malli mukautettuun käyttöönoton nimeen.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Asenna Kilon GitHub-sovellus, niin voit synkronoida Dependabot-hälytykset automaattisesti ja hallinnoida koodivarastojesi tietoturvahavaintoja.",
-      "connectOwnerOnly": "Pyydä organisaation omistajaa tai ylläpitäjää yhdistämään {{platform}}.",
       "connectTitle": "Aloita yhdistämällä GitHub",
       "couldNotLoad": "Tietoturva-agenttia ei voitu ladata",
       "installApp": "Asenna GitHub-sovellus",
@@ -4985,9 +4982,9 @@
     "topModels": "Käytetyimmät mallit",
     "topFeatures": "Käytetyimmät ominaisuudet",
     "emptyTitle": "Ei käyttöä tällä aikavälillä",
-    "unavailableTitle": "Käyttö ei ole saatavilla",
-    "unavailableDescription": "Käyttöä ei ole määritetty tälle työtilalle. Ota yhteyttä tukeen, jos käytön pitäisi näkyä tässä.",
     "orgSelfNotice": "Näet oman käyttösi tässä organisaatiossa.",
+    "historyPartialNotice": "Käyttö ennen päivämäärää {{date}} ei ole vielä saatavilla, joten nämä summat voivat olla puutteellisia.",
+    "historyNotBuiltNotice": "Käyttöhistoria ei ole vielä saatavilla.",
     "viewDetails": "Näytä käytön tiedot",
     "orgSelfEntryTitle": "Sinun käyttösi"
   },

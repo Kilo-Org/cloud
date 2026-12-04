@@ -5,9 +5,8 @@ import { attested } from './harness';
 
 export const MIGRATIONS = 'packages/db/src/migrations';
 export const CODEOWNERS =
-  '# Database migrations\n/packages/db/src/migrations/  @eshurakov @iscekic @chrarnoldus @johnnyeric\n';
+  '# Database migrations\n/packages/db/src/migrations/  @iscekic @eshurakov @intentionally-left-nil @chrarnoldus\n';
 export const PR_AUTHOR = 99_001;
-export const ESHURAKOV = 54751;
 
 export function journalText(tags: readonly string[]): string {
   return JSON.stringify({
@@ -46,7 +45,7 @@ export async function seedRepo(github: FakeGithub) {
   github.pulls.set(head, [
     { number: 7, mergedAt: '2026-11-26T10:00:00Z', baseRef: 'main', authorId: PR_AUTHOR },
   ]);
-  github.reviews.set(7, [{ userId: ESHURAKOV, state: 'APPROVED', commitId: branch }]);
+  github.reviews.set(7, [{ userId: 6687139, state: 'APPROVED', commitId: branch }]);
   return { base, branch, head };
 }
 

@@ -1,12 +1,8 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { STS_O11Y_ALERTING_READ, STS_O11Y_ALERTING_WRITE } from '@kilocode/sts-contracts';
 import {
-  STS_O11Y_ALERTING_READ,
-  STS_O11Y_ALERTING_WRITE,
-  type StsEnvironment,
-} from '@kilocode/sts-contracts';
-import {
-  stsServiceToken,
+  stsServiceTokenFrom,
   stsTokenFailure,
   type StsTokenFailure,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -33,15 +29,16 @@ export type O11yAlertingToken =
   | { kind: 'failed'; failure: StsTokenFailure };
 
 /**
- * The token for one alerting request: held, or one mint within the token client's attempt timeout.
- * An admin is waiting on the answer, so it waits for the mint rather than dropping the request.
+ * The token for one alerting request from `issuer`: held, or one mint within the token client's
+ * attempt timeout. An admin is waiting on the answer, so it waits for the mint rather than dropping
+ * the request.
  */
 export async function o11yAlertingToken(
-  environment: StsEnvironment,
+  issuer: string,
   method: O11yAlertingMethod
 ): Promise<O11yAlertingToken> {
   try {
-    return { kind: 'token', token: await stsServiceToken(environment, SCOPE_OF_METHOD[method]) };
+    return { kind: 'token', token: await stsServiceTokenFrom(issuer, SCOPE_OF_METHOD[method]) };
   } catch (error) {
     return { kind: 'failed', failure: stsTokenFailure(error) };
   }

@@ -41,20 +41,32 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
+    // Contracted admin routes (/admin/attribution-events, /admin/debug-data, DELETE /admin/attribution/:id)
+    // accept the production STS `web` bearer alongside `X-Admin-Secret` (src/util/admin-credential.ts);
+    // /admin/health and /admin/attributions remain legacy-only. Wrangler inherits no vars into env.dev,
+    // so these settings apply to production only.
+    "AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",
   },
   "services": [
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and ADMIN_SECRET. Nothing reads it while
-    // SECRETS_SOURCE is `secrets-store`.
+    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and AI_ATTRIBUTION_ADMIN_SECRET. The Secrets
+    // Store bindings remain available for rollback.
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "kilo-ai-attribution" },
+    },
+    // The revocation feed of the user routes' UTS arm (src/util/auth.ts). The feed admits this
+    // deployed name in production (services/uts-feed/src/reader.ts). The binding stays unused
+    // while USER_BEARER_ACCEPT is unset, which is `legacy-only`.
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "kilo-ai-attribution" },
     },
   ],
@@ -133,6 +145,17 @@
           "binding": "HYPERDRIVE",
           "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
+        },
+      ],
+      // Local development binds the local feed deployment only, under this block's own deployed
+      // name (`<name>-dev`, the name Wrangler deploys an environment block as). The STS broker
+      // above stays out of it, because `SECRETS_SOURCE` selects where its reads go.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "kilo-ai-attribution-dev" },
         },
       ],
       "ratelimits": [

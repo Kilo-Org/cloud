@@ -18,12 +18,11 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import type Stripe from 'stripe';
 
 // Mock Stripe client to avoid API calls in tests
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     paymentMethods: {
       retrieve: jest.fn(),
     },
@@ -38,8 +37,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
         expire: jest.fn().mockResolvedValue({}),
       },
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 describe('organization auto-top-up router', () => {
   let ownerUser: User;

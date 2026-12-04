@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
   }
   try {
     const oauth = await exchangeGitHubOAuthCode(code, attempt.github_app_type, state.codeVerifier);
-    const credentials = getGitHubAppCredentials(attempt.github_app_type);
+    const credentials = await getGitHubAppCredentials(attempt.github_app_type);
     if (state.stage === 'discover') {
       const discovery = await discoverAuthorizedGitHubInstallations({
         accessToken: oauth.accessToken,

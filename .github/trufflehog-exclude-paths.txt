@@ -53,6 +53,17 @@ apps/web/src/app/api/organizations/\[id\]/guardrails/mcp-connections/route\.test
 # fixture path so the synthetic URI does not fail the scan.
 dev/seed/lib/db\.test\.ts
 
+# BYOK private provider fixtures. schema-types.test.ts asserts that a private provider base URL
+# with embedded credentials ("user:pass@llm.acme.example") is rejected. Exclude
+# the fixture path so the synthetic credential URLs do not fail the scan.
+packages/db/src/schema-types\.test\.ts
+
+# Generated MCP catalog. catalog.json holds the JSON schemas of procedure inputs.
+# The BYOK private provider credentials schema lists the field names of a Google service
+# account key ("type": "service_account", "private_key", ...) without values, which
+# the GCP detector reports. The file is generated from code and holds no values.
+services/kilo-mcp/catalog\.json
+
 # Sentry privacy fixtures use synthetic URL credentials to test sanitization.
 # Exclude this fixture path because the literal URI remains in branch history.
 services/cloud-agent-next/src/shared/sentry\.test\.ts
@@ -102,3 +113,22 @@ services/uts/test/runtime/pat\.test\.ts
 # commit stays in branch history. Exclude the fixture path so the historical
 # commit does not fail the scan.
 services/uts/test/repo/e2e-database-urls\.test\.ts
+
+# Vercel secret-export fixtures. The exporter tests name a database URL without a
+# credential-shaped value, but an earlier commit on this branch carried a literal
+# placeholder URI, and that commit stays in branch history. Exclude the fixture
+# paths so the historical commit does not fail the scan.
+scripts/secrets-migration/batch-copy/vercel-production-export\.test\.mjs
+scripts/secrets-migration/batch-copy/vercel-export-build\.test\.mjs
+
+# UTS migration-gate fixtures use only disposable Postgres containers with synthetic logins.
+# The credential-shaped fixture URLs remain in branch history.
+^services/uts/test/migration-gate\.sh$
+
+# GitLab review fixtures. The GitLab detector reads any 20-22 character word near
+# "gitlab" as a token, so it reports the identifier platformIntegrationId in
+# code-reviews.test.ts and the synthetic webhook secret "fixture-webhook-secret"
+# in validate-link/route.test.ts. Earlier commits on the branch carry both
+# fixtures, so exclude the fixture paths so those commits do not fail the scan.
+^apps/web/src/lib/code-reviews/db/code-reviews\.test\.ts$
+^apps/web/src/app/api/internal/work-grants/validate-link/route\.test\.ts$

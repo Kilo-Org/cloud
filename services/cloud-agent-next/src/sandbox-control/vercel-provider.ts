@@ -27,6 +27,7 @@ import type { ObserveResult } from './provider.js';
 import type { ProviderAdapter, ProviderCreateIntent } from './provider.js';
 import { ProviderCreationError, SandboxNetworkPolicyError } from './provider.js';
 import { CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { readControlWrapperLog } from './control-wrapper-log.js';
 
 const LOG_MAX_BYTES = 1024 * 1024;
 
@@ -239,7 +240,7 @@ export function createVercelProviderAdapter(deps: {
   };
 
   return {
-    environmentSnapshots: 'create',
+    environmentSnapshots: { provider: 'vercel', phase: 'create' },
     ensureBillingAdmission,
     describeRuntime(ref) {
       const parsed = decodeOwnedProviderRef(ref);
@@ -412,12 +413,15 @@ export function createVercelProviderAdapter(deps: {
       const parsed = decodeOwnedProviderRef(ref);
       if (parsed === null) return `vercel ${ref}`;
       try {
-        const bytes = await withTimeout(
-          restClient.readFile(parsed.sessionId, CONTROL_WRAPPER_LOG_PATH, LOG_MAX_BYTES),
+        return await withTimeout(
+          readControlWrapperLog(path =>
+            restClient
+              .readFile(parsed.sessionId, path, LOG_MAX_BYTES)
+              .then(bytes => new TextDecoder().decode(bytes))
+          ),
           DEADLINE_MS.stopAttempt,
           'Vercel sandbox logs timed out'
         );
-        return new TextDecoder().decode(bytes);
       } catch {
         return `vercel ${parsed.sessionId} logs unavailable`;
       }

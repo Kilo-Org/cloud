@@ -80,7 +80,7 @@ describe('GET /api/integrations/linear/connect', () => {
     );
 
     const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
-    expect(verifyOAuthState(state ?? null)).toEqual(
+    expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({
         owner: `user_${USER_ID}`,
         userId: USER_ID,
@@ -101,7 +101,7 @@ describe('GET /api/integrations/linear/connect', () => {
     );
     expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith('org-linear-123');
     const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
-    expect(verifyOAuthState(state ?? null)).toEqual(
+    expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({
         owner: 'org_org-linear-123',
         userId: USER_ID,
@@ -148,12 +148,12 @@ describe('GET /api/integrations/linear/connect', () => {
     );
 
     const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
-    expect(verifyOAuthState(state ?? null)).toEqual(
+    expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({
         owner: `user_${USER_ID}`,
         userId: USER_ID,
       })
     );
-    expect(verifyOAuthState(state ?? null)).not.toHaveProperty('returnTo');
+    expect(await verifyOAuthState(state ?? null)).not.toHaveProperty('returnTo');
   });
 });

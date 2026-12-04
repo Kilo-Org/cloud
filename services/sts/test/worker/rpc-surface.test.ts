@@ -10,13 +10,16 @@ import { SignerDO } from '../../src/dos/SignerDO';
 import { TokenKeySetDO } from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import {
+  getBundleId,
   getBundleStub,
   getDenialStub,
   getDeployTokenStub,
   getLeaseStub,
   getRefresherStub,
   getSignerStub,
+  getTokenKeySetId,
   getTokenKeySetStub,
+  getTokenSignerId,
   getTokenSignerStub,
 } from '../../src/dos/stubs';
 import { stubOfflineNetwork } from './manager';
@@ -37,7 +40,7 @@ type Surface = {
 const surfaces: Record<string, Surface> = {
   BundleDO: {
     prototype: BundleDO.prototype,
-    rpc: ['alarm', 'getBundle', 'putBundle'],
+    rpc: ['alarm', 'getBundle', 'putBundle', 'putBundleV2'],
     stub: () => getBundleStub(env, config, 'o11y'),
     internal: [['bundleKeys', []]],
   },
@@ -46,6 +49,7 @@ const surfaces: Record<string, Surface> = {
     rpc: [
       'alarm',
       'buildBundle',
+      'buildBundleV2',
       'ensureStarted',
       'refreshAll',
       'requestWebhookRefresh',
@@ -60,7 +64,7 @@ const surfaces: Record<string, Surface> = {
   },
   SignerDO: {
     prototype: SignerDO.prototype,
-    rpc: ['getJwks', 'signManagerToken'],
+    rpc: ['getJwks', 'signManagerAssertion', 'signManagerToken'],
     stub: () => getSignerStub(env, config),
     internal: [
       ['requireSigning', []],
@@ -93,10 +97,11 @@ const surfaces: Record<string, Surface> = {
   },
   TokenKeySetDO: {
     prototype: TokenKeySetDO.prototype,
-    rpc: ['alarm', 'invalidate', 'read'],
+    rpc: ['alarm', 'invalidate', 'read', 'signSnapshot'],
     stub: () => getTokenKeySetStub(env, config),
     internal: [
       ['build', ['']],
+      ['loadSnapshotKey', ['snapshot-v1']],
       ['rebuildOnce', ['']],
     ],
   },
@@ -133,6 +138,49 @@ function callableNames(prototype: object): string[] {
   }
   return [...names].sort();
 }
+
+describe('named Durable Object routing', () => {
+  it('preserves every existing ID and the three local identity checks', () => {
+    const name = config.environment;
+    const bundle = env.STS_BUNDLE_DO.idFromName(`${name}:o11y`);
+    const tokenSigner = env.STS_TOKEN_SIGNER_DO.idFromName(`${name}:2`);
+    const tokenKeySet = env.STS_TOKEN_KEY_SET_DO.idFromName(name);
+    expect(getBundleStub(env, config, 'o11y').id.equals(bundle)).toBe(true);
+    expect(getBundleId(env, config, 'o11y').equals(bundle)).toBe(true);
+    expect(getRefresherStub(env, config).id.equals(env.STS_REFRESHER_DO.idFromName(name))).toBe(
+      true
+    );
+    expect(getSignerStub(env, config).id.equals(env.STS_SIGNER_DO.idFromName(name))).toBe(true);
+    expect(getDenialStub(env, config).id.equals(env.STS_DENIAL_DO.idFromName(name))).toBe(true);
+    expect(getLeaseStub(env, config).id.equals(env.STS_LEASE_DO.idFromName(name))).toBe(true);
+    expect(
+      getDeployTokenStub(env, config).id.equals(env.STS_DEPLOY_TOKEN_DO.idFromName(name))
+    ).toBe(true);
+    expect(getTokenSignerStub(env, config, 2).id.equals(tokenSigner)).toBe(true);
+    expect(getTokenSignerId(env, config, 2).equals(tokenSigner)).toBe(true);
+    expect(getTokenKeySetStub(env, config).id.equals(tokenKeySet)).toBe(true);
+    expect(getTokenKeySetId(env, config).equals(tokenKeySet)).toBe(true);
+  });
+
+  it('scopes the namespace before creating a signer stub or computing its ID', () => {
+    const namespace = env.STS_TOKEN_SIGNER_DO;
+    const jurisdiction = vi.fn(() => namespace);
+    const binding = new Proxy(namespace, {
+      get(_target, property) {
+        if (property !== 'jurisdiction') throw new Error(`unscoped call: ${String(property)}`);
+        return jurisdiction;
+      },
+    });
+    const scopedEnv = { ...env, STS_TOKEN_SIGNER_DO: binding };
+    const scopedConfig = { ...config, jurisdiction: 'eu' as const };
+    expect(
+      getTokenSignerStub(scopedEnv, scopedConfig, 0).id.equals(
+        getTokenSignerId(scopedEnv, scopedConfig, 0)
+      )
+    ).toBe(true);
+    expect(jurisdiction.mock.calls).toEqual([['eu'], ['eu']]);
+  });
+});
 
 /** Awaited directly: handing the RPC promise to `expect(...).rejects` left an unhandled rejection. */
 async function callOverRpc(

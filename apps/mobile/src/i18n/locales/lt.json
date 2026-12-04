@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prisijungti per ChatGPT)",
         "xiaomi": "Xiaomi (mokama pagal naudojimą)",
-        "zai": "Z.ai (mokama pagal naudojimą)",
-        "bedrockByok": "Amazon Bedrock (tiesiogiai)",
-        "vertexByok": "Google Vertex AI (tiesiogiai)"
+        "zai": "Z.ai (mokama pagal naudojimą)"
       },
       "modelMappings": "Modelių susiejimai",
       "modelMappingsDescription": "Nukreipkite šliuzo modelį į pasirinktinį diegimo pavadinimą.",
@@ -2106,7 +2104,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Įdiek Kilo GitHub programėlę, kad automatiškai sinchronizuotum Dependabot įspėjimus ir tvarkytum saugos radinius visose savo saugyklose.",
-      "connectOwnerOnly": "Paprašyk organizacijos savininko ar administratoriaus prijungti {{platform}}.",
       "connectTitle": "Prijunk GitHub ir pradėk",
       "couldNotLoad": "Nepavyko įkelti saugos agento",
       "installApp": "Įdiegti GitHub programėlę",
@@ -5173,9 +5170,9 @@
     "topModels": "Populiariausi modeliai",
     "topFeatures": "Populiariausios funkcijos",
     "emptyTitle": "Šiuo laikotarpiu naudojimo nėra",
-    "unavailableTitle": "Naudojimas nepasiekiamas",
-    "unavailableDescription": "Šioje darbo srityje naudojimas nenustatytas. Jei tikitės čia matyti naudojimą, susisiekite su palaikymo komanda.",
     "orgSelfNotice": "Matote savo naudojimą šioje organizacijoje.",
+    "historyPartialNotice": "Naudojimas iki {{date}} dar nepasiekiamas, todėl šios sumos gali būti nepilnos.",
+    "historyNotBuiltNotice": "Naudojimo istorija dar nepasiekiama.",
     "viewDetails": "Peržiūrėti naudojimo informaciją",
     "orgSelfEntryTitle": "Jūsų naudojimas"
   },

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test, expect, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -19,7 +19,8 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   deleteTransactionalEmailLogForUsers,
@@ -50,6 +51,11 @@ async function getBlockState(id: string) {
     },
   });
 }
+
+let stripeClient: Stripe;
+beforeAll(async () => {
+  stripeClient = await getStripeClient();
+});
 
 describe('admin.users.updateBlockStatus', () => {
   test('blocking a user rotates the api_token_pepper', async () => {
@@ -226,6 +232,18 @@ describe('admin action audit logging', () => {
         }),
       ])
     );
+  });
+
+  test('a timestamp-only block is unchanged in the manual block audit', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ blocked_at: '2025-01-01T00:00:00.000Z' });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await caller.admin.users.updateBlockStatus({ userId: user.id, blocked_reason: 'abuse' });
+
+    expect(await getAdminActionAudits(admin.id)).toMatchObject([
+      { action: 'user.block', target_id: user.id, metadata: { changed: false } },
+    ]);
   });
 
   test('bulk unblock records one audit row per unblocked user', async () => {
@@ -1062,4 +1080,38 @@ describe('admin.users.deleteNote step-up binding', () => {
     });
     expect(await noteExists(noteB)).toBe(true);
   });
+});
+
+test('CI bot provisioning requires step-up bound to the requested payer organization', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ADMIN_STEP_UP_ENABLED: 'true',
+  });
+  try {
+    const admin = await insertTestUser({ is_admin: true });
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: admin.id,
+      credential_id: `ci-bot-step-up-${crypto.randomUUID()}`,
+      public_key: 'unused-public-key',
+    });
+    const caller = await createSessionCallerForUser(admin.id, { webSessionId: 'ci-bot-step-up' });
+
+    for (const organizationId of [crypto.randomUUID(), crypto.randomUUID()]) {
+      await expect(
+        caller.admin.internalBotUsers.ensureCiBot({ organizationId })
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          code: 'MFA_REQUIRED',
+          binding: expect.objectContaining({
+            actionClass: 'sensitive_write',
+            route: 'admin.internalBotUsers.ensureCiBot',
+            targetKind: 'organization',
+            targetId: organizationId,
+          }),
+        }),
+      });
+    }
+  } finally {
+    env.restore();
+  }
 });

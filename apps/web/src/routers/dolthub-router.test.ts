@@ -436,7 +436,7 @@ describe('dolthubRouter', () => {
         return new Response(
           JSON.stringify({
             query_execution_status: 'Error',
-            query_execution_message: 'no such repository',
+            query_execution_message: 'no such repository: synthetic-dolthub-router-marker',
           }),
           { status: 400 }
         );
@@ -445,7 +445,7 @@ describe('dolthubRouter', () => {
 
       const caller = await createCallerForUser(user.id);
       const result = await caller.dolthub.verifyUpstream({ upstream: 'never/exists' });
-      expect(result).toEqual({ exists: false, reason: 'no such repository' });
+      expect(result).toEqual({ exists: false, reason: 'Repository not found (HTTP 400)' });
       // No installation → only the unauthenticated probe runs; no
       // authenticated fallback because we have no token to escalate
       // with.

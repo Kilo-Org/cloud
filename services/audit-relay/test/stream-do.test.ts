@@ -1,508 +1,517 @@
+import { encodeAuditBatch } from '@kilocode/sts-contracts';
+import type { AuditBatch } from '@kilocode/sts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
-import type { StreamOutcome } from '../src/dos/StreamDO';
-import { archiveObjectKey, writeArchivedBatch } from '../src/relay/archive';
-import { GENESIS_HASH, chainHash } from '../src/relay/chain';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withDORetry } from '../src/do-retry';
+import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
+import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
+import { archiveObjectKey, gzipJson } from '../src/relay/archive';
+import { canonicalJson } from '../src/relay/canonical';
+import { directBatchPrefix } from '../src/relay/direct-archive';
 import {
-  SLACK_WEBHOOK,
   auditBatch,
   axiomOk,
   axiomRequests,
+  captureLogs,
   env,
   eventIds,
+  freezeClock,
   listObjectKeys,
-  hotRows,
   pageTexts,
-  readArchived,
   recordingFetch,
-  requestBodyOf,
   uniqueStream,
 } from './helpers';
 
-function accepted(outcome: StreamOutcome): Extract<StreamOutcome, { kind: 'accepted' }> {
-  if (outcome.kind !== 'accepted') throw new Error(`expected accepted, got ${outcome.kind}`);
-  return outcome;
+/** One held row exactly as the previous build stored it: envelope, digest and counters. */
+async function seedPending(
+  stub: DurableObjectStub<StreamDO>,
+  batches: AuditBatch[],
+  arm = true
+): Promise<void> {
+  const rows = await Promise.all(
+    batches.map(async batch => ({
+      batch,
+      envelope: await encodeAuditBatch(batch),
+      digest: await sha256Hex(canonicalJson(batch)),
+    }))
+  );
+  await runInDurableObject(stub, async (_instance, state) => {
+    const entries: Record<string, unknown> = {};
+    let bytes = 0;
+    for (const { batch, envelope, digest } of rows) {
+      entries[`pending:${String(batch.fromSeq).padStart(12, '0')}`] = {
+        fromSeq: batch.fromSeq,
+        toSeq: batch.toSeq,
+        stream: batch.stream,
+        digest,
+        envelope,
+        admittedAt: Date.now(),
+      };
+      bytes += envelope.byteLength;
+    }
+    entries['pending_counters'] = { rows: rows.length, bytes };
+    entries['pending_state'] = { expectedSeq: 1, since: Date.now(), retry: null };
+    await state.storage.put(entries);
+    if (arm) await state.storage.setAlarm(Date.now() - 1_000);
+    else await state.storage.deleteAlarm();
+  });
 }
 
-describe('StreamDO', () => {
-  afterEach(async () => {
+/** Overwrites one held row's stored digest, as a tampered or replaced payload would read. */
+async function corruptPendingDigest(
+  stub: DurableObjectStub<StreamDO>,
+  fromSeq: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const key = `pending:${String(fromSeq).padStart(12, '0')}`;
+    const row = await state.storage.get<Record<string, unknown>>(key);
+    if (!row) throw new Error('pending row missing');
+    await state.storage.put(key, { ...row, digest: '0'.repeat(64) });
+  });
+}
+
+type StorageView = {
+  pending: { fromSeq: number; toSeq: number }[];
+  hot: HotStoreGap[];
+  parked: HotStoreGap[];
+  counters: unknown;
+  cursor: { pending: string | null; hot: string | null; next: string } | undefined;
+  drained: { stream: string; at: number } | undefined;
+  alarm: number | null;
+  keys: string[];
+};
+
+function storageView(stub: DurableObjectStub<StreamDO>): Promise<StorageView> {
+  return runInDurableObject(stub, async (_instance, state) => ({
+    pending: [
+      ...(
+        await state.storage.list<{ fromSeq: number; toSeq: number }>({ prefix: 'pending:' })
+      ).values(),
+    ].filter((row): row is { fromSeq: number; toSeq: number } => typeof row === 'object'),
+    hot: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy:' })).values()],
+    parked: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy_parked:' })).values()],
+    counters: await state.storage.get('pending_counters'),
+    cursor: await state.storage.get<NonNullable<StorageView['cursor']>>('legacy_cursor'),
+    drained: await state.storage.get<NonNullable<StorageView['drained']>>('legacy_drained'),
+    alarm: await state.storage.getAlarm(),
+    keys: [...(await state.storage.list()).keys()],
+  }));
+}
+
+/** Owed hot-copy rows whose legacy archive objects are absent, so every delivery is rejected. */
+async function seedRejectedHotRows(
+  stub: DurableObjectStub<StreamDO>,
+  stream: string,
+  count: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const entries: Record<string, HotStoreGap> = {};
+    for (let seq = 1; seq <= count; seq += 1) {
+      entries[`hot_copy:${String(seq).padStart(12, '0')}`] = {
+        stream,
+        fromSeq: seq,
+        toSeq: seq,
+        reason: 'axiom_unavailable',
+        recordedAt: new Date().toISOString(),
+      };
+    }
+    await state.storage.put(entries);
+    await state.storage.setAlarm(Date.now() - 1_000);
+  });
+}
+
+/** One owed hot-copy row plus its legacy chain archive object, as the previous build left them. */
+async function seedHotCopy(stub: DurableObjectStub<StreamDO>, batch: AuditBatch): Promise<void> {
+  // The exact old envelope: the batch wrapped with its chain hashes, gzip JSON under the
+  // zero-padded `toSeq` key. Hash values are synthetic; the drain reads identity, not the chain.
+  const envelope = { batch, prevHash: '0'.repeat(64), hash: '1'.repeat(64) };
+  await env.AUDIT_ARCHIVE.put(
+    archiveObjectKey(batch.stream, batch.toSeq),
+    await gzipJson(envelope),
+    {
+      httpMetadata: { contentType: 'application/gzip' },
+    }
+  );
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put<HotStoreGap>(`hot_copy:${String(batch.toSeq).padStart(12, '0')}`, {
+      stream: batch.stream,
+      fromSeq: batch.fromSeq,
+      toSeq: batch.toSeq,
+      reason: 'axiom_unavailable',
+      recordedAt: new Date().toISOString(),
+    });
+    await state.storage.setAlarm(Date.now() - 1_000);
+  });
+}
+
+describe('StreamDO legacy drain', () => {
+  beforeEach(() => {
+    freezeClock();
+  });
+
+  afterEach(() => {
     vi.unstubAllGlobals();
-    await abortAllDurableObjects();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
-  it('accepts contiguous batches and links each one to the previous hash', async () => {
-    const stream = uniqueStream('ordering');
-    const http = recordingFetch(axiomOk);
+  it('migrates formerly held out-of-order pending rows to both sinks and deletes only the rows', async () => {
+    const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-pending');
     const stub = getStreamDOStub(env, stream);
+    // Seq 1-2 never arrives: the previous build held both batches behind that gap for good.
+    const later = auditBatch(5, 6, stream);
+    const earlier = auditBatch(3, 4, stream);
+    await seedPending(stub, [later, earlier]);
 
-    const first = accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
-    const second = accepted(await stub.acceptBatch(auditBatch(3, 5, stream)));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
 
-    expect(first).toMatchObject({ fromSeq: 1, toSeq: 2, archive: 'written' });
-    expect(second).toMatchObject({ fromSeq: 3, toSeq: 5, archive: 'written' });
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
-      archiveObjectKey(stream, 2),
-      archiveObjectKey(stream, 5),
-    ]);
-
-    const stored = await readArchived(stream, 5);
-    expect(stored.prevHash).toBe(first.hash);
-    expect(stored.hash).toBe(second.hash);
-
-    expect(http.requests).toHaveLength(2);
-    expect(requestBodyOf(http.requests[0])).toHaveLength(2);
-    expect(requestBodyOf(http.requests[1])).toHaveLength(3);
-    expect(http.requests[0].url).toBe('https://api.axiom.co/v1/datasets/kilo-audit-test/ingest');
+    const view = await storageView(stub);
+    expect(view.pending).toEqual([]);
+    expect(view.counters).toBeUndefined();
+    expect(view.keys).not.toContain('pending_state');
+    expect(await listObjectKeys(directBatchPrefix(stream))).toHaveLength(2);
+    const delivered = axiomRequests(http.requests).flatMap(eventIds);
+    expect(delivered.sort()).toEqual(
+      [...earlier.events, ...later.events].map(event => event.id).sort()
+    );
+    expect(
+      logs.events().filter(event => event === 'audit_relay.legacy_pending_delivered')
+    ).toHaveLength(2);
+    expect(pageTexts(http.requests)).toEqual([]);
   });
 
-  it('acks a batch that is fully at or below the head without writing again', async () => {
-    const stream = uniqueStream('duplicate');
-    const http = recordingFetch(axiomOk);
-    vi.stubGlobal('fetch', http.impl);
-    const stub = getStreamDOStub(env, stream);
-
-    const batch = auditBatch(1, 2, stream);
-    accepted(await stub.acceptBatch(batch));
-    const duplicate = await stub.acceptBatch(batch);
-
-    expect(duplicate).toMatchObject({ kind: 'duplicate', toSeq: 2, headSeq: 2 });
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 2)]);
-    expect(http.requests).toHaveLength(1);
-  });
-
-  it('accepts a redelivered suffix of an archived batch that matches it', async () => {
-    const stream = uniqueStream('duplicate-suffix');
-    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
-    const stub = getStreamDOStub(env, stream);
-    const batch = auditBatch(1, 4, stream);
-    accepted(await stub.acceptBatch(batch));
-
-    const suffix = { ...batch, fromSeq: 3, events: batch.events.slice(2) };
-    expect(await stub.acceptBatch(suffix)).toMatchObject({ kind: 'duplicate', toSeq: 4 });
-  });
-
-  it('reports a duplicate whose content differs from the archive and never replays it', async () => {
-    const stream = uniqueStream('duplicate-forged');
-    let reject = true;
+  it('keeps a pending row through an Axiom outage and deletes it only after both sinks confirm', async () => {
+    let axiomDown = true;
     const http = recordingFetch(request =>
-      reject && request.url !== SLACK_WEBHOOK ? new Response('invalid', { status: 400 }) : axiomOk()
+      axiomDown ? new Response('down', { status: 503 }) : axiomOk(request)
     );
     vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-outage');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(7, 8, stream);
+    await seedPending(stub, [batch]);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    let view = await storageView(stub);
+    expect(view.pending).toHaveLength(1);
+    // R2 may already hold the direct object; the custody row is the acknowledgement, so it stays.
+    expect(view.alarm).not.toBeNull();
+    expect(view.alarm as number).toBeGreaterThan(Date.now());
+
+    axiomDown = false;
+    vi.setSystemTime(Date.now() + LEGACY_DRAIN_RETRY_MS + 1_000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.pending).toEqual([]);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      expect.arrayContaining(batch.events.map(event => event.id))
+    );
+    expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('keeps an invalid pending row byte for byte while a valid row still migrates', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-invalid');
+    const stub = getStreamDOStub(env, stream);
+    const bad = auditBatch(3, 3, stream);
+    const good = auditBatch(4, 4, stream);
+    await seedPending(stub, [bad, good]);
+    await corruptPendingDigest(stub, bad.fromSeq);
+    const [heldBefore] = (await storageView(stub)).pending;
+    expect(heldBefore).toMatchObject({ fromSeq: 3, toSeq: 3 });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.pending).toEqual([heldBefore]);
+    expect(view.alarm).not.toBeNull();
+    expect(await listObjectKeys(directBatchPrefix(stream))).toHaveLength(1);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      good.events.map(event => event.id)
+    );
+    expect(logs.events()).toContain('audit_relay.legacy_pending_invalid');
+    expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('delivers an owed hot-copy row from its legacy chain object and leaves those bytes untouched', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-hot');
     const stub = getStreamDOStub(env, stream);
     const batch = auditBatch(1, 2, stream);
-    expect(await stub.acceptBatch(batch)).toMatchObject({ kind: 'accepted', hotCopy: 'owed' });
-    reject = false;
+    await seedHotCopy(stub, batch);
+    const legacyKey = archiveObjectKey(stream, batch.toSeq);
+    const before = new Uint8Array(await (await env.AUDIT_ARCHIVE.get(legacyKey))!.arrayBuffer());
 
-    const forged = auditBatch(1, 2, stream);
-    expect(await stub.acceptBatch(forged)).toEqual({
-      kind: 'duplicate_mismatch',
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.hot).toEqual([]);
+    const after = new Uint8Array(await (await env.AUDIT_ARCHIVE.get(legacyKey))!.arrayBuffer());
+    expect(after).toEqual(before);
+    // Axiom was the only sink owed: no direct R2 copy of the legacy range is written.
+    expect(await listObjectKeys(directBatchPrefix(stream))).toEqual([]);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      batch.events.map(event => event.id)
+    );
+    expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('never resends a parked hot-copy row', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-parked');
+    const stub = getStreamDOStub(env, stream);
+    const parked: HotStoreGap = {
       stream,
       fromSeq: 1,
       toSeq: 2,
-      reason: 'content',
+      reason: 'archive_unreadable',
+      recordedAt: new Date().toISOString(),
+    };
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(`hot_copy_parked:${String(2).padStart(12, '0')}`, parked);
+      await state.storage.setAlarm(Date.now() - 1_000);
     });
-    const suffix = { ...forged, fromSeq: 2, events: forged.events.slice(1) };
-    expect(await stub.acceptBatch(suffix)).toMatchObject({
-      kind: 'duplicate_mismatch',
-      reason: 'content',
-    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.parked).toEqual([parked]);
+    expect(axiomRequests(http.requests)).toEqual([]);
+
+    // Even once the coordinator marks this actor drained, the parked retained bytes stay: the
+    // marker is not storage-empty, and those bytes bar later class removal.
+    await stub.resumeLegacyDrain(stream);
+    const marked = await storageView(stub);
+    expect(marked.parked).toEqual([parked]);
+    expect(marked.drained).toMatchObject({ stream });
+  });
+
+  it('resumeLegacyDrain re-arms an actor whose alarm was lost, and is a no-op once drained', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-resume');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    expect((await storageView(stub)).alarm).toBeNull();
+
+    await stub.resumeLegacyDrain();
+    expect((await storageView(stub)).alarm).not.toBeNull();
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await storageView(stub)).pending).toEqual([]);
+
+    await runInDurableObject(stub, async (_instance, state) => state.storage.deleteAlarm());
+    await stub.resumeLegacyDrain();
+    expect((await storageView(stub)).alarm).toBeNull();
+  });
+
+  it('preserves delivery backoff when the wake reply is lost and retried', async () => {
+    const http = recordingFetch(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-lost-wake-reply');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+
+    let backoff: number | null = null;
+    await withDORetry(
+      () => getStreamDOStub(env, stream),
+      async attempt => {
+        await attempt.resumeLegacyDrain(stream);
+        if (backoff !== null) return;
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        backoff = (await storageView(stub)).alarm;
+        expect(backoff).toBeGreaterThan(Date.now());
+        throw Object.assign(new Error('wake reply lost'), { retryable: true });
+      },
+      'resumeLegacyDrain'
+    );
+
+    const after = await storageView(stub);
+    expect(after.pending).toHaveLength(1);
+    expect(after.alarm).toBe(backoff);
     expect(axiomRequests(http.requests)).toHaveLength(1);
-    expect(await hotRows(stub)).toHaveLength(1);
   });
 
-  it('compares a shorter redelivery with the longer archived batch that covers it', async () => {
-    const stream = uniqueStream('duplicate-shorter');
-    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
-    const stub = getStreamDOStub(env, stream);
-    const batch = auditBatch(1, 4, stream);
-    accepted(await stub.acceptBatch(batch));
-
-    // No object ends at 2: the redelivery of 1..2 is compared with the object 1..4 covering it.
-    const prefix = { ...batch, toSeq: 2, events: batch.events.slice(0, 2) };
-    expect(await stub.acceptBatch(prefix)).toMatchObject({ kind: 'duplicate', toSeq: 2 });
-    const middle = { ...batch, fromSeq: 2, toSeq: 3, events: batch.events.slice(1, 3) };
-    expect(await stub.acceptBatch(middle)).toMatchObject({ kind: 'duplicate', toSeq: 3 });
-
-    const forged = auditBatch(1, 2, stream);
-    expect(await stub.acceptBatch(forged)).toMatchObject({
-      kind: 'duplicate_mismatch',
-      reason: 'content',
-    });
-  });
-
-  it('reports a duplicate no archived object covers', async () => {
-    const stream = uniqueStream('duplicate-unaligned');
-    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
-    const stub = getStreamDOStub(env, stream);
-    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
-    accepted(await stub.acceptBatch(auditBatch(3, 4, stream)));
-    await env.AUDIT_ARCHIVE.delete(archiveObjectKey(stream, 2));
-
-    // The object for 1..2 is gone, so the next object (3..4) does not cover seq 2.
-    expect(await stub.acceptBatch(auditBatch(1, 2, stream))).toMatchObject({
-      kind: 'duplicate_mismatch',
-      reason: 'unaligned',
-    });
-  });
-
-  it('retries a gap and accepts the batch once the missing range arrives', async () => {
-    const stream = uniqueStream('gap');
-    const http = recordingFetch(axiomOk);
+  it('self-arms on cold start while legacy rows remain', async () => {
+    const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-cold');
     const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
 
-    const gap = await stub.acceptBatch(auditBatch(3, 5, stream));
-    expect(gap).toMatchObject({
-      kind: 'retry',
-      reason: 'gap',
-      delaySeconds: 30,
-      headAdvancedAt: null,
-    });
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
-
-    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
-    const before = Date.now();
-    expect(await stub.acceptBatch(auditBatch(6, 7, stream))).toMatchObject({ reason: 'gap' });
-    const later = await stub.acceptBatch(auditBatch(6, 7, stream));
-    if (later.kind !== 'retry') throw new Error(`expected retry, got ${later.kind}`);
-    // The head just advanced, so a dead letter behind this gap can tell its backlog is draining.
-    expect(later.headAdvancedAt).toBeGreaterThanOrEqual(before - 60_000);
-    const filled = accepted(await stub.acceptBatch(auditBatch(3, 5, stream)));
-    expect(filled).toMatchObject({ fromSeq: 3, toSeq: 5 });
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
-      archiveObjectKey(stream, 2),
-      archiveObjectKey(stream, 5),
-    ]);
+    await abortAllDurableObjects();
+    expect((await storageView(getStreamDOStub(env, stream))).alarm).not.toBeNull();
   });
 
-  it('pages once when a gap outlasts both thresholds, and watches the next gap afresh', async () => {
-    const stream = uniqueStream('gap-stalled');
-    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
-    const stub = getStreamDOStub(env, stream);
-    const later = auditBatch(3, 5, stream);
-
-    // A burst of batches past the gap reaches the attempt count at once, but not the age.
-    for (let attempt = 1; attempt <= GAP_PAGE_ATTEMPTS; attempt += 1) {
-      expect(await stub.acceptBatch(later)).toMatchObject({ kind: 'retry', reason: 'gap' });
-    }
-
-    // The same gap, first seen past the age threshold: the next batch pages, later ones do not.
-    await runInDurableObject(stub, async (_instance, state) => {
-      const watch = await state.storage.get<{ since: number }>('gap');
-      if (!watch) throw new Error('gap watch missing');
-      await state.storage.put('gap', { ...watch, since: Date.now() - GAP_PAGE_AFTER_MS });
-    });
-    expect(await stub.acceptBatch(later)).toMatchObject({
-      kind: 'gap_stalled',
-      expectedSeq: 1,
-      attempts: GAP_PAGE_ATTEMPTS + 1,
-      delaySeconds: 30,
-    });
-    expect(await stub.acceptBatch(later)).toMatchObject({ kind: 'retry', reason: 'gap' });
-
-    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
-    expect(await stub.acceptBatch(auditBatch(4, 6, stream))).toMatchObject({
-      kind: 'retry',
-      reason: 'gap',
-    });
-    await runInDurableObject(stub, async (_instance, state) => {
-      expect(await state.storage.get('gap')).toMatchObject({
-        expectedSeq: 3,
-        attempts: 1,
-        paged: false,
-      });
-    });
-  });
-
-  it('accepts only the new suffix of a partially overlapping batch', async () => {
-    const stream = uniqueStream('overlap');
-    const http = recordingFetch(axiomOk);
+  it('acceptBatch serves a previous-build caller: direct delivery, accepted shape, nothing stored', async () => {
+    const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-accept');
     const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(9, 10, stream);
 
-    const head = accepted(await stub.acceptBatch(auditBatch(1, 3, stream)));
-    const overlap = accepted(await stub.acceptBatch(auditBatch(2, 5, stream)));
-
-    expect(overlap).toMatchObject({ fromSeq: 4, toSeq: 5 });
-    const stored = await readArchived(stream, 5);
-    expect(stored.prevHash).toBe(head.hash);
-    expect(stored.batch.fromSeq).toBe(4);
-    expect(stored.batch.events.map(event => event.data.attributes.seq)).toEqual([4, 5]);
-    expect(requestBodyOf(http.requests[1])).toHaveLength(2);
-  });
-
-  it('acks an archived batch during an Axiom outage and delivers it from the alarm', async () => {
-    const stream = uniqueStream('axiom-outage');
-    let failing = true;
-    const http = recordingFetch(request => {
-      if (request.url === SLACK_WEBHOOK) return axiomOk();
-      return failing ? new Response('unavailable', { status: 503 }) : axiomOk();
-    });
-    vi.stubGlobal('fetch', http.impl);
-    const stub = getStreamDOStub(env, stream);
-    const first = auditBatch(1, 2, stream);
-    const second = auditBatch(3, 5, stream);
-
-    expect(await stub.acceptBatch(first)).toMatchObject({
+    const outcome = await stub.acceptBatch(batch, true);
+    expect(outcome).toEqual({
       kind: 'accepted',
+      stream,
+      fromSeq: 9,
+      toSeq: 10,
+      hash: await sha256Hex(canonicalJson(batch)),
       archive: 'written',
-      hotCopy: 'owed',
-    });
-    // The whole hot copy is failing, so the next batch is archived without its own Axiom call.
-    expect(await stub.acceptBatch(second)).toMatchObject({ kind: 'accepted', hotCopy: 'owed' });
-    expect(axiomRequests(http.requests)).toHaveLength(1);
-    expect((await hotRows(stub)).map(row => [row.fromSeq, row.toSeq, row.reason])).toEqual([
-      [1, 2, 'axiom_unavailable'],
-      [3, 5, 'pending'],
-    ]);
-
-    // Still down for two alarm runs in a row: that is a real failure, so the second run pages.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(axiomRequests(http.requests)).toHaveLength(2);
-    expect(pageTexts(http.requests)).toEqual([]);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(axiomRequests(http.requests)).toHaveLength(3);
-    expect(await hotRows(stub)).toHaveLength(2);
-
-    failing = false;
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await hotRows(stub)).toEqual([]);
-    const delivered = axiomRequests(http.requests).slice(-2).map(eventIds);
-    expect(delivered).toEqual([first.events.map(e => e.id), second.events.map(e => e.id)]);
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
-      archiveObjectKey(stream, 2),
-      archiveObjectKey(stream, 5),
-    ]);
-    const failingPage = new RegExp(
-      `^bot: audit stream ${stream}: the Axiom hot copy is failing \\(axiom_unavailable\\) since `
-    );
-    const recoveredPage = new RegExp(
-      `^bot: audit stream ${stream}: the Axiom hot copy recovered from axiom_unavailable`
-    );
-    expect(pageTexts(http.requests)).toEqual([
-      expect.stringMatching(failingPage),
-      expect.stringMatching(recoveredPage),
-    ]);
-
-    // A second real failure inside the hour is retried and logged, but pages nothing.
-    failing = true;
-    expect(await stub.acceptBatch(auditBatch(6, 7, stream))).toMatchObject({ hotCopy: 'owed' });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    failing = false;
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await hotRows(stub)).toEqual([]);
-    expect(pageTexts(http.requests)).toHaveLength(2);
-  });
-
-  it('pages nothing for failures the next alarm run clears', async () => {
-    const stream = uniqueStream('axiom-sporadic');
-    let failing = false;
-    const http = recordingFetch(request => {
-      if (request.url === SLACK_WEBHOOK) return axiomOk();
-      return failing ? new Response('unavailable', { status: 503 }) : axiomOk();
-    });
-    vi.stubGlobal('fetch', http.impl);
-    const stub = getStreamDOStub(env, stream);
-
-    for (let round = 0; round < 3; round += 1) {
-      failing = true;
-      const batch = auditBatch(round * 2 + 1, round * 2 + 2, stream);
-      expect(await stub.acceptBatch(batch)).toMatchObject({ hotCopy: 'owed' });
-      failing = false;
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
-      expect(await hotRows(stub)).toEqual([]);
-    }
-    expect(axiomRequests(http.requests)).toHaveLength(6);
-    expect(pageTexts(http.requests)).toEqual([]);
-  });
-
-  it('parks a rejected row once a later row is delivered', async () => {
-    const stream = uniqueStream('axiom-reject');
-    const http = recordingFetch(request => {
-      if (request.url === SLACK_WEBHOOK) return axiomOk();
-      return requestBodyOf(request).length === 2
-        ? new Response('invalid', { status: 400 })
-        : axiomOk();
-    });
-    vi.stubGlobal('fetch', http.impl);
-    const stub = getStreamDOStub(env, stream);
-
-    // One rejection proves nothing yet: the row stays owed and the next batch waits for the alarm.
-    expect(await stub.acceptBatch(auditBatch(1, 2, stream))).toMatchObject({ hotCopy: 'owed' });
-    expect(await stub.acceptBatch(auditBatch(3, 5, stream))).toMatchObject({ hotCopy: 'owed' });
-    expect(axiomRequests(http.requests)).toHaveLength(1);
-
-    // The run rejects 1..2 again, delivers 3..5 after it, and only then parks 1..2.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(axiomRequests(http.requests)).toHaveLength(3);
-    expect((await hotRows(stub)).map(row => [row.fromSeq, row.reason])).toEqual([
-      [1, 'axiom_rejected'],
-    ]);
-    expect(pageTexts(http.requests)).toEqual([
-      `bot: audit stream ${stream}: parked seq 1..2 (axiom_rejected); Axiom refused this payload while later rows were delivered, so the archive keeps it and the hot copy will not have it`,
-    ]);
-
-    // The stream is healthy again, so the next batch is ingested inline.
-    expect(await stub.acceptBatch(auditBatch(6, 8, stream))).toMatchObject({
       hotCopy: 'delivered',
     });
+    expect(await listObjectKeys(directBatchPrefix(stream))).toHaveLength(1);
+    expect((await storageView(stub)).keys).toEqual([]);
   });
 
-  it.each([
-    ['a missing dataset (404)', 404],
-    ['a payload every row fails (400)', 400],
-  ])(
-    'keeps every row owed through %s and delivers them all once it is fixed',
-    async (_, status) => {
-      const stream = uniqueStream(`axiom-${status}`);
-      let broken = true;
-      const http = recordingFetch(request => {
-        if (request.url === SLACK_WEBHOOK) return axiomOk();
-        return broken ? new Response('broken', { status }) : axiomOk();
-      });
-      vi.stubGlobal('fetch', http.impl);
-      const stub = getStreamDOStub(env, stream);
-      const batches = [
-        auditBatch(1, 2, stream),
-        auditBatch(3, 4, stream),
-        auditBatch(5, 6, stream),
-      ];
-
-      for (const batch of batches) {
-        expect(await stub.acceptBatch(batch)).toMatchObject({ hotCopy: 'owed' });
-      }
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
-      expect((await hotRows(stub)).map(row => row.fromSeq)).toEqual([1, 3, 5]);
-      expect(pageTexts(http.requests)).toEqual([
-        expect.stringContaining('the Axiom hot copy is failing'),
-      ]);
-
-      broken = false;
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
-      expect(await hotRows(stub)).toEqual([]);
-      expect(axiomRequests(http.requests).slice(-3).map(eventIds)).toEqual(
-        batches.map(batch => batch.events.map(event => event.id))
-      );
-      expect(pageTexts(http.requests)).toEqual([
-        expect.stringContaining('the Axiom hot copy is failing'),
-        expect.stringContaining('the Axiom hot copy recovered'),
-      ]);
-    }
-  );
-
-  it('parks 60 undeliverable rows without starving the row behind them', async () => {
-    const stream = uniqueStream('poison-rows');
-    const http = recordingFetch(axiomOk);
-    vi.stubGlobal('fetch', http.impl);
+  it('acceptBatch answers retry when direct delivery fails', async () => {
+    vi.stubGlobal('fetch', recordingFetch(() => new Response('down', { status: 503 })).impl);
+    const stream = uniqueStream('legacy-accept-retry');
     const stub = getStreamDOStub(env, stream);
 
-    // Rows 1..60 name archive objects that do not exist (archive_unreadable); 61..62 is genuine.
-    const good = auditBatch(61, 62, stream);
-    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
-      batch: good,
-      prevHash: GENESIS_HASH,
-      hash: await chainHash(GENESIS_HASH, good),
+    expect(await stub.acceptBatch(auditBatch(9, 9, stream))).toEqual({
+      kind: 'retry',
+      stream,
+      fromSeq: 9,
+      reason: 'archive',
+      delaySeconds: LEGACY_DRAIN_RETRY_MS / 1000,
+      headAdvancedAt: null,
     });
-    const recordedAt = new Date().toISOString();
-    await runInDurableObject(stub, async (_instance, state) => {
-      const rows: Record<string, unknown> = {};
-      for (let seq = 1; seq <= 60; seq += 1) {
-        rows[`hot_copy:${String(seq).padStart(12, '0')}`] = {
-          stream,
-          fromSeq: seq,
-          toSeq: seq,
-          reason: 'pending',
-          recordedAt,
-        };
-      }
-      rows['hot_copy:000000000062'] = {
-        stream,
-        fromSeq: 61,
-        toSeq: 62,
-        reason: 'pending',
-        recordedAt,
-      };
-      await state.storage.put(rows);
-      await state.storage.setAlarm(Date.now() + 60_000);
-    });
+    expect((await storageView(stub)).keys).toEqual([]);
+  });
 
-    // The first run parks 50 rows and, having listed a full page, re-arms at once; the second
-    // parks the other 10 and delivers the genuine row.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await vi.waitFor(async () => {
-      await runDurableObjectAlarm(stub);
-      expect(axiomRequests(http.requests).map(eventIds)).toEqual([good.events.map(e => e.id)]);
+  it('acceptBatch writes nothing for a stream this object does not own', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const other = uniqueStream('legacy-accept-other');
+    const stub = getStreamDOStub(env, uniqueStream('legacy-accept-owner'));
+
+    expect(await stub.acceptBatch(auditBatch(9, 9, other))).toMatchObject({
+      kind: 'retry',
+      stream: other,
+      fromSeq: 9,
     });
-    const gaps = await hotRows(stub, 100);
-    expect(gaps).toHaveLength(60);
-    expect(gaps.every(row => row.reason === 'archive_unreadable')).toBe(true);
-    // An archive that changed under the relay pages outside the hourly cap: at once for the first
-    // run, then a summary once 10 minutes have passed, whatever else the alarm does.
-    let pages = pageTexts(http.requests);
-    expect(pages).toHaveLength(1);
-    expect(pages[0]).toContain(
-      '50 archive objects missing, undecodable or changed under the relay'
+    expect(await listObjectKeys(directBatchPrefix(other))).toEqual([]);
+    expect(axiomRequests(http.requests)).toEqual([]);
+    expect((await storageView(stub)).keys).toEqual([]);
+  });
+
+  it('a full slice of rejected pending rows never starves the healthy row behind them', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-cursor-pending');
+    const stub = getStreamDOStub(env, stream);
+    const rejected = Array.from({ length: 10 }, (_, index) =>
+      auditBatch(index + 1, index + 1, stream)
     );
-    expect(pages[0]).toContain('(seq 1..50; 50 so far)');
+    const healthy = auditBatch(11, 11, stream);
+    await seedPending(stub, [...rejected, healthy]);
+    for (const batch of rejected) await corruptPendingDigest(stub, batch.fromSeq);
 
-    await runInDurableObject(stub, async (_instance, state) => {
-      const watch = await state.storage.get<{ lastPageAt: number }>('unreadable');
-      if (!watch) throw new Error('unreadable watch missing');
-      await state.storage.put('unreadable', { ...watch, lastPageAt: Date.now() - 10 * 60_000 });
-    });
+    // First alarm: the whole 10-row slice is rejected; the cursor persists past it.
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    pages = pageTexts(http.requests);
-    expect(pages).toHaveLength(2);
-    expect(pages[1]).toContain('10 archive objects missing');
-    expect(pages[1]).toContain('(seq 51..60; 60 so far)');
+    let view = await storageView(stub);
+    expect(view.pending).toHaveLength(11);
+    expect(view.cursor).toMatchObject({ pending: 'pending:000000000010' });
+    expect(axiomRequests(http.requests)).toEqual([]);
+
+    // Next alarm starts after the cursor and reaches the healthy 11th row.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.pending).toHaveLength(10);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      healthy.events.map(event => event.id)
+    );
+
+    // The following alarm wraps and retries the rejected rows; they stay byte for byte.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.pending).toHaveLength(10);
+    expect(view.cursor).toMatchObject({ pending: 'pending:000000000010' });
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    expect(view.drained).toBeUndefined();
   });
 
-  it('re-ingests an owed row from the archive, never from a redelivered message', async () => {
-    const stream = uniqueStream('hot-pending');
-    const http = recordingFetch(axiomOk);
+  it('a full slice of rejected hot-copy rows never starves the healthy row behind them', async () => {
+    const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('legacy-cursor-hot');
     const stub = getStreamDOStub(env, stream);
-
-    // What the commit write leaves if the instance dies before the ingest: archive objects for
-    // 1..2 and 3..4, the head, the pending row for 1..2 and the safety-net alarm.
-    const genuine = auditBatch(1, 4, stream);
-    const low = { ...genuine, toSeq: 2, events: genuine.events.slice(0, 2) };
-    const high = { ...genuine, fromSeq: 3, events: genuine.events.slice(2) };
-    const lowHash = await chainHash(GENESIS_HASH, low);
-    const highHash = await chainHash(lowHash, high);
-    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
-      batch: low,
-      prevHash: GENESIS_HASH,
-      hash: lowHash,
-    });
-    await writeArchivedBatch(env.AUDIT_ARCHIVE, { batch: high, prevHash: lowHash, hash: highHash });
-    await runInDurableObject(stub, async (_instance, state) => {
-      await state.storage.put({
-        head: { seq: 4, hash: highHash },
-        'hot_copy:000000000002': {
-          stream,
-          fromSeq: 1,
-          toSeq: 2,
-          reason: 'pending',
-          recordedAt: new Date().toISOString(),
-        },
-      });
-      await state.storage.setAlarm(Date.now() + 60_000);
-    });
-
-    // A redelivery whose prefix is forged ends in the genuine object 3..4, so it compares equal
-    // there; its events for the owed row 1..2 are never sent to Axiom.
-    const forged = { ...genuine, events: [...auditBatch(1, 2, stream).events, ...high.events] };
-    expect(await stub.acceptBatch(forged)).toMatchObject({ kind: 'duplicate', toSeq: 4 });
-    expect(http.requests).toEqual([]);
+    await seedRejectedHotRows(stub, stream, 10);
+    const healthy = auditBatch(11, 11, stream);
+    await seedHotCopy(stub, healthy);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(axiomRequests(http.requests).map(eventIds)).toEqual([low.events.map(e => e.id)]);
-    expect(http.requests[0].url).toBe('https://api.axiom.co/v1/datasets/kilo-audit-test/ingest');
-    expect(await hotRows(stub)).toEqual([]);
+    let view = await storageView(stub);
+    expect(view.hot).toHaveLength(11);
+    expect(view.cursor).toMatchObject({ hot: 'hot_copy:000000000010' });
+    expect(axiomRequests(http.requests)).toEqual([]);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    view = await storageView(stub);
+    expect(view.hot).toHaveLength(10);
+    expect(view.hot.every(row => row.toSeq <= 10)).toBe(true);
+    expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
+      healthy.events.map(event => event.id)
+    );
+    expect(view.drained).toBeUndefined();
+  });
+
+  it('writes the drained marker once, after a pending-only actor reaches zero', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-drained-pending');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(4, 4, stream)]);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const view = await storageView(stub);
+    expect(view.pending).toEqual([]);
+    expect(view.drained).toMatchObject({ stream });
+    const drainedLines = (): string[] =>
+      logs.lines.filter(line => line.includes('audit_relay.legacy_drained'));
+    expect(drainedLines()).toHaveLength(1);
+    expect(drainedLines()[0]).toContain('"count":0');
+    expect(drainedLines()[0]).toContain(stream);
+
+    // A later wake and a coordinator resume never write or log it a second time.
+    await runDurableObjectAlarm(stub);
+    await stub.resumeLegacyDrain(stream);
+    expect(drainedLines()).toHaveLength(1);
+    expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('resumeLegacyDrain(stream) marks a zero-row actor found only by its old R2 keys', async () => {
+    vi.stubGlobal('fetch', recordingFetch(request => axiomOk(request)).impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-drained-r2');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(1, 1, stream);
+    await env.AUDIT_ARCHIVE.put(
+      archiveObjectKey(stream, batch.toSeq),
+      await gzipJson({ batch, prevHash: '0'.repeat(64), hash: '1'.repeat(64) })
+    );
+
+    // A misrouted resume (this object does not own that stream) marks nothing.
+    await stub.resumeLegacyDrain(uniqueStream('legacy-drained-other'));
+    expect((await storageView(stub)).drained).toBeUndefined();
+
+    await stub.resumeLegacyDrain(stream);
+    const view = await storageView(stub);
+    expect(view.drained).toMatchObject({ stream });
+    expect(view.alarm).toBeNull();
+    expect(logs.events().filter(event => event === 'audit_relay.legacy_drained')).toHaveLength(1);
+
+    await stub.resumeLegacyDrain(stream);
+    expect(logs.events().filter(event => event === 'audit_relay.legacy_drained')).toHaveLength(1);
   });
 });

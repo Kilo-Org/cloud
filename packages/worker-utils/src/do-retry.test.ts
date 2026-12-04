@@ -209,6 +209,20 @@ describe('withDORetry', () => {
       expect(getStub).toHaveBeenCalledTimes(1);
     });
 
+    it.each([{ overloaded: true }, { overloaded: true, retryable: true }, { retryable: 'true' }])(
+      'does not retry on %j',
+      async flags => {
+        const error = Object.assign(new Error('DO failure'), flags);
+        const getStub = vi.fn(() => ({ run: () => Promise.reject(error) }));
+
+        await expect(
+          withDORetry(getStub, stub => stub.run(), 'test-op', undefined, mockLogger)
+        ).rejects.toBe(error);
+        expect(getStub).toHaveBeenCalledTimes(1);
+        expect(recordedDelays).toHaveLength(0);
+      }
+    );
+
     it('converts non-Error throws to Error', async () => {
       const mockStub = { op: vi.fn().mockRejectedValue('string error') };
       const getStub = vi.fn().mockReturnValue(mockStub);

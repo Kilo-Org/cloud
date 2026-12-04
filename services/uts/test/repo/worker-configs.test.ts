@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { UTS_MINT_DEPLOYMENTS, type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -18,14 +18,17 @@ import {
   MINT_TEST_CONFIG,
   parseWorkerConfig,
   repoRoot,
+  TICKET_REDEEMER_BINDINGS,
   utsConfigProblems,
   workerConfigPaths,
   workerConfigProblems,
   type WorkerConfig,
 } from './worker-configs';
+import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { ciPolicies } from '../../src/ci/policy';
 import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
  * Reads a config with Wrangler's own JSON, JSONC and TOML parser, the one a deploy uses. It lives
@@ -170,6 +173,51 @@ describe('the SignerKeys and FeedReads entrypoints', () => {
   });
 });
 
+describe('Session Sync TicketRedeemer bindings', () => {
+  const path = 'services/session-sync/wrangler.jsonc';
+  const binding = {
+    binding: 'UTS_TICKETS',
+    service: 'uts',
+    entrypoint: 'TicketRedeemer',
+    props: { caller: 'session-sync' },
+  };
+  const local = { ...binding, service: 'uts-local', props: { caller: 'session-sync-local' } };
+
+  it('limits the entrypoint to the reviewed production and local blocks', () => {
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'session-sync',
+            services: [binding],
+            env: { local: { name: 'session-sync-local', services: [local] } },
+          },
+          path
+        ),
+      ])
+    ).toEqual([]);
+    expect(
+      workerConfigProblems([
+        consumer({ name: 'session-sync', services: [binding] }, 'services/other/wrangler.jsonc'),
+      ])
+    ).toEqual([expect.stringContaining('only the feed Worker may')]);
+    for (const raw of [
+      { services: [{ ...binding, entrypoint: 'FeedReads' }] },
+      { services: [{ ...binding, service: 'other' }] },
+      { services: [{ ...binding, environment: 'local' }] },
+      { services: [{ ...binding, props: { caller: 'other' } }] },
+      { services: [{ ...binding, props: { caller: 'session-sync', extra: true } }] },
+      { previews: { services: [binding] } },
+      { env: { local: { services: [binding] } } },
+      { env: { staging: { name: 'session-sync-local', services: [local] } } },
+    ]) {
+      expect(workerConfigProblems([consumer({ name: 'session-sync', ...raw }, path)])).toEqual([
+        expect.stringContaining('is not the Session Sync TicketRedeemer binding for this block'),
+      ]);
+    }
+  });
+});
+
 describe('the FeedReader entrypoint', () => {
   const readerBinding = (service: string, caller: unknown) => ({
     binding: 'UTS_FEED',
@@ -251,6 +299,157 @@ describe('the FeedReader entrypoint', () => {
   });
 });
 
+describe('the TicketRedeemer entrypoint', () => {
+  const CLOUD_AGENT = 'services/cloud-agent-next/wrangler.jsonc';
+  const redeemer = (service: string, props: unknown = { caller: 'cloud-agent-next' }) => ({
+    binding: 'UTS_TICKET_REDEEMER',
+    service,
+    entrypoint: 'TicketRedeemer',
+    props,
+  });
+  const cloudAgent = (top: unknown, dev: unknown, path = CLOUD_AGENT) =>
+    consumer(
+      {
+        name: 'cloud-agent-next',
+        services: [top],
+        env: { dev: { name: 'cloud-agent-next-dev', services: [dev] } },
+      },
+      path
+    );
+
+  it('names only callers UTS lets redeem in the same environment', () => {
+    const environments: Record<string, UtsEnvironment> = {
+      [UTS_MINT_DEPLOYMENTS.production]: 'production',
+      [UTS_MINT_DEPLOYMENTS.development]: 'development',
+    };
+    for (const blocks of TICKET_REDEEMER_BINDINGS.values()) {
+      for (const { service, caller } of blocks.values()) {
+        expect(Object.keys(TICKET_REDEEMERS[environments[service]])).toContain(caller);
+      }
+    }
+  });
+
+  it('lets Cloud Agent Next bind it as itself, at the mint deployment of each block', () => {
+    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-local'))])).toEqual([]);
+  });
+
+  it('fails another config, a preview, a wrong deployment, a wrong caller or extra props', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent(redeemer('uts'), redeemer('uts-local'), 'services/other/wrangler.jsonc'),
+      ])
+    ).toEqual([
+      expect.stringContaining('only the feed Worker may'),
+      expect.stringContaining('only the feed Worker may'),
+    ]);
+    const withPreview = cloudAgent(redeemer('uts'), redeemer('uts-local'));
+    expect(
+      workerConfigProblems([
+        parseWorkerConfig(CLOUD_AGENT, {
+          ...withPreview.config,
+          previews: { services: [redeemer('uts')] },
+        }),
+      ])
+    ).toEqual([expect.stringContaining('previews: UTS_TICKET_REDEEMER binds the UTS mint Worker')]);
+    expect(workerConfigProblems([cloudAgent(redeemer('uts-local'), redeemer('uts'))])).toEqual([
+      expect.stringContaining('binds uts-local; this block must bind uts'),
+      expect.stringContaining('binds uts; this block must bind uts-local'),
+    ]);
+    expect(
+      workerConfigProblems([
+        cloudAgent(
+          redeemer('uts', { caller: 'session-ingest' }),
+          redeemer('uts-local', { caller: 'cloud-agent-next', policy: 'x' })
+        ),
+      ])
+    ).toEqual([
+      expect.stringContaining('expected exactly {"caller":"cloud-agent-next"}'),
+      expect.stringContaining('expected exactly {"caller":"cloud-agent-next"}'),
+    ]);
+  });
+
+  it('does not open the other mint entrypoints to the same caller', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent(
+          { ...redeemer('uts'), entrypoint: 'SignerKeys' },
+          { ...redeemer('uts-local'), entrypoint: undefined }
+        ),
+      ])
+    ).toEqual([
+      expect.stringContaining('only the feed Worker may'),
+      expect.stringContaining('only the feed Worker may'),
+    ]);
+  });
+
+  it('fails Cloud Agent Next when a block renames, drops or repeats the redeemer binding', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent({ ...redeemer('uts'), binding: 'UTS_REDEEMER' }, redeemer('uts-local')),
+      ])
+    ).toEqual([
+      expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER 0 times'),
+      expect.stringContaining(
+        'UTS_REDEEMER binds TicketRedeemer; name the binding UTS_TICKET_REDEEMER'
+      ),
+    ]);
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'cloud-agent-next',
+            services: [redeemer('uts')],
+            env: { dev: { name: 'cloud-agent-next-dev', services: [] } },
+          },
+          CLOUD_AGENT
+        ),
+      ])
+    ).toEqual([expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER 0 times')]);
+    expect(
+      workerConfigProblems([
+        consumer({ name: 'cloud-agent-next', services: [redeemer('uts')] }, CLOUD_AGENT),
+      ])
+    ).toEqual([expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER 0 times')]);
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'cloud-agent-next',
+            services: [redeemer('uts'), redeemer('uts')],
+            env: { dev: { name: 'cloud-agent-next-dev', services: [redeemer('uts-local')] } },
+          },
+          CLOUD_AGENT
+        ),
+      ])
+    ).toEqual([expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER 2 times')]);
+  });
+
+  it('fails Cloud Agent Next when the redeemer binding names a service that is not the UTS mint Worker', () => {
+    expect(
+      workerConfigProblems([cloudAgent(redeemer('other-worker'), redeemer('uts-local'))])
+    ).toEqual([
+      expect.stringContaining(
+        '(top level): UTS_TICKET_REDEEMER binds other-worker; bind uts at TicketRedeemer'
+      ),
+    ]);
+    expect(
+      workerConfigProblems([
+        cloudAgent(redeemer('uts'), {
+          ...redeemer('uts-feed-local', { caller: 'cloud-agent-next-dev' }),
+          entrypoint: 'FeedReader',
+        }),
+      ])
+    ).toEqual([
+      expect.stringContaining(
+        '(env.dev): UTS_TICKET_REDEEMER binds uts-feed-local; bind uts-local at TicketRedeemer'
+      ),
+    ]);
+    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-staging'))])).toEqual([
+      expect.stringContaining('binds uts-staging; this block must bind uts-local'),
+    ]);
+  });
+});
+
 describe('feed Worker bindings of the mint Worker', () => {
   it('fails a feed block whose caller is not its own deployed name, or that carries no props', () => {
     const problems = workerConfigProblems(
@@ -313,8 +512,8 @@ describe('the UTS configs themselves', () => {
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
   /**
-   * Synthetic production client ids: the client id rule is tested on these, so the real config
-   * passes with its client ids under `sts` and without them, the rollback state.
+   * Synthetic production client ids: the client id rules are tested on these, so the real config
+   * passes with its client ids and without them, the rollback state.
    */
   const CLIENT_IDS = {
     SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
@@ -385,7 +584,7 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none', SECRETS_SOURCE: 'worker' },
+        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none' },
         placement: { mode: 'smart' },
       }))
     );
@@ -407,109 +606,79 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu', SECRETS_SOURCE: 'worker' },
+        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu' },
       }))
     );
     expect(problems).toEqual([expect.stringContaining('deploys uts-staging=staging, uts=staging')]);
   });
 
-  it('fail a deployed mint block without a secrets source or with another STS binding', () => {
+  it('fail a deployed mint block that sets SECRETS_SOURCE or binds another STS', () => {
     const problems = utsConfigProblems(
-      mintWith(raw => {
-        const { SECRETS_SOURCE: _source, ...vars } = withoutClientIds(raw.vars);
-        return {
-          ...raw,
-          vars: { ...vars, ...CLIENT_IDS },
-          services: [
-            {
-              binding: 'STS',
-              service: 'sts-staging',
-              entrypoint: 'SecretsBroker',
-              props: { caller: 'uts' },
-            },
-          ],
-        };
-      })
+      mintWith(raw => ({
+        ...raw,
+        vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), SECRETS_SOURCE: 'worker' },
+        services: [
+          {
+            binding: 'STS',
+            service: 'sts-staging',
+            entrypoint: 'SecretsBroker',
+            props: { caller: 'uts' },
+          },
+        ],
+      }))
     );
     expect(problems).toEqual([
-      expect.stringContaining('(top level): SECRETS_SOURCE resolves to undefined'),
+      expect.stringContaining(
+        '(top level): sets SECRETS_SOURCE; runtime secrets come only from STS'
+      ),
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
       ),
-      expect.stringContaining('(top level): sets SIGNIN_DISCORD_CLIENT_ID'),
+      expect.stringContaining(
+        '(top level): binds STS_ROTATION as nothing; expected sts/SecretsBroker/uts-login-rotation'
+      ),
+    ]);
+  });
+
+  it('fail SECRETS_SOURCE in every block of every UTS config, the local and test configs included', () => {
+    const Vars = z.record(z.string(), z.unknown()).optional();
+    const withSource = (raw: Record<string, unknown>) => ({
+      ...raw,
+      vars: { ...Vars.parse(raw.vars), SECRETS_SOURCE: 'sts' },
+    });
+    for (const path of [MINT_DEV_CONFIG, MINT_TEST_CONFIG, FEED_CONFIG, FEED_TEST_CONFIG]) {
+      expect(utsConfigProblems(configWith(path, withSource))).toEqual([
+        `${path} (top level): sets SECRETS_SOURCE; runtime secrets come only from STS`,
+      ]);
+    }
+    const staging = utsConfigProblems(
+      mintWith(raw => {
+        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+        return { ...raw, env: { ...env, staging: withSource(env.staging) } };
+      })
+    );
+    expect(staging).toEqual([
+      `${MINT_CONFIG} (env.staging): sets SECRETS_SOURCE; runtime secrets come only from STS`,
     ]);
   });
 
   describe('production sign-in client ids', () => {
-    const NAMES =
-      'SIGNIN_DISCORD_CLIENT_ID, SIGNIN_GITHUB_CLIENT_ID, SIGNIN_GITLAB_CLIENT_ID, SIGNIN_GOOGLE_CLIENT_ID, SIGNIN_LINKEDIN_CLIENT_ID';
-
     it('keep a production Discord client id, when set, on the production registration', () => {
       // Unset is the rollback state; a set id must not be the staging registration's.
       const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
       expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
     });
 
-    it('accept production client ids under the sts source, which holds their client secrets', () => {
-      expect(utsConfigProblems(productionWith({ ...CLIENT_IDS, SECRETS_SOURCE: 'sts' }))).toEqual(
-        []
-      );
-    });
-
-    it('fail a production client id under the worker source, which holds no client secret there', () => {
-      for (const source of ['worker', 'secrets-store']) {
-        expect(
-          utsConfigProblems(productionWith({ ...CLIENT_IDS, SECRETS_SOURCE: source }))
-        ).toEqual([
-          `${MINT_CONFIG} (top level): sets ${NAMES} with SECRETS_SOURCE ${source}; production holds the client secrets only in its STS bundle, so it sets a sign-in client id only under sts`,
-        ]);
-      }
+    it('accept production client ids, since STS, which holds their client secrets, is the only source', () => {
+      expect(utsConfigProblems(productionWith(CLIENT_IDS))).toEqual([]);
       expect(
-        utsConfigProblems(
-          productionWith({ SECRETS_SOURCE: 'worker', SIGNIN_WORKOS_CLIENT_ID: 'client' })
-        )
-      ).toEqual([
-        expect.stringContaining(
-          '(top level): sets SIGNIN_WORKOS_CLIENT_ID with SECRETS_SOURCE worker'
-        ),
-      ]);
+        utsConfigProblems(productionWith({ ...CLIENT_IDS, SIGNIN_WORKOS_CLIENT_ID: 'client' }))
+      ).toEqual([]);
     });
 
-    it('accept the worker source in production once the client ids are gone, the rollback order', () => {
-      expect(utsConfigProblems(productionWith({ SECRETS_SOURCE: 'worker' }))).toEqual([]);
+    it('accept production without client ids, the rollback state', () => {
+      expect(utsConfigProblems(productionWith({}))).toEqual([]);
     });
-
-    it('leave staging client ids on the worker source, where the Worker secrets are set', () => {
-      const staging = mintWith(raw => {
-        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
-        const vars = z.record(z.string(), z.unknown()).parse(env.staging?.vars);
-        const production = z.record(z.string(), z.unknown()).parse(raw.vars);
-        return {
-          ...raw,
-          vars: { ...production, SECRETS_SOURCE: 'sts' },
-          env: {
-            ...env,
-            staging: {
-              ...env.staging,
-              vars: { ...vars, SECRETS_SOURCE: 'worker', SIGNIN_ANACONDA_CLIENT_ID: 'client' },
-            },
-          },
-        };
-      });
-      expect(utsConfigProblems(staging)).toEqual([]);
-    });
-  });
-
-  it('accept secrets-store, the shared rollback value, and fail an unknown source', () => {
-    // Production sets no sign-in client id here, so the source is the only thing the rule reads.
-    const withSource = (source: string) =>
-      utsConfigProblems(productionWith({ SECRETS_SOURCE: source }));
-    expect(withSource('secrets-store')).toEqual([]);
-    expect(withSource('foo')).toEqual([
-      expect.stringContaining(
-        '(top level): SECRETS_SOURCE resolves to foo; it must be one of worker, secrets-store, sts'
-      ),
-    ]);
   });
 
   it('fail the development entry in any config but the development config', () => {
@@ -700,18 +869,56 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in staging and production, and on only in the local block', () => {
+  it('enables the HTTPS feed in each block with its own STS issuer', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
       sts: vars?.STS_URL,
     });
-    expect(varsOf(feed.vars)).toEqual({ enabled: undefined, sts: undefined });
-    expect(varsOf(feed.env?.staging?.vars)).toEqual({ enabled: undefined, sts: undefined });
+    expect(varsOf(feed.vars)).toEqual({ enabled: 'true', sts: STS_ISSUERS.production });
+    expect(varsOf(feed.env?.staging?.vars)).toEqual({
+      enabled: 'true',
+      sts: STS_ISSUERS.staging,
+    });
     expect(varsOf(feed.env?.local?.vars)).toEqual({
       enabled: 'true',
-      sts: STS_ISSUERS.development,
+      sts: LOCAL_STS_ISSUER,
     });
+  });
+
+  it('binds the HTTPS rate limiters only to the deployed production feed', () => {
+    const feed = configAt(FEED_CONFIG).config;
+    expect(feed.ratelimits).toEqual([
+      {
+        name: 'HTTPS_FEED_LIMITER',
+        namespace_id: '1035',
+        simple: { limit: 3600, period: 10 },
+      },
+      {
+        name: 'HTTPS_FEED_UPSTREAM_LIMITER',
+        namespace_id: '1036',
+        simple: { limit: 40, period: 10 },
+      },
+    ]);
+    expect(feed.env?.staging?.ratelimits).toBeUndefined();
+    expect(feed.env?.local?.ratelimits).toBeUndefined();
+  });
+
+  it('keeps one distinct kilo-web public key per deployed environment', async () => {
+    const mint = configAt(MINT_CONFIG).config;
+    const kids = new Set<string>();
+    for (const [environment, block] of [
+      ['production', mint],
+      ['staging', mint.env?.staging],
+    ] as const) {
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: z.string().parse(block?.vars?.KILO_WEB_CLIENT_JWKS),
+      });
+      if (keys.status !== 'ready') throw new Error(`${environment}: ${keys.status} kilo-web JWKS`);
+      expect(keys.keys.size).toBe(1);
+      for (const kid of keys.keys.keys()) kids.add(kid);
+    }
+    expect(kids.size).toBe(2);
   });
 
   it('keep the CI token exchange off in production, and every configured CI trust policy list valid', () => {
@@ -743,23 +950,51 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('keep the bot-token mint off in production, and every configured bot-token policy list valid', () => {
-    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
-    const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.BOT_TOKEN_POLICIES;
+  it('accepts only valid bot-token policies and their configured payer pins', () => {
+    const VarsSchema = z
+      .object({
+        vars: z
+          .object({
+            BOT_TOKEN_POLICIES: z.string().optional(),
+            CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
+          })
+          .optional(),
+      })
+      .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(policiesOf(mint)).toBeUndefined();
+    const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    expect(production).toMatchObject({
+      status: 'on',
+      policies: expect.arrayContaining([
+        {
+          workload: 'auto-routing-benchmark',
+          account: 'bot-internal-benchmark',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: [
+            'kilo-gateway:inference',
+            'kilo-gateway:benchmark-catalog.read',
+            'kilo-api:benchmark-catalog.read',
+            'kilo-api:auto-routing.read',
+          ],
+          lifetimeSeconds: 600,
+        },
+        {
+          workload: 'bouncer-watch',
+          account: 'bot-internal-bouncer-watch',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
+          lifetimeSeconds: 600,
+        },
+      ]),
+    });
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
+      mint,
       staging,
       experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
       experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
     ]) {
-      const value = policiesOf(block);
-      if (value === undefined) continue;
-      const loaded = botTokenPolicies(
-        { BOT_TOKEN_POLICIES: z.string().parse(value) },
-        utsScopeEntry
-      );
+      const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
     }
   });
@@ -787,6 +1022,15 @@ describe('the UTS configs themselves', () => {
         IDENTITY_STORE_REPLICA: configs.reader,
       });
     }
+  });
+
+  it('enable the authority gate in production only, for the single-account canary', () => {
+    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() });
+    const varsOf = (block: unknown) => VarsSchema.parse(block).vars ?? {};
+    expect(varsOf(raw).UTS_AUTHORITY_SYNC_MODE).toBe('on');
+    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(raw).env.staging;
+    expect(varsOf(staging).UTS_AUTHORITY_SYNC_MODE).toBeUndefined();
   });
 
   it('fail a feed switch that is not exactly true, and an STS issuer of another environment', () => {
@@ -819,6 +1063,30 @@ describe('the UTS configs themselves', () => {
         )
       )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.staging): STS_URL`)]);
+  });
+
+  it('lets the local block name the loopback stand-in its end-to-end runs serve', () => {
+    const withLocal = configWith(FEED_CONFIG, raw => {
+      const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+      const local = z.record(z.string(), z.unknown()).parse(env.local);
+      const vars = z.record(z.string(), z.unknown()).parse(local.vars);
+      return {
+        ...raw,
+        env: { ...env, local: { ...local, vars: { ...vars, STS_URL: 'http://localhost:8825' } } },
+      };
+    });
+    expect(utsConfigProblems(withLocal)).toEqual([]);
+  });
+
+  it('configures Apple credentials for production with its sign-in switch off', () => {
+    const mint = configAt(MINT_CONFIG).config;
+    expect(mint.vars).toMatchObject({
+      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
+      SIGNIN_APPLE_TEAM_ID: expect.any(String),
+      SIGNIN_APPLE_KEY_ID: expect.any(String),
+    });
+    expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT bilan kirish)",
         "xiaomi": "Xiaomi (foydalanishga qarab to'lov)",
-        "zai": "Z.ai (foydalanishga qarab to'lov)",
-        "bedrockByok": "Amazon Bedrock (to'g'ridan-to'g'ri)",
-        "vertexByok": "Google Vertex AI (to'g'ridan-to'g'ri)"
+        "zai": "Z.ai (foydalanishga qarab to'lov)"
       },
       "modelMappings": "Model moslashuvlari",
       "modelMappingsDescription": "Gateway modelini maxsus deployment nomiga yo'naltiring.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ogohlantirishlarini avtomatik sinxronlash va repozitoriyalaringizdagi xavfsizlik muammolarini boshqarish uchun Kilo GitHub ilovasini o'rnating.",
-      "connectOwnerOnly": "Tashkilot egasi yoki administratoridan {{platform}}ni ulashini so'rang.",
       "connectTitle": "Boshlash uchun GitHubni ulang",
       "couldNotLoad": "Xavfsizlik agentini yuklab bo'lmadi.",
       "installApp": "GitHub ilovasini o'rnatish",
@@ -4985,9 +4982,9 @@
     "topModels": "Yetakchi modellar",
     "topFeatures": "Yetakchi funksiyalar",
     "emptyTitle": "Bu davrda foydalanish yo'q",
-    "unavailableTitle": "Foydalanish mavjud emas",
-    "unavailableDescription": "Bu Workspace uchun foydalanish sozlanmagan. Agar bu yerda foydalanish ma'lumotlarini ko'rishni kutsangiz, qo'llab-quvvatlash xizmatiga murojaat qiling.",
     "orgSelfNotice": "Siz ushbu tashkilotdagi o'z foydalanishingizni ko'ryapsiz.",
+    "historyPartialNotice": "{{date}} dan oldingi foydalanish hozircha mavjud emas, shuning uchun bu jamilar to'liq bo'lmasligi mumkin.",
+    "historyNotBuiltNotice": "Foydalanish tarixi hozircha mavjud emas.",
     "viewDetails": "Foydalanish tafsilotlarini ko'rish",
     "orgSelfEntryTitle": "Sizning foydalanishingiz"
   },

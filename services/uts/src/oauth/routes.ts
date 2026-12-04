@@ -3,6 +3,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
+  UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
@@ -17,7 +18,7 @@ import {
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { legacyBridgeKeys, webClientKeys } from '../bff/client-auth';
-import { type WebClientDeps, noSsoAuthority } from '../bff/deps';
+import { type WebClientDeps, noSsoAuthority, workspaceAdmissionScopes } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
 import { handleBrowserSessionRequest } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
@@ -38,6 +39,7 @@ import {
   homeWidgetService,
 } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
+import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -45,10 +47,17 @@ import type { SignInDeps } from '../signin/deps';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
 import { userCodeSecret } from '../signin/device/user-code';
-import { handleDeviceDecision, handleDevicePage } from '../signin/device/verification';
+import {
+  handleDeviceDecision,
+  handleDevicePage,
+  handleDeviceSignOut,
+} from '../signin/device/verification';
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
+import { handleGuidedContinuation, handleGuidedLaunch } from '../signin/guided-routes';
+import { identityStoreGuidedSignIn } from '../signin/guided-store';
+import { withIdentityStore } from '../db/client';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
@@ -59,6 +68,7 @@ import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
 import { signInAccess } from '../signin/store';
+import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
 import { ticketAccess } from '../tickets/store';
 import {
@@ -69,6 +79,11 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
+import {
+  securityPrincipalResolver,
+  workGrantLinkValidator,
+} from '../workflow-grants/security-principal';
+import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
@@ -109,6 +124,7 @@ export type OAuthDeps = {
   sign: SignerAccess;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
+  recordMintCompletion?: MintOptions['recordMintCompletion'];
   /** Writes a committed statement's feed entries to the feed objects (src/revocation/publish.ts). */
   publish: FeedPublish;
   tickets: TicketDeps;
@@ -195,7 +211,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
-  const { scopes } = options;
+  const scopes = workspaceAdmissionScopes(options.scopes, env);
   const signer = options.signer ?? signerAccess(env, config);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
   const signInStore = signInAccess(binding.connectionString, ctx);
@@ -212,6 +228,14 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        ...(config.guidedMigration === undefined
+          ? {}
+          : {
+              guided: work =>
+                withIdentityStore(binding.connectionString, ctx, store =>
+                  work(identityStoreGuidedSignIn(store, config.environment))
+                ),
+            }),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,
@@ -232,8 +256,8 @@ export function oauthService(
         secret.status === 'on'
           ? {
               status: 'served',
-              grant: deviceCodeGrant({ config, sign: signer, scopes }, signInStore),
-              pages: { ...signIn, userCodeSecret: secret.secret },
+              grant: deviceCodeGrant(service.deps, signInStore),
+              pages: { ...signIn, userCodeSecret: secret.secret, scopes },
             }
           : { status: secret.status },
       attestation: attestationService(
@@ -245,7 +269,7 @@ export function oauthService(
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
-  return {
+  const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
       config,
@@ -287,6 +311,23 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
+              get work() {
+                if (env.UTS_WORK_SOURCES !== 'on') return undefined;
+                return {
+                  store: workSources(binding.connectionString, ctx),
+                  securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
+                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
+                  validateLink: workGrantLinkValidator(env.STS, config, ctx),
+                };
+              },
+              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+                ? {
+                    runtime: {
+                      store: runtimeDelegations(binding.connectionString, ctx),
+                      pepper: (id: string) => delegationPepper(secrets, id),
+                    },
+                  }
+                : {}),
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),
@@ -296,6 +337,10 @@ export function oauthService(
       },
     },
   };
+  if (options.recordMintCompletion !== undefined) {
+    service.deps.recordMintCompletion = options.recordMintCompletion;
+  }
+  return service;
 }
 
 /** GET /signin/passkeys: the add-a-passkey page for a signed-in user, else the sign-in page. */
@@ -341,7 +386,8 @@ function readsSecrets(pathname: string): boolean {
     pathname === UTS_AUTHORIZE_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
-    pathname === UTS_DEVICE_DECISION_PATH
+    pathname === UTS_DEVICE_DECISION_PATH ||
+    pathname === UTS_DEVICE_SIGN_OUT_PATH
   );
 }
 
@@ -369,7 +415,9 @@ export async function handleOAuthRequest(
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
     case UTS_SIGNIN_SCRIPT_PATH:
-      return signInScript();
+      return signInScript(request);
+    case SIGNIN_STYLE_PATH:
+      return signInStyle(request);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
   }
@@ -379,6 +427,8 @@ export async function handleOAuthRequest(
   const secret = await deps.secretDeps();
   const { signIn } = secret;
   const signInMethod =
+    (await handleGuidedContinuation(request, pathname, signIn.methods)) ??
+    (await handleGuidedLaunch(request, pathname, signIn.methods)) ??
     (await handleProviderRequest(request, pathname, signIn.methods)) ??
     (await handleSsoRequest(request, pathname, signIn.methods)) ??
     (await handleEmailRequest(request, pathname, signIn.methods));
@@ -417,6 +467,8 @@ export async function handleOAuthRequest(
       if (device === 'unavailable') return unavailablePage(true);
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
+    case UTS_DEVICE_SIGN_OUT_PATH:
+      return await handleDeviceSignOut(request, signIn, deps.publish);
     default:
       return null;
   }

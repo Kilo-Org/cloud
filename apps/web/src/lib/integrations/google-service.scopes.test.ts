@@ -1,6 +1,6 @@
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
-import { beforeEach, describe, expect, test, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test, jest } from '@jest/globals';
 import { GOOGLE_CAPABILITY } from '@/lib/integrations/google/capabilities';
 
 const mockedGetToken =
@@ -20,6 +20,10 @@ describe('Google OAuth granted scope validation', () => {
     process.env.GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET = 'test-google-workspace-client-secret';
     process.env.GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI =
       'http://localhost:3000/api/integrations/google/callback';
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   test('classifies a refused Calendar capability as an expected permission outcome', async () => {
@@ -60,4 +64,31 @@ describe('Google OAuth granted scope validation', () => {
     expect(error).not.toBeInstanceOf(GoogleOAuthCapabilityScopesNotGrantedError);
     expect((error as Error).message).toBe('Required Google identity scopes were not granted');
   });
+
+  test.each([
+    ['synthetic-google-json-marker', 200, 'Google userinfo returned invalid payload'],
+    [
+      '{"sub":{"raw":"synthetic-google-schema-marker"}}',
+      200,
+      'Google userinfo returned invalid payload',
+    ],
+    ['synthetic-google-status-marker', 403, 'Google userinfo request failed (403)'],
+  ] as const)(
+    'reports a fixed userinfo error for invalid provider responses',
+    async (body, status, message) => {
+      mockedGetToken.mockResolvedValue({
+        tokens: {
+          access_token: 'fixture-access-token',
+          scope: 'openid https://www.googleapis.com/auth/userinfo.email',
+        },
+      });
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status }));
+      // Load after the fixture OAuth configuration is installed.
+      const { exchangeGoogleOAuthCode } = await import('@/lib/integrations/google-service');
+
+      const result = exchangeGoogleOAuthCode('fixture-code', []);
+      await expect(result).rejects.toHaveProperty('message', message);
+      await expect(result).rejects.not.toHaveProperty('cause');
+    }
+  );
 });

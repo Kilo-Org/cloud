@@ -2,17 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
   UTS_MINT_DEPLOYMENTS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { FEED_DEPLOYMENTS, SECRETS_SOURCE_VALUES } from '../../src/env';
+import { FEED_DEPLOYMENTS } from '../../src/env';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -25,6 +26,7 @@ export const MINT_DEV_CONFIG = 'services/uts/wrangler.dev.jsonc';
 export const MINT_TEST_CONFIG = 'services/uts/wrangler.test.jsonc';
 export const FEED_CONFIG = 'services/uts-feed/wrangler.jsonc';
 export const FEED_TEST_CONFIG = 'services/uts-feed/wrangler.test.jsonc';
+const SESSION_SYNC_CONFIG = 'services/session-sync/wrangler.jsonc';
 const UTS_CONFIGS = new Set([
   MINT_CONFIG,
   MINT_DEV_CONFIG,
@@ -56,7 +58,33 @@ export const UTS_DURABLE_OBJECT_CLASSES: ReadonlyMap<string, ReadonlySet<string>
 export const MINT_ENTRYPOINTS: readonly string[] = [
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
 ];
+
+/** The one mint entrypoint a ticket-taking service binds; it answers `redeem` and nothing else. */
+export const TICKET_REDEEMER_ENTRYPOINT = 'TicketRedeemer';
+
+/** The binding name the Cloud Agent Worker reads the redeemer from (`Env.UTS_TICKET_REDEEMER`). */
+export const TICKET_REDEEMER_BINDING = 'UTS_TICKET_REDEEMER';
+
+/**
+ * The configs that bind `TicketRedeemer`, with the mint deployment each Wrangler block binds and
+ * the caller it names; the caller is listed in `TICKET_REDEEMERS` (src/tickets/routes.ts) for the
+ * same environment. Each listed block binds it exactly once as `TICKET_REDEEMER_BINDING`, since
+ * the Worker refuses every UTS ticket without it; a block not listed here binds no redeemer.
+ */
+export const TICKET_REDEEMER_BINDINGS: ReadonlyMap<
+  string,
+  ReadonlyMap<string | null, { service: string; caller: string }>
+> = new Map([
+  [
+    'services/cloud-agent-next/wrangler.jsonc',
+    new Map([
+      [null, { service: UTS_MINT_DEPLOYMENTS.production, caller: 'cloud-agent-next' }],
+      ['dev', { service: UTS_MINT_DEPLOYMENTS.development, caller: 'cloud-agent-next' }],
+    ]),
+  ],
+]);
 
 const FEED_DEPLOYMENT_NAMES = new Set(Object.values(FEED_DEPLOYMENTS));
 
@@ -364,11 +392,38 @@ function durableObjectProblems(path: string, block: Block): string[] {
  * The `SignerKeys` and `FeedReads` entrypoints answer one caller per environment: the feed
  * Worker, whose bindings name the mint deployment of its own environment at those named
  * entrypoints and carry its own deployed name as `props.caller`. The mint Worker's test config
- * binds itself. Nothing else binds the mint Worker, at any entrypoint.
+ * binds itself. Session Sync separately binds only `TicketRedeemer` in production and local, and a
+ * config in `TICKET_REDEEMER_BINDINGS` binds `TicketRedeemer` exactly as listed. Nothing else
+ * binds the mint Worker, at any entrypoint.
  */
 function mintBindingProblems(path: string, block: Block, binding: ServiceBinding): string[] {
   const where = `${block.where}: ${binding.binding}`;
   if (path === MINT_TEST_CONFIG && binding.service === block.deployedName) return [];
+  if (path === SESSION_SYNC_CONFIG) {
+    const deployment =
+      block.env === null
+        ? { service: UTS_MINT_DEPLOYMENTS.production, caller: 'session-sync' }
+        : block.env === 'local'
+          ? { service: UTS_MINT_DEPLOYMENTS.development, caller: 'session-sync-local' }
+          : undefined;
+    if (
+      deployment &&
+      !block.preview &&
+      block.deployedName === deployment.caller &&
+      binding.binding === 'UTS_TICKETS' &&
+      binding.service === deployment.service &&
+      binding.entrypoint === 'TicketRedeemer' &&
+      binding.environment === undefined &&
+      binding.props?.caller === deployment.caller &&
+      Object.keys(binding.props).length === 1
+    ) {
+      return [];
+    }
+    return [`${where} is not the Session Sync TicketRedeemer binding for this block`];
+  }
+  if (binding.entrypoint === TICKET_REDEEMER_ENTRYPOINT) {
+    return ticketRedeemerProblems(path, block, binding);
+  }
   if (path !== FEED_CONFIG) {
     return [`${where} binds the UTS mint Worker ${binding.service}; only the feed Worker may`];
   }
@@ -398,6 +453,60 @@ function mintBindingProblems(path: string, block: Block, binding: ServiceBinding
     );
   }
   return problems;
+}
+
+function ticketRedeemerProblems(path: string, block: Block, binding: ServiceBinding): string[] {
+  const where = `${block.where}: ${binding.binding}`;
+  const expected = block.preview ? undefined : TICKET_REDEEMER_BINDINGS.get(path)?.get(block.env);
+  if (expected === undefined) {
+    return [`${where} binds the UTS mint Worker ${binding.service}; only the feed Worker may`];
+  }
+  const problems: string[] = [];
+  if (binding.binding !== TICKET_REDEEMER_BINDING) {
+    problems.push(`${where} binds TicketRedeemer; name the binding ${TICKET_REDEEMER_BINDING}`);
+  }
+  if (binding.service !== expected.service) {
+    problems.push(`${where} binds ${binding.service}; this block must bind ${expected.service}`);
+  }
+  if (binding.environment !== undefined) {
+    problems.push(
+      `${where} names service environment ${binding.environment}; bind the deployed name`
+    );
+  }
+  if (binding.props?.caller !== expected.caller || Object.keys(binding.props ?? {}).length !== 1) {
+    problems.push(
+      `${where} sets props ${JSON.stringify(binding.props)}; expected exactly {"caller":${JSON.stringify(expected.caller)}}`
+    );
+  }
+  return problems;
+}
+
+/**
+ * Each block `TICKET_REDEEMER_BINDINGS` lists binds `TICKET_REDEEMER_BINDING` exactly once, and to
+ * the UTS mint Worker: `mintBindingProblems` then holds it to the listed deployment, the
+ * `TicketRedeemer` entrypoint and the exact props. A binding of that name to any other service
+ * (a feed Worker or an unrelated one) is refused here, since no other rule reads it.
+ */
+function ticketRedeemerPresenceProblems(worker: WorkerConfig): string[] {
+  const listed = TICKET_REDEEMER_BINDINGS.get(worker.path);
+  if (listed === undefined) return [];
+  const blocks = blocksOf(worker).filter(block => !block.preview);
+  return [...listed].flatMap(([env, expected]) => {
+    const where = `${worker.path} (${env === null ? 'top level' : `env.${env}`})`;
+    const block = blocks.find(candidate => candidate.env === env);
+    const bound = (block?.bindings.services ?? []).filter(
+      binding => binding.binding === TICKET_REDEEMER_BINDING
+    );
+    const [binding] = bound;
+    if (bound.length !== 1 || binding === undefined) {
+      return [`${where}: binds ${TICKET_REDEEMER_BINDING} ${bound.length} times; expected once`];
+    }
+    return isMintName(binding.service)
+      ? []
+      : [
+          `${where}: ${TICKET_REDEEMER_BINDING} binds ${binding.service}; bind ${expected.service} at ${TICKET_REDEEMER_ENTRYPOINT}`,
+        ];
+  });
 }
 
 /**
@@ -436,8 +545,13 @@ function feedReaderProblems(path: string, block: Block, binding: ServiceBinding)
 
 function serviceBindingProblems(path: string, block: Block): string[] {
   return (block.bindings.services ?? []).flatMap(binding => {
+    if (
+      isMintName(binding.service) ||
+      (path === SESSION_SYNC_CONFIG && binding.binding === 'UTS_TICKETS')
+    ) {
+      return mintBindingProblems(path, block, binding);
+    }
     if (isFeedName(binding.service)) return feedReaderProblems(path, block, binding);
-    if (isMintName(binding.service)) return mintBindingProblems(path, block, binding);
     return [];
   });
 }
@@ -467,6 +581,7 @@ function routeProblems(path: string, block: Block): string[] {
 export function workerConfigProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
   for (const worker of configs) {
+    problems.push(...ticketRedeemerPresenceProblems(worker));
     for (const block of blocksOf(worker)) {
       problems.push(...durableObjectProblems(worker.path, block));
       problems.push(...serviceBindingProblems(worker.path, block));
@@ -554,57 +669,29 @@ function hyperdriveProblems(
 /** The STS deployment whose bundle each deployed mint block reads. */
 const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
 
-/**
- * A deployed mint block names its secrets source (`src/env.ts` refuses to start without one) and
- * binds its own environment's STS exactly once as caller `uts`, so flipping `SECRETS_SOURCE` to
- * `sts`, or back, changes one var and no binding.
- */
-function secretsSourceProblems(
+/** A deployed mint block keeps login rotation separate from runtime secret access. */
+function stsBindingProblems(
   where: string,
   bindings: Bindings,
   environment: 'production' | 'staging'
 ): string[] {
-  const problems: string[] = [];
-  const source = bindings.vars?.SECRETS_SOURCE;
-  if (!SECRETS_SOURCE_VALUES.some(value => value === source)) {
-    problems.push(
-      `${where}: SECRETS_SOURCE resolves to ${String(source)}; it must be one of ${SECRETS_SOURCE_VALUES.join(', ')}`
-    );
+  const expectedBindings = [{ name: 'STS', caller: 'uts' }];
+  if (environment === 'production') {
+    expectedBindings.push({ name: 'STS_ROTATION', caller: 'uts-login-rotation' });
   }
-  const bound = (bindings.services ?? [])
-    .filter(binding => binding.binding === 'STS')
-    .map(
-      binding =>
-        `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
-    )
-    .join(', ');
-  const expected = `${STS_SERVICES[environment]}/SecretsBroker/uts`;
-  if (bound !== expected) {
-    problems.push(`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`);
-  }
-  return problems;
-}
-
-/** A sign-in method's client id var (src/signin/providers/config.ts); each needs a runtime secret. */
-const SIGN_IN_CLIENT_ID_VAR = /^SIGNIN_[A-Z]+_CLIENT_ID$/;
-
-/**
- * Production holds the sign-in client secrets only in its `/workloads/uts` bundle, never as Worker
- * secrets, so a production block that sets a sign-in client id reads `SECRETS_SOURCE` `sts`: under
- * `worker` that provider would be misconfigured (its routes answer 500). A change that adds the
- * client ids, and never changes the source, therefore fails here until the flip is on its base
- * branch, and a rollback removes the client ids before the source goes back (README, "Production
- * sign-in providers").
- */
-function productionSignInProblems(where: string, bindings: Bindings): string[] {
-  const vars = bindings.vars ?? {};
-  const clientIds = Object.keys(vars)
-    .filter(name => SIGN_IN_CLIENT_ID_VAR.test(name))
-    .sort();
-  if (clientIds.length === 0 || vars.SECRETS_SOURCE === 'sts') return [];
-  return [
-    `${where}: sets ${clientIds.join(', ')} with SECRETS_SOURCE ${String(vars.SECRETS_SOURCE)}; production holds the client secrets only in its STS bundle, so it sets a sign-in client id only under sts`,
-  ];
+  return expectedBindings.flatMap(({ name, caller }) => {
+    const bound = (bindings.services ?? [])
+      .filter(binding => binding.binding === name)
+      .map(
+        binding =>
+          `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
+      )
+      .join(', ');
+    const expected = `${STS_SERVICES[environment]}/SecretsBroker/${caller}`;
+    return bound === expected
+      ? []
+      : [`${where}: binds ${name} as ${bound || 'nothing'}; expected ${expected}`];
+  });
 }
 
 /** Problems with the development config; `utsConfigProblems` lists its rules. */
@@ -635,8 +722,8 @@ function devConfigProblems(dev: WorkerConfig): string[] {
 /**
  * The feed Worker's HTTPS switch and STS issuer in one block: `FEED_HTTPS_ENABLED` is absent (off)
  * or exactly `true`, and `STS_URL`, when set, is the STS issuer of the block's own environment, so
- * a deployed block can never accept another environment's service tokens. A loopback stand-in is
- * set only on the command line of a local run, never here.
+ * a deployed block can never accept another environment's service tokens. The local block alone may
+ * name the loopback stand-in its end-to-end runs serve, never a deployed one.
  */
 function feedHttpsProblems(block: Block): string[] {
   const problems: string[] = [];
@@ -647,16 +734,45 @@ function feedHttpsProblems(block: Block): string[] {
       `${block.where}: FEED_HTTPS_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`
     );
   }
+  const stsUrl = vars.STS_URL;
   const environment = WRANGLER_ENVIRONMENTS.get(block.env);
   if (
-    vars.STS_URL !== undefined &&
-    (environment === undefined || vars.STS_URL !== STS_ISSUERS[environment])
+    stsUrl !== undefined &&
+    (environment === undefined ||
+      typeof stsUrl !== 'string' ||
+      !stsUrlAccepted(block, environment, stsUrl))
   ) {
     problems.push(
-      `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}`
+      `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}, or the local block's loopback stand-in`
     );
   }
   return problems;
+}
+
+/**
+ * The STS issuer each UTS environment's feed blocks name; a deployed development Worker (none
+ * exists) would name staging's. The local block names the local issuer `sts-local` serves.
+ */
+const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
+  development: STS_ISSUERS.staging,
+  staging: STS_ISSUERS.staging,
+  production: STS_ISSUERS.production,
+};
+
+/** The issuer `block` must name: the local block's own loopback issuer, else its environment's. */
+function feedStsIssuer(block: Block, environment: UtsEnvironment): string {
+  return block.env === 'local' ? LOCAL_STS_ISSUER : FEED_STS_ISSUERS[environment];
+}
+
+/** A bare loopback origin, the stand-in issuer of the local end-to-end runs. */
+const LOOPBACK_STS_URL = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
+
+/** Whether `stsUrl` is the STS issuer of `environment`, or the local block's loopback stand-in. */
+function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: string): boolean {
+  if (stsUrl === feedStsIssuer(block, environment)) return true;
+  if (block.env !== 'local') return false;
+  const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
+  return loopback.success && new URL(loopback.data).origin === stsUrl;
 }
 
 /**
@@ -741,20 +857,22 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
 
 /**
  * Problems inside the UTS Workers' own configs: each deployed config deploys exactly its names
- * with matching `UTS_ENVIRONMENT`; traces stay off in every block, since the signer and feed
- * objects hold private keys; every mint block of `wrangler.jsonc` runs the deployed entry, keeps
- * its objects in the `eu` jurisdiction, places its fetch handler next to the identity store,
- * keeps query strings (a provider callback's authorization code) out of its logs, offers the
- * home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly `true`, never in production,
- * names its secrets source and binds its own environment's STS as caller `uts`, and in production
- * sets a sign-in client id only under `SECRETS_SOURCE` `sts`;
+ * with matching `UTS_ENVIRONMENT`; every block keeps traces off, since the signer and feed objects
+ * hold private keys, and sets no `SECRETS_SOURCE`, since no code reads that var and setting it
+ * could only look like a rollback to the legacy Worker secrets, which is a revert instead; every
+ * mint block of `wrangler.jsonc` runs the deployed entry, keeps its objects in the `eu`
+ * jurisdiction, places its fetch handler next to the identity store, keeps query strings (a
+ * provider callback's authorization code) out of its logs, binds its own environment's STS as
+ * caller `uts`, and offers the home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly
+ * `true`, never in production;
  * the development config is one block that runs the development entry under the development name,
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
  * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and turns its HTTPS feed on only with
- * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment; and every
- * jose-verifying config lists `unhandled_rejection_after_microtask_checkpoint` exactly when its
- * compatibility date is before 2026-03-03, the date the flag became workerd's default (jose#892).
+ * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment, the local block
+ * alone naming its loopback stand-in; and every jose-verifying config lists
+ * `unhandled_rejection_after_microtask_checkpoint` exactly when its compatibility date is before
+ * 2026-03-03, the date the flag became workerd's default (jose#892).
  */
 export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -773,6 +891,9 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         );
       }
       if (block.preview) problems.push(`${block.where}: a UTS Worker has no preview deployments`);
+      if (block.bindings.vars?.SECRETS_SOURCE !== undefined) {
+        problems.push(`${block.where}: sets SECRETS_SOURCE; runtime secrets come only from STS`);
+      }
     }
   }
   const mint = byPath.get(MINT_CONFIG);
@@ -788,10 +909,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(...auditQueueProblems(block.where, block.bindings, environment));
         if (environment === 'production' || environment === 'staging') {
           problems.push(...hyperdriveProblems(block.where, block.bindings, environment));
-          problems.push(...secretsSourceProblems(block.where, block.bindings, environment));
-        }
-        if (environment === 'production') {
-          problems.push(...productionSignInProblems(block.where, block.bindings));
+          problems.push(...stsBindingProblems(block.where, block.bindings, environment));
         }
       }
       const main = block.block?.main ?? mint.config.main;

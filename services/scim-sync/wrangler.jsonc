@@ -48,11 +48,7 @@
     // applied over REST so the app keeps the advisory locks, the depth check,
     // the soft-delete side effects and the removal tombstone in one place.
     "BACKEND_API_URL": "https://app.kilo.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the `/api/internal/scim/*`
-    // calls send `INTERNAL_API_SECRET` as `x-internal-api-key`. `"sts"` sends a
-    // `web:scim.sync` STS service token over the `STS` binding instead; set it
-    // only once the Worker has that binding, STS grants the scope and the
-    // routes accept STS. Removing it is the rollback.
+    "WEB_INTERNAL_AUTH": "sts",
 
     // Seconds between polls. Read on every alarm, so a change takes effect on
     // the first tick after deploy. Clamped in code to 10..3600: a sub-second
@@ -67,16 +63,11 @@
     // events. It can only be an event ID: `after` and `range_start` are
     // mutually exclusive in the Events API.
     "WORKOS_EVENT_CURSOR": "",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    // `env.staging` deploys no STS binding, so it keeps the default.
-    "SECRETS_SOURCE": "secrets-store",
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
   // cloudflare-scim-sync.yaml grants WORKOS_API_KEY, WORKOS_CLIENT_ID and INTERNAL_API_SECRET.
-  // Nothing reads it while SECRETS_SOURCE is `secrets-store`.
+  // The Secrets Store bindings remain available for rollback.
   "services": [
     {
       "binding": "STS",

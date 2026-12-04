@@ -72,15 +72,13 @@ project root answers reads only.
 The scoped session proxy and the child history export call Session Ingest over
 the `SESSION_INGEST` binding (`src/session-ingest-caller-auth.ts`). Unset, empty
 or `legacy` sends the internal API secret in `X-Internal-Secret`, as before.
-`binding` sends no credential: the binding declares `props.caller` (`cloud-agent-next`
-at the top level, `cloud-agent-next-dev` in `env.dev`) and the secret is never
-read. Any other value fails every call. Production leaves it unset.
+`binding` sends no credential header and never reads the secret. The binding declares the
+logical caller `cloud-agent-next` in both environments. Any other switch value fails closed.
+Production leaves the switch unset.
 
-Set `binding` only once Session Ingest's `SessionIngestRPC` entrypoint authorizes
-the caller (design §6.4). That receiver must accept only the exact deployed caller
-name of its own environment (`cloud-agent-next` in production) and refuse every
-other name, including the development caller; that change is p4's. Rollback is
-`legacy`.
+Set `binding` only after Session Ingest's HTTP receiver accepts binding callers. Its separate
+RPC setting does not change how HTTP is authenticated. Rollback is `legacy`, with the receiver
+in `legacy-and-binding` if it has already stopped accepting the internal secret.
 
 ## API Documentation
 
@@ -173,7 +171,7 @@ const ack = await client.initiateFromKilocodeSessionV2.mutate({
 // match the session's organization and your current membership. A personal
 // session omits the field.
 const ticketResponse = await fetch(
-  'https://your-backend.com/api/cloud-agent/sessions/stream-ticket',
+  'https://your-backend.com/api/cloud-agent-next/sessions/stream-ticket',
   {
     method: 'POST',
     headers: {
@@ -730,6 +728,49 @@ Copy and configure `.dev.vars`:
 ```bash
 cp .dev.vars.example .dev.vars
 ```
+
+The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) take only
+STS where `ENVIRONMENT=production`, whatever `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other
+environments read that selector. `prepareSession`, `updateSession`, `cleanupSession` and both
+`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
+`x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
+service token of audience `cloud-agent-next` with the action's one scope in
+`x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
+`Authorization`. A balance bypass then needs a separate `cloud-agent-next:balance.bypass` token in
+`x-kilo-balance-bypass-authorization`: with an admitted action it must name the same workload;
+without one, the request must carry an authenticated user that is not a delegated Cloud Agent
+authority. Both credentials together are refused, an STS refusal never falls back to the shared
+secret, and a refused bypass runs the normal balance check. STS challenges name
+`/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
+only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
+
+`INTERNAL_API_CALLER_ACCEPT` is independent of the Hono routes and is off by default. Where
+`INTERNAL_CREDENTIAL_ACCEPT` permits legacy credentials, `legacy-and-binding` also admits native
+`kilo-code-review-worker` props for `prepareSession` and `updateSession`. Its admitted
+`prepareSession` can request the parent balance bypass; `initiateFromKilocodeSessionV2` and
+`sendMessageV2` can request a binding bypass with a regular customer bearer. A binding request
+must call one procedure and must not include a service, balance, or shared-key credential.
+`binding-only` removes the legacy option on those same edges, without turning off a separately
+allowed STS credential. It is not suitable while any of their legacy senders still uses the
+shared key. `cleanupSession`, other mutations, and Hono routes do not take binding admission.
+
+#### Web sender credential switches
+
+The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
+key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
+`https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
+the shared key on STS failure.
+
+- `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
+  balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
+  only after `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
+- `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
+  BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
+  the production Web sender must stay on `sts`.
+
+Roll back the tRPC sender to `legacy` (or unset) while its receiver still accepts legacy. Keep
+tRPC in `legacy-and-sts` when using the
+[Code Review binding](../code-review-infra/README.md#cloud-agent-next-caller-credential).
 
 #### Running
 

@@ -1,3 +1,4 @@
+import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
 import {
   microdollar_usage,
   organization_memberships,
@@ -29,6 +30,7 @@ import {
   getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
+import { toClientOrganization } from '@/lib/organizations/client-organization';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getStripeInvoices, getStripeInvoicesPage } from '@/lib/stripe';
 import {
@@ -160,6 +162,7 @@ export const organizationsRouter = createTRPCRouter({
   reviewAgent: organizationReviewAgentRouter,
   cloudAgentNext: organizationCloudAgentNextRouter,
   vercelCompute: organizationVercelComputeRouter,
+  awsCompute: organizationAwsComputeRouter,
   securityAgent: organizationSecurityAgentRouter,
   securityAuditLog: organizationSecurityAuditLogRouter,
   autoTopUp: organizationAutoTopUpRouter,
@@ -256,7 +259,7 @@ export const organizationsRouter = createTRPCRouter({
       message: `Organization ${org.name} created`,
     });
 
-    return { organization: org };
+    return { organization: toClientOrganization(org) };
   }),
 
   getOnboardingChecklist: organizationBillingProcedure
@@ -422,9 +425,7 @@ export const organizationsRouter = createTRPCRouter({
               configurationError: ssoPolicy.status === 'misconfigured',
             };
 
-      // The Anthropic user profile id is internal to the AI gateway; no role gets it.
-      const { anthropic_user_profile_id: _anthropicUserProfileId, ...publicOrganization } =
-        organization;
+      const publicOrganization = toClientOrganization(organization);
 
       if (callerRole === 'member') {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;
@@ -468,7 +469,7 @@ export const organizationsRouter = createTRPCRouter({
         input.organizationId,
         ctx.user.id
       );
-      return { organization };
+      return { organization: toClientOrganization(organization) };
     }),
 
   // Child organizations parented by this organization. Restricted to roles

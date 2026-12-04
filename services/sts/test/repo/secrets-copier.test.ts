@@ -2,13 +2,25 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readAiAttributionSecret } from '../../../ai-attribution/src/secrets';
-import { readAutoRoutingBenchmarkSecret } from '../../../auto-routing-benchmark/src/secrets';
-import { readAutoRoutingSecret } from '../../../auto-routing/src/secrets';
+import {
+  BINDINGS as benchmarkBindings,
+  readAutoRoutingBenchmarkSecret,
+} from '../../../auto-routing-benchmark/src/secrets';
+import { stsBinding as benchmarkSts } from '../../../auto-routing-benchmark/src/test-support/sts-bundle';
+import {
+  BINDINGS as routingBindings,
+  readAutoRoutingSecret,
+} from '../../../auto-routing/src/secrets';
+import { stsBinding as routingSts } from '../../../auto-routing/src/test-support/sts-bundle';
 import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secrets';
 import { readKiloclawBillingSecret } from '../../../kiloclaw-billing/src/secrets';
 import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
-import { readUserDataExportSecret } from '../../../user-data-export/src/secrets';
+import {
+  BINDINGS as exportBindings,
+  readUserDataExportSecret,
+} from '../../../user-data-export/src/secrets';
+import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
@@ -17,13 +29,11 @@ import { parseWorkerConfig } from './worker-configs';
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
 /**
- * Store items whose name is neither the binding's own nor its `_PROD` alias. Listed one row at a
- * time, keyed by `workload|policy entry`, and the same value `policy-reader-names.test.ts` pins as
- * its `STORE_SUFFIX_EXCEPTIONS` row: an item named after another app is a deliberate reuse, and a
- * rename must fail here rather than pass as a prefix match.
+ * Legacy Store items whose name is neither the binding's own nor its `_PROD` alias. Pin each
+ * exact Store name by workload and STS lookup key.
  */
 const STORE_NAME_ALIASES: Readonly<Record<string, string>> = {
-  'kilo-ai-attribution|ADMIN_SECRET': 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
+  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
 };
 
 /** One row of the copier table the PR body publishes. */
@@ -67,17 +77,16 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
   'kilo-code-review-worker|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'kilo-code-review-worker|CALLBACK_TOKEN_SECRET': '/shared/CALLBACK_TOKEN_SECRET',
-  'kilo-code-review-worker|BACKEND_AUTH_TOKEN':
-    '/workloads/kilo-code-review-worker/BACKEND_AUTH_TOKEN',
+  'kilo-code-review-worker|CODE_REVIEW_CALLBACK_TOKEN_SECRET':
+    '/shared/CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+  'kilo-code-review-worker|CODE_REVIEW_WORKER_AUTH_TOKEN': '/shared/CODE_REVIEW_WORKER_AUTH_TOKEN',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
-  'kilo-ai-attribution|ADMIN_SECRET': '/workloads/kilo-ai-attribution/ADMIN_SECRET',
+  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': '/shared/AI_ATTRIBUTION_ADMIN_SECRET',
   'auto-routing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
-  'auto-routing|AUTO_ROUTING_DECISION_SECRET':
-    '/workloads/auto-routing/AUTO_ROUTING_DECISION_SECRET',
+  'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
   'auto-routing-benchmark|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing-benchmark|BOT_TOKEN_MINT_SECRET': '/shared/BOT_TOKEN_MINT_SECRET',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
@@ -85,10 +94,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
   'cloudflare-scim-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'kiloclaw-billing|SNOWFLAKE_PRIVATE_KEY_PEM':
-    '/workloads/kiloclaw-billing/SNOWFLAKE_PRIVATE_KEY_PEM',
-  'kiloclaw-billing|SNOWFLAKE_PUBLIC_KEY_FINGERPRINT':
-    '/workloads/kiloclaw-billing/SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
 };
 
 /**
@@ -101,12 +106,25 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
+  additionalGrants?: readonly string[];
+  /**
+   * A name a deployment this one replaces still reads through the Secrets Store binding the
+   * manifest keeps: the policy and the copier table keep both until that artifact leaves the
+   * approved rollback set, but the current reader does not serve the name.
+   */
+  rollback?: readonly { name: string; binding: string }[];
+  plainBindings?: Partial<Record<N, string>>;
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  // Policy ↔ reader: every name the policy grants is a name the reader serves, exactly once.
-  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
+  expect([...policy.secrets].sort(), worker.workload).toEqual(
+    [
+      ...worker.names,
+      ...(worker.additionalGrants ?? []),
+      ...(worker.rollback ?? []).map(row => row.name),
+    ].sort()
+  );
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -114,9 +132,13 @@ async function proveWorker<N extends string>(worker: {
 
   const { config } = readWorkerConfig(worker.configPath);
   const storeEntries = config.secrets_store_secrets ?? [];
-  // The binding a reader looks up is either a Secrets Store binding in this manifest or a plain
-  // Worker secret; both kinds appear among the policy names, so this candidate set covers it.
-  const candidates = [...new Set([...policy.secrets, ...storeEntries.map(entry => entry.binding)])];
+  const candidates = [
+    ...new Set([
+      ...policy.secrets,
+      ...storeEntries.map(entry => entry.binding),
+      ...worker.names.map(name => worker.plainBindings?.[name] ?? name),
+    ]),
+  ];
 
   const rows: CopierRow[] = [];
   for (const name of worker.names) {
@@ -148,9 +170,7 @@ async function proveWorker<N extends string>(worker: {
         entry.secret_name
       );
     } else {
-      // A plain Worker secret carries the policy name itself: a `_PROD` binding with no store entry
-      // would mean the copier copies a name the deployment does not hold.
-      expect(binding, `${worker.workload}: ${name}`).toBe(name);
+      expect(binding, `${worker.workload}: ${name}`).toBe(worker.plainBindings?.[name] ?? name);
     }
     // Folder: a shared value lives in `/shared`, a Workload's own credential in its own folder.
     const shared = SHARED_SECRET_NAMES.includes(name);
@@ -159,6 +179,30 @@ async function proveWorker<N extends string>(worker: {
       oldBinding: binding,
       storeSecretName: entry?.secret_name ?? '—',
       stsLookup: shared ? `/shared/${name}` : `/workloads/${worker.workload}/${name}`,
+      policyEntry: name,
+    });
+  }
+
+  for (const { name, binding } of worker.rollback ?? []) {
+    const entry = storeEntries.find(candidate => candidate.binding === binding);
+    if (entry === undefined) {
+      throw new Error(`no store entry for ${worker.workload}: ${binding}`);
+    }
+    const alias = STORE_NAME_ALIASES[`${worker.workload}|${name}`];
+    if (alias !== undefined) {
+      expect(entry.secret_name, `${worker.workload}: ${name}`).toBe(alias);
+    } else {
+      expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
+        entry.secret_name
+      );
+    }
+    rows.push({
+      workload: worker.workload,
+      oldBinding: binding,
+      storeSecretName: entry.secret_name,
+      stsLookup: SHARED_SECRET_NAMES.includes(name)
+        ? `/shared/${name}`
+        : `/workloads/${worker.workload}/${name}`,
       policyEntry: name,
     });
   }
@@ -181,8 +225,10 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET'],
-        read: readSessionSyncSecret,
+        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'],
+        // The previous deployment still reads the shared internal secret for its erasure check.
+        rollback: [{ name: 'INTERNAL_API_SECRET', binding: 'INTERNAL_API_SECRET_PROD' }],
+        read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'user-data-export',
@@ -193,19 +239,32 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'R2_ACCESS_KEY_ID',
           'R2_SECRET_ACCESS_KEY',
         ],
-        read: readUserDataExportSecret,
+        read: async (env, name) => {
+          const value = env[exportBindings[name]];
+          if (value === undefined) throw new Error('No matching manifest binding');
+          return readUserDataExportSecret({ STS: exportSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',
         configPath: 'services/code-review-infra/wrangler.jsonc',
-        names: ['INTERNAL_API_SECRET', 'CALLBACK_TOKEN_SECRET', 'BACKEND_AUTH_TOKEN'],
+        names: [
+          'INTERNAL_API_SECRET',
+          'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+          'CODE_REVIEW_WORKER_AUTH_TOKEN',
+        ],
+        plainBindings: {
+          CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
+          CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
+        },
         read: readCodeReviewInfraSecret,
       })),
       ...(await proveWorker({
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'ADMIN_SECRET'],
-        read: readAiAttributionSecret,
+        names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
+        additionalGrants: ['ADMIN_SECRET'],
+        read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
         workload: 'auto-routing',
@@ -217,28 +276,36 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
         ],
-        read: readAutoRoutingSecret,
+        // The production reader serves only the STS bundle. The manifest binding each name maps
+        // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
+        read: async (env, name) => {
+          const value = env[routingBindings[name]];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readAutoRoutingSecret({ STS: routingSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
         names: ['INTERNAL_API_SECRET', 'BOT_TOKEN_MINT_SECRET', 'OPENROUTER_API_KEY'],
-        read: readAutoRoutingBenchmarkSecret,
+        // The production reader serves only the STS bundle. The manifest binding each name maps
+        // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
+        read: async (env, name) => {
+          const value = env[benchmarkBindings[name]];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readAutoRoutingBenchmarkSecret({ STS: benchmarkSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID', 'INTERNAL_API_SECRET'],
-        read: readScimSyncSecret,
+        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'kiloclaw-billing',
         configPath: 'services/kiloclaw-billing/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'SNOWFLAKE_PRIVATE_KEY_PEM',
-          'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
-        ],
+        names: ['INTERNAL_API_SECRET'],
         read: readKiloclawBillingSecret,
       })),
     ];
@@ -249,7 +316,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 3);
+    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -267,11 +334,9 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'R2_ACCESS_KEY_ID',
       'R2_SECRET_ACCESS_KEY',
       'INTERNAL_API_SECRET',
-      'CALLBACK_TOKEN_SECRET',
-      'BACKEND_AUTH_TOKEN',
+      'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      'CODE_REVIEW_WORKER_AUTH_TOKEN',
       'INTERNAL_API_SECRET',
-      'SNOWFLAKE_PRIVATE_KEY_PEM',
-      'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
     ]);
   });
 });

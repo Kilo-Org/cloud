@@ -1,5 +1,17 @@
 # Local worker auth must match Kilo JWTs minted by the Next.js dev server.
+# `development` also makes local `wrangler dev` read the Secrets Store bindings
+# `pnpm dev:env` seeds, never an STS bundle (src/secrets.ts); wrangler.jsonc is
+# single-config production, whose `production` reads every secret over `STS`.
+# The override keeps a WORKER_ENV in .env.local from being copied here.
+# @override
 WORKER_ENV=development
+
+# Keep the production-only internal receiver mode off in local development.
+# @override
+INTERNAL_CREDENTIAL_ACCEPT=legacy-only
+
+# @override
+GLANCEABLE_SNAPSHOT_SENDER_AUTH=legacy
 
 # Opt-in local dev / E2E push sink mode. When set to "log", the
 # NotificationChannelDO records outgoing agent-push payloads (token
@@ -17,11 +29,3 @@ PUSH_SINK_MODE=
 # INTERNAL_API_SECRET instead of a cross-environment 401.
 # @url nextjs
 KILO_WEB_API_BASE_URL=https://app.kilo.ai
-
-# Local `wrangler dev` reads the Secrets Store bindings `pnpm dev:env` seeds,
-# never an STS bundle. wrangler.jsonc is single-config production and selects
-# `sts`, which would send every secret read to whatever `sts` Worker the local
-# dev registry offers, or fail it. The override keeps a SECRETS_SOURCE in
-# .env.local (the web app's own `env` or `sts` flag) from being copied here.
-# @override
-SECRETS_SOURCE=secrets-store

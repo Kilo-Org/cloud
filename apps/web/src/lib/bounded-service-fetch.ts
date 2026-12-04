@@ -30,11 +30,46 @@ export class ServiceFetchTimeoutError extends Error {
    */
   readonly totalBudgetMs: number;
 
-  constructor(budgetMs: number, totalBudgetMs: number = budgetMs) {
+  constructor(
+    budgetMs: number,
+    totalBudgetMs: number = budgetMs,
+    readonly stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation'
+  ) {
     super(`Internal service did not respond within ${totalBudgetMs}ms`);
     this.name = 'ServiceFetchTimeoutError';
     this.budgetMs = budgetMs;
     this.totalBudgetMs = totalBudgetMs;
+  }
+}
+
+/**
+ * `work` if it settles within `budgetMs`, else a `ServiceFetchTimeoutError`
+ * naming the whole budget: a cold STS mint counts against the same upstream
+ * budget as the fetch it precedes.
+ */
+export async function withinBudget<T>(work: Promise<T>, budgetMs: number): Promise<T> {
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(() => expired.reject(new ServiceFetchTimeoutError(budgetMs)), budgetMs);
+  try {
+    return await Promise.race([work, expired.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  reason: () => unknown = () => signal.reason
+): Promise<T> {
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(reason());
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  try {
+    return await Promise.race([work, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -83,7 +118,7 @@ export async function fetchWithinBudget(
       // `signal.reason` on abort.
       if (!settled) {
         settled = true;
-        reject(new ServiceFetchTimeoutError(budgetMs));
+        reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, 'fetch_headers'));
       }
       controller.abort();
     }, budgetMs);
@@ -268,7 +303,11 @@ async function readBodyWithinBudget<T>(
   maxChars?: number,
   signal?: AbortSignal
 ): Promise<T> {
-  const budgetError = new ServiceFetchTimeoutError(remainingBudgetMs, totalBudgetMs);
+  const budgetError = new ServiceFetchTimeoutError(
+    remainingBudgetMs,
+    totalBudgetMs,
+    'response_body'
+  );
   const expired = Promise.withResolvers<never>();
   // A caller can abort when no read is in flight to race the rejection, so it
   // is handled here instead of being left to whoever races it.

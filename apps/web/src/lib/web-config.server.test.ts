@@ -1,3 +1,5 @@
+import type { GET as getBrowserSession } from '../app/api/auth/uts/session/route';
+
 describe('session-sync account-erasure destination', () => {
   const original = {
     VERCEL_ENV: process.env.VERCEL_ENV,
@@ -53,19 +55,35 @@ describe('session-sync account-erasure destination', () => {
 });
 
 describe('NEXTAUTH_SECRET', () => {
-  const original = process.env.NEXTAUTH_SECRET;
-
-  afterEach(() => {
-    if (original === undefined) delete process.env.NEXTAUTH_SECRET;
-    else process.env.NEXTAUTH_SECRET = original;
-  });
-
-  it('is required when the web app loads its configuration', () => {
-    delete process.env.NEXTAUTH_SECRET;
-    jest.isolateModules(() => {
-      expect(() => jest.requireActual('./web-config.server')).toThrow(
-        'Missing required environment variable NEXTAUTH_SECRET'
-      );
-    });
+  it('loads web configuration without an environment signer and does not hydrate an unscoped cookie', async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, UTS_BROWSER_SESSIONS: 'on' };
+    delete env.NEXTAUTH_SECRET;
+    delete env.KILO_BROWSER_SESSIONS;
+    delete env.VERCEL;
+    delete env.VERCEL_ENV;
+    delete env.VERCEL_TARGET_ENV;
+    const replacedEnv = jest.replaceProperty(process, 'env', env);
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    globalThis.__kilocodeServerSecretRead = undefined;
+    const headers = new Headers({ cookie: 'next-auth.session-token=existing-session' });
+    jest.doMock('next/headers', () => ({ headers: async () => headers }));
+    try {
+      await jest.isolateModulesAsync(async () => {
+        expect(() => jest.requireActual('./web-config.server')).not.toThrow();
+        const { GET } = jest.requireActual<{ GET: typeof getBrowserSession }>(
+          '../app/api/auth/uts/session/route'
+        );
+        const response = await GET(
+          new Request('http://localhost/api/auth/uts/session', { headers })
+        );
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ status: 'signed_out' });
+        expect(response.headers.getSetCookie()).toEqual([]);
+      });
+    } finally {
+      jest.dontMock('next/headers');
+      globalThis.__kilocodeServerSecretRead = priorRead;
+      replacedEnv.restore();
+    }
   });
 });

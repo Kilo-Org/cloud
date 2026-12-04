@@ -22,10 +22,10 @@ describe('container usage meter deployment configuration', () => {
     expect(config.hyperdrive).toContainEqual(expect.objectContaining({ binding: 'HYPERDRIVE' }));
   });
 
-  it('serves the secret from STS with the legacy header and no comparison', () => {
-    expect(config.vars?.SECRETS_SOURCE).toBe('sts');
-    expect(config.vars?.SECRETS_COMPARE_ENABLED).toBe('false');
-    expect(config.vars).not.toHaveProperty('WEB_INTERNAL_AUTH');
+  it('runs `production` with STS and the legacy binding, without a source setting', () => {
+    expect(config.vars?.WORKER_ENV).toBe('production');
+    expect(config.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(config.vars).not.toHaveProperty('SECRETS_COMPARE_ENABLED');
     expect(config.secrets_store_secrets).toContainEqual(
       expect.objectContaining({ binding: 'INTERNAL_API_SECRET_PROD' })
     );
@@ -38,18 +38,16 @@ describe('container usage meter deployment configuration', () => {
     );
   });
 
-  it.each(['SECRETS_COMPARE_ENABLED=false', 'SECRETS_SOURCE=secrets-store'])(
-    'pins %s in local development',
-    setting => {
-      const lines = fs
-        .readFileSync(path.join(process.cwd(), '.dev.vars.example'), 'utf8')
-        .split('\n')
-        .map(line => line.trim());
-      const flag = lines.indexOf(setting);
+  it('pins WORKER_ENV=development in local development', () => {
+    const lines = fs
+      .readFileSync(path.join(process.cwd(), '.dev.vars.example'), 'utf8')
+      .split('\n')
+      .map(line => line.trim());
+    const flag = lines.indexOf('WORKER_ENV=development');
 
-      expect(flag).toBeGreaterThan(0);
-      // `@override` makes env sync write the value into an existing .dev.vars on every sync.
-      expect(lines[flag - 1]).toBe('# @override');
-    }
-  );
+    expect(flag).toBeGreaterThan(0);
+    // `@override` makes env sync write the value into an existing .dev.vars on every sync.
+    expect(lines[flag - 1]).toBe('# @override');
+    expect(lines.filter(line => line.startsWith('SECRETS_'))).toEqual([]);
+  });
 });

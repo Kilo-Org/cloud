@@ -1,7 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'bot-token',
   DISCORD_CLIENT_ID: 'client-id',
-  DISCORD_CLIENT_SECRET: 'client-secret',
 }));
 
 const mockLimit = jest.fn();
@@ -13,6 +11,9 @@ const mockUpdateReturning = jest.fn();
 const mockInsertValues = jest.fn();
 const mockInsertReturning = jest.fn();
 const mockDeleteWhere = jest.fn();
+/** The bot-grant retirement every removal path runs inside the same transaction. */
+const mockBotGrantUpdateWhere = jest.fn();
+const mockTxDeleteReturning = jest.fn();
 /** The unlocked delete chain, used by `removeDbRowOnly`. */
 const mockDbDeleteWhere = jest.fn((_condition?: unknown) => ({ returning: mockDbDeleteReturning }));
 const mockDbDeleteReturning = jest.fn();
@@ -88,6 +89,7 @@ jest.mock('@sentry/nextjs', () => ({
 
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Owner } from '@/lib/integrations/core/types';
 import {
   INSTALLATION_LOCK_WAIT_MS,
@@ -101,10 +103,12 @@ import {
   DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
   DISCORD_RELEASE_REMOVAL_TIMEOUT_MS,
   discardDiscordGuildRows,
+  exchangeDiscordCode,
   postDiscordMessage,
   probeBotInGuild,
   releasePreviousDiscordGuild,
   removeBotFromGuild,
+  removeDbRowOnly,
   removeDiscordReaction,
   testConnection,
   uninstallApp,
@@ -112,6 +116,63 @@ import {
 } from './discord-service';
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
+
+let previousEnv: NodeJS.ProcessEnv;
+beforeEach(() => {
+  previousEnv = process.env;
+  process.env = {
+    ...previousEnv,
+    DISCORD_BOT_TOKEN: 'bot-token',
+    DISCORD_CLIENT_SECRET: 'client-secret',
+  };
+});
+
+afterEach(() => {
+  process.env = previousEnv;
+  jest.restoreAllMocks();
+});
+
+describe('Discord OAuth credentials', () => {
+  it('forwards the selected secret unchanged without surfacing a provider error body', async () => {
+    const secret = '  fixture+secret\r\n';
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(secret, { status: 400 }));
+    installServerSecretRead(
+      Object.assign(async () => secret, {
+        fromSts: (name: string) => name === 'DISCORD_CLIENT_SECRET',
+      })
+    );
+    try {
+      await expect(exchangeDiscordCode('fixture-code')).rejects.toHaveProperty(
+        'message',
+        'Discord OAuth error: HTTP 400'
+      );
+      const body = fetchSpy.mock.calls[0]?.[1]?.body;
+      expect(body).toBeInstanceOf(URLSearchParams);
+      expect(new URLSearchParams(String(body)).get('client_secret')).toBe(secret);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['synthetic-oauth-marker', 'Discord OAuth returned invalid JSON'],
+    ['null', 'Discord OAuth error: No access token received'],
+    [
+      '{"access_token":"fixture","guild":{"name":["synthetic-oauth-marker"]}}',
+      'Discord OAuth returned invalid payload',
+    ],
+  ])('reports only fixed errors for invalid token responses', async (body, message) => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+
+    const result = exchangeDiscordCode('fixture-code');
+    await expect(result).rejects.toHaveProperty('message', message);
+    await expect(result).rejects.not.toHaveProperty('cause');
+  });
+});
 
 /** The text of a drizzle `sql` statement, so a test can name the statement it ran. */
 function statementText(statement: unknown): string {
@@ -131,6 +192,21 @@ function statementText(statement: unknown): string {
     .join('');
 }
 
+/**
+ * Asserts the removal retired exactly the bot grants of the integration rows it
+ * deleted, so a reconnect cannot keep inference under a removed link.
+ */
+function expectRetiredIntegrationIds(...ids: string[]) {
+  expect(mockBotGrantUpdateWhere).toHaveBeenCalledTimes(1);
+  const rendered = new PgDialect().sqlToQuery(mockBotGrantUpdateWhere.mock.calls[0]?.[0] as SQL);
+  expect(rendered.sql).toContain('"platform_integration_id" in');
+  expect(rendered.sql).toContain('"revoked_at" is null');
+  for (const id of ids) {
+    expect(rendered.params).toContain(id);
+  }
+  expect(rendered.params).not.toContain('other-integration');
+}
+
 function buildDiscordIntegration(overrides: Record<string, unknown> = {}) {
   return {
     id: 'integration-1',
@@ -145,10 +221,6 @@ function buildDiscordIntegration(overrides: Record<string, unknown> = {}) {
 }
 
 describe('discord-service API URL validation', () => {
-  beforeEach(() => {
-    jest.restoreAllMocks();
-  });
-
   it('does not post a message when the channel ID is malformed', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
@@ -206,6 +278,56 @@ describe('discord-service API URL validation', () => {
       'https://discord.com/api/v10/channels/123456789012345678/messages',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+
+  it.each(['synthetic-discord-message-marker', '{"id":"synthetic-discord-message-marker"}'])(
+    'returns a fixed failure for a malformed successful message response',
+    async body => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+
+      await expect(postDiscordMessage('123456789012345678', 'hello')).resolves.toEqual({
+        ok: false,
+        error: 'Discord message returned invalid payload',
+      });
+    }
+  );
+
+  it('does not dispatch REST requests with a malformed selected Discord bot token', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-bot\r\ninvalid', {
+        fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN',
+      })
+    );
+    const channelId = '123456789012345678';
+    const messageId = '234567890123456789';
+    try {
+      await expect(postDiscordMessage(channelId, 'hello')).resolves.toEqual({
+        ok: false,
+        error: 'Discord message request failed',
+      });
+      await expect(addDiscordReaction(channelId, messageId, '+1')).resolves.toEqual({
+        ok: false,
+        error: 'Discord add reaction request failed',
+      });
+      await expect(removeDiscordReaction(channelId, messageId, '+1')).resolves.toEqual({
+        ok: false,
+        error: 'Discord remove reaction request failed',
+      });
+      await expect(probeBotInGuild(channelId)).resolves.toEqual({
+        status: 'unreachable',
+        reason: 'network',
+      });
+      await expect(removeBotFromGuild(channelId)).resolves.toEqual({
+        status: 'temporary_failure',
+        reason: 'network',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
   });
 });
 
@@ -666,10 +788,13 @@ describe('discord-service uninstall', () => {
     mockTxReadLimit.mockReset();
     mockTxGuardLimit.mockReset();
     mockDeleteWhere.mockReset();
+    mockBotGrantUpdateWhere.mockReset();
+    mockTxDeleteReturning.mockReset();
     mockTxExecute.mockReset();
     mockTxExecute.mockResolvedValue([]);
     mockTransaction.mockReset();
     mockTxGuardLimit.mockResolvedValue([]);
+    mockTxDeleteReturning.mockResolvedValue([{ id: 'integration-1' }]);
     lockState.depth = 0;
     mockTransaction.mockImplementation(async (operation: (tx: unknown) => Promise<unknown>) => {
       lockState.depth += 1;
@@ -677,7 +802,13 @@ describe('discord-service uninstall', () => {
         return await operation({
           execute: mockTxExecute,
           select: mockTxSelect,
-          delete: () => ({ where: mockDeleteWhere }),
+          delete: () => ({
+            where: (condition: unknown) => {
+              mockDeleteWhere(condition);
+              return { returning: mockTxDeleteReturning };
+            },
+          }),
+          update: () => ({ set: () => ({ where: mockBotGrantUpdateWhere }) }),
         });
       } finally {
         lockState.depth -= 1;
@@ -710,6 +841,7 @@ describe('discord-service uninstall', () => {
       expect(timeoutSpy).toHaveBeenCalledWith(DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
       expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
       expect(deleteDepths).toEqual([1]);
+      expectRetiredIntegrationIds('integration-1');
       expect(mockCaptureException).not.toHaveBeenCalled();
     }
   );
@@ -724,6 +856,7 @@ describe('discord-service uninstall', () => {
       message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
     expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
   });
 
   it('keeps the association and records the removal reason on a 401 answer', async () => {
@@ -856,6 +989,7 @@ describe('discord-service uninstall', () => {
     const rendered = new PgDialect().sqlToQuery(mockDeleteWhere.mock.calls[0][0] as SQL);
     expect(rendered.params).toContain(movedGuildId);
     expect(rendered.params).not.toContain(guildId);
+    expectRetiredIntegrationIds('integration-1');
 
     // The second section names the server the row recorded, not the one the
     // pre-read saw.
@@ -1008,6 +1142,7 @@ describe('discord-service guild row discard', () => {
   beforeEach(() => {
     jest.restoreAllMocks();
     mockDeleteWhere.mockReset();
+    mockBotGrantUpdateWhere.mockReset();
     mockTxExecute.mockReset();
     mockTxExecute.mockResolvedValue([]);
     mockTransaction.mockReset();
@@ -1025,6 +1160,7 @@ describe('discord-service guild row discard', () => {
               return { returning: mockDiscardReturning };
             },
           }),
+          update: () => ({ set: () => ({ where: mockBotGrantUpdateWhere }) }),
         });
       } finally {
         lockState.depth -= 1;
@@ -1071,16 +1207,18 @@ describe('discord-service guild row discard', () => {
     expect(deleteDepths).toEqual([1]);
   });
 
-  it('reports the row it removed', async () => {
+  it('reports the row it removed and retires its bot grants', async () => {
     mockDiscardReturning.mockResolvedValue([{ id: 'integration-1' }]);
 
     await expect(discardDiscordGuildRows(owner, guildId, row)).resolves.toBe(1);
+    expectRetiredIntegrationIds('integration-1');
   });
 
   it('reports no removal when the owner records no such row', async () => {
     mockDiscardReturning.mockResolvedValue([]);
 
     await expect(discardDiscordGuildRows(owner, guildId, row)).resolves.toBe(0);
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
   });
 
   it('deletes nothing and takes no lock when the row names no id', async () => {
@@ -1088,6 +1226,56 @@ describe('discord-service guild row discard', () => {
 
     expect(mockTransaction).not.toHaveBeenCalled();
     expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
+  });
+});
+
+describe('discord-service database-only removal', () => {
+  const lockState = { depth: 0 };
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    mockLimit.mockReset();
+    mockDeleteWhere.mockReset();
+    mockBotGrantUpdateWhere.mockReset();
+    mockTxDeleteReturning.mockReset();
+    mockTransaction.mockReset();
+    mockTxDeleteReturning.mockResolvedValue([{ id: 'integration-1' }]);
+    lockState.depth = 0;
+    mockTransaction.mockImplementation(async (operation: (tx: unknown) => Promise<unknown>) => {
+      lockState.depth += 1;
+      try {
+        return await operation({
+          delete: () => ({
+            where: (condition: unknown) => {
+              mockDeleteWhere(condition);
+              return { returning: mockTxDeleteReturning };
+            },
+          }),
+          update: () => ({ set: () => ({ where: mockBotGrantUpdateWhere }) }),
+        });
+      } finally {
+        lockState.depth -= 1;
+      }
+    });
+  });
+
+  it('retires the bot grants of the row it removes without the bot', async () => {
+    mockLimit.mockResolvedValue([buildDiscordIntegration()]);
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await expect(removeDbRowOnly(owner)).resolves.toEqual({ success: true });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expectRetiredIntegrationIds('integration-1');
+  });
+
+  it('reports a missing association without removing anything', async () => {
+    mockLimit.mockResolvedValue([]);
+
+    await expect(removeDbRowOnly(owner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
   });
 });
 
@@ -1095,26 +1283,13 @@ describe('discord-service guild membership probe without a token', () => {
   const guildId = '123456789012345678';
 
   it('reports an unconfigured bot token as unreachable without a request', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      DISCORD_BOT_TOKEN: '',
-      DISCORD_CLIENT_ID: 'client-id',
-      DISCORD_CLIENT_SECRET: 'client-secret',
-    }));
+    delete process.env.DISCORD_BOT_TOKEN;
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
-    try {
-      const { probeBotInGuild: probeWithoutToken } = await import('./discord-service');
-
-      await expect(probeWithoutToken(guildId)).resolves.toEqual({
-        status: 'unreachable',
-        reason: 'not_configured',
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-    } finally {
-      jest.dontMock('@kilocode/web-shared/lib/config.server');
-      jest.resetModules();
-      fetchSpy.mockRestore();
-    }
+    await expect(probeBotInGuild(guildId)).resolves.toEqual({
+      status: 'unreachable',
+      reason: 'not_configured',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

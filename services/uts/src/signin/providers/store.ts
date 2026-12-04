@@ -36,6 +36,8 @@ export type StartFlowResult =
 export type ProviderIdentity = {
   /** The provider's stable user id (`sub`, GitHub's or Discord's numeric id, WorkOS's profile id). */
   subject: string;
+  /** Only OIDC provides a token issuer. It has been verified against the registration. */
+  issuer?: string;
   /** Lower case; null when the provider gave none. */
   email: string | null;
   /** The provider proved control of `email` (src/signin/providers/specs.ts). */
@@ -74,6 +76,7 @@ export type AccountRefusal =
   | 'link_required'
   | 'email_required'
   | 'email_unverified'
+  | 'migration_required'
   | 'sso_required'
   | 'account_blocked';
 
@@ -171,6 +174,7 @@ export function providerSignInAccess(
 const ACCOUNT_REFUSALS = [
   'link_required',
   'email_required',
+  'migration_required',
   'email_unverified',
   'sso_required',
   'account_blocked',

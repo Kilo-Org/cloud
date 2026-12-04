@@ -9,6 +9,7 @@ import {
   FEED_RETRY_MS,
   FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
   FEED_WAIT_AFTER_MS,
+  createVerifier,
   type VerifyResult,
 } from '../src/index';
 import { maxHeadAgeForLifetime } from '../src/revocation';
@@ -111,6 +112,54 @@ describe('request-driven revalidation', () => {
     await drain(h.background);
     expect(h.feed.listsSent).toBe(2);
     expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+  });
+
+  it('rejects an issued child as soon as its distinct workflow root is revoked', async () => {
+    const root = '96e54677-4ce1-448f-9bdd-d6fed6443364';
+    const token = await sign(h.uts, {
+      ...utsClaims({ exp: nowSeconds() + 300, sid: 'child-1' }),
+      workflow_grant: true,
+      workflow_root: root,
+    });
+    const use = () => h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+    expect(await use()).toMatchObject({ ok: true });
+    h.feed.list = { ...emptyList(), revokedSids: new Set([root]) };
+    advance(FEED_WAIT_AFTER_MS + 1);
+    expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+  });
+
+  it('preserves the signed bot purpose and provider for the inference receiver', async () => {
+    const scope = 'kilo-gateway:inference';
+    const sid = '60223b50-29a9-491c-aa4e-22e9921874bf';
+    const signed = await sign(
+      h.uts,
+      utsClaims({
+        aud: 'kilo-gateway',
+        scope,
+        sid,
+        exp: nowSeconds() + 300,
+        workflow_grant: true,
+        workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+        target: `workspace_${sid}`,
+        bot_purpose: 'discord-bot',
+        bot_provider: 'discord',
+      })
+    );
+    const verifier = createVerifier({
+      audience: 'kilo-gateway',
+      environment: 'production',
+      resourceMetadataUrl: 'https://example.test/resource',
+      uts: {
+        issuer: UTS_ISSUER,
+        jwks: h.utsJwks.source,
+        scopeRegistry: () => ({ requiresSession: true, patEligible: false }),
+        revocation: h.feed.source,
+      },
+    });
+    expect(await verifier.verify(bearer(signed), { issuer: 'uts', scope }, h.ctx)).toMatchObject({
+      ok: true,
+      claims: { bot_purpose: 'discord-bot', bot_provider: 'discord' },
+    });
   });
 
   it('merges concurrent cold reads into one fetch', async () => {
@@ -233,6 +282,28 @@ describe('heads from the future (design 5.6 clock skew)', () => {
 });
 
 describe('head-age limits while the feed is down', () => {
+  it.each(['workflow_grant', 'sandbox_grant'])(
+    'fails closed for %s after an unseen revocation without changing direct bearers',
+    async marker => {
+      const token = await sign(h.uts, {
+        ...utsClaims({ exp: nowSeconds() + 300, client_id: 'kilo-web', sid: 'durable-grant-1' }),
+        [marker]: true,
+        act: { sub: 'web' },
+        req: 'web',
+      });
+      const use = () => h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+      expect(await use()).toMatchObject({ ok: true });
+      h.feed.list = { ...emptyList(), revokedSids: new Set(['durable-grant-1']) };
+      h.feed.mode = 'fail';
+      advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+      expect(await use()).toMatchObject(unavailable);
+      expect(await verify(300)).toMatchObject({ ok: true });
+      h.feed.mode = 'ok';
+      advance(FEED_MAX_RETRY_MS + 1);
+      expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    }
+  );
+
   it.each([
     [
       'a 10-minute token accepts a head just under 10 minutes old',
@@ -284,6 +355,22 @@ describe('head-age limits while the feed is down', () => {
     const calls = h.feed.calls;
     await verify(3600);
     expect(h.feed.calls).toBe(calls);
+  });
+
+  it('extends the warm feed retry interval when the HTTPS source is throttled', async () => {
+    await verify(3600);
+    const head = vi.spyOn(h.feed.source, 'head');
+    head.mockRejectedValueOnce(
+      Object.assign(new Error('feed answered HTTP 503'), { retryAfterSeconds: 10 })
+    );
+    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '10' } });
+    advance(FEED_RETRY_MS);
+    expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '5' } });
+    expect(head).toHaveBeenCalledTimes(1);
+    advance(5_000);
+    expect(await verify(3600)).toMatchObject({ ok: true });
+    expect(head).toHaveBeenCalledTimes(2);
   });
 
   it('doubles the retry wait per failure while the copy serves short tokens, up to 30 s', async () => {

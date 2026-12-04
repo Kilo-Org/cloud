@@ -58,7 +58,7 @@ function boundKinds(effective: Effective): string[] {
 }
 
 describe('notifications wrangler.jsonc', () => {
-  it('reads production secrets from STS with comparison on and keeps every binding', () => {
+  it('runs production as `production`, with STS and every binding but no source setting', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('notifications');
@@ -72,14 +72,18 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.triggers).toEqual({ crons: ['41 3 * * *'] });
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(production.vars).toEqual({
+    expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
-      SECRETS_SOURCE: 'sts',
-      SECRETS_COMPARE_ENABLED: 'true',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(boundKinds(production)).toEqual([
       'analytics_engine_datasets',
@@ -121,6 +125,12 @@ describe('notifications wrangler.jsonc', () => {
         entrypoint: 'SecretsBroker',
         props: { caller: 'notifications' },
       },
+      {
+        binding: 'UTS_FEED',
+        service: 'uts-feed',
+        entrypoint: 'FeedReader',
+        props: { caller: 'notifications' },
+      },
     ]);
     expect(production.secrets_store_secrets).toEqual([
       {
@@ -154,7 +164,6 @@ describe('notifications wrangler.jsonc', () => {
     expect(staging.vars).toEqual({
       WORKER_ENV: 'staging',
       NOTIFICATIONS_PUSH_ENABLED: 'false',
-      SECRETS_SOURCE: 'secrets-store',
     });
     // The current `workers.dev` and preview URL settings, pinned so a deploy
     // neither re-enables nor adds ingress; no route and no custom domain.

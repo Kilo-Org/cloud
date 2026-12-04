@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Logi sisse ChatGPT-ga)",
         "xiaomi": "Xiaomi (kasutuspõhine tasu)",
-        "zai": "Z.ai (kasutuspõhine tasu)",
-        "bedrockByok": "Amazon Bedrock (otse)",
-        "vertexByok": "Google Vertex AI (otse)"
+        "zai": "Z.ai (kasutuspõhine tasu)"
       },
       "modelMappings": "Mudelite vastendused",
       "modelMappingsDescription": "Suuna lüüsi mudel kohandatud juurutuse nimele.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Paigalda Kilo GitHubi rakendus, et sünkroonida Dependaboti hoiatusi automaatselt ja hallata oma hoidlate turvaleide.",
-      "connectOwnerOnly": "Palu organisatsiooni omanikul või administraatoril {{platform}} ühendada.",
       "connectTitle": "Alustamiseks ühenda GitHub",
       "couldNotLoad": "Turvaagenti ei õnnestunud laadida.",
       "installApp": "Paigalda GitHubi rakendus",
@@ -4985,9 +4982,9 @@
     "topModels": "Enimkasutatud mudelid",
     "topFeatures": "Enimkasutatud funktsioonid",
     "emptyTitle": "Sel perioodil kasutust pole",
-    "unavailableTitle": "Kasutus pole saadaval",
-    "unavailableDescription": "Selle tööruumi jaoks pole kasutust seadistatud. Kui eeldad siin kasutust näha, võta ühendust toega.",
     "orgSelfNotice": "Näed oma kasutust selles organisatsioonis.",
+    "historyPartialNotice": "Kasutus enne kuupäeva {{date}} pole veel saadaval, seega võivad need kogusummad olla puudulikud.",
+    "historyNotBuiltNotice": "Kasutusajalugu pole veel saadaval.",
     "viewDetails": "Vaata kasutuse üksikasju",
     "orgSelfEntryTitle": "Sinu kasutus"
   },

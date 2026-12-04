@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
   USER_DELETION_PYLON_API_BASE,
@@ -20,8 +21,8 @@ export function pylonHost(): string {
   return configured || USER_DELETION_PYLON_API_BASE;
 }
 
-export function pylonConfig(): { apiKey: string } | DeletionHandlerOutcome {
-  const apiKey = getEnvVariable('PYLON_API_KEY').trim();
+export async function pylonConfig(): Promise<{ apiKey: string } | DeletionHandlerOutcome> {
+  const apiKey = (await readServerSecret('PYLON_API_KEY').catch(() => '')).trim();
   if (!apiKey) return configurationMissing();
   return { apiKey };
 }
@@ -202,7 +203,7 @@ function parsePylonMessageForPreflight(entry: unknown): PylonMessageForPreflight
 }
 
 async function pylonGetJson(path: string): Promise<PylonPreflightFetchResult<unknown>> {
-  const config = pylonConfig();
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return { kind: 'attention', code: 'configuration_missing' };
   let response: Response;
   try {

@@ -1,6 +1,7 @@
 import type * as WebAuthn from '@simplewebauthn/server';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import type * as WebAuthnHelpers from '@simplewebauthn/server/helpers';
+import { aaguidOrNull } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
@@ -368,7 +369,7 @@ async function verifyRegistration(
     credentialId: Buffer.from(info.credential.id, 'base64url'),
     publicKey: info.credential.publicKey,
     signCount: BigInt(info.credential.counter),
-    aaguid: z.uuid().safeParse(info.aaguid).data ?? null,
+    aaguid: aaguidOrNull(info.aaguid),
     transports: body.response.response.transports ?? [],
     backupEligible: info.credentialDeviceType === 'multiDevice',
     backedUp: info.credentialBackedUp,

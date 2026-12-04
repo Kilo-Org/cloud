@@ -1,4 +1,10 @@
 import type { UtsEnvironment, UtsFirstPartyClient } from '@kilocode/uts-contracts';
+import {
+  KILO_EXTENSION_CLIENT_ID,
+  isKiloExtensionReleaseRedirect,
+  isKiloWebLoopbackRedirect,
+} from '@kilocode/uts-contracts';
+import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
 import { oauthError } from './errors';
@@ -15,12 +21,13 @@ import type { Params } from './params';
  * Where a first-party client receives its code. A desktop app uses a loopback address (RFC 8252
  * section 7.3): any port, the host `127.0.0.1` (never `localhost`, RFC 8252 section 8.3; never
  * `[::1]`, because the confirm page's `form-action` cannot name an IPv6 literal origin, so the
- * confirm POST could not redirect there), and a fixed path. A mobile app uses one
- * private-use-scheme URI (RFC 8252 section 7.1).
+ * confirm POST could not redirect there), and a fixed path. Mobile uses a private-use scheme;
+ * the browser extension uses a browser-owned HTTPS URL enrolled exactly for the environment.
  */
 export type RedirectRule =
   | { kind: 'loopback'; path: string }
-  | { kind: 'private_use_scheme'; uri: string };
+  | { kind: 'private_use_scheme'; uri: string }
+  | { kind: 'https' };
 
 export type FirstPartyClient = {
   clientId: string;
@@ -65,6 +72,17 @@ export const FIRST_PARTY_CLIENTS: ReadonlyMap<string, FirstPartyClient> = new Ma
       redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
       deviceGrant: false,
       attestation: 'required',
+    },
+  ],
+  [
+    KILO_EXTENSION_CLIENT_ID,
+    {
+      clientId: KILO_EXTENSION_CLIENT_ID,
+      name: 'Kilo browser extension',
+      clientClass: 'desktop',
+      redirect: { kind: 'https' },
+      deviceGrant: false,
+      attestation: 'none',
     },
   ],
 ]);
@@ -151,17 +169,46 @@ function isLoopbackRedirect(path: string, redirectUri: string): boolean {
 }
 
 /** True when `redirectUri` is the redirect `client` registered. */
-export function isRegisteredRedirect(client: FirstPartyClient, redirectUri: string): boolean {
-  return client.redirect.kind === 'loopback'
-    ? isLoopbackRedirect(client.redirect.path, redirectUri)
-    : matchesPrivateUseRedirect(client.redirect.uri, redirectUri);
+export function isRegisteredRedirect(
+  client: FirstPartyClient,
+  redirectUri: string,
+  config?: Pick<UtsConfig, 'environment' | 'extensionRedirectUris' | 'extensionReleaseClient'>
+): boolean {
+  switch (client.redirect.kind) {
+    case 'loopback':
+      return isLoopbackRedirect(client.redirect.path, redirectUri);
+    case 'private_use_scheme':
+      return matchesPrivateUseRedirect(client.redirect.uri, redirectUri);
+    case 'https':
+      if (client.clientId !== KILO_EXTENSION_CLIENT_ID || config === undefined) return false;
+      // A development run proves the local opt-in build's own identity; the released builds are
+      // registered only where that environment pins them, behind the default-off switch.
+      if (config.environment === 'development') {
+        return (
+          config.extensionRedirectUris?.includes(redirectUri) === true &&
+          !isKiloExtensionReleaseRedirect(redirectUri)
+        );
+      }
+      return (
+        config.environment === 'production' &&
+        config.extensionReleaseClient === true &&
+        isKiloExtensionReleaseRedirect(redirectUri)
+      );
+  }
 }
 
-/** True when `redirectUri` is one of the exact URIs the web client registered for `environment`. */
+/**
+ * True when `redirectUri` is one of the exact URIs the web client registered for `environment`.
+ * In development the Web app may move with a port offset (`APP_URL_OVERRIDE`, `PORT`), so its
+ * exact callback path is accepted on any HTTP `localhost` or `127.0.0.1` origin. Every deployed
+ * environment keeps the registered URI, and the app itself still requires the exact origin it
+ * derived.
+ */
 export function isRegisteredWebRedirect(
   client: Extract<UtsFirstPartyClient, { kind: 'confidential_web' }>,
   environment: UtsEnvironment,
   redirectUri: string
 ): boolean {
-  return client.redirectUris[environment].includes(redirectUri);
+  if (client.redirectUris[environment].includes(redirectUri)) return true;
+  return environment === 'development' && isKiloWebLoopbackRedirect(redirectUri);
 }

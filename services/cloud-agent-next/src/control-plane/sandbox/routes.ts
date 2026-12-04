@@ -1,3 +1,4 @@
+import { AwsScmContainmentError } from '../../scm-broker/aws-policy.js';
 import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
@@ -10,11 +11,12 @@ import {
   controlPlaneCredentialSourceSchema,
   controlPlaneFailureReasonSchema,
   controlPlaneRouteSpecSchema,
+  controlPlaneWorkspaceFailureSubtypeSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
   type ControlPlaneRouteSpec,
-  type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneWorkspaceFailureSubtype,
 } from '../../shared/control-plane-protocol.js';
@@ -74,6 +76,12 @@ export type RouteRecord = {
   attemptId: string;
   attemptDeadlineAt: number;
   reason: ControlPlaneFailureReason | null;
+  /**
+   * The bounded workspace failure subtype of a failed route. Kept with the
+   * outcome so a recovery path that reads the passive view still sees the
+   * specific cause; cleared by the next attempt.
+   */
+  failureSubtype?: ControlPlaneWorkspaceFailureSubtype;
   billingFailure?: CustomerBillingFailure;
 };
 
@@ -104,8 +112,9 @@ export type RouteContext = {
   routePreparationMs: number;
   /** Sends `session.prepare` when a wrapper socket is bound; a no-op otherwise. */
   sendPrepare: (route: RouteRecord) => void;
+  releasePreparation: (sessionId: string) => void;
   /** Short bounded notification to the session's V2 DO; dropped on failure. */
-  notify: (sessionId: string, update: ControlPlaneRouteUpdate) => Promise<void>;
+  notify: (sessionId: string, update: ControlPlaneRouteNotification) => Promise<void>;
   /**
    * Mints the route grant and returns the wrapper-safe spec. Only called when a
    * credential source is present; a null source means the route has no grant.
@@ -123,6 +132,11 @@ export type RouteContext = {
    */
   applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
+  /**
+   * Starts making a restarted route's new attempt current in its Session DO, replacing
+   * `lostAttemptId`. It returns at once; every handle mint for that attempt waits for it.
+   */
+  announceRestart: (route: RouteRecord, lostAttemptId: string) => void;
 };
 
 type RouteRow = typeof routesTable.$inferSelect;
@@ -133,7 +147,21 @@ function parseRouteState(value: string): RouteState {
   return found;
 }
 
+/**
+ * A stored subtype this version does not recognise is dropped, never thrown:
+ * the failed route still carries its reason, and a value written by a newer
+ * release must not break the read of an older one.
+ */
+function parseFailureSubtype(
+  value: string | null | undefined
+): ControlPlaneWorkspaceFailureSubtype | undefined {
+  if (value === null || value === undefined) return undefined;
+  const parsed = controlPlaneWorkspaceFailureSubtypeSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
+  const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
     spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
@@ -150,6 +178,7 @@ export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
     attemptId: row.attempt_id,
     attemptDeadlineAt: row.attempt_deadline_at ?? 0,
     reason: row.reason === null ? null : controlPlaneFailureReasonSchema.parse(row.reason),
+    ...(failureSubtype === undefined ? {} : { failureSubtype }),
     ...(row.billing_failure == null
       ? {}
       : { billingFailure: readCustomerBillingFailure(row.billing_failure) }),
@@ -168,6 +197,7 @@ function routeToRow(route: RouteRecord): typeof routesTable.$inferInsert {
     attempt_id: route.attemptId,
     attempt_deadline_at: route.attemptDeadlineAt,
     reason: route.reason,
+    failure_subtype: route.failureSubtype ?? null,
     billing_failure:
       route.billingFailure === undefined ? null : JSON.stringify(route.billingFailure),
     updated_at: Date.now(),
@@ -217,6 +247,7 @@ export function routeView(
       state: 'failed',
       attemptId: route.attemptId,
       reason: route.reason ?? 'preparation_timeout',
+      ...(route.failureSubtype === undefined ? {} : { subtype: route.failureSubtype }),
       ...(route.billingFailure === undefined ? {} : { billingFailure: route.billingFailure }),
     };
   }
@@ -323,6 +354,7 @@ export async function failRoute(
     attemptId,
     attemptDeadlineAt: 0,
     reason,
+    ...(subtype === undefined ? {} : { failureSubtype: subtype }),
     ...(billingFailure === undefined ? {} : { billingFailure }),
   };
   writeRoute(ctx.db, route);
@@ -341,6 +373,7 @@ export async function failRoute(
     ...(subtype === undefined ? {} : { subtype }),
     ...(billingFailure === undefined ? {} : { billingFailure }),
   });
+  if (existing?.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
   return route;
 }
 
@@ -416,7 +449,7 @@ export function grantIssueFailure(
   if (error instanceof EnvironmentMemberCredentialError) {
     return { reason: 'repository_access_failed', stage: memberCredentialFailureStage(error) };
   }
-  if (error instanceof VercelScmContainmentError) {
+  if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
   }
   return { reason: 'workspace_setup_failed', stage: admissionFailureStage(error, fallbackStage) };
@@ -435,7 +468,9 @@ export async function startAttempt(
   ctx: RouteContext,
   spec: ControlPlaneRouteSpec,
   source: ControlPlaneCredentialSource | null,
-  environment: SessionEnvironmentReference | null
+  environment: SessionEnvironmentReference | null,
+  /** The ready attempt a wrapper restart replaces; its Session DO learns the new one first. */
+  restartOf?: string
 ): Promise<RouteRecord> {
   const attemptId = crypto.randomUUID();
   const attemptSpec: ControlPlaneRouteSpec = { ...spec, attemptId };
@@ -478,6 +513,7 @@ export async function startAttempt(
   );
   for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
     if (await ctx.applyPolicy(issued.grant)) {
+      if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
       ctx.publishGrant(route);
       ctx.sendPrepare(route);
       return route;
@@ -568,6 +604,13 @@ export async function ensureRoute(
 /** Ready routes after `hello`: a restart starts a new attempt, else re-notify. */
 export async function onWrapperConnected(ctx: RouteContext, restarted: boolean): Promise<void> {
   for (const route of await listRoutes(ctx.db)) {
+    if (route.state === 'failed') {
+      const current = await readRoute(ctx.db, route.sessionId);
+      if (current?.state === 'failed') {
+        ctx.releasePreparation(route.sessionId);
+      }
+      continue;
+    }
     if (route.state === 'ready' && restarted) {
       // Kilo state died with the old wrapper (spec §6): a new attempt.
       await ctx.notify(route.sessionId, {
@@ -575,7 +618,13 @@ export async function onWrapperConnected(ctx: RouteContext, restarted: boolean):
         attemptId: route.attemptId,
         reason: 'agent_restarted',
       });
-      await startAttempt(ctx, route.spec, route.credentialSource, route.environment);
+      await startAttempt(
+        ctx,
+        route.spec,
+        route.credentialSource,
+        route.environment,
+        route.attemptId
+      );
       continue;
     }
     if (route.state === 'ready') {
@@ -654,9 +703,12 @@ export async function failReadyRoutesForScope(
 /** Fail preparing routes whose preparation attempt deadline has passed. */
 export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
   const now = ctx.now();
-  for (const route of await listRoutes(ctx.db)) {
-    if (route.state !== 'preparing' || route.attemptDeadlineAt > now) continue;
+  for (const candidate of await listRoutes(ctx.db)) {
+    if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
+    const route = await readRoute(ctx.db, candidate.sessionId);
+    if (route?.state !== 'preparing' || route.attemptDeadlineAt > now) continue;
     writeRoute(ctx.db, { ...route, state: 'failed', reason: 'preparation_timeout' });
+    ctx.releasePreparation(route.sessionId);
     logControlDiagnostic('route_failed', {
       sessionId: route.sessionId,
       attemptId: route.attemptId,
@@ -670,6 +722,7 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       attemptId: route.attemptId,
       reason: 'preparation_timeout',
     });
+    await notifyWorkspacePreparationSettled(ctx);
   }
 }
 
@@ -722,6 +775,7 @@ export async function onRouteReady(
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
   logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
+  if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
 
 export async function onRouteFailed(
@@ -734,7 +788,7 @@ export async function onRouteFailed(
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
-  writeRoute(ctx.db, { ...route, state: 'failed', reason });
+  writeRoute(ctx.db, { ...route, state: 'failed', reason, failureSubtype: subtype });
   logControlDiagnostic('route_failed', {
     sessionId,
     attemptId: route.attemptId,
@@ -748,4 +802,15 @@ export async function onRouteFailed(
     reason,
     ...(subtype === undefined ? {} : { subtype }),
   });
+  if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
+}
+
+export async function notifyWorkspacePreparationSettled(
+  ctx: Pick<RouteContext, 'db' | 'notify'>
+): Promise<void> {
+  const routes = await listRoutes(ctx.db);
+  if (routes.some(route => route.state === 'preparing')) return;
+  for (const route of routes) {
+    await ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' });
+  }
 }

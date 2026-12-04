@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ସହିତ ସାଇନ୍ ଇନ୍ କରନ୍ତୁ)",
         "xiaomi": "Xiaomi (ବ୍ୟବହାର ଅନୁସାରେ ଦେୟ)",
-        "zai": "Z.ai (ବ୍ୟବହାର ଅନୁସାରେ ଦେୟ)",
-        "bedrockByok": "Amazon Bedrock (ସିଧାସଳଖ)",
-        "vertexByok": "Google Vertex AI (ସିଧାସଳଖ)"
+        "zai": "Z.ai (ବ୍ୟବହାର ଅନୁସାରେ ଦେୟ)"
       },
       "modelMappings": "ମଡେଲ୍ ମ୍ୟାପିଂ",
       "modelMappingsDescription": "ଏକ ଗେଟୱେ ମଡେଲ୍‌କୁ ଏକ କଷ୍ଟମ୍ ଡିପ୍ଲୟମେଣ୍ଟ ନାମକୁ ପଠାନ୍ତୁ।",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ସତର୍କତା ସ୍ୱୟଂଚାଳିତ ଭାବରେ ସିଙ୍କ୍ କରିବାକୁ ଏବଂ ଆପଣଙ୍କ ରିପୋଜିଟୋରୀଗୁଡ଼ିକରେ ଚିହ୍ନଟ ସୁରକ୍ଷା ସମସ୍ୟା ପରିଚାଳନା କରିବାକୁ Kilo GitHub ଆପ୍ ସଂସ୍ଥାପନ କରନ୍ତୁ।",
-      "connectOwnerOnly": "ସଂଗଠନର ମାଲିକ କିମ୍ବା ପ୍ରଶାସକଙ୍କୁ {{platform}} ସଂଯୋଗ କରିବା ପାଇଁ ଅନୁରୋଧ କରନ୍ତୁ।",
       "connectTitle": "ଆରମ୍ଭ କରିବାକୁ GitHub ସଂଯୋଗ କରନ୍ତୁ",
       "couldNotLoad": "ସୁରକ୍ଷା ଏଜେଣ୍ଟ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ।",
       "installApp": "GitHub ଆପ୍ ସଂସ୍ଥାପନ କରନ୍ତୁ",
@@ -4985,9 +4982,9 @@
     "topModels": "ଶୀର୍ଷ ମଡେଲ୍",
     "topFeatures": "ଶୀର୍ଷ ଫିଚର୍",
     "emptyTitle": "ଏହି ଅବଧିରେ କୌଣସି ବ୍ୟବହାର ନାହିଁ",
-    "unavailableTitle": "ବ୍ୟବହାର ଉପଲବ୍ଧ ନାହିଁ",
-    "unavailableDescription": "ଏହି ୱାର୍କସ୍ପେସ୍ ପାଇଁ ବ୍ୟବହାର ବିନ୍ୟାସ କରାଯାଇନାହିଁ। ଯଦି ଆପଣ ଏଠାରେ ବ୍ୟବହାର ଦେଖିବାକୁ ଆଶା କରୁଛନ୍ତି, ତେବେ ସହାୟତା ସହିତ ଯୋଗାଯୋଗ କରନ୍ତୁ।",
     "orgSelfNotice": "ଆପଣ ଏହି ସଂସ୍ଥାରେ ନିଜର ବ୍ୟବହାର ଦେଖୁଛନ୍ତି।",
+    "historyPartialNotice": "{{date}} ପୂର୍ବର ବ୍ୟବହାର ଏପର୍ଯ୍ୟନ୍ତ ଉପଲବ୍ଧ ନାହିଁ, ତେଣୁ ଏହି ମୋଟ ସଂଖ୍ୟା ଅସମ୍ପୂର୍ଣ୍ଣ ହୋଇପାରେ।",
+    "historyNotBuiltNotice": "ବ୍ୟବହାରର ଇତିହାସ ଏପର୍ଯ୍ୟନ୍ତ ଉପଲବ୍ଧ ନାହିଁ।",
     "viewDetails": "ବ୍ୟବହାର ବିବରଣୀ ଦେଖନ୍ତୁ",
     "orgSelfEntryTitle": "ଆପଣଙ୍କ ବ୍ୟବହାର"
   },

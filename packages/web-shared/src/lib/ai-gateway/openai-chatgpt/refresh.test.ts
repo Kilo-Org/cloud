@@ -8,9 +8,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'super-secret-value',
 }));
 
 jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
@@ -21,7 +19,8 @@ jest.mock('@kilocode/web-shared/lib/auth/openai/config', () => ({
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OpenAiChatGptConnectionEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { OPENAI_CLIENT_ID, OPENAI_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   fetchWithFakeByokKms,
   TEST_BYOK_DATA_KEY,
@@ -58,6 +57,16 @@ type StoredRow = {
 };
 
 const TEST_USER_ID = 'user-1';
+// The refresh reads the client secret per call, so the environment value set here is the one sent.
+const OPENAI_CLIENT_SECRET = '  synthetic+client%:/=  ';
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+beforeEach(() => {
+  process.env.OPENAI_CLIENT_SECRET = OPENAI_CLIENT_SECRET;
+});
+afterEach(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
 const USER_OWNER: OpenAiChatGptOwner = { kiloUserId: TEST_USER_ID, organizationId: null };
 
 function nowSeconds(): number {
@@ -201,6 +210,29 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     );
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
+  it('does not refresh or take the lock when the selected client secret is denied', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const name = 'OPENAI_CLIENT_SECRET';
+    const read = jest.fn(async (requestedName: string, fallback: string) => {
+      if (requestedName === name) throw new Error('synthetic-denied-marker');
+      return fallback;
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+    try {
+      await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+        kind: 'failed',
+      });
+      expect(read).toHaveBeenCalledWith(name, '');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockDb.transaction).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
+  });
+
   it('returns a fresh access token without any network call', async () => {
     storedRow = encryptedRow(buildConnection({ expires_at: nowSeconds() + 3600 }));
 
@@ -319,6 +351,30 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(persisted.status).toBe('connected');
     expect(persisted.expires_at).toBeGreaterThan(nowSeconds() + 3000);
     expect(txUpdateSetCalls[0].is_enabled).toBe(true);
+  });
+
+  it('does not access the legacy client secret when selected by STS', async () => {
+    const readEnv = jest.fn(() => OPENAI_CLIENT_SECRET);
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      get OPENAI_CLIENT_SECRET() {
+        return readEnv();
+      },
+    });
+    const read = jest.fn(async (name: string, fallback: string) =>
+      name === 'OPENAI_CLIENT_SECRET' ? 'synthetic-sts-client' : fallback
+    );
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'OPENAI_CLIENT_SECRET' })
+    );
+    try {
+      expect(await resolveOpenAiChatGptAccessToken(USER_OWNER)).toEqual({ kind: 'no_connection' });
+      expect(read).toHaveBeenCalledWith('OPENAI_CLIENT_SECRET', '');
+      expect(readEnv).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      env.restore();
+    }
   });
 
   it('keeps the previous refresh token when the response does not rotate it', async () => {
@@ -739,12 +795,12 @@ describe('resolveOpenAiChatGptAccessToken', () => {
   describe('with KMS envelopes', () => {
     const connectionOf = (row: StoredRow) => decryptOpenAiChatGptConnection(row);
 
-    /** Resolves a refresh that must fail and returns everything it logged to `console.error`. */
-    async function resolveFailedAndCaptureLogs(): Promise<string> {
+    /** Resolves a refresh that needs the unavailable KMS service and returns what it logged to `console.error`. */
+    async function resolveKmsUnavailableAndCaptureLogs(): Promise<string> {
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       try {
         await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
-          kind: 'failed',
+          kind: 'kms_unavailable',
         });
         return JSON.stringify(errorSpy.mock.calls);
       } finally {
@@ -898,7 +954,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     it('fails without calling OpenAI or writing when the KMS service cannot create a data key', async () => {
       storedRow = encryptedRow(buildConnection());
       kms.fail('/data-key');
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(mockDb.transaction).not.toHaveBeenCalled();
@@ -912,7 +968,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       storedRow = encryptedRow(buildConnection());
       // Non-empty, so the KMS client accepts it, but not a 32-byte AES key.
       kms.issueDataKey(Buffer.alloc(8, 1).toString('base64'));
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);
@@ -925,7 +981,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       // The replica has not shown the row yet, so no data key was created before the lock.
       replicaOverride = null;
       kms.fail('/data-key');
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(mockDb.transaction).toHaveBeenCalledTimes(1);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -953,7 +1009,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     it('fails without calling OpenAI or writing when the KMS service refuses to decrypt the stored payload', async () => {
       storedRow = encryptedRow(buildConnection());
       kms.fail('/decrypt');
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);
@@ -965,7 +1021,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       storedRow = encryptedRow(buildConnection());
       replicaOverride = null;
       kms.fail('/decrypt');
-      await resolveFailedAndCaptureLogs();
+      await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);

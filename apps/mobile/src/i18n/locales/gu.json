@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT વડે સાઇન ઇન કરો)",
         "xiaomi": "Xiaomi (વપરાશ મુજબ ચુકવણી)",
-        "zai": "Z.ai (વપરાશ મુજબ ચુકવણી)",
-        "bedrockByok": "Amazon Bedrock (સીધું)",
-        "vertexByok": "Google Vertex AI (સીધું)"
+        "zai": "Z.ai (વપરાશ મુજબ ચુકવણી)"
       },
       "modelMappings": "મોડેલ મેપિંગ",
       "modelMappingsDescription": "ગેટવે મોડેલને કસ્ટમ ડિપ્લોયમેન્ટ નામ પર મોકલો.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ની ચેતવણીઓ આપમેળે સિંક કરવા અને તમારી રિપોઝિટરીઓનાં સુરક્ષા તારણોનું સંચાલન કરવા Kilo GitHub ઍપ ઇન્સ્ટોલ કરો.",
-      "connectOwnerOnly": "સંસ્થાના કોઈ માલિક અથવા એડમિનને {{platform}} જોડવા માટે કહો.",
       "connectTitle": "શરૂ કરવા GitHub કનેક્ટ કરો",
       "couldNotLoad": "સુરક્ષા એજન્ટ લોડ કરી શકાયો નહીં.",
       "installApp": "GitHub ઍપ ઇન્સ્ટોલ કરો",
@@ -4985,9 +4982,9 @@
     "topModels": "ટોચના મોડેલ",
     "topFeatures": "ટોચની સુવિધાઓ",
     "emptyTitle": "આ સમયગાળામાં કોઈ વપરાશ નથી",
-    "unavailableTitle": "વપરાશ ઉપલબ્ધ નથી",
-    "unavailableDescription": "આ વર્કસ્પેસ માટે વપરાશ ગોઠવાયેલ નથી. જો તમે અહીં વપરાશ જોવાની અપેક્ષા રાખતા હો, તો સપોર્ટનો સંપર્ક કરો.",
     "orgSelfNotice": "તમે આ સંસ્થામાં તમારો પોતાનો વપરાશ જોઈ રહ્યા છો.",
+    "historyPartialNotice": "{{date}} પહેલાંનો વપરાશ હજી ઉપલબ્ધ નથી, તેથી આ કુલ સરવાળા અધૂરા હોઈ શકે છે.",
+    "historyNotBuiltNotice": "વપરાશનો ઇતિહાસ હજી ઉપલબ્ધ નથી.",
     "viewDetails": "વપરાશની વિગતો જુઓ",
     "orgSelfEntryTitle": "તમારો વપરાશ"
   },

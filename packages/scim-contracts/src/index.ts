@@ -144,8 +144,9 @@ export type DirectorySyncConflictCode =
    */
   | 'sub_organization_cannot_nest'
   /**
-   * Membership add: no live sub-organization is bound to the directory group.
-   * Retryable — the group's create event may still be behind the cursor.
+   * No live sub-organization is bound to the directory group. Retryable —
+   * a group upsert can race with deletion, or a membership can arrive before
+   * its group's create event.
    */
   | 'sub_organization_not_found'
   /**
@@ -176,7 +177,10 @@ export type DirectorySyncConflictCode =
    * account already holds. Terminal — resolving it means changing one of the
    * two accounts, which directory sync will not do on its own.
    */
-  | 'address_held_by_another_account';
+  | 'address_held_by_another_account'
+  | 'held_organization_rebind_unsupported'
+  | 'held_membership_removal_limit_exceeded'
+  | 'held_mailbox_requires_captured_domain';
 
 /**
  * Codes no arrival order and no amount of waiting repairs: a structural
@@ -199,6 +203,9 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   domain_not_captured: true,
   account_bound_to_other_directory_user: true,
   address_held_by_another_account: true,
+  held_organization_rebind_unsupported: true,
+  held_membership_removal_limit_exceeded: true,
+  held_mailbox_requires_captured_domain: true,
 };
 
 /**

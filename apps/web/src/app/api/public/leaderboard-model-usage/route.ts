@@ -3,10 +3,11 @@ import { z } from 'zod';
 
 import {
   LEADERBOARD_MODEL_SQL,
+  LEADERBOARD_PUBLIC_MODEL_SQL,
   LEADERBOARD_SERVED_MODEL_SQL,
   resolveLeaderboardModel,
 } from '@/lib/leaderboard-model';
-import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-usage-hourly-rollup';
+import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-window-usage';
 import { createPublicReport, publicReportOptions } from '@/lib/public-report';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
@@ -35,11 +36,7 @@ select
 from ${LEADERBOARD_WINDOW_USAGE_SQL} as mu
 where
     mu.input_tokens > 0
-    and (
-        mu.provider != 'custom'
-        or coalesce(mu.requested_model, mu.model) = 'reflection/beam-free'
-        or coalesce(mu.requested_model, mu.model) = 'stealth/glyph-cluster'
-    )
+    and ${sql.raw(LEADERBOARD_PUBLIC_MODEL_SQL)}
 group by 1, 2, 3, 5
 `;
 
@@ -91,7 +88,7 @@ export const GET = createPublicReport({
     // An empty window means no day in it is complete yet; failing keeps the
     // last good report in the in-process cache instead of caching nothing.
     if (rows.length === 0) {
-      throw new Error('leaderboard_usage_hourly has no complete days in the leaderboard window');
+      throw new Error('usage_hourly has no complete days in the leaderboard window');
     }
     return await aggregateModelUsage(rows);
   },

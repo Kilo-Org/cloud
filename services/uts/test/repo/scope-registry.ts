@@ -1,7 +1,9 @@
 import {
+  KILO_EXTENSION_CLIENT_ID,
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
+  UTS_EXCHANGE_POLICY,
   UTS_ORG_ROLES,
   UtsEnvironmentSchema,
   UtsScopeSchema,
@@ -33,6 +35,10 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  * - a privileged, step-up, staff-only or credential-changing scope is never delegable;
  * - a scope that only the broker exchange mints (`issuance: 'token_exchange'`) is delegable, not
  *   PAT-eligible, delegates to nothing, and is the `delegatesTo` target of exactly one scope;
+ * - a bot-mint-only scope requires an organization, allows no OAuth clients or delegation, and
+ *   cannot be carried by a PAT or require a session;
+ * - a runtime-lease scope allows no OAuth clients, is delegable, session-bound, not PAT-eligible,
+ *   delegates to nothing and lives at most 5 minutes;
  * - a `delegatesTo` source is a grant scope that is not delegable itself, and each target is a
  *   registered exchange scope;
  * - a scope has a consent line exactly when a third-party client can ask for it at `/authorize`
@@ -54,7 +60,35 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     ) {
       problem(`max lifetime must be 1 to ${maxLifetime} seconds`);
     }
-    if (entry.allowedClients.length === 0) problem('allows no client');
+    if (entry.issuance === 'bot_mint') {
+      if (
+        !entry.requiresOrgClaim ||
+        entry.allowedClients.length > 0 ||
+        entry.delegable ||
+        entry.patEligible ||
+        entry.requiresSession ||
+        entry.stepUp ||
+        entry.privileged
+      ) {
+        problem('bot mint scope is not restricted to organization-bound bot mint');
+      }
+    } else if (entry.issuance === 'runtime_lease') {
+      if (
+        entry.allowedClients.length > 0 ||
+        !entry.delegable ||
+        entry.patEligible ||
+        !entry.requiresSession ||
+        entry.requiresOrgClaim ||
+        entry.stepUp ||
+        entry.privileged ||
+        entry.delegatesTo.length > 0 ||
+        entry.maxLifetimeSeconds > 300
+      ) {
+        problem('runtime lease scope is not a short-lived, session-bound workload delegation');
+      }
+    } else if (entry.allowedClients.length === 0) {
+      problem('allows no client');
+    }
     if (new Set(entry.allowedClients).size !== entry.allowedClients.length) {
       problem('lists a client twice');
     }
@@ -104,14 +138,31 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
         problem('is minted by the exchange but not delegable, PAT-eligible or delegating');
       }
       const sources = Object.values(registry).filter(other => other.delegatesTo.includes(scope));
-      if (sources.length !== 1) problem('is the exchange target of other than exactly one scope');
+      const workSources = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope)
+      );
+      if (workSources ? sources.length !== 0 : sources.length !== 1) {
+        problem('is the exchange target of other than exactly one scope');
+      }
     }
     if (entry.delegatesTo.length > 0 && (entry.issuance !== 'grant' || entry.delegable)) {
       problem('delegates but is itself delegable or minted by the exchange');
     }
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
-      if (targetEntry?.issuance !== 'token_exchange') {
+      const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(
+          rule =>
+            rule.source === 'access_token' &&
+            rule.renewable &&
+            rule.targetScope === target &&
+            rule.subjectAudience === entry.audience
+        )
+      );
+      if (
+        targetEntry === undefined ||
+        (targetEntry.issuance !== 'token_exchange' && !runtimeTarget)
+      ) {
         problem(`delegates to ${target}, which is not a registered exchange scope`);
       }
     }
@@ -140,9 +191,9 @@ const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a
 /**
  * The rules every first-party client follows (design 5.5, 5.9), one message per broken rule:
  * - client ids are unique;
- * - a public native client receives its code on a loopback path (desktop, RFC 8252 section 7.3)
- *   or one private-use-scheme URI with a reverse-domain scheme (mobile, RFC 8252 section 7.1), and
- *   a mobile client needs device attestation (design 5.5);
+ * - the public extension client receives its code on a browser-owned HTTPS redirect;
+ * - other public native clients use a loopback path (desktop, RFC 8252 section 7.3) or one
+ *   reverse-domain-private-use URI (mobile, section 7.1); a mobile client needs attestation;
  * - a confidential web client authenticates with a private-key JWT, and every environment lists at
  *   least one redirect URI: an exact URL with a path and no query or fragment, HTTPS in staging and
  *   production, and HTTPS or a loopback origin in development.
@@ -156,7 +207,11 @@ export function firstPartyClientProblems(clients: readonly UtsFirstPartyClient[]
     const problem = (text: string) => problems.push(`${client.clientId}: ${text}`);
     if (client.kind === 'public_native') {
       const { redirect } = client;
-      if (client.clientClass === 'desktop') {
+      if (client.clientId === KILO_EXTENSION_CLIENT_ID) {
+        if (client.clientClass !== 'desktop' || redirect.kind !== 'https') {
+          problem('the browser extension uses HTTPS redirects and desktop grant lifetimes');
+        }
+      } else if (client.clientClass === 'desktop') {
         if (redirect.kind !== 'loopback' || !/^\/[a-z0-9/_-]*$/.test(redirect.path)) {
           problem('a desktop client receives its code on a loopback path');
         }

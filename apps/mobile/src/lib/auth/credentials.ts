@@ -15,6 +15,7 @@ import {
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
 import { isSignOutTeardownActive, setActiveToken } from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
@@ -304,6 +305,9 @@ export async function persistSignInCredentialsAtEpoch(
 }
 
 export async function performRefresh(): Promise<RefreshOutcome> {
+  if (MOBILE_USES_UTS) {
+    return { kind: 'unreadable' };
+  }
   if (refreshPromise) {
     const outcome = await refreshPromise;
     return outcome;
@@ -467,10 +471,16 @@ async function doRefresh(): Promise<RefreshOutcome> {
         body: refusalBody,
       });
       if (classified.kind === 'terminal') {
+        // Report before the awaited clear: this refusal belongs to the epoch
+        // that was current when it was classified, and a sign-in that bumps
+        // the epoch while the credential deletion is pending must not have its
+        // own later refusal deduped against this one. The parsed body tells the
+        // route's three 401 refusals apart (expired, revoked, blocked), so the
+        // report is keyed by the class it names rather than by status alone.
+        reportAuthTerminalFailure(REFRESH_PATH, classified.status, { body: refusalBody });
         if (classified.clearCredential) {
           await clearStoredCredentialsAtEpoch(sessionVersion);
         }
-        reportAuthTerminalFailure(REFRESH_PATH, classified.status);
         // The 401 body is the only place this route names a blocked account.
         // The refused outcome carries it so the unauthorized handler can
         // explain the session end instead of only signing out.

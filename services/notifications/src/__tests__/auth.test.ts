@@ -1,3 +1,4 @@
+import { createExecutionContext } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signKiloToken } from '@kilocode/worker-utils';
@@ -8,6 +9,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   NOTIFICATIONS_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
@@ -21,9 +23,10 @@ import {
   notificationsUserGate,
   type AuthContext,
 } from '../auth';
+import { okBundle, stsBinding } from './sts-bundle';
 
 type MockEnv = {
-  NEXTAUTH_SECRET: { get: () => Promise<string> };
+  STS: BundleBinding;
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
@@ -51,8 +54,9 @@ vi.mock('@kilocode/db/client', () => ({
   })),
 }));
 
+// Production reads the signer from the STS bundle; one shared binding serves the whole file.
 const defaultEnv: MockEnv = {
-  NEXTAUTH_SECRET: { get: async () => TEST_JWT_SECRET },
+  STS: stsBinding(okBundle({ NEXTAUTH_SECRET: TEST_JWT_SECRET })).binding,
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
 };
@@ -124,7 +128,8 @@ async function request(token: string, env = defaultEnv) {
   const response = await testApp.app.request(
     '/test',
     { headers: { authorization: `Bearer ${token}` } },
-    env
+    env,
+    createExecutionContext()
   );
   return { response, ...testApp };
 }
@@ -312,6 +317,7 @@ describe('UTS bearer on the badge routes', () => {
     const env = {
       ...defaultEnv,
       WORKER_ENV: 'development',
+      NEXTAUTH_SECRET: { get: async () => TEST_JWT_SECRET },
       USER_BEARER_ACCEPT: mode,
       UTS_FEED: feed === undefined ? fixtureFeed : feed,
       ...overrides,

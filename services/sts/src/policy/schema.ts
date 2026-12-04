@@ -56,6 +56,7 @@ export const JobWorkflowRefSchema = z
  * run was, so a policy that accepts it accepts nothing else and grants no production.
  */
 export const GITHUB_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'] as const;
+const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length);
 
 /** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
 export const GITHUB_PRODUCTION_REF = 'refs/heads/main';
@@ -128,9 +129,14 @@ export const GithubIdentitySchema = z.strictObject({
   environment: GithubEnvironmentSchema.optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
-  events: z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length),
+  events: GithubEventListSchema,
+  /** Require the listed workflow to run directly, not as or through a reusable workflow. */
+  directWorkflow: z.literal(true).optional(),
+  /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
+  jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
   legacySubject: z.literal(true).optional(),
+  repoContextRef: z.strictObject({ callerWorkflowRef: JobWorkflowRefSchema }).optional(),
 });
 
 export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
@@ -155,6 +161,13 @@ export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
 export const GITHUB_LEGACY_SUBJECT_REPOSITORY = {
   repository: 'Kilo-Org/kilocode',
   repositoryId: '946087422',
+  repositoryOwnerId: '201822503',
+} as const;
+
+// Desktop's existing immutable [repo, context, ref] template is also used by AWS federation.
+const GITHUB_REPO_CONTEXT_REF_REPOSITORY = {
+  repository: 'Kilo-Org/kilo-desktop',
+  repositoryId: '1428884203',
   repositoryOwnerId: '201822503',
 } as const;
 
@@ -220,14 +233,9 @@ export const VercelIdentitySchema = z.strictObject({
   environments: z.array(VercelEnvironmentSchema).min(1).max(32),
 });
 
-/**
- * The STS environments a Vercel environment may read (design 6.2): only `production` reaches
- * production values; a preview runs code from any branch, so it reads development values; a custom
- * environment reads staging values only.
- */
+/** Selects the STS instance, not the grants a Vercel deployment may use. */
 export function vercelStsEnvironments(environment: VercelEnvironment): readonly StsEnvironment[] {
-  if (typeof environment !== 'string') return ['staging'];
-  return environment === 'production' ? ['production'] : ['development'];
+  return environment === 'production' ? ['production'] : ['staging'];
 }
 
 export function vercelEnvironmentKey(environment: VercelEnvironment): string {
@@ -291,6 +299,87 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
     policy.scopes.length === 0 &&
     policy.dynamic.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/** M64: only the protected Cloud MCP release tag job may use this App-key bundle. */
+function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
+  const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
+  return (
+    policy.workload === 'ci-kilo-mcp-release' &&
+    identity.repository === cloud.repository &&
+    identity.repositoryId === cloud.repositoryId &&
+    identity.repositoryOwnerId === cloud.repositoryOwnerId &&
+    identity.environment === 'release-kilo-mcp' &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.jobWorkflowRefs[0] ===
+      'Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main' &&
+    sameList(identity.events, CARVE_OUT_EVENTS) &&
+    identity.jobWorkflowEvents === undefined &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    policy.secrets.length === 1 &&
+    policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY' &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    policy.dynamic.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
+ * M64 (Igor, 2026-11-28): the Vercel decision job reads both projects' tokens to compare each
+ * serving deployment against the candidate, so it accepts `workflow_run` with `schedule` and
+ * `workflow_dispatch` and grants production. It is not in `D53_M112_CI_BUNDLE_CARVE_OUT`: that list
+ * is a broad allowance any later policy over the same file would inherit, while this job is the one
+ * exact caller. The exception is policy-local and pinned to the whole policy: one workload, one
+ * repository, one GitHub environment, one ref, one workflow file, its events, its manager
+ * environments and its secret names, with no token, dynamic or environment grant.
+ *
+ * The decision workflow is reusable, so its token carries its own `job_workflow_ref` whatever
+ * caller invoked it; the GitHub environment's `main`-only branch policy is what bounds the caller.
+ * That is why the environment is part of this entry and why the calling jobs pass only their own
+ * guarded inputs.
+ *
+ * A later exception, with its own workload, environment and secrets, is one more entry here; it
+ * must not widen an existing entry.
+ */
+export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
+  {
+    workload: 'ci-vercel-decision',
+    repository: 'Kilo-Org/cloud',
+    repositoryId: '1145038391',
+    repositoryOwnerId: '201822503',
+    environment: 'production-vercel-decision',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    environments: ['production'],
+    secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
+  },
+] as const;
+
+/** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
+function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): boolean {
+  return CI_VERCEL_DECISION_BUNDLE_EXCEPTION.some(
+    exception =>
+      policy.workload === exception.workload &&
+      identity.repository === exception.repository &&
+      identity.repositoryId === exception.repositoryId &&
+      identity.repositoryOwnerId === exception.repositoryOwnerId &&
+      identity.environment === exception.environment &&
+      sameList(identity.refs, exception.refs) &&
+      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
+      sameList(identity.events, exception.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      sameList(policy.environments, exception.environments) &&
+      sameList(policy.secrets, exception.secrets) &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      policy.dynamic.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
   );
 }
 
@@ -387,7 +476,10 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
   permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
-  zones: z.array(CloudflareIdSchema).max(4).default([]),
+  zones: z
+    .array(CloudflareIdSchema)
+    .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    .default([]),
   intendedScripts: z
     .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
     .max(64)
@@ -452,21 +544,22 @@ export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | u
   );
 }
 
-/**
- * Grants a policy adds where STS runs in one environment only, on top of its base grants, under
- * the same rules (design 6.3). Activating a grant in another environment is a data change.
- */
+export type SecretAliases = Readonly<Record<string, string>>;
+
+/** Grants for one STS environment or one non-production Vercel target. */
 const EnvironmentGrantsSchema = z.strictObject({
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
   secrets: z.array(SecretNameSchema).max(256).default([]),
+  aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
 });
 
 export const PolicySchema = z.strictObject({
   workload: WorkloadNameSchema,
-  environments: z.array(StsEnvironmentSchema).min(1).max(3),
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
   identity: PolicyIdentitySchema,
   secrets: z.array(SecretNameSchema).max(256),
+  localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
   /** Services this workload may mint a token for; empty mints nothing (default deny). */
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
@@ -479,17 +572,15 @@ export const PolicySchema = z.strictObject({
     .array(DynamicGrantSchema)
     .max(LeaseGrantSchema.options.length + 2)
     .default([]),
-  /** Grants for one STS environment only, each key one of `environments`; absent adds none. */
   environmentGrants: z
-    .strictObject({
-      development: EnvironmentGrantsSchema.optional(),
-      staging: EnvironmentGrantsSchema.optional(),
-      production: EnvironmentGrantsSchema.optional(),
-    })
+    .partialRecord(
+      z.string().regex(/^(?:production|staging|preview|custom:[A-Za-z0-9_-]{1,64})$/),
+      EnvironmentGrantsSchema
+    )
     .default({}),
 });
 
-export type Policy = z.infer<typeof PolicySchema>;
+export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
 
 /**
@@ -509,18 +600,56 @@ export function isRegistrationDocument(document: unknown): boolean {
   return typeof document === 'object' && document !== null && Object.hasOwn(document, 'registered');
 }
 
-/**
- * The policy as STS applies it in `environment`: its base grants plus that environment's own, with
- * no `environmentGrants` left, so a reader of the result sees only what this environment grants.
- */
-export function effectivePolicy(policy: Policy, environment: StsEnvironment): Policy {
-  if (Object.keys(policy.environmentGrants).length === 0) return policy;
-  const extra = policy.environmentGrants[environment];
+/** With no Vercel target, staging's refresher and snapshot see the union of its target grants. */
+export function effectivePolicy(
+  policy: Policy,
+  environment: StsEnvironment,
+  vercelTarget?: string
+): Policy {
+  const { environmentGrants } = policy;
+  if (
+    environment === 'staging' &&
+    policy.identity.kind === 'vercel-oidc' &&
+    policy.environments.includes(environment)
+  ) {
+    if (vercelTarget !== undefined) {
+      const grant = environmentGrants[vercelTarget];
+      return {
+        ...policy,
+        audiences: grant?.audiences ?? [],
+        scopes: grant?.scopes ?? [],
+        secrets: grant?.secrets ?? [],
+        localOnlySecrets: policy.localOnlySecrets?.filter(name => grant?.secrets.includes(name)),
+        ...(grant?.aliases === undefined ? {} : { aliases: grant.aliases }),
+        environmentGrants: {},
+      };
+    }
+    const grants = Object.entries(environmentGrants).flatMap(([key, grant]) =>
+      key !== 'production' && grant !== undefined ? [grant] : []
+    );
+    const aliases = Object.fromEntries(
+      grants.flatMap(grant => Object.entries(grant.aliases ?? {}))
+    );
+    return {
+      ...policy,
+      audiences: [...new Set(grants.flatMap(grant => grant.audiences))],
+      scopes: [...new Set(grants.flatMap(grant => grant.scopes))],
+      secrets: [...new Set(grants.flatMap(grant => grant.secrets))],
+      localOnlySecrets: policy.localOnlySecrets?.filter(name =>
+        grants.some(grant => grant.secrets.includes(name))
+      ),
+      ...(Object.keys(aliases).length === 0 ? {} : { aliases }),
+      environmentGrants: {},
+    };
+  }
+  if (Object.keys(environmentGrants).length === 0) return policy;
+  const extra = environmentGrants[environment];
   return {
     ...policy,
     audiences: [...policy.audiences, ...(extra?.audiences ?? [])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
+    ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},
   };
 }
@@ -809,15 +938,36 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('identity.jobWorkflowRefs contains a duplicate');
   }
   if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');
+  if (identity.jobWorkflowEvents !== undefined) {
+    const overrides = Object.entries(identity.jobWorkflowEvents);
+    if (overrides.length === 0) problems.push('identity.jobWorkflowEvents contains no overrides');
+    if (
+      identity.events.includes('workflow_run') ||
+      overrides.some(([, events]) => events.includes('workflow_run'))
+    ) {
+      problems.push('identity.jobWorkflowEvents is not allowed with workflow_run');
+    }
+    for (const [workflow, events] of overrides) {
+      if (!identity.jobWorkflowRefs.includes(workflow)) {
+        problems.push(`identity.jobWorkflowEvents names an unlisted job workflow ${workflow}`);
+      }
+      if (hasDuplicates(events)) {
+        problems.push(`identity.jobWorkflowEvents for ${workflow} contains a duplicate event`);
+      }
+    }
+  }
   // Q71 carve-out (Igor, 2026-11-27): a trigger-only policy holds nothing a token could read; its
   // job only asks the migration proxy to apply what is on `main`, which the proxy checks itself
   // (design Q64a). So it alone may list workflow_run with other events and grant production.
   // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may too.
   // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
+  // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
     holdsMigrationRun(policy) ||
     usesCloudflareDeployCarveOut(policy, identity) ||
-    usesCiBundleCarveOut(policy, identity);
+    usesCiBundleCarveOut(policy, identity) ||
+    usesKiloMcpReleaseBundleException(policy, identity) ||
+    usesVercelDecisionException(policy, identity);
   if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
     problems.push('a github-oidc policy that accepts workflow_run accepts no other event');
   }
@@ -836,6 +986,32 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.repoContextRef !== undefined) {
+    if (identity.directWorkflow === true) {
+      problems.push('identity.repoContextRef cannot be combined with directWorkflow');
+    }
+    const desktop = GITHUB_REPO_CONTEXT_REF_REPOSITORY;
+    if (
+      identity.repository !== desktop.repository ||
+      identity.repositoryId !== desktop.repositoryId ||
+      identity.repositoryOwnerId !== desktop.repositoryOwnerId
+    ) {
+      problems.push(
+        `identity.repoContextRef is allowed only for ${desktop.repository} and its ids`
+      );
+    }
+    if (identity.environment === undefined || identity.legacySubject === true) {
+      problems.push('identity.repoContextRef requires an environment and forbids legacySubject');
+    }
+    const { callerWorkflowRef } = identity.repoContextRef;
+    if (
+      !callerWorkflowRef.startsWith(workflowPrefix) ||
+      identity.refs.length !== 1 ||
+      !callerWorkflowRef.endsWith(`@${identity.refs[0]}`)
+    ) {
+      problems.push('identity.repoContextRef must pin the caller workflow to the only listed ref');
+    }
+  }
   for (const entry of identity.jobWorkflowRefs) {
     if (!entry.startsWith(workflowPrefix)) {
       problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
@@ -859,6 +1035,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
         sameList(identity.refs, exception.refs) &&
         sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
         sameList(identity.events, exception.events) &&
+        identity.jobWorkflowEvents === undefined &&
         sameList(policy.environments, exception.environments) &&
         sameList(policy.secrets, exception.secrets) &&
         policy.audiences.length === 0 &&
@@ -889,27 +1066,47 @@ export function policyFileProblems(
   pins: CloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS
 ): string[] {
   const problems = appliedPolicyProblems(policy, registry, pins);
-  for (const [environment, grants] of Object.entries(policy.environmentGrants)) {
+  const vercelTargets =
+    policy.identity.kind === 'vercel-oidc'
+      ? policy.identity.environments.map(vercelEnvironmentKey)
+      : null;
+  const stagingAliases = new Map<string, string>();
+  for (const [key, grants] of Object.entries(policy.environmentGrants)) {
     if (grants === undefined) continue;
-    if (!policy.environments.some(listed => listed === environment)) {
-      problems.push(
-        `environmentGrants.${environment} names an environment the policy does not list`
-      );
+    if (key === 'staging' && vercelTargets !== null) {
+      problems.push('Vercel staging grants must name an exact deployment target');
+      continue;
     }
-    if (grants.audiences.length + grants.scopes.length + grants.secrets.length === 0) {
-      problems.push(`environmentGrants.${environment} grants nothing`);
+    const target = key !== 'production' && key !== 'staging' ? key : undefined;
+    const environment = key === 'production' ? 'production' : 'staging';
+    if (target !== undefined && !vercelTargets?.includes(target)) {
+      problems.push(`environmentGrants.${key} does not name a listed Vercel target`);
+      continue;
     }
-  }
-  // Each environment's policy, with its own grants added, passes every rule the base policy does,
-  // so a grant for one environment meets the same registry, reserved-scope and secret-name rules.
-  for (const environment of policy.environments) {
-    if (policy.environmentGrants[environment] === undefined) continue;
+    if (!policy.environments.includes(environment)) {
+      problems.push(`environmentGrants.${key} names an environment the policy does not list`);
+    }
+    if (
+      grants.audiences.length + grants.scopes.length + grants.secrets.length === 0 &&
+      Object.keys(grants.aliases ?? {}).length === 0
+    ) {
+      problems.push(`environmentGrants.${key} grants nothing`);
+    }
+    if (target !== undefined) {
+      for (const [name, destination] of Object.entries(grants.aliases ?? {})) {
+        const other = stagingAliases.get(name);
+        if (other !== undefined && other !== destination) {
+          problems.push(`Vercel staging targets disagree on alias ${name}`);
+        }
+        stagingAliases.set(name, destination);
+      }
+    }
     for (const problem of appliedPolicyProblems(
-      effectivePolicy(policy, environment),
+      effectivePolicy(policy, environment, target),
       registry,
       pins
     )) {
-      if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
+      if (!problems.includes(problem)) problems.push(`${key}: ${problem}`);
     }
   }
   return problems;
@@ -924,6 +1121,19 @@ function appliedPolicyProblems(
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
   if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
   if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
+  if (hasDuplicates(policy.localOnlySecrets ?? [])) {
+    problems.push('localOnlySecrets contains a duplicate');
+  }
+  for (const name of policy.localOnlySecrets ?? []) {
+    if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
+  }
+  for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+    if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);
+    if (name === target) problems.push(`alias ${name} cannot reference itself`);
+    if (MINTING_SECRET_NAMES.includes(target)) {
+      problems.push(`alias ${name} cannot target a minting credential`);
+    }
+  }
   for (const name of policy.secrets) {
     if (ENVIRONMENT_SUFFIX.test(name)) {
       problems.push(

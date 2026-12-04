@@ -1061,7 +1061,7 @@ export async function listInbox(
       owner.type === 'organization'
         ? `bitbucket-inbox:${access.workspace.slug}:${owner.organizationId}:${owner.userId}:${repositoryFingerprint}`
         : `bitbucket-inbox:${access.workspace.slug}:user:${owner.userId}:${repositoryFingerprint}`;
-    const position = decodeInboxCursor(cursor, identity, cachedRepositories);
+    const position = await decodeInboxCursor(cursor, identity, cachedRepositories);
     const windowIndex = position?.window ?? 0;
     const repositories = inboxRepositoryWindow(cachedRepositories, windowIndex);
     const repositoryNames = new Set(
@@ -1168,7 +1168,7 @@ export async function listInbox(
       // A page whose rows all lack a timestamp leaves no ceiling yet; the
       // continuation then carries none and the next load reads on unfiltered,
       // so the rest of the window is still walked instead of ending here.
-      nextCursor = encodeInboxCursor(identity, windowIndex, ceiling, pages, repositories);
+      nextCursor = await encodeInboxCursor(identity, windowIndex, ceiling, pages, repositories);
     } else if (carriesNextWindow) {
       // This window is served in full: the walk moves to the next slice of the
       // cached repositories, so a workspace larger than one window is still
@@ -1177,7 +1177,7 @@ export async function listInbox(
       // than it would otherwise stay outside the collection for the whole walk.
       // A window that served nothing (every repository gone or empty) still
       // hands the walk on, so the windows behind it are read.
-      nextCursor = encodeInboxCursor(
+      nextCursor = await encodeInboxCursor(
         identity,
         nextWindow,
         null,
@@ -1336,20 +1336,20 @@ function inboxRepositoryWindow(
  * repository of that window: its page number and how many leading rows of that
  * page are served.
  */
-function encodeInboxCursor(
+async function encodeInboxCursor(
   identity: string,
   window: number,
   ceiling: string | null,
   pages: ReadonlyMap<string, InboxPageState>,
   repositories: BitbucketWorkspaceRepositoryAccess['repositories']
-): string {
+): Promise<string> {
   const pageState = Buffer.alloc(repositories.length * 2);
   for (const [index, repository] of repositories.entries()) {
     const state = pages.get(repository.fullName.toLowerCase());
     const page = Math.min(state?.page ?? 1, INBOX_PAGE_MAX);
     pageState.writeUInt16BE(((state?.served ?? 0) << INBOX_PAGE_BITS) | page, index * 2);
   }
-  return createSignedToken({
+  return await createSignedToken({
     kind: INBOX_CURSOR_KIND,
     identity,
     ceiling,
@@ -1358,13 +1358,13 @@ function encodeInboxCursor(
   });
 }
 
-function decodeInboxCursor(
+async function decodeInboxCursor(
   cursor: string | undefined,
   identity: string,
   cachedRepositories: BitbucketWorkspaceRepositoryAccess['repositories']
-): InboxCursorPosition | null {
+): Promise<InboxCursorPosition | null> {
   if (!cursor) return null;
-  const payload = verifySignedToken(cursor, {
+  const payload = await verifySignedToken(cursor, {
     ttlSeconds: INBOX_CURSOR_TTL_SECONDS,
     parse: value => {
       const parsed = inboxCursorPayloadSchema.safeParse(value);

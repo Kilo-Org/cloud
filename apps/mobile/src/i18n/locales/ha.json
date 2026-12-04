@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Shiga da ChatGPT)",
         "xiaomi": "Xiaomi (biya gwargwadon amfani)",
-        "zai": "Z.ai (biya gwargwadon amfani)",
-        "bedrockByok": "Amazon Bedrock (kai tsaye)",
-        "vertexByok": "Google Vertex AI (kai tsaye)"
+        "zai": "Z.ai (biya gwargwadon amfani)"
       },
       "modelMappings": "Taswirorin samfura",
       "modelMappingsDescription": "Tura samfurin gateway zuwa sunan deployment na musamman.",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Shigar da manhajar Kilo ta GitHub don daidaita faɗakarwar Dependabot ta atomatik da sarrafa matsalolin tsaro da aka gano a ma'ajiyoyinka.",
-      "connectOwnerOnly": "Nemi mai ƙungiya ko mai gudanarwa ya haɗa {{platform}}.",
       "connectTitle": "Haɗa GitHub domin farawa",
       "couldNotLoad": "An kasa loda Wakilin tsaro.",
       "installApp": "Shigar da manhajar GitHub",
@@ -4985,9 +4982,9 @@
     "topModels": "Manyan samfura",
     "topFeatures": "Manyan fasaloli",
     "emptyTitle": "Babu amfani a wannan lokaci",
-    "unavailableTitle": "Amfani ba ya samuwa",
-    "unavailableDescription": "Ba a saita amfani a wannan sararin aiki ba. Tuntuɓi tallafi idan kuna sa ran ganin amfani a nan.",
     "orgSelfNotice": "Kuna ganin amfaninku na kanku a wannan ƙungiyar.",
+    "historyPartialNotice": "Amfanin kafin {{date}} bai samu ba tukuna, don haka waɗannan jimillolin na iya zama ba cikakku ba.",
+    "historyNotBuiltNotice": "Tarihin amfani bai samu ba tukuna.",
     "viewDetails": "Duba bayanan amfani",
     "orgSelfEntryTitle": "Amfanin ku"
   },

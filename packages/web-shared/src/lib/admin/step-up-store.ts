@@ -238,7 +238,7 @@ export async function evaluateStepUp(
  * intake. Safe to call inside an existing transaction.
  */
 export async function revokeStepUpProofs(
-  userId: string,
+  users: string | readonly string[],
   reason: string,
   fromDb: DrizzleConnection = db,
   now: Date = new Date()
@@ -248,7 +248,9 @@ export async function revokeStepUpProofs(
     .set({ revoked_at: now.toISOString(), revoked_reason: reason })
     .where(
       and(
-        eq(session_step_up_proofs.kilo_user_id, userId),
+        typeof users === 'string'
+          ? eq(session_step_up_proofs.kilo_user_id, users)
+          : inArray(session_step_up_proofs.kilo_user_id, users),
         isNull(session_step_up_proofs.revoked_at)
       )
     )

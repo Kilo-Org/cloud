@@ -2,6 +2,7 @@ import { withDORetry } from '@kilocode/worker-utils';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
+import { CompactSign, compactVerify, importJWK, importPKCS8 } from 'jose';
 import { z } from 'zod';
 import {
   TOKEN_JWKS_CACHE_MS,
@@ -10,14 +11,22 @@ import {
   TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
-import { KidSchema, readConfig, type Env, type StsConfig } from '../env';
+import {
+  JwksSnapshotKeyVersionSchema,
+  KidSchema,
+  readConfig,
+  type Env,
+  type StsConfig,
+} from '../env';
+import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
-import { getTokenKeySetStub, getTokenSignerStub } from './stubs';
+import { getTokenKeySetId, getTokenSignerStub } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
 /** KV storage key prefix of the stored documents: one per revoked-kid list (see `documentName`). */
 export const DOCUMENT_PREFIX = 'token-key-set:';
+export const SNAPSHOT_KEY_PREFIX = 'snapshot-signing-key:';
 
 /**
  * Documents kept, one per revoked-kid list, newest first: a rollout of a new list mixes two lists
@@ -113,13 +122,13 @@ export class TokenKeySetDO extends DurableObject<Env> {
   /** The kept documents by revoked-kid list. */
   readonly #documents = new Map<string, KeySetDocument>();
   readonly #rebuilds = new Map<string, Promise<KeySetDocument | null>>();
+  #snapshotKey: { version: string; key: CryptoKey } | null = null;
+  #snapshot: { version: string; revokedKids: string; jws: string; expiresAt: number } | null = null;
   /**
    * `invalidate` calls per shard. A build notes each shard's count when that shard answers; a
    * count that moved by the end means the shard changed after its answer, so the build is stale.
    */
   readonly #changes: number[] = Array.from({ length: TOKEN_SIGNER_SHARDS }, () => 0);
-  /** The alarm time this instance last read or set (null: none); undefined until first read. */
-  #alarmAt: number | null | undefined = undefined;
   /** The highest store order this instance gave or loaded. */
   #lastStored = 0;
 
@@ -127,7 +136,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     super(ctx, env);
     const config = readConfig(env);
     // Addressed by a name that is not this environment's key set: every call fails.
-    if (!ctx.id.equals(getTokenKeySetStub(env, config).id)) {
+    if (!ctx.id.equals(getTokenKeySetId(env, config))) {
       throw new Error('token key set addressed by an unknown name');
     }
     this.#config = config;
@@ -171,23 +180,96 @@ export class TokenKeySetDO extends DurableObject<Env> {
     };
   }
 
+  async signSnapshot(
+    versionInput: unknown,
+    revokedKids: readonly string[]
+  ): Promise<{ jws: string | null; cacheUntil?: number }> {
+    const parsedVersion = JwksSnapshotKeyVersionSchema.safeParse(versionInput);
+    if (!parsedVersion.success) return { jws: null };
+    const version = parsedVersion.data;
+    const issuedAt = Date.now();
+    const revoked = RevokedKidsSchema.parse(revokedKids).join(',');
+    const cached = this.#snapshot;
+    if (
+      cached?.version === version &&
+      cached.revokedKids === revoked &&
+      cached.expiresAt > issuedAt
+    ) {
+      return { jws: cached.jws, cacheUntil: cached.expiresAt };
+    }
+    const key = await this.#loadSnapshotKey(version);
+    if (key === null) return { jws: null };
+    const keySet = await this.read(revokedKids);
+    if (keySet.status !== 'ok' || keySet.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+      return { jws: null };
+    }
+    const jws = await signJwksSnapshot({
+      issuer: this.#config.issuer,
+      keyVersion: version,
+      issuedAt,
+      keys: keySet.keys.filter(jwk => !revokedKids.includes(jwk.kid)),
+      signingKey: key,
+    });
+    const document = this.#documents.get(revoked);
+    if (jws !== null && document?.builtAt === keySet.builtAt && !document.stale) {
+      this.#snapshot = {
+        version,
+        revokedKids: revoked,
+        jws,
+        expiresAt: Math.min(issuedAt + 5_000, keySet.builtAt + TOKEN_JWKS_CACHE_MS),
+      };
+      return { jws, cacheUntil: this.#snapshot.expiresAt };
+    }
+    return { jws };
+  }
+
+  async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {
+    if (this.#snapshotKey?.version === version) return this.#snapshotKey.key;
+    const name = `${SNAPSHOT_KEY_PREFIX}${version}`;
+    const stored = await this.ctx.storage.get<string>(name);
+    const pkcs8 =
+      stored ??
+      (version === this.#config.jwksSnapshotKeyVersion
+        ? this.env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8
+        : undefined);
+    if (!pkcs8) return null;
+    let key: CryptoKey;
+    try {
+      const imported = await importPKCS8(pkcs8, ACCESS_TOKEN_ALGORITHM);
+      if (!(imported instanceof CryptoKey)) return null;
+      key = imported;
+      if (stored === undefined) {
+        const x = this.#config.jwksSnapshotPublicKey;
+        if (x === undefined) return null;
+        const pin = await importJWK({ kty: 'OKP', crv: 'Ed25519', x }, ACCESS_TOKEN_ALGORITHM);
+        const proof = await new CompactSign(new TextEncoder().encode(version))
+          .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM })
+          .sign(key);
+        await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });
+      }
+    } catch {
+      return null;
+    }
+    if (stored === undefined) await this.ctx.storage.put(name, pkcs8);
+    this.#snapshotKey = { version, key };
+    return key;
+  }
+
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */
   async invalidate(shardInput: number): Promise<void> {
     const shard = ShardSchema.parse(shardInput);
+    this.#snapshot = null;
     this.#changes[shard] += 1;
     // A change starts a new run of retries for every list.
-    let marked = false;
     for (const document of [...this.#documents.values()]) {
       if (document.stale && document.retry === null) continue;
       await this.#store({ ...document, stale: true, retry: null });
-      marked = true;
     }
-    if (marked) await this.#scheduleAlarm(Date.now());
+    // A previous attempt may have marked the lists stale before it set the alarm.
+    if (this.#documents.size > 0) await this.#scheduleAlarm(Date.now());
   }
 
   async alarm(): Promise<void> {
-    // A fired alarm is no longer stored.
-    this.#alarmAt = null;
     for (const document of [...this.#documents.values()]) await this.#refresh(document);
   }
 
@@ -198,6 +280,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const now = Date.now();
     // Nothing a read may still use: the next read rebuilds.
     if (now >= document.builtAt + TOKEN_JWKS_CACHE_MS) return;
+    // The run of retries ended at `until`, even if a stale rebuild since gave the document a later
+    // build time: no more background rebuilds until a change note clears `retry`; reads rebuild.
+    if (document.retry !== null && now >= document.retry.until) return;
     if (!document.stale) {
       // An idle document is left to expire.
       if (!document.read) return;
@@ -362,16 +447,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     }
   }
 
-  /**
-   * Sets the alarm for `at` unless one is set for no later, even one already past that has not
-   * run yet (it runs as soon as it can, and `alarm()` clears the kept time); the kept time spares a
-   * storage read.
-   */
+  /** Brings the alarm forward without postponing an already due refresh. */
   async #scheduleAlarm(at: number): Promise<void> {
-    if (this.#alarmAt === undefined) this.#alarmAt = await this.ctx.storage.getAlarm();
-    const current = this.#alarmAt;
-    if (current !== null && current <= at) return;
-    await this.ctx.storage.setAlarm(at);
-    this.#alarmAt = at;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 }

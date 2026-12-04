@@ -242,7 +242,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     cloudAgentSessionId: sessionId,
     organizationId: ticketPayload.organizationId,
   };
-  const { ticket } = signStreamTicket(ticketFields);
+  const { ticket } = await signStreamTicket(ticketFields);
 
   let resolveStream: (() => void) | undefined;
   let completeGraceTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -368,7 +368,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       resolveOnce();
     },
     onRefreshTicket: async () => {
-      const refreshed = signStreamTicket(ticketFields);
+      const refreshed = await signStreamTicket(ticketFields);
       return refreshed.ticket;
     },
   });

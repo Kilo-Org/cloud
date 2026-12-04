@@ -1,6 +1,6 @@
 # Kilo-Org/cloud's Cloud Agent runtime publisher: the publish job of
 # cloud-agent-runtime-publish.yml in GitHub environment cloud-agent-runtime-publication, when the
-# repository variable DEPLOY_TOKEN_SOURCE is `sts` (README "Cloudflare deploy tokens"). It deploys no
+# repository variable DEPLOY_TOKEN_SOURCE_RUNTIME is `sts` (README "Cloudflare deploy tokens"). It deploys no
 # Worker: Containers Write pushes the runtime base image, and R2 Storage Write only asks R2 for
 # temporary credentials on the runtime bucket. workflow_run with workflow_dispatch in production
 # relies on the Q71 carve-out (Q71b, decided by Igor 2026-11-27; Q71_CLOUDFLARE_DEPLOY_CARVE_OUT).

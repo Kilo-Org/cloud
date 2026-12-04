@@ -36,7 +36,10 @@ import {
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
 } from '@/lib/integrations/platforms/slack/credential-store';
-import { requireSlackCredentialKeyset } from '@/lib/integrations/platforms/slack/credential-keyset';
+import {
+  requireSlackCredentialKeyset,
+  SlackCredentialKeysetReadError,
+} from '@/lib/integrations/platforms/slack/credential-keyset';
 
 type SkipReason =
   | 'already_migrated'
@@ -82,7 +85,7 @@ async function main(): Promise<void> {
   const { execute, normalize, batchSize } = parseArgs();
 
   // Fail fast rather than discovering a bad keyset partway through a run.
-  const { active } = requireSlackCredentialKeyset();
+  const { active } = await requireSlackCredentialKeyset();
   console.log(`Encryption key ID: ${active.keyId}`);
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
 
@@ -204,11 +207,9 @@ async function main(): Promise<void> {
           normalizationCandidateIds.add(integration.id);
         }
       } catch (error) {
+        if (error instanceof SlackCredentialKeysetReadError) throw error;
         skipped.write_failed += 1;
-        // Message only: the stack of an encryption failure can carry key material.
-        console.error(
-          `Failed integration ${integration.id}: ${error instanceof Error ? error.message : 'unknown error'}`
-        );
+        console.error(`Failed to write credential for integration ${integration.id}`);
       }
     }
   }
@@ -235,11 +236,9 @@ async function main(): Promise<void> {
           })
           .where(eq(platform_integrations.id, integration.id));
         normalized += 1;
-      } catch (error) {
+      } catch {
         skipped.normalize_failed += 1;
-        console.error(
-          `Failed to normalize integration ${integration.id}: ${error instanceof Error ? error.message : 'unknown error'}`
-        );
+        console.error(`Failed to normalize integration ${integration.id}`);
       }
     }
   }
@@ -318,8 +317,9 @@ async function storedCredentialMatches(
   if (!credential) return false;
 
   try {
-    return decryptSlackBotToken(credential, owner) === botToken;
-  } catch {
+    return (await decryptSlackBotToken(credential, owner)) === botToken;
+  } catch (error) {
+    if (error instanceof SlackCredentialKeysetReadError) throw error;
     return null;
   }
 }

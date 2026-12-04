@@ -8,14 +8,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-const mockGetServerSession = jest.fn();
-
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
-
 // The browser-session branch reads the user row through `readDb` and the session
 // verdict from the primary. `db` stays real, so the primary read and the fixtures
 // are the test database. `readDb` delegates to the real client except for the
@@ -55,6 +47,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { getUserFromAuth } from './server';
 
 describe('web session revocation read from the primary', () => {
@@ -68,7 +61,6 @@ describe('web session revocation read from the primary', () => {
 
   beforeEach(() => {
     mockHeaders.mockReset();
-    mockGetServerSession.mockReset();
     mockReplicaUser = null;
   });
 
@@ -83,11 +75,7 @@ describe('web session revocation read from the primary', () => {
   test('admits a session the primary still carries', async () => {
     const user = await insertSessionUser('primary-pepper');
     mockReplicaUser = { ...user, web_session_pepper: 'primary-pepper' };
-    mockHeaders.mockResolvedValue(new Headers());
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'primary-pepper',
-    });
+    mockHeaders.mockResolvedValue(new Headers({ cookie: await scopedWebSessionCookie(user) }));
 
     const result = await getUserFromAuth({ adminOnly: false });
 
@@ -98,11 +86,8 @@ describe('web session revocation read from the primary', () => {
   test('refuses a session the primary revoked but a lagging replica still carries', async () => {
     const user = await insertSessionUser('primary-pepper');
     mockReplicaUser = { ...user, web_session_pepper: 'replica-pepper' };
-    mockHeaders.mockResolvedValue(new Headers());
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'replica-pepper',
-    });
+    const cookie = await scopedWebSessionCookie({ ...user, web_session_pepper: 'replica-pepper' });
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
 
     const result = await getUserFromAuth({ adminOnly: false });
 
@@ -113,11 +98,7 @@ describe('web session revocation read from the primary', () => {
   test('admits a session minted after a revocation while the replica still holds the earlier pepper', async () => {
     const user = await insertSessionUser('primary-pepper');
     mockReplicaUser = { ...user, web_session_pepper: 'replica-pepper' };
-    mockHeaders.mockResolvedValue(new Headers());
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'primary-pepper',
-    });
+    mockHeaders.mockResolvedValue(new Headers({ cookie: await scopedWebSessionCookie(user) }));
 
     const result = await getUserFromAuth({ adminOnly: false });
 

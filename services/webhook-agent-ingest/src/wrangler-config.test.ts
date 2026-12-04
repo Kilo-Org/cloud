@@ -16,6 +16,9 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
+      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
       KILOCLAW_API_URL: 'https://claw.kilosessions.ai',

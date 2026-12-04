@@ -108,7 +108,7 @@ describe('replica sweep', () => {
       [
         'success',
         {
-          environment: 'development',
+          environment: 'staging',
           replica: 'LEASE_SWEEP_REPLICA_A',
           result: 'ended',
           sessions: 2,
@@ -201,7 +201,7 @@ describe('replica sweep', () => {
       [
         'failure',
         {
-          environment: 'development',
+          environment: 'staging',
           replica: 'LEASE_SWEEP_REPLICA_A',
           result: 'failed',
           consecutiveFailures: 1,
@@ -211,7 +211,7 @@ describe('replica sweep', () => {
       [
         'failure',
         {
-          environment: 'development',
+          environment: 'staging',
           replica: 'LEASE_SWEEP_REPLICA_A',
           result: 'failed',
           consecutiveFailures: LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR,
@@ -221,7 +221,7 @@ describe('replica sweep', () => {
       [
         'success',
         {
-          environment: 'development',
+          environment: 'staging',
           replica: 'LEASE_SWEEP_REPLICA_A',
           result: 'ended',
           sessions: 0,
@@ -244,7 +244,7 @@ describe('replica sweep', () => {
     expect(sweeps.calls).toEqual([]);
     expect((await sweepEvents()).map(event => event.data.attributes)).toEqual([
       {
-        environment: 'development',
+        environment: 'staging',
         replica: 'LEASE_SWEEP_REPLICA_C',
         result: 'failed',
         consecutiveFailures: 1,
@@ -293,6 +293,18 @@ describe('replica sweep', () => {
     expect(alarm).not.toBeNull();
     expect(alarm).toBeGreaterThanOrEqual(before + 1_000);
     expect(alarm).toBeLessThanOrEqual(Date.now() + 1_000);
+  });
+
+  it('leaves a due alarm in place when another caller ensures sweeping', async () => {
+    fakeSweeps();
+    await withObject(sweepEnv, async (object, state) => {
+      // Keep the runtime's timer in the future while the lease object's clock says it is due.
+      const due = Date.now() + 10_000;
+      await state.storage.setAlarm(due);
+      vi.spyOn(Date, 'now').mockReturnValue(due + 1);
+      await object.ensureSweeping();
+      expect(await state.storage.getAlarm()).toBe(due);
+    });
   });
 
   it('sweeps first, timed from when the alarm fired, while an owed revocation hangs and then throws, and still schedules the next alarm', async () => {

@@ -76,6 +76,25 @@ describe('blockUser (integration)', () => {
     expect(after?.api_token_pepper).toBe('initial-pepper');
   });
 
+  test('preserves an existing block recorded only by timestamp', async () => {
+    const originalActor = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      blocked_by_kilo_user_id: originalActor.id,
+      api_token_pepper: 'initial-pepper',
+    });
+
+    const didBlock = await blockUser({ kiloUserId: user.id, reason: 'new reason' });
+
+    expect(didBlock).toBe(false);
+    expect(await getUser(user.id)).toEqual({
+      blocked_at: user.blocked_at,
+      blocked_reason: null,
+      blocked_by_kilo_user_id: originalActor.id,
+      api_token_pepper: 'initial-pepper',
+    });
+  });
+
   test('returns false for a non-existent user', async () => {
     const didBlock = await blockUser({ kiloUserId: 'does-not-exist', reason: 'nope' });
     expect(didBlock).toBe(false);

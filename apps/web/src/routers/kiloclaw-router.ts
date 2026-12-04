@@ -110,7 +110,8 @@ import {
   billingHistoryResponseSchema,
   mapStripeInvoiceToBillingHistoryEntry,
 } from '@/lib/subscriptions/subscription-center';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
 import { clawAccessProcedure } from '@/lib/kiloclaw/access-gate';
@@ -1198,7 +1199,7 @@ async function provisionInstance(
   const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
 
   const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-  const kilocodeApiKey = generateApiToken(user, undefined, {
+  const kilocodeApiKey = await generateApiToken(user, undefined, {
     expiresIn: expiresInSeconds,
   });
   const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -1247,7 +1248,7 @@ async function patchConfig(
   const instance = await getActiveInstance(user.id);
   const client = new KiloClawInternalClient();
   const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
-  const kilocodeApiKey = generateApiToken(user, undefined, {
+  const kilocodeApiKey = await generateApiToken(user, undefined, {
     expiresIn: expiresInSeconds,
   });
   const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
@@ -1326,6 +1327,7 @@ function isScheduleAlreadyInactive(error: unknown): boolean {
  * Returns false if the release failed with a transient error.
  */
 async function releaseScheduleIfActive(scheduleId: string): Promise<boolean> {
+  const stripe = await getStripeClient();
   try {
     await stripe.subscriptionSchedules.release(scheduleId);
     return true;
@@ -2257,6 +2259,7 @@ async function cancelKiloclawSubscriptionForRow(params: {
   }
 
   if (subscription.stripe_subscription_id) {
+    const stripe = await getStripeClient();
     const liveSub = await stripe.subscriptions.retrieve(subscription.stripe_subscription_id);
     const scheduleIdToRelease =
       subscription.stripe_schedule_id ?? resolveScheduleId(liveSub.schedule);
@@ -2371,7 +2374,8 @@ async function acceptKiloclawConversionForRow(params: {
     });
   }
 
-  let liveSub: Awaited<ReturnType<typeof stripe.subscriptions.retrieve>>;
+  const stripe = await getStripeClient();
+  let liveSub: Stripe.Subscription;
   try {
     liveSub = await stripe.subscriptions.retrieve(subscription.stripe_subscription_id);
   } catch (error) {
@@ -2534,7 +2538,9 @@ async function reactivateKiloclawSubscriptionForRow(params: {
   }
 
   if (subscription.stripe_subscription_id) {
-    await stripe.subscriptions.update(subscription.stripe_subscription_id, {
+    await (
+      await getStripeClient()
+    ).subscriptions.update(subscription.stripe_subscription_id, {
       cancel_at_period_end: false,
     });
     await mutateUserSubscriptionWithChangeLog({
@@ -2620,6 +2626,7 @@ async function switchKiloclawPlanForRow(params: {
   }
 
   if (subscription.stripe_subscription_id) {
+    const stripe = await getStripeClient();
     const liveSub = await stripe.subscriptions.retrieve(subscription.stripe_subscription_id);
     const effectiveScheduleId =
       subscription.stripe_schedule_id ?? resolveScheduleId(liveSub.schedule);
@@ -2873,6 +2880,7 @@ async function continueFinalCommitAsStandardForRow(params: {
 
   let providerPeriodEndsAt: string | null | undefined;
   if (params.subscription.stripe_subscription_id) {
+    const stripe = await getStripeClient();
     try {
       const liveSubscription = await stripe.subscriptions.retrieve(
         params.subscription.stripe_subscription_id
@@ -3736,7 +3744,7 @@ export const kiloclawRouter = createTRPCRouter({
   getConfig: baseProcedure.query(async ({ ctx }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawUserClient(
-      generateApiToken(ctx.user, undefined, {
+      await generateApiToken(ctx.user, undefined, {
         expiresIn: TOKEN_EXPIRY.fiveMinutes,
       })
     );
@@ -3749,7 +3757,7 @@ export const kiloclawRouter = createTRPCRouter({
   getChannelCatalog: baseProcedure.query(async ({ ctx }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawUserClient(
-      generateApiToken(ctx.user, undefined, {
+      await generateApiToken(ctx.user, undefined, {
         expiresIn: TOKEN_EXPIRY.fiveMinutes,
       })
     );
@@ -3782,7 +3790,7 @@ export const kiloclawRouter = createTRPCRouter({
   getSecretCatalog: baseProcedure.query(async ({ ctx }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawUserClient(
-      generateApiToken(ctx.user, undefined, {
+      await generateApiToken(ctx.user, undefined, {
         expiresIn: TOKEN_EXPIRY.fiveMinutes,
       })
     );
@@ -3920,7 +3928,7 @@ export const kiloclawRouter = createTRPCRouter({
       }
 
       const client = new KiloClawUserClient(
-        generateApiToken(ctx.user, undefined, {
+        await generateApiToken(ctx.user, undefined, {
           expiresIn: TOKEN_EXPIRY.fiveMinutes,
         })
       );
@@ -4151,7 +4159,7 @@ export const kiloclawRouter = createTRPCRouter({
   getGoogleSetupCommand: clawAccessProcedure.query(async ({ ctx }) => {
     // Short-lived token — the user should run the setup command promptly.
     // Regenerated on each page load, so 1 hour is sufficient.
-    const token = generateApiToken(ctx.user, undefined, {
+    const token = await generateApiToken(ctx.user, undefined, {
       expiresIn: TOKEN_EXPIRY.oneHour,
     });
     const isDev = process.env.NODE_ENV === 'development';
@@ -4743,7 +4751,9 @@ export const kiloclawRouter = createTRPCRouter({
       });
 
       if (row.subscription.stripe_subscription_id) {
-        const invoices = await stripe.invoices.list({
+        const invoices = await (
+          await getStripeClient()
+        ).invoices.list({
           subscription: row.subscription.stripe_subscription_id,
           limit: 25,
           ...(input.cursor ? { starting_after: input.cursor } : {}),
@@ -4833,7 +4843,9 @@ export const kiloclawRouter = createTRPCRouter({
         });
       }
 
-      const session = await stripe.billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: stripeCustomerId,
         return_url: input.returnUrl ?? `${APP_URL}/subscriptions/kiloclaw/${input.instanceId}`,
       });
@@ -5026,6 +5038,7 @@ export const kiloclawRouter = createTRPCRouter({
         ja4: ja4FromHeaders(ctx.headersList),
       });
 
+      const stripe = await getStripeClient();
       // Guard against duplicate Stripe subscriptions: the DB check above exempts
       // trialing rows, so also verify against live Stripe state.
       const [activeSubs, trialingSubs, openSessions] = await Promise.all([
@@ -5369,6 +5382,7 @@ export const kiloclawRouter = createTRPCRouter({
         ja4: ja4FromHeaders(ctx.headersList),
       });
 
+      const stripe = await getStripeClient();
       return createOrReuseKiloPassCheckoutSession({
         userId: ctx.user.id,
         stripeCustomerId,
@@ -5446,6 +5460,7 @@ export const kiloclawRouter = createTRPCRouter({
       // Stripe-funded path (legacy Stripe or hybrid)
       // Reconcile hidden-schedule state: Stripe may have an attached schedule
       // that the DB doesn't know about.
+      const stripe = await getStripeClient();
       const liveSub = await stripe.subscriptions.retrieve(sub.stripe_subscription_id);
       const scheduleIdToRelease = sub.stripe_schedule_id ?? resolveScheduleId(liveSub.schedule);
 
@@ -5631,6 +5646,7 @@ export const kiloclawRouter = createTRPCRouter({
 
         // Reconcile hidden-schedule state: Stripe may have an attached schedule
         // that the DB doesn't know about.
+        const stripe = await getStripeClient();
         const liveSub = await stripe.subscriptions.retrieve(sub.stripe_subscription_id);
         const effectiveScheduleId = sub.stripe_schedule_id ?? resolveScheduleId(liveSub.schedule);
 
@@ -5890,7 +5906,9 @@ export const kiloclawRouter = createTRPCRouter({
       });
     }
 
-    const session = await stripe.billingPortal.sessions.create({
+    const session = await (
+      await getStripeClient()
+    ).billingPortal.sessions.create({
       customer: stripeCustomerId,
       return_url: `${APP_URL}/claw`,
     });

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT سے سائن ان کریں)",
         "xiaomi": "Xiaomi (استعمال کے مطابق ادائیگی)",
-        "zai": "Z.ai (استعمال کے مطابق ادائیگی)",
-        "bedrockByok": "Amazon Bedrock (براہ راست)",
-        "vertexByok": "Google Vertex AI (براہ راست)"
+        "zai": "Z.ai (استعمال کے مطابق ادائیگی)"
       },
       "modelMappings": "ماڈل میپنگز",
       "modelMappingsDescription": "گیٹ وے ماڈل کو حسب ضرورت ڈیپلائمنٹ نام پر بھیجیں۔",
@@ -2018,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "اپنی ریپوزٹریز میں Dependabot کی اطلاعات خود بخود ہم آہنگ کرنے اور سکیورٹی مسائل کا انتظام کرنے کے لیے Kilo کی GitHub ایپ انسٹال کریں۔",
-      "connectOwnerOnly": "تنظیم کے مالک یا منتظم سے کہیں کہ وہ {{platform}} منسلک کریں۔",
       "connectTitle": "شروع کرنے کے لیے GitHub منسلک کریں",
       "couldNotLoad": "سیکیورٹی ایجنٹ لوڈ نہیں ہو سکا۔",
       "installApp": "GitHub ایپ انسٹال کریں",
@@ -4985,9 +4982,9 @@
     "topModels": "سرفہرست ماڈلز",
     "topFeatures": "سرفہرست فیچرز",
     "emptyTitle": "اس مدت میں کوئی استعمال نہیں",
-    "unavailableTitle": "استعمال دستیاب نہیں",
-    "unavailableDescription": "اس ورک اسپیس کے لیے استعمال ترتیب نہیں دیا گیا۔ اگر آپ کو یہاں استعمال نظر آنے کی توقع ہے تو معاونت سے رابطہ کریں۔",
     "orgSelfNotice": "آپ اس تنظیم میں اپنا استعمال دیکھ رہے ہیں۔",
+    "historyPartialNotice": "{{date}} سے پہلے کا استعمال ابھی دستیاب نہیں ہے، اس لیے یہ کل اعداد نامکمل ہو سکتے ہیں۔",
+    "historyNotBuiltNotice": "استعمال کی تاریخ ابھی دستیاب نہیں ہے۔",
     "viewDetails": "استعمال کی تفصیلات دیکھیں",
     "orgSelfEntryTitle": "آپ کا استعمال"
   },

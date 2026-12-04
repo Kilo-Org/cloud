@@ -118,6 +118,7 @@ export function publicEventProperties({
       return {
         type: parsed.data.type,
         message: projectSafeAssistantError({
+          type: parsed.data.type,
           name: 'APIError',
           data: { message: parsed.data.message, statusCode: parsed.data.status },
         }),

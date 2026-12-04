@@ -1,4 +1,4 @@
-import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
+import { createExecutionContext, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -58,7 +58,7 @@ it('keeps the retry backoff when a read arrives after a failed refresh', async (
   vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
 
   // The refresh fails: the alarm backs off.
-  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(await runDurableObjectAlarm(keySet())).toBe(true);
   expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
   // A read of the still-fresh document must not pull the alarm back to the passed refresh time.
   expect(await keySet().read([])).toMatchObject({ status: 'ok', stale: false });
@@ -140,7 +140,7 @@ it('keeps the retry backoff across an eviction', async () => {
   const refreshAt = builtAt + TOKEN_JWKS_CACHE_MS - TOKEN_KEY_SET_REFRESH_AHEAD_MS;
   vi.spyOn(Date, 'now').mockReturnValue(refreshAt);
   vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
-  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(await runDurableObjectAlarm(keySet())).toBe(true);
   expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
 
   await runInDurableObject(keySet(), (_instance, state) => state.abort('evicted')).catch(
@@ -150,7 +150,7 @@ it('keeps the retry backoff across an eviction', async () => {
   expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
 });
 
-it('does not keep a set that is past its period when it reaches the Worker', async () => {
+it('answers 503 for a set that is past its period when it reaches the Worker, and keeps nothing', async () => {
   const served = async (revoked: string) => {
     const response = await handleRequest(
       new Request(`${config.issuer}${JWKS_PATH}`),
@@ -172,12 +172,50 @@ it('does not keep a set that is past its period when it reaches the Worker', asy
       : answer;
   });
 
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   expect(await served(kept)).toBe(200);
-  // Answered once, as the stale fallback is...
-  expect(await served(aged)).toBe(200);
-  // ...and not kept: the isolate's copy for the other list still serves.
+  // Expired in transit: the same 503 as when no set is available...
+  expect(await served(aged)).toBe(503);
+  // ...and nothing kept: the isolate's copy for the other list still serves.
   expect(await served(kept)).toBe(200);
   expect(reads).toHaveBeenCalledTimes(2);
+});
+
+it('stops background rebuilds once the run of retries has ended, until a change note', async () => {
+  await keySet().read([]);
+  // A stale rebuild gave the document a fresh build time after its retries ran out.
+  const now = Date.now();
+  const name = await documentName('');
+  await runInDurableObject(keySet(), async (_instance, state) => {
+    const document = await state.storage.get<Record<string, unknown>>(name);
+    await state.storage.put(name, {
+      ...document,
+      builtAt: now,
+      stale: true,
+      retry: { until: now - 1, next: now - 1 },
+    });
+    await state.storage.deleteAlarm();
+  });
+  // A separate turn, so the write above is committed before the restart.
+  await runInDurableObject(keySet(), (_instance, state) => state.abort('restart')).catch(
+    () => undefined
+  );
+  const shardReads = vi.spyOn(TokenSignerDO.prototype, 'getJwks');
+  const stored = await runInDurableObject(keySet(), (_instance, state) =>
+    state.storage.get<{ stale: boolean; builtAt: number; retry: unknown }>(name)
+  );
+  expect(stored).toMatchObject({ stale: true, builtAt: now, retry: { until: now - 1 } });
+
+  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(shardReads).not.toHaveBeenCalled();
+
+  // A change note clears the retry state, and the alarm rebuilds again.
+  await runInDurableObject(keySet(), async (instance, state) => {
+    await instance.invalidate(0);
+    await state.storage.deleteAlarm();
+  });
+  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(shardReads).toHaveBeenCalledTimes(TOKEN_SIGNER_SHARDS);
 });
 
 it('keeps the most recently stored lists across a restart', async () => {

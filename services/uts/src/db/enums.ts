@@ -95,6 +95,10 @@ export const REVOCATION_KINDS = [
   'blocked_account',
   // Added by 0014_identity_import_subject_operations.sql.
   'unblocked_account',
+  // Added by 0044_workflow_grants.sql.
+  'workflow_grant',
+  // Added by 0046_session_ingest_runtime_parents.sql.
+  'runtime_lease',
 ] as const;
 export const GATE_TIERS = ['a', 'b'] as const;
 export const GATED_ACTIONS = [
@@ -147,6 +151,7 @@ export const SUBJECT_OPERATIONS = [
   'email_sync',
   'membership_sync',
   'sso_organization_sync',
+  'credential_removal_sync',
 ] as const;
 
 /** Where a code's attestation stands (migration 0017). */

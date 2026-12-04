@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 export type PaymentMethodInfo = {
   type: Stripe.PaymentMethod.Type;
@@ -24,6 +24,7 @@ export async function retrievePaymentMethodInfo(
   if (!stripePaymentMethodId) {
     return null;
   }
+  const client = await getStripeClient();
   try {
     const paymentMethod = await client.paymentMethods.retrieve(stripePaymentMethodId);
     return {

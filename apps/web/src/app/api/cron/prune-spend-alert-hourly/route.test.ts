@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 jest.mock('@/lib/spend-alerts/retention', () => ({
   pruneSpendAlertHourly: jest.fn(),
   SPEND_ALERT_HOURLY_RETENTION_DAYS: 30,

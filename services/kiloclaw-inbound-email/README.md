@@ -16,6 +16,10 @@ Cloudflare Email Routing
                 → OpenClaw /hooks/email
 ```
 
+## Secrets
+
+The queue consumer reads `INTERNAL_API_SECRET` for the `x-internal-api-key` header. `WORKER_ENV` fixes the source (`src/secrets.ts`): the deployed Worker (`production`) reads it only from the STS bundle over the `STS` binding and never falls back; local `wrangler dev` (`development`, from `.dev.vars.example`) reads the Secrets Store binding `pnpm dev:env` seeds. Any other value refuses the read, so the delivery throws and the queue retries. The first non-empty production read in an isolate logs `kiloclaw_inbound_email_secret_source_read` with `source: "sts"`, never the value.
+
 ## Observability
 
 To make logs reach Axiom, the worker needs **both** flags in `wrangler.jsonc`:

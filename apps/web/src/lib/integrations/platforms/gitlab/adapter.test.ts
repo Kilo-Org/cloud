@@ -1400,6 +1400,66 @@ describe('findKiloWebhook', () => {
       expect.anything()
     );
   });
+
+  it('falls back to the legacy bare URL when the scoped URL is absent', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ id: 5, url: bareUrl }],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook?.id).toBe(5);
+  });
+
+  it('does not return a hook scoped to another integration', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ id: 5, url: `${bareUrl}?integration=other&project=123` }],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook).toBeNull();
+  });
+
+  it('prefers the scoped hook over the legacy bare URL', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { id: 5, url: bareUrl },
+        { id: 6, url: `${bareUrl}?integration=abc&project=123` },
+      ],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook?.id).toBe(6);
+  });
 });
 
 describe('findKiloProjectAccessToken', () => {

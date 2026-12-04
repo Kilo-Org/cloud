@@ -47,6 +47,7 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
       authTime: b.authTime,
       amr: b.amr,
       email: accounts.primaryEmail,
+      importedAt: accounts.importedAt,
       recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
     })
     .from(b)
@@ -129,6 +130,8 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
   }
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  if (input.ceremony === 'registration' && live.importedAt !== null)
+    return { outcome: 'account_managed_by_web' };
   const credentials = await tx
     .select({
       credentialId: p.credentialId,
@@ -182,7 +185,11 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
       )
     );
   if (!key) return { outcome: 'unknown_passkey' };
-  return { outcome: 'ok', ...key, signCount: BigInt(key.signCount) };
+  return {
+    outcome: 'ok',
+    ...key,
+    signCount: BigInt(key.signCount),
+  };
 }
 
 async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: string) {
@@ -314,6 +321,7 @@ export async function registerPasskey(
   input: RegistrationInput
 ): Promise<RegistrationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
+  if (live?.importedAt != null) return { outcome: 'account_managed_by_web' };
   if (!live) return { outcome: 'no_session' };
   if (!(await lockAccount(tx, live.accountId))) return { outcome: 'no_session' };
   const [challenge] = await tx

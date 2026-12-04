@@ -21,6 +21,7 @@ import {
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
+import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
@@ -784,6 +785,59 @@ export const personalReviewAgentRouter = createTRPCRouter({
         });
       }
     }),
+
+  /**
+   * Sets up or repairs the GitLab webhooks for the repository selection that is
+   * already stored. It accepts no selection, so it cannot change the review
+   * scope or a work grant, and it is available without changing repositories.
+   */
+  reconcileGitLabWebhooks: baseProcedure.mutation(async ({ ctx }) => {
+    const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
+    const config = await getAgentConfigForOwner(owner, 'code_review', PLATFORM.GITLAB);
+    if (!config) {
+      logExceptInTest('[reconcileGitLabWebhooks] Setup skipped', {
+        reason: 'no_config',
+        owner: 'personal',
+      });
+      return { success: true, webhookSync: null };
+    }
+    const configData = config.config as CodeReviewAgentConfig;
+    // GitLab rows always read as `selected`, including legacy rows stored as
+    // `all`, exactly like getReviewConfig.
+    if (
+      repositoryModeForPlatform(PLATFORM.GITLAB, configData.repository_selection_mode) !==
+      'selected'
+    ) {
+      logExceptInTest('[reconcileGitLabWebhooks] Setup skipped', {
+        reason: 'mode_not_selected',
+        owner: 'personal',
+      });
+      return { success: true, webhookSync: null };
+    }
+    const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
+    if (!integration) {
+      logExceptInTest('[reconcileGitLabWebhooks] Setup skipped', {
+        reason: 'no_integration',
+        owner: 'personal',
+      });
+      return { success: true, webhookSync: null };
+    }
+
+    const webhookSync = await reconcileStoredGitLabWebhooks({
+      integration,
+      userId: ctx.user.id,
+      storedSelectedRepositoryIds: configData.selected_repository_ids ?? [],
+      persistConfiguredWebhooks: updated =>
+        updateIntegrationMetadataForOwner(
+          owner,
+          PLATFORM.GITLAB,
+          { configured_webhooks: updated },
+          integration.id
+        ),
+    });
+
+    return { success: true, webhookSync };
+  }),
 
   /**
    * Toggles the review agent on/off for personal user

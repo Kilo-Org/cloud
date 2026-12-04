@@ -38,6 +38,7 @@ import {
   workspaceAdmissionScopes,
 } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
+import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleOAuthRequest } from '../../src/oauth/routes';
@@ -1463,7 +1464,7 @@ describe('browser-session API', () => {
 
 describe('authorize for kilo-web', () => {
   /** The Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`), which serves the kilo-web authorization. */
-  const cutover = { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } };
+  const cutover: UtsConfig = { ...config, webBrowserSignIn: true };
   const approved = async (_request: Request, pending: PendingAuthorization) => {
     expect(pending.client).toEqual({
       kind: 'confidential_web',
@@ -1672,7 +1673,7 @@ describe('a kilo-web scope that needs a step-up', () => {
       new Request(url),
       '/authorize',
       oauthDeps(grants.access, {
-        config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+        config: { ...config, webBrowserSignIn: true },
         scopes,
         web: webDeps(fakeSessions(), { scopes }),
       })

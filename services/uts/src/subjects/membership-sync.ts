@@ -204,7 +204,7 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
     await restoreHeldAccount(tx, subject, effect.intentId);
   }
   let result: { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[] };
-  const repeated = await repeatedOperation(tx, operationId, membershipSync, subject);
+  const repeated = await repeatedOperation(tx, operationId, membershipSync, subject, sourceVersion);
   if (repeated !== null) {
     result = { outcome: 'already_applied', feedEntries: repeated };
   } else if ((await lockAccount(tx, subject, 'update')).length === 0) {

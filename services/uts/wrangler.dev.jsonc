@@ -34,7 +34,6 @@
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
     // The Web sign-in cutover, as the local Web app runs it (`UTS_BROWSER_SESSIONS=on` there too).
     "UTS_BROWSER_SESSIONS": "on",
-    "UTS_GUIDED_WEB_ORIGIN": "http://localhost:3000",
     // Local migrations always include the runtime delegation tables.
     "UTS_RUNTIME_DELEGATION_MODE": "on",
   },
@@ -68,13 +67,18 @@
   // The local identity store (`pnpm db:up`). The UTS logins have no password in the repo: set
   // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE,
   // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT and
-  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA to URLs with the
-  // passwords you gave uts_app_a, uts_pat_a and uts_reader_a (README, "Local development").
+  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA and
+  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT using the matching logins.
   "hyperdrive": [
     {
       "binding": "IDENTITY_STORE",
       "id": "uts-local-identity-store",
       "localConnectionString": "postgres://uts_app_a@127.0.0.1:55432/uts",
+    },
+    {
+      "binding": "IDENTITY_STORE_IMPORT",
+      "id": "uts-local-identity-store-import",
+      "localConnectionString": "postgres://uts_import@127.0.0.1:55432/uts",
     },
     {
       "binding": "IDENTITY_STORE_PAT",

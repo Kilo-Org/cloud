@@ -1013,6 +1013,13 @@ describe('worker config rules', () => {
     ]);
   });
 
+  it('reserves an external deployment name without a worker-binding policy', () => {
+    const policyFree = consumer({ env: { x: { name: 'bouncer' } } });
+    expect(problemsOf(policyFree)).toEqual([
+      `${PATH} (env.x) deploys as bouncer, whose config lives in Kilo-Org/bouncer`,
+    ]);
+  });
+
   it('refuses unsafe bindings in any block', () => {
     const unsafe = {
       bindings: [{ type: 'durable_object_namespace', class_name: 'SignerDO', script_name: 'sts' }],
@@ -1283,7 +1290,6 @@ describe('deployment lists', () => {
       workerBindingPolicy('consumer'),
       workerBindingPolicy('other'),
       workerBindingPolicy('absent'),
-      workerBindingPolicy('bouncer', ['production']),
       workerBindingPolicy('bouncer-watch', ['production']),
       fly,
     ];
@@ -1293,7 +1299,6 @@ describe('deployment lists', () => {
       `policy absent has no config here that binds STS as absent; ${hint}`,
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
-      'EXTERNAL_WORKLOADS lists bouncer (Kilo-Org/bouncer), which has no worker-binding policy',
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
     ]);
   });

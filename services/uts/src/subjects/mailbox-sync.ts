@@ -211,7 +211,7 @@ export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Prom
       .where(eq(receipts.operationId, operationId));
     if (receipt) {
       if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
-      const entries = (await repeatedOperation(tx, operationId, operation, subject)) ?? [];
+      const entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
       switch (receipt.outcome) {
         case 'applied':
         case 'already_applied':
@@ -235,7 +235,7 @@ export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Prom
     return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
   if ((unconfirmed || effect.kind === 'held') && revokeEmailAccess !== true)
     rejectAuthorityEffect('40001');
-  const repeated = await repeatedOperation(tx, operationId, operation, subject);
+  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
   let result: Settled;
   if (repeated !== null) {
@@ -303,7 +303,11 @@ async function syncMailboxRows(
   const before = BigInt(version);
   const target = eq(a.id, subject);
   const [account] = await tx
-    .select({ email: a.primaryEmail, version: a.emailVersion })
+    .select({
+      email: a.primaryEmail,
+      // A mirror snapshot also orders mailbox effects, without writing an email operation.
+      version: sql<string>`greatest(${a.emailVersion}, ${a.credentialImportVersion})`,
+    })
     .from(a)
     .where(target)
     .for('update');
@@ -412,10 +416,11 @@ async function syncMailboxRows(
       `);
     }
   } else if (
-    outcome === 'applied' ||
-    (outcome === 'no_subject' &&
-      !deleted &&
-      !facts.some(fact => fact.operation === operation && BigInt(fact.version) >= before))
+    pending &&
+    (outcome === 'applied' ||
+      (outcome === 'no_subject' &&
+        !deleted &&
+        !facts.some(fact => fact.operation === operation && BigInt(fact.version) >= before)))
   ) {
     await tx
       .delete(p)

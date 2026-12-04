@@ -1,7 +1,0 @@
-workload: bouncer
-environments:
-  - production
-identity:
-  kind: worker-binding
-secrets:
-  - STS_KEY_SET_CACHE_KEY

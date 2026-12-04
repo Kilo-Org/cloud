@@ -1,8 +1,11 @@
-import { and, desc, eq, gt, inArray, isNotNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, notExists, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type { UtsDb } from '../db/client';
+import { AUTH_METHODS } from '../db/enums';
 import { accounts, browserSessions, deviceSessions, orgBotKeys, orgMemberships, orgSsoPolicies, personalAccessTokens, refreshGrants, revocations } from '../db/schema';
 import type { AccountSession } from './store';
 
+const AuthMethods = z.array(z.enum(AUTH_METHODS)).nullable();
 const now = sql`now()`;
 type AuthMethod = (typeof deviceSessions.$inferSelect)['amr'][number];
 export type CredentialHolder = {
@@ -14,7 +17,7 @@ export type CredentialHolder = {
 
 export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession) {
   return db.select({
-    amr: sql`${deviceSessions.amr}`.mapWith((value): AuthMethod[] | null => deviceSessions.amr.mapFromDriverValue(value)).as('amr'),
+    amr: sql`${deviceSessions.amr}`.mapWith(value => AuthMethods.parse(deviceSessions.amr.mapFromDriverValue(value))).as('amr'),
     clientId: refreshGrants.clientId,
     deviceSessionId: sql<string | null>`${deviceSessions.id}`.as('device_session_id'),
     browserSessionId: sql<string | null>`NULL::uuid`.as('browser_session_id'),

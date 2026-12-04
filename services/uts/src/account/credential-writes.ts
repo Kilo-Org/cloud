@@ -147,7 +147,7 @@ export async function createBotKey(tx: UtsDb, input: CreateBotKeyInput): Promise
 }
 
 function credentialRevocation(kind: 'pat' | 'bot_key', row: { subjectId: string; revokedAt: string; feedExpiresAt: string }) {
-  return { kind, id: row.subjectId, revokedAt: Date.parse(row.revokedAt), expiresAt: Date.parse(row.feedExpiresAt) };
+  return { kind, id: row.subjectId, revokedBefore: null, revokedAt: Date.parse(row.revokedAt), expiresAt: Date.parse(row.feedExpiresAt) };
 }
 
 async function replayRevocation(tx: UtsDb, kind: 'pat' | 'bot_key', id: string) {

@@ -13,6 +13,7 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
 import { selectedOrgSsoIsCurrent } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
@@ -51,6 +52,12 @@ function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
 
 export async function exchangeDelegated(tx: UtsDb, input: DelegatedExchangeInput): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
+  if (scope === 'kilo-api:mcp.cloud-agent.pending-interactions.read' &&
+      (clientKind !== 'third_party' || actor !== 'kilo-mcp' ||
+        subjectScope !== 'kilo-mcp:cloud-agent.pending-interactions.read' || input.orgId === null ||
+        !await selectedOrgMcpGrantIsCurrent(tx, accountId, grantId, input.clientId, input.orgId))) {
+    return { outcome: 'invalid_grant' };
+  }
   if (clientKind === 'first_party' && input.clientId === 'kilo-extension' && input.orgId !== null) {
     const [source] = await tx.select({
       connection: grant.selectedSsoConnection,

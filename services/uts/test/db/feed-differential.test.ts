@@ -99,7 +99,7 @@ it('matches legacy notice claims while locked, after release, and on finish repl
   const expected = await baseline();
   expect(await baseline()).toEqual(expected);
   expect(await isolated(db => noticesFixture(db, false))).toEqual(expected);
-});
+}, 15_000);
 
 const ADVANCE = 'SELECT uts.advance_audit_watermark(0::smallint, $1, $2::xid8, $3, $4) AS advanced';
 

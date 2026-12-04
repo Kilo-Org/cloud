@@ -77,7 +77,7 @@ export type StoredPasskey = {
 };
 
 export type AssertionRead =
-  | ({ outcome: 'ok' } & StoredPasskey)
+  | ({ outcome: 'ok'; webImported?: true } & StoredPasskey)
   | { outcome: 'unknown_challenge' | 'unknown_passkey' };
 
 /** The counter move of a verified assertion. */

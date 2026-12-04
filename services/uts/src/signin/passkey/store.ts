@@ -172,6 +172,7 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
       signCount: p.signCount,
       userHandle: p.userHandle,
       transports: p.transports,
+      webImported: sql<boolean>`${p.importedAt} IS NOT NULL`,
     })
     .from(p)
     .where(
@@ -182,7 +183,13 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
       )
     );
   if (!key) return { outcome: 'unknown_passkey' };
-  return { outcome: 'ok', ...key, signCount: BigInt(key.signCount) };
+  const { webImported, ...credential } = key;
+  return {
+    outcome: 'ok',
+    ...credential,
+    signCount: BigInt(credential.signCount),
+    ...(webImported ? { webImported: true } : {}),
+  };
 }
 
 async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: string) {

@@ -1,5 +1,5 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { accounts, signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import { completeEmailLink, finishEmailSignIn, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
@@ -204,7 +204,7 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
       const m = signInMethods;
       const [owner] = await db.select({ id: m.accountId }).from(m).where(and(
         eq(m.provider, provider), eq(m.providerSubject, subject),
-        sql`starts_with(${m.accountId}, 'uts_')`
+        isNull(m.legacyCredentialRef)
       ));
       if (owner) return { nativeId: owner.id, emailInUse: false };
       if (email === undefined) return { emailInUse: false };

@@ -283,7 +283,7 @@ async function verifySignIn(
   };
   let local = await store.readAssertion(assertion);
   const resolve = body.ceremony === 'sign_in' && local.outcome !== 'unknown_challenge' &&
-    (local.outcome !== 'ok' || !local.accountId.startsWith('uts_')) ? deps.methods.resolve : undefined;
+    (local.outcome !== 'ok' || local.webImported === true) ? deps.methods.resolve : undefined;
   const exact = {
     provider: 'passkey' as const,
     subject: body.response.rawId,

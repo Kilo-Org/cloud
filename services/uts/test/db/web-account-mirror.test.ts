@@ -3,6 +3,7 @@ import { WebMirrorImportRequestSchema, type WebMirrorImportRequest } from '@kilo
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { runWebMirrorImport } from '../../src/subjects/operations';
 import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from './harness';
@@ -212,6 +213,21 @@ it('keeps a native passkey through an exact lazy replay', async () => {
   expect(await write(snapshot)).toMatchObject({ outcome: 'already_imported' });
   expect((await owner.query(`select name, imported_at from uts.passkey_credentials where credential_id=$1`, [key])).rows)
     .toEqual([{ name: 'Native key', imported_at: null }]);
+  const methods = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')));
+  const stateHash = randomBytes(32);
+  const binderHash = randomBytes(32);
+  const environment = 'development';
+  await expect(methods.startFlow({
+    environment, provider: 'google', stateHash, binderHash, intent: { kind: 'sign_in' },
+    ssoDomain: null, returnTo: '/signin/done',
+  })).resolves.toMatchObject({ outcome: 'started' });
+  await expect(methods.completeFlow({
+    environment, provider: 'google', stateHash, binderHash,
+    identity: { subject: snapshot.verified_identities[0].provider_subject, email: snapshot.primary_email,
+      emailProven: true, workosConnectionId: null, workosOrganizationId: null },
+    sessionTokenHash: randomBytes(32), newAccountId: '', expectedAccount: snapshot.app_user_id,
+    network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+  })).resolves.toMatchObject({ outcome: 'signed_in', signedIn: { accountId: snapshot.app_user_id, accountCreated: false } });
 });
 
 it('republishes the same recovery feed when its first publication fails', async () => {

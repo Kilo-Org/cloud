@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
@@ -5,6 +6,7 @@ import { identityStoreOutbox } from '../../src/audit/outbox';
 import type { ShardWatermark } from '../../src/audit/relay';
 import { auditClientId, writeAuditEvent } from '../../src/audit/write';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
 import { identityStoreNotices, type FinishInput } from '../../src/notices/store';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../../src/revocation/store';
@@ -257,3 +259,73 @@ it('matches the ordered per-transaction feed and tenant-scoped live credential r
       expect(await liveFeedEntries(tx, 'pat', 'fixture-missing')).toEqual([]);
     });
   }));
+
+it('records the same browser and device history with either triggers or explicit sign-in writes', async () => {
+  const capture = (legacy: boolean) => isolated(async db => {
+    const owner = await db.connectAsOwner();
+    await owner.query(`INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'feed@example.test')`, [accountId]);
+    if (!legacy) {
+      await owner.query('DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions');
+      await owner.query('DROP TRIGGER refresh_grants_record_sign_in ON uts.refresh_grants');
+    }
+    const app = await db.connect('uts_app_a');
+    const store = new IdentityStore(app);
+    const browser = {
+      accountId,
+      tokenHash: Buffer.alloc(32, 1),
+      deviceKeyHash: Buffer.alloc(32, 2),
+      amr: ['oauth' as const],
+      userAgent: '🧪'.repeat(130),
+      clientIp: '198.51.100.12',
+      asn: null,
+      country: null,
+      city: null,
+    };
+    await store.transaction(async tx => {
+      const { rows: [{ id }] } = await tx.execute<{ id: string }>(sql`
+        INSERT INTO uts.browser_sessions (account_id, token_hash, device_key_hash, amr, user_agent,
+          client_ip, auth_time, idle_expires_at, expires_at)
+        VALUES (${accountId}, ${browser.tokenHash}, ${browser.deviceKeyHash}, '{oauth}',
+          ${browser.userAgent}, ${browser.clientIp}, now(), now() + interval '1 hour',
+          now() + interval '1 day') RETURNING id
+      `);
+      if (!legacy) await recordBrowserSignIn(tx, { ...browser, id });
+    });
+    await store.transaction(async tx => {
+      const { rows: [{ id }] } = await tx.execute<{ id: string }>(sql`
+        INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform,
+          auth_time, amr, client_ip)
+        VALUES (${accountId}, 'desktop', 'fixture CLI', 'linux', now(), '{passkey}', '2001:db8:1::2')
+        RETURNING id
+      `);
+      const dpopJkt = Buffer.alloc(32, 3);
+      await tx.execute(sql`
+        INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+          token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+        VALUES (${accountId}, ${id}, 'kilo-cli', 'desktop', ${Buffer.alloc(32, 4)}, ${dpopJkt},
+          '{gateway:models.read}', now() + interval '1 hour', now() + interval '1 day')
+      `);
+      if (!legacy) await recordDeviceSignIn(tx, { accountId, deviceSessionId: id, dpopJkt, parentGrantId: null });
+    });
+    for (const name of ['known_devices', 'known_networks', 'notices', 'sign_ins']) {
+      expect(await sqlStateOf(() => app.query(`DELETE FROM uts.${name}`))).toBe('23514');
+    }
+    const history = await owner.query(`SELECT session_kind, amr, device_label, platform,
+      client_ip, new_device, new_network, notice_id IS NOT NULL AS notified
+      FROM uts.sign_ins ORDER BY signed_in_at`);
+    const networks = await owner.query(`SELECT network_key, first_seen_at = last_seen_at AS first
+      FROM uts.known_networks ORDER BY network_key`);
+    const devices = await owner.query(`SELECT count(*)::int AS count,
+      bool_and(first_seen_at = last_seen_at) AS first FROM uts.known_devices`);
+    const notices = await owner.query(`SELECT kind, details, delivery FROM uts.notices`);
+    expect(history.rows).toHaveLength(2);
+    expect(networks.rows.map(row => row.network_key)).toEqual(['net:198.51.100.0/24', 'net:2001:db8:1::/48']);
+    expect(devices.rows).toEqual([{ count: 2, first: true }]);
+    expect(notices.rows).toHaveLength(1);
+    expect(history.rows.map(row => row.notified)).toEqual([false, true]);
+    return { history: history.rows, networks: networks.rows, devices: devices.rows, notices: notices.rows };
+  });
+  const expected = await capture(true);
+  expect(await capture(true)).toEqual(expected);
+  expect(await capture(false)).toEqual(expected);
+});

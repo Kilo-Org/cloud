@@ -121,13 +121,15 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   account_user_code_failures: 'failures',
   network_user_code_failures: 'failures',
   notice_attempts: 'outcome',
-  known_devices: 'last_seen_at',
-  known_networks: 'last_seen_at',
+  known_devices: 'device_key',
+  known_networks: 'network_key',
   sign_ins: 'new_device',
   notices: 'created_at',
   org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
 };
+
+const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
 
 let db: TestDatabase;
 let todayPartition: string;
@@ -450,13 +452,13 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         for (const statement of [
-          ...(table === 'notice_attempts'
+          ...(['notice_attempts', 'known_devices', 'known_networks'].includes(table)
             ? []
-            : table === 'notices' || table === 'revocations'
+            : ['notices', 'revocations', 'sign_ins'].includes(table)
               ? [`INSERT INTO uts.${table} (id) VALUES (DEFAULT)`]
               : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
-          `DELETE FROM uts.${table} WHERE false`,
+          ...(RETENTION_TABLES.includes(table) ? [] : [`DELETE FROM uts.${table} WHERE false`]),
         ]) {
           expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
         }
@@ -713,6 +715,21 @@ describe('table privileges', () => {
       ...['kind', 'subject_id', 'feed_expires_at'].map(column =>
         app(`uts.revocations(${column})`, 'INSERT')
       ),
+      ...RETENTION_TABLES.map(table => app(`uts.${table}`, 'DELETE')),
+      ...[
+        ['known_devices', 'device_key'],
+        ['known_networks', 'network_key'],
+      ].flatMap(([table, keyColumn]) => [
+        ...['account_id', keyColumn, 'first_seen_at', 'last_seen_at'].map(column =>
+          app(`uts.${table}(${column})`, 'INSERT')
+        ),
+        ...['first_seen_at', 'last_seen_at'].map(column => app(`uts.${table}(${column})`, 'UPDATE')),
+      ]),
+      ...[
+        'account_id', 'session_kind', 'browser_session_id', 'device_session_id', 'amr',
+        'device_label', 'platform', 'client_ip', 'asn', 'country', 'city', 'new_device',
+        'new_network', 'notice_id',
+      ].map(column => app(`uts.sign_ins(${column})`, 'INSERT')),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,

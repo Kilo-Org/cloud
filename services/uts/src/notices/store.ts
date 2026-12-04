@@ -8,7 +8,7 @@ import {
   withIdentityStore,
 } from '../db/client';
 import { NOTICE_ATTEMPT_OUTCOMES, NOTICE_CHANNELS, NOTICE_KINDS } from '../db/enums';
-import { accounts, noticeAttempts, notices } from '../db/schema';
+import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
 
@@ -112,6 +112,17 @@ const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
 const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
 const retry = sql`${expiredClaim} AND rounds < 3`;
 
+function requireBatchSize(size: number, maximum: number) {
+  if (!Number.isInteger(size) || size < 1 || size > maximum) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  }
+}
+
 async function claim(tx: UtsDb, ids: SQL) {
   // Keep the candidate limit ahead of SKIP LOCKED, as in the original claim. An
   // overlapping runner may return a short batch, without waiting on the other claim.
@@ -169,14 +180,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     },
 
     async claimDueNotices(limit) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
-      }
+      requireBatchSize(limit, 100);
       return store.transaction(async tx => {
         await tx.execute(sql`
           WITH given_up AS (
@@ -279,11 +283,35 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     },
 
     async maintainNoticeRows(batch) {
-      // Retention owns the bounded deletes; the runtime login cannot delete notices or history.
-      return await store.rows(
-        { text: 'SELECT kind, deleted FROM uts.maintain_notice_rows($1)', values: [batch] },
-        z.object({ kind: z.string(), deleted: z.number().int().nonnegative() })
-      );
+      requireBatchSize(batch, 5000);
+      return store.transaction(async tx => {
+        const devices = await tx.execute(sql`
+          DELETE FROM ${knownDevices}
+          WHERE (account_id, device_key) IN (
+            SELECT account_id, device_key FROM ${knownDevices}
+            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
+          ) AND last_seen_at < now() - interval '90 days'
+        `);
+        const networks = await tx.execute(sql`
+          DELETE FROM ${knownNetworks}
+          WHERE (account_id, network_key) IN (
+            SELECT account_id, network_key FROM ${knownNetworks}
+            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
+          ) AND last_seen_at < now() - interval '90 days'
+        `);
+        const finished = sql`delivery IN ('delivered', 'failed')
+          AND created_at < now() - interval '400 days'`;
+        const oldNotices = await tx.execute(sql`
+          DELETE FROM ${notices} WHERE id IN (
+            SELECT id FROM ${notices} WHERE ${finished} LIMIT ${batch}
+          ) AND ${finished}
+        `);
+        return [
+          { kind: 'known_devices', deleted: devices.rowCount ?? 0 },
+          { kind: 'known_networks', deleted: networks.rowCount ?? 0 },
+          { kind: 'notices', deleted: oldNotices.rowCount ?? 0 },
+        ];
+      });
     },
   };
 }

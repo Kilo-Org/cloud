@@ -95,3 +95,99 @@ BEFORE UPDATE OF delivery, claim_id, claimed_at, rounds, delivered_at, failed_at
 FOR EACH ROW
 WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_notice_transition();
+--> statement-breakpoint
+CREATE FUNCTION uts.refuse_early_retention() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  RAISE EXCEPTION 'row is not eligible for retention' USING ERRCODE = '23514';
+END
+$$;
+--> statement-breakpoint
+CREATE TRIGGER known_devices_guard_retention
+BEFORE DELETE ON uts.known_devices FOR EACH ROW
+WHEN (current_user <> 'uts_owner' AND OLD.last_seen_at >= now() - interval '90 days')
+EXECUTE FUNCTION uts.refuse_early_retention();
+--> statement-breakpoint
+CREATE TRIGGER known_networks_guard_retention
+BEFORE DELETE ON uts.known_networks FOR EACH ROW
+WHEN (current_user <> 'uts_owner' AND OLD.last_seen_at >= now() - interval '90 days')
+EXECUTE FUNCTION uts.refuse_early_retention();
+--> statement-breakpoint
+CREATE TRIGGER notices_guard_retention
+BEFORE DELETE ON uts.notices FOR EACH ROW
+WHEN (current_user <> 'uts_owner' AND (
+  OLD.created_at >= now() - interval '400 days'
+  OR OLD.delivery NOT IN ('delivered', 'failed')
+))
+EXECUTE FUNCTION uts.refuse_early_retention();
+--> statement-breakpoint
+CREATE TRIGGER revocations_guard_retention
+BEFORE DELETE ON uts.revocations FOR EACH ROW
+WHEN (current_user <> 'uts_owner' AND OLD.feed_expires_at >= now())
+EXECUTE FUNCTION uts.refuse_early_retention();
+--> statement-breakpoint
+GRANT DELETE ON uts.revocations TO uts_app;
+--> statement-breakpoint
+GRANT DELETE ON uts.known_devices, uts.known_networks, uts.notices TO uts_app;
+--> statement-breakpoint
+GRANT INSERT (account_id, device_key, first_seen_at, last_seen_at),
+  UPDATE (first_seen_at, last_seen_at) ON uts.known_devices TO uts_app;
+--> statement-breakpoint
+GRANT INSERT (account_id, network_key, first_seen_at, last_seen_at),
+  UPDATE (first_seen_at, last_seen_at) ON uts.known_networks TO uts_app;
+--> statement-breakpoint
+CREATE FUNCTION uts.guard_known_sign_in_clock() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  first_seen timestamptz := now();
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.last_seen_at >= now() - interval '90 days' THEN
+    first_seen := OLD.first_seen_at;
+  END IF;
+  IF NEW.first_seen_at IS DISTINCT FROM first_seen OR NEW.last_seen_at IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'invalid known sign-in clock' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+CREATE TRIGGER known_devices_guard_clock
+BEFORE INSERT OR UPDATE ON uts.known_devices FOR EACH ROW
+WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_known_sign_in_clock();
+--> statement-breakpoint
+CREATE TRIGGER known_networks_guard_clock
+BEFORE INSERT OR UPDATE ON uts.known_networks FOR EACH ROW
+WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_known_sign_in_clock();
+--> statement-breakpoint
+GRANT INSERT (account_id, session_kind, browser_session_id, device_session_id, amr,
+  device_label, platform, client_ip, asn, country, city, new_device, new_network, notice_id),
+  DELETE ON uts.sign_ins TO uts_app;
+--> statement-breakpoint
+CREATE FUNCTION uts.guard_sign_in_retention() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM uts.sign_ins AS newer
+    WHERE newer.account_id = OLD.account_id
+      AND (newer.signed_in_at, newer.id) > (OLD.signed_in_at, OLD.id)
+    ORDER BY newer.signed_in_at DESC, newer.id DESC
+    OFFSET 49 LIMIT 1
+  ) THEN
+    RAISE EXCEPTION 'cannot delete a current sign-in record' USING ERRCODE = '23514';
+  END IF;
+  RETURN OLD;
+END
+$$;
+--> statement-breakpoint
+CREATE TRIGGER sign_ins_guard_retention
+BEFORE DELETE ON uts.sign_ins FOR EACH ROW
+WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_sign_in_retention();

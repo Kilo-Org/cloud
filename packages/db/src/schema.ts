@@ -3045,6 +3045,9 @@ export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs
 //
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
 // insert) under an advisory lock instead.
+//
+// Only add backfillable numeric measures here, mirrored in `usage_daily`; put new dimensions or
+// per-request data in a separate rollup. See "Usage rollups" in `packages/db/AGENTS.md`.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {

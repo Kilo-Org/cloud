@@ -564,11 +564,13 @@ test.each([
     authority: { ...stale, family },
     credential: 'synthetic-stale',
   });
-  jest.mocked(getBrowserSessionState).mockResolvedValue(
-    sessionState.status === 'signed_in'
-      ? { status: 'signed_in', family, expires: '2027-01-01T00:00:00.000Z', isNewUser: false }
-      : sessionState
-  );
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue(
+      sessionState.status === 'signed_in'
+        ? { status: 'signed_in', family, expires: '2027-01-01T00:00:00.000Z', isNewUser: false }
+        : sessionState
+    );
   const handle = jest.fn(async () => Response.redirect(authorization));
   const response = await withLegacyBrowserAttempt(
     request('signin/google', { cookie: staleCookie }),

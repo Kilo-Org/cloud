@@ -295,8 +295,9 @@ function isCommentByApp(comment: GitHubReviewComment, appId: string): boolean {
 }
 
 /**
- * Read the provider state the resolution decision needs. Throws on unreadable
- * or truncated critical state; the caller treats a throw as "no write".
+ * Read the provider state the resolution decision needs. Throws when a read
+ * fails; a page-bound truncation is reported through `truncated` so the caller
+ * can keep the candidates it did read.
  */
 export async function readGitHubThreadResolutionState(params: {
   installationId: string;
@@ -380,7 +381,8 @@ export function selectGitHubCandidates(params: {
 }
 
 function issueExcerpt(body: string): string {
-  return body.split('\n')[0]?.slice(0, 240) ?? '';
+  const firstLine = body.split('\n').find(line => line.trim().length > 0) ?? '';
+  return firstLine.trim().slice(0, 240);
 }
 
 /** Files that changed between two pinned commits, or null when unverifiable. */

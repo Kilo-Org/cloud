@@ -834,6 +834,83 @@ describe('UTS browser session routes', () => {
     ).toBe(true);
   });
 
+  test('a fresh start releases an abandoned conversion reservation', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    const started = await start(navigation(url, { cookie }));
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const state = location.searchParams.get('state') ?? '';
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retryable = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(retryable.status).toBe(503);
+    await revokeWebSessions(owner.id);
+    browserSends(cookie);
+    // The abandoned callback is never called: the fresh start supersedes its reservation.
+    const restarted = await start(navigation(url, { cookie }));
+    expect(restarted.status).toBe(303);
+    expect(new URL(restarted.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    const restartedTransaction = firstPair(restarted.headers.getSetCookie()[0] ?? '');
+    const { verifier: restartedVerifier } = JSON.parse(
+      Buffer.from(
+        restartedTransaction.slice(restartedTransaction.indexOf('=') + 1),
+        'base64url'
+      ).toString('utf8')
+    ) as { verifier: string };
+    const restartedLocation = new URL(restarted.headers.get('Location') ?? '');
+    const published = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(restartedVerifier).digest('base64url')
+          ),
+          state: restartedLocation.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: {
+            cookie: `${cookie}; ${restartedTransaction}`,
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
   test('an in-flight conversion cannot publish after a NextAuth sign-out', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
     const owner = await insertTestUser({

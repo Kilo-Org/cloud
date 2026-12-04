@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -711,6 +711,27 @@ export async function readBrowserContinuation(
   return row;
 }
 
+/** The live continuation of one kind stored for this browser authority, if any. */
+export async function readBrowserContinuationForAuthority(
+  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
+  kind: BrowserContinuation['kind']
+): Promise<BrowserContinuation | undefined> {
+  const [row] = await db
+    .select()
+    .from(web_browser_continuations)
+    .where(
+      and(
+        eq(web_browser_continuations.binding_hash, authority.binding_hash),
+        eq(web_browser_continuations.generation, authority.generation),
+        eq(web_browser_continuations.kind, kind),
+        gt(web_browser_continuations.expires_at, sql`now()`)
+      )
+    )
+    .orderBy(desc(web_browser_continuations.expires_at))
+    .limit(1);
+  return row;
+}
+
 export function browserReservation(authority: BrowserAuthority): BrowserReservation {
   const {
     reservation_hash: hash,
@@ -1093,6 +1114,22 @@ function ownedReservation(expected: BrowserAuthority, operation: string) {
     eq(web_browser_authorities.generation, expected.generation),
     eq(web_browser_authorities.reservation_hash, hash(operation))
   );
+}
+
+/** Clears this snapshot's own live reservation, when it still owns it. */
+export async function releaseBrowserReservation(expected: BrowserAuthority): Promise<void> {
+  if (expected.reservation_hash === null) return;
+  await db
+    .update(web_browser_authorities)
+    .set(idleReservation)
+    .where(
+      and(
+        eq(web_browser_authorities.binding_hash, expected.binding_hash),
+        eq(web_browser_authorities.generation, expected.generation),
+        eq(web_browser_authorities.reservation_hash, expected.reservation_hash),
+        eq(web_browser_authorities.reservation_rotated, false)
+      )
+    );
 }
 
 export async function releaseBrowserAuthority(

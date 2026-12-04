@@ -33,6 +33,8 @@ import {
   createBrowserBinding,
   isBrowserStartRecovery,
   readBrowserAuthority,
+  readBrowserContinuationForAuthority,
+  releaseBrowserReservation,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
@@ -287,6 +289,35 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     }
     const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
     const missingCredential = selected.kind === 'missing_credential';
+    // An abandoned conversion can leave its reservation live until the issue lease ends. When
+    // that flow's NextAuth session is definitively gone, release it so this start can proceed;
+    // an auth backend that cannot answer leaves the reservation for the old callback to retry.
+    let staleConversionReservation = false;
+    if (authority !== undefined && browserReservationIsLive(authority)) {
+      const staleConversion = await readBrowserContinuationForAuthority(authority, 'conversion');
+      if (staleConversion !== undefined) {
+        const facts = staleConversion.facts;
+        const fact = (name: string): string | null => {
+          if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
+          const value = (facts as Record<string, unknown>)[name];
+          return typeof value === 'string' ? value : null;
+        };
+        const expected = fact('expected_subject');
+        const webSessionId = fact('nextauth_web_session_id');
+        const auth = await getUserFromSessionForCredentialIssuance();
+        const unavailable = auth.authFailedResponse?.status === 503;
+        const stillValid =
+          expected !== null &&
+          webSessionId !== null &&
+          auth.user !== null &&
+          auth.user.id === expected &&
+          auth.webSessionId === webSessionId;
+        if (!unavailable && !stillValid) {
+          await releaseBrowserReservation(authority);
+          staleConversionReservation = true;
+        }
+      }
+    }
     if (
       authority !== undefined &&
       (recover
@@ -294,6 +325,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         : missingCredential ||
           conversion !== null ||
           endedSession ||
+          staleConversionReservation ||
           !browserReservationIsLive(authority))
     ) {
       const returnTo = params.getAll('callbackPath');

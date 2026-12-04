@@ -22,7 +22,6 @@ export function createAwsBuildEgressAdmission(deps: {
   resolve: ScopedScmAdmissionDependencies<BuildScmGrant, AwsBuildEgressContext>['resolve'];
   persist: ScopedScmAdmissionDependencies<BuildScmGrant, AwsBuildEgressContext>['persist'];
   resolveEc2Configuration?: (source: ByocSource) => Promise<AwsEc2ByocConfiguration>;
-  signingSecret?: () => Promise<string | undefined>;
   now?: () => number;
 }) {
   return createAwsScopedEgressAdmission<BuildScmGrant, AwsBuildEgressContext>({

@@ -24,7 +24,7 @@ import {
   createControlFileLogUploader,
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
-import { logToFile } from '../utils.js';
+import { logToFile, wrapperLogPath } from '../utils.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
@@ -510,7 +510,7 @@ async function main(
     uploadUrl,
     uploadGrant,
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
-    wrapperLogPath: env.WRAPPER_LOG_PATH,
+    wrapperLogPath: wrapperLogPath(env),
     environment: env,
     onDiagnostic: diagnostics.onDiagnostic,
     projector,
@@ -600,6 +600,7 @@ async function main(
       log: logToFile,
       workload,
       onNativeDiagnostic: projector,
+      onTerminalDiagnostic: diagnostics.onDiagnostic,
     },
     turn: {
       emit: frame => connection.send(frame),

@@ -12,6 +12,11 @@ import type {
   ProcessStatus,
   TriggerConfig,
 } from './dos/TriggerDO';
+import { mintFixtureServiceTokens } from '../test/cloud-agent-sts-fixture';
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOriginal => ({
   ...(await importOriginal<typeof SessionAccessModule>()),
@@ -163,7 +168,6 @@ describe('existing Cloud Agent chat delivery', () => {
     });
     const env = {
       ...makeEnv(),
-      INTERNAL_API_SECRET: 'internal-secret',
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
     } as unknown as Env;
@@ -340,7 +344,7 @@ describe('creator Cloud Agent dispatch', () => {
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: cache,
-      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
@@ -737,7 +741,6 @@ describe('processKiloclawChatMessage', () => {
 
 describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
   it('stores scoped callback token instead of raw internal API key', async () => {
-    const internalSecret = 'test-internal-secret';
     const callbackTokenSecret = 'test-callback-token-secret';
     const webhook = makeWebhook();
     const prepareRequests: Request[] = [];
@@ -769,7 +772,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         get: vi.fn(async () => 'api-token'),
         put: vi.fn(async () => undefined),
       },
-      INTERNAL_API_SECRET: { get: vi.fn(async () => internalSecret) },
+      STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => callbackTokenSecret) },
       TRIGGER_DO: {
         idFromName: vi.fn((name: string) => name),
@@ -866,7 +869,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         SHARED_RESOURCE_TOKENS_ENABLED: sharedResourceTokensEnabled,
         WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
-        INTERNAL_API_SECRET: { get: vi.fn(async () => 'test-internal-secret') },
+        STS: { mintTokens: mintFixtureServiceTokens },
         CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
         TRIGGER_DO: { idFromName: vi.fn((name: string) => name), get: vi.fn(() => stub) },
         CLOUD_AGENT: {
@@ -954,7 +957,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
         },
-        INTERNAL_API_SECRET: { get: vi.fn(async () => 'test-internal-secret') },
+        STS: { mintTokens: mintFixtureServiceTokens },
         CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
         TRIGGER_DO: {
           idFromName: vi.fn((name: string) => name),
@@ -1043,7 +1046,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
         },
-        INTERNAL_API_SECRET: { get: vi.fn(async () => 'test-internal-secret') },
+        STS: { mintTokens: mintFixtureServiceTokens },
         CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
         TRIGGER_DO: {
           idFromName: vi.fn((name: string) => name),
@@ -1274,7 +1277,7 @@ describe('Cloud Agent dispatch claim', () => {
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
-      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
@@ -1528,7 +1531,6 @@ describe('Cloud Agent dispatch claim', () => {
 // wrong source, or fell back to it, sends a value the test refuses.
 const STORE_INTERNAL = 'store-internal-fixture-0123456789abcdef';
 const STORE_CALLBACK = 'store-callback-fixture-0123456789abcdef';
-const BUNDLE_INTERNAL = 'bundle-internal-fixture-0123456789abcdef';
 const BUNDLE_CALLBACK = 'bundle-callback-fixture-0123456789abcdef';
 const UNAVAILABLE = 'Webhook credentials are temporarily unavailable';
 
@@ -1550,7 +1552,6 @@ function stsBundle(secrets: Record<string, string>): BundleResult {
 }
 
 const FULL_BUNDLE = stsBundle({
-  INTERNAL_API_SECRET: BUNDLE_INTERNAL,
   CALLBACK_TOKEN_SECRET: BUNDLE_CALLBACK,
 });
 
@@ -1606,6 +1607,7 @@ describe('queue consumer secrets source', () => {
     const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
     const internalGet = vi.fn(async () => STORE_INTERNAL);
     const callbackGet = vi.fn(async () => STORE_CALLBACK);
+    const mintTokens = vi.fn(mintFixtureServiceTokens);
     const env = {
       ...makeEnv(),
       ENVIRONMENT: environment,
@@ -1613,7 +1615,7 @@ describe('queue consumer secrets source', () => {
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'cached-token'), put: vi.fn() },
       INTERNAL_API_SECRET: { get: internalGet },
       CALLBACK_TOKEN_SECRET: { get: callbackGet },
-      STS: { getBundle },
+      STS: { getBundle, mintTokens },
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
     } as unknown as Env;
@@ -1627,7 +1629,7 @@ describe('queue consumer secrets source', () => {
         } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>,
         env
       );
-    return { stub, calls, getBundle, internalGet, callbackGet, ack, retry, deliver };
+    return { stub, calls, getBundle, mintTokens, internalGet, callbackGet, ack, retry, deliver };
   }
 
   async function expectedCallbackToken(secret: string) {
@@ -1645,7 +1647,7 @@ describe('queue consumer secrets source', () => {
     await h.deliver();
 
     const prepare = h.calls[0];
-    expect(prepare?.headers.get('x-internal-api-key')).toBe(STORE_INTERNAL);
+    expect(prepare?.headers.has('x-internal-api-key')).toBe(false);
     expect(await prepare?.json()).toMatchObject({
       callbackTarget: {
         headers: { 'X-Callback-Token': await expectedCallbackToken(STORE_CALLBACK) },
@@ -1655,14 +1657,29 @@ describe('queue consumer secrets source', () => {
     expect(h.ack).toHaveBeenCalledOnce();
   });
 
-  it('dispatches with the bundle values in production and never reads the Secrets Store', async () => {
+  it('uses separate service tokens and keeps the production callback proof', async () => {
     const h = harness('cloud_agent', 'production');
 
     await h.deliver();
 
     const [prepare, initiate] = h.calls;
-    expect(prepare?.headers.get('x-internal-api-key')).toBe(BUNDLE_INTERNAL);
-    expect(initiate?.headers.get('x-internal-api-key')).toBe(BUNDLE_INTERNAL);
+    expect(prepare?.headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)?.split(' ')).toEqual([
+      'Bearer',
+      'fixture-cloud-agent-next:session.prepare',
+    ]);
+    expect(prepare?.headers.has(BALANCE_BYPASS_AUTHORIZATION_HEADER)).toBe(false);
+    expect(prepare?.headers.has('x-skip-balance-check')).toBe(false);
+    expect(initiate?.headers.get(BALANCE_BYPASS_AUTHORIZATION_HEADER)?.split(' ')).toEqual([
+      'Bearer',
+      'fixture-cloud-agent-next:balance.bypass',
+    ]);
+    expect(initiate?.headers.get('x-skip-balance-check')).toBe('true');
+    expect(initiate?.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(false);
+    for (const call of h.calls) {
+      expect(call.headers.get('authorization')).toBe('Bearer cached-token');
+      expect(call.headers.has('x-internal-api-key')).toBe(false);
+      expect(call.redirect).toBe('manual');
+    }
     expect(await prepare?.json()).toMatchObject({
       callbackTarget: {
         headers: { 'X-Callback-Token': await expectedCallbackToken(BUNDLE_CALLBACK) },
@@ -1674,31 +1691,61 @@ describe('queue consumer secrets source', () => {
     expect(h.ack).toHaveBeenCalledOnce();
   });
 
-  it('sends an existing-chat message with the bundle key in production', async () => {
-    const h = harness('cloud_agent_chat', 'production');
+  it('sends an existing-chat message with only customer authorization', async () => {
+    const h = harness('cloud_agent_chat', 'production', stsBundle({}));
 
     await h.deliver();
 
     expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/trpc/send']);
-    expect(h.calls[0]?.headers.get('x-internal-api-key')).toBe(BUNDLE_INTERNAL);
+    expect(h.calls[0]?.headers.get('authorization')).toBe('Bearer test-token');
+    expect(h.calls[0]?.headers.has('x-internal-api-key')).toBe(false);
+    expect(h.calls[0]?.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(false);
+    expect(h.calls[0]?.headers.has(BALANCE_BYPASS_AUTHORIZATION_HEADER)).toBe(false);
+    expect(h.getBundle).not.toHaveBeenCalled();
+    expect(h.mintTokens).not.toHaveBeenCalled();
     expect(h.internalGet).not.toHaveBeenCalled();
     expect(h.ack).toHaveBeenCalledOnce();
   });
 
-  it.each<[string, 'cloud_agent' | 'cloud_agent_chat', string | undefined, BundleResult]>([
-    ['a missing grant', 'cloud_agent', 'production', stsBundle({})],
-    ['a staging ENVIRONMENT', 'cloud_agent', 'staging', FULL_BUNDLE],
-    ['no ENVIRONMENT', 'cloud_agent', undefined, FULL_BUNDLE],
-    ['a missing grant', 'cloud_agent_chat', 'production', stsBundle({})],
-    ['a staging ENVIRONMENT', 'cloud_agent_chat', 'staging', FULL_BUNDLE],
-    ['no ENVIRONMENT', 'cloud_agent_chat', undefined, FULL_BUNDLE],
-  ])(
-    'retries %s on a %s trigger with a fixed message, sends nothing and never falls back',
-    async (_case, targetType, environment, bundle) => {
+  it('does not prepare, initiate, or claim when the action mint is refused', async () => {
+    const h = harness('cloud_agent', 'production');
+    h.mintTokens.mockResolvedValue({ status: 'identity_rejected' });
+
+    await h.deliver();
+    expect(h.calls).toHaveLength(0);
+    expect(h.stub.claimDispatch).not.toHaveBeenCalled();
+    expect(h.internalGet).not.toHaveBeenCalled();
+    expect(h.retry).toHaveBeenCalledOnce();
+    expect(h.ack).not.toHaveBeenCalled();
+  });
+
+  it('leaves a prepared claim in place and retries when the separate bypass mint is refused', async () => {
+    const h = harness('cloud_agent', 'production');
+    h.mintTokens.mockImplementation(request =>
+      request.tokens[0]?.scope === 'cloud-agent-next:balance.bypass'
+        ? Promise.resolve({ status: 'identity_rejected' })
+        : mintFixtureServiceTokens(request)
+    );
+
+    await h.deliver();
+    expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/trpc/prepareSession']);
+    expect(h.stub.claimDispatch).toHaveBeenCalledOnce();
+    expect(h.stub.updateRequest).not.toHaveBeenCalled();
+    expect(h.internalGet).not.toHaveBeenCalled();
+    expect(h.retry).toHaveBeenCalledOnce();
+    expect(h.ack).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a missing grant', 'production', stsBundle({})],
+    ['a staging ENVIRONMENT', 'staging', FULL_BUNDLE],
+    ['no ENVIRONMENT', undefined, FULL_BUNDLE],
+  ] as const)(
+    'retries %s for the callback credential, sends nothing and never falls back',
+    async (_case, environment, bundle) => {
       const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
       try {
-        const h = harness(targetType, environment, bundle);
-
+        const h = harness('cloud_agent', environment, bundle);
         await h.deliver(1);
         expect(h.retry).toHaveBeenCalledOnce();
         expect(h.ack).not.toHaveBeenCalled();
@@ -1708,14 +1755,9 @@ describe('queue consumer secrets source', () => {
           process_status: 'failed',
           error_message: UNAVAILABLE,
         });
-        // A captured Cloud Agent request is not this delivery's yet, so its failure is fenced to a
-        // row that is still captured; an existing-chat delivery keeps the plain failure write.
-        if (targetType === 'cloud_agent') {
-          expect(h.stub.failUnclaimedRequest).toHaveBeenLastCalledWith('req-1', failed, null);
-          expect(h.stub.updateRequest).not.toHaveBeenCalled();
-        } else {
-          expect(h.stub.updateRequest).toHaveBeenLastCalledWith('req-1', failed);
-        }
+        // A captured Cloud Agent request is not owned by this delivery until claimed.
+        expect(h.stub.failUnclaimedRequest).toHaveBeenLastCalledWith('req-1', failed, null);
+        expect(h.stub.updateRequest).not.toHaveBeenCalled();
         expect(log).toHaveBeenCalledWith(
           'Failed to process webhook',
           expect.objectContaining({ error: UNAVAILABLE })

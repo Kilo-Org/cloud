@@ -1,4 +1,6 @@
 import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
@@ -12,6 +14,7 @@ import {
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
@@ -33,7 +36,13 @@ import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
 import { withIdentityStore } from './db/client';
-import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
+import {
+  patLookupsInFlight,
+  readConfig,
+  runtimeDelegationSurface,
+  type Env,
+  type UtsConfig,
+} from './env';
 import { identityStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
@@ -61,6 +70,7 @@ import { subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
+import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -97,6 +107,7 @@ import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grant
 import { workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
+  automationRuntimeLinkValidator,
   workGrantLinkValidator,
 } from './workflow-grants/security-principal';
 import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
@@ -341,24 +352,6 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
 }
 
 /**
- * Which Cloud Agent runtime surfaces a request may reach. `runtime` is the delegation itself
- * (`UTS_RUNTIME_DELEGATION_MODE`). `botStore` lets renew and revoke reach bot workspace leases
- * (`UTS_BOT_RUNTIME_DELEGATIONS`), so an ordinary revoke never reaches bot SQL while it is off;
- * a lease stays revocable with work-source issuance off. `botIssue` needs all three selectors.
- */
-export function runtimeDelegationSurface(
-  env: Pick<
-    Env,
-    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
-  >,
-  environment: UtsConfig['environment']
-): { runtime: boolean; botStore: boolean; botIssue: boolean } {
-  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
-  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
-  return { runtime, botStore, botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on' };
-}
-
-/**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
  * the issuer metadata; the OAuth endpoints, the sign-in pages, the device grant and the tickets
@@ -398,16 +391,26 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const oauth = oauthService(
     env,
     ctx,
     config,
     {
       ...mint,
-      scopes: scope =>
-        scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled
-          ? null
-          : mint.scopes(scope),
+      scopes(scope) {
+        if (scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled) {
+          return null;
+        }
+        if (
+          (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+            scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+          !mcpOrgPendingEnabled
+        ) {
+          return null;
+        }
+        return mint.scopes(scope);
+      },
     },
     secrets
   );
@@ -420,22 +423,45 @@ export async function handleRequest(
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
     const surface = runtimeDelegationSurface(env, config.environment);
-    if (botIssue ? !surface.botIssue : !surface.runtime && !surface.botStore) {
+    const botEnabled = surface.botIssue;
+    const automationEnabled =
+      surface.runtime &&
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_AUTOMATION_RUNTIME_DELEGATIONS === 'on' &&
+      config.environment !== 'staging';
+    const workspaceRuntimeEnabled = botEnabled || automationEnabled;
+    if (botIssue ? !workspaceRuntimeEnabled : !surface.runtime && !surface.botStore) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const binding = surface.botStore ? identityStoreBinding(env) : null;
+    const needsBotStore =
+      surface.botStore ||
+      automationEnabled ||
+      (delegationOperation === 'revoke' && surface.workspaceRevoke);
+    const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
             config,
-            store: botRuntimeDelegations(binding.connectionString, ctx),
-            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            store: botRuntimeDelegations(binding.connectionString, ctx, automationEnabled),
+            validateLink: botEnabled
+              ? botRuntimeLinkValidator(env.STS, config, ctx)
+              : async () => 'invalid' as const,
+            ...(automationEnabled
+              ? {
+                  validateAutomation: automationRuntimeLinkValidator(
+                    env.STS,
+                    config,
+                    ctx,
+                    env.WEBHOOK_RUNTIME_ADMISSION
+                  ),
+                }
+              : {}),
             publish: feedPublisher(env, config, ctx),
             sign: oauth.deps.sign,
           }
         : undefined;
-    if (surface.botStore && botRuntime === undefined) return temporarilyUnavailable();
+    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
@@ -444,6 +470,7 @@ export async function handleRequest(
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,
+        allowBot: botEnabled,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
@@ -455,7 +482,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: surface.botIssue,
+        botRenewalEnabled: workspaceRuntimeEnabled,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],
@@ -542,6 +569,10 @@ export async function handleRequest(
     organizationHold:
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
+        : undefined,
+    selectedOrganizationMcpCurrent:
+      mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+        ? selectedOrganizationMcpCurrent(env, ctx)
         : undefined,
     selectedOrganizationMobileCurrent:
       mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH

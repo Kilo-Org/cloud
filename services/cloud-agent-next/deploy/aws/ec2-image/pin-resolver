@@ -1,0 +1,7 @@
+#!/bin/sh
+# The stack VPC has no AWS DNS, and its DHCP DNS is this proxy's own sinkhole. The proxy itself
+# resolves through fixed public resolvers.
+set -eu
+systemctl disable --now systemd-resolved.service
+rm -f /etc/resolv.conf
+printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\noptions edns0\n' >/etc/resolv.conf

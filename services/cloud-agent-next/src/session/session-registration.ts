@@ -17,6 +17,7 @@ import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
  * are never stored in registration metadata; generic git repositories may still
  * carry an explicit token.
  */
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { TRPCError } from '@trpc/server';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { and, eq } from 'drizzle-orm';
@@ -126,6 +127,7 @@ import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
+import type { AutomationRepository } from '@kilocode/uts-contracts';
 import {
   authorizeBotSession,
   botDependencyUnavailable,
@@ -182,6 +184,19 @@ import {
 
 export type SessionRegistrationInput = SessionCreateRequest;
 
+export function automationRepositoryIdentity(
+  repository: SessionRepositoryRequest
+): AutomationRepository {
+  if (repository.type === 'github') return { platform: 'github', identity: repository.repo };
+  if (repository.type !== 'gitlab' && repository.type !== 'bitbucket') throw botGrantDenied();
+  const url = new URL(repository.url);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    throw botGrantDenied();
+  return repository.type === 'gitlab'
+    ? { platform: 'gitlab', identity: url.href }
+    : { platform: 'bitbucket', identity: repository.repositoryUuid, cloneUrl: url.href };
+}
+
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
   options?: { billingOrigin?: string }
@@ -218,15 +233,11 @@ function assertEgressPolicyAllocation(
   input: SessionRegistrationInput,
   allocation: Pick<SessionRegistrationResult, 'sandboxProvider'>
 ): void {
-  if (
-    Object.keys(input.profile?.resolved?.networkSecrets ?? {}).length > 0 &&
-    allocation.sandboxProvider !== 'cloudflare-containers'
-  ) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Network secrets require a Cloudflare sandbox',
-    });
-  }
+  const secretError = networkSecretProviderError(
+    allocation.sandboxProvider,
+    input.profile?.resolved?.networkSecrets
+  );
+  if (secretError) throw new TRPCError({ code: 'BAD_REQUEST', message: secretError });
   const request = input.runtime ?? {};
   const provider = allocation.sandboxProvider;
   if (egressRequestSupported(provider, request)) return;
@@ -1073,6 +1084,9 @@ async function filterUnavailableBuiltinAgentModels(
               sessionId,
               phase: 'prepare',
               modelId: dispatchedKilocodeModelId(model) ?? model,
+              ...('scope' in grant.binding
+                ? { repository: automationRepositoryIdentity(input.repository) }
+                : {}),
             })
           : assertKiloModelAvailable({
               env: ctx.env,
@@ -1183,6 +1197,9 @@ async function allocateNewSession(
       sessionId,
       phase: 'prepare',
       modelId,
+      ...('scope' in grant.binding
+        ? { repository: automationRepositoryIdentity(input.repository) }
+        : {}),
     });
     const secret = await readCloudAgentNextSecret(
       ctx.env,
@@ -1726,7 +1743,10 @@ function buildSessionRegistrationCommand(
       sessionId: allocation.cloudAgentSessionId,
       userId: ctx.userId,
       orgId: input.options?.kilocodeOrganizationId,
-      botId: ctx.botWorkGrant?.binding.purpose ?? ctx.botId,
+      botId:
+        ctx.botWorkGrant && 'purpose' in ctx.botWorkGrant.binding
+          ? ctx.botWorkGrant.binding.purpose
+          : ctx.botId,
       createdOnPlatform: input.options?.createdOnPlatform,
       billingOrigin: options?.billingOrigin,
     },

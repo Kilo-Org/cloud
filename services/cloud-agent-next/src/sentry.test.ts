@@ -10,6 +10,7 @@ import { HTTPException } from 'hono/http-exception';
 import { ZodError } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { logger, withLogTags } from './logger.js';
+import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
 import {
   captureCloudAgentException,
   cloudAgentSentryOptions,
@@ -141,6 +142,22 @@ describe('Cloud Agent exception policy', () => {
     ['session', new Error('Runtime credential proxy scope resolution unavailable')],
   ] as const)('still reports %s failures without an excluded class: %s', (component, error) => {
     expect(shouldCaptureCloudAgentException(error, component)).toBe(true);
+  });
+
+  it('drops only typed launch cancellation from sandbox-container reports', () => {
+    const cancellation = new ContainersLaunchInterruptedError();
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: cancellation.name, value: cancellation.message }] },
+    };
+    const container = cloudAgentSentryOptions(telemetryEnv, 'sandbox-container');
+    expect(container.beforeSend?.(event, { originalException: cancellation })).toBeNull();
+    expect(
+      container.beforeSend?.(event, { originalException: new Error(cancellation.message) })
+    ).not.toBeNull();
+    expect(
+      cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, { originalException: cancellation })
+    ).not.toBeNull();
   });
 
   it('disables reporting when configuration is missing or malformed', () => {

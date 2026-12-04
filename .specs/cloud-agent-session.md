@@ -86,8 +86,11 @@ repository.
 2. A network secret MUST have a variable name, a write-only value, and one to ten exact allowed domains.
    An environment or profile MUST hold at most twenty network secrets.
    One name MUST NOT be both an environment variable and a network secret in the same source.
-3. A workspace with network secrets MUST use Cloudflare Containers. Another provider MUST fail
-   with `Network secrets require a Cloudflare sandbox`. It MUST NOT receive plaintext instead.
+3. A workspace with network secrets MUST use Cloudflare Containers or AWS EC2. Another provider
+   MUST fail with `Network secrets require a Cloudflare or AWS EC2 sandbox`. It MUST NOT receive
+   plaintext instead. An AWS EC2 environment MUST keep each value in the stack's own AWS account;
+   Kilo MUST store only a reference to its version. A secret stored for one of these providers
+   MUST fail on the other with a message to save it again.
 4. Commands MUST receive an opaque placeholder, during workspace setup and during agent execution.
    Cloudflare snapshot build scripts MUST also receive a build-scoped placeholder.
    A Vercel snapshot builder MUST refuse network secrets, without plaintext fallback.
@@ -106,6 +109,7 @@ repository.
 7. Workspace creation MUST capture its network-secret configuration once. Sibling chats and
    new physical allocations MUST retain that configuration and its placeholders.
    Edits MUST apply to new workspaces, not change an existing workspace silently.
+   An AWS EC2 workspace MUST keep the value version it captured after the value changes.
 8. The editor MUST explain domain reachability, token scope, response echo risk, and client token-format checks.
    Network secrets restrict where Kilo sends a value, not which actions the agent can perform there.
    Kilo MUST NOT promise response redaction or protection for raw TCP, SSH, or database protocols.

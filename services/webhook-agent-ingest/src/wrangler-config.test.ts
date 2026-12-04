@@ -16,7 +16,6 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
       EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',

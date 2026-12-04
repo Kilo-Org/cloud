@@ -53,6 +53,14 @@ describe('security headers', () => {
     expect(getPolicyDirective(policy, 'img-src')).toContain(r2Origin);
   });
 
+  it('permits same-origin WASM without adding data URLs to connect-src', () => {
+    const policy = buildContentSecurityPolicy();
+
+    expect(getPolicyDirective(policy, 'connect-src').split(' ')).toContain("'self'");
+    expect(getPolicyDirective(policy, 'connect-src').split(' ')).not.toContain('data:');
+    expect(getPolicyDirective(policy, 'script-src')).toContain("'wasm-unsafe-eval'");
+  });
+
   it('aligns Turnstile CSP sources with Cloudflare documentation', () => {
     const policy = buildContentSecurityPolicy();
 

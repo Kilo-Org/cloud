@@ -4,7 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createHostCertificates, type HostTlsMaterial } from './host-certificates.js';
+import {
+  createHostCertificates,
+  createProxyAuthority,
+  type HostTlsMaterial,
+} from './host-certificates.js';
 import { fetchAtAddress, type HttpsRequestFactory } from './https-transport.js';
 
 let directory: string;
@@ -12,7 +16,7 @@ let certificates: Awaited<ReturnType<typeof createHostCertificates>>;
 let material: HostTlsMaterial;
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'ec2-host-transport-'));
-  certificates = await createHostCertificates(directory);
+  certificates = await createHostCertificates(directory, await createProxyAuthority(directory));
   material = await certificates.certificate('api.github.com');
 });
 afterAll(async () => {

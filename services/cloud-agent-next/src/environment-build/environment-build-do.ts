@@ -122,17 +122,20 @@ export class EnvironmentBuild extends DurableObject<Env> {
       if (!secret) throw new Error('Environment build signing secret is unavailable');
       return secret;
     };
-    const aws = createAwsEnvironmentBuildServices({
-      env,
-      store: this.store,
-      transaction: write => storage.transactionSync(write),
-      reference: id => readEnvironmentReference(getPgDb(env), id),
-      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
-      refuse: async (buildId, reason) => {
-        if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
-        await this.coordinator.refuseBuild(buildId, reason);
+    const aws = createAwsEnvironmentBuildServices(
+      {
+        env,
+        store: this.store,
+        transaction: write => storage.transactionSync(write),
+        reference: id => readEnvironmentReference(getPgDb(env), id),
+        actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
+        refuse: async (buildId, reason) => {
+          if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
+          await this.coordinator.refuseBuild(buildId, reason);
+        },
       },
-    });
+      this.ctx
+    );
     this.awsEndpoints = createAwsBuildEndpoints({
       aws,
       authorizePreparing: auth => {
@@ -292,13 +295,6 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
     return (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
-  }
-  async getAwsBuildEgressPolicy(
-    environmentId: string,
-    buildId: string,
-    proof: AwsEgressProof
-  ): Promise<Response> {
-    return (await this.endpointsFor(environmentId)).policy(buildId, proof);
   }
   async recordAwsBuildEgressAudit(
     environmentId: string,

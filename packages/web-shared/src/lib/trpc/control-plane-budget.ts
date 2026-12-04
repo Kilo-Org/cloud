@@ -49,8 +49,14 @@ const TRPC_HTTP_PREFIX = '/api/trpc/';
  */
 export type ControlPlaneRequestInfo = {
   type?: ProcedureType | 'unknown';
-  calls?: ReadonlyArray<{ path: string }>;
+  calls?: ReadonlyArray<{ path: string; getRawInput?: () => Promise<unknown> }>;
   url?: URL | null;
+  /** tRPC's own flag: true for a batch request, even one with a single call. */
+  isBatchCall?: boolean;
+  /** The raw HTTP method, before `allowMethodOverride`. */
+  method?: string;
+  /** The raw `x-http-method-override` header value, when present. */
+  methodOverride?: string | null;
 };
 
 export type ControlPlaneBudgetSurface = 'procedure' | 'context';

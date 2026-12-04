@@ -658,7 +658,7 @@ not deploy, so the binding goes in an `env.local` block named `kilo-mcp-local`, 
 These grants each serve one receiver that accepts the scope from exactly these workloads:
 `web:usage.record` from `usage-ingest` (the web app's
 `USAGE_RECORD_AUTH`), `usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
-`/enkrypt-usage` and from `web` on `/exa-usage` (usage-ingest's `USAGE_INGEST_PUBLISH_AUTH`),
+`/enkrypt-usage` and from `web` on `/exa-usage` (production Usage Ingest requires STS),
 `o11y:api-metrics.write` from `ai-gateway` and `web` and both alerting scopes from `web` (o11y's
 STS service-token receiver), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
 Secure Proxy accepts only STS). Each receiver repeats the
@@ -781,7 +781,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
+| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file

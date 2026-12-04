@@ -3,6 +3,7 @@ import {
   firstPartyClient,
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   resourceOfAudience,
@@ -19,7 +20,7 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 }
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
-export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
+export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**

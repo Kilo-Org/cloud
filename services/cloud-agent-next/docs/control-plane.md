@@ -74,9 +74,13 @@ the adapter's optional members, because a stub adapter has none.
 Environment and profile rows can use `delivery: 'network'`. Existing rows keep `env` delivery.
 Network values store `{ "network": <RSA+AES envelope> }`, not an ordinary envelope.
 Older Workers reject this wrapper instead of delivering plaintext during a rollout or rollback.
-The profile merge carries encrypted `networkSecrets` separately from environment values.
-Only Cloudflare Containers can prepare a workspace with network secrets. Other providers fail
-with `Network secrets require a Cloudflare sandbox`; no plaintext fallback exists.
+An AWS EC2 environment row stores `{ "aws": { installation, parameter, version } }` instead.
+The value is in the stack's SSM; see `docs/aws-byoc.md`.
+The profile merge carries `networkSecrets` separately from environment values.
+Only Cloudflare Containers and AWS EC2 can prepare a workspace with network secrets. Other
+providers fail with `Network secrets require a Cloudflare or AWS EC2 sandbox`; no plaintext
+fallback exists. `networkSecretProviderError` in `@kilocode/worker-utils/network-secrets` owns
+which provider accepts which store.
 
 The Sandbox DO stores one encrypted network-secret snapshot per workspace scope in
 `network_secret_snapshots`. Each entry has a `kcp1` alias with purpose `secret`.

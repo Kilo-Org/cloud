@@ -54,6 +54,16 @@
     // also requires UTS_WEB_AUTHORITY_CALLERS, so both stay dormant until the Web gate is enabled.
     "UTS_CREDENTIAL_REMOVAL_SYNC_MODE": "on",
     "UTS_AUTHORITY_HOLD_MODE": "on",
+    // The Web authority gate: admits the signed Web caller on the subject operations that carry
+    // the uts audience (browser-session end, bulk import readiness checks; src/subjects/routes.ts,
+    // src/http.ts). Exact STS scopes and allowed reasons still bind every call. Enable only after
+    // the D206 readiness arm is live and reports fresh; absent is off in staging and development.
+    "UTS_WEB_AUTHORITY_CALLERS": "on",
+    // The Web browser sign-in cutover: serves the kilo-web authorization with guided account
+    // migration on the Web origin below. Any other value leaves the authorization unavailable, and
+    // a missing origin fails closed (src/env.ts). Web reads the same switch name.
+    "UTS_BROWSER_SESSIONS": "on",
+    "UTS_GUIDED_WEB_ORIGIN": "https://app.kilo.ai",
     // Benchmark keeps its pinned catalog and inference access.
     "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600}]",
     // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
@@ -122,6 +132,12 @@
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts-login-rotation" },
+    },
+    {
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
+      "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
+      "props": { "caller": "uts" },
     },
   ],
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and

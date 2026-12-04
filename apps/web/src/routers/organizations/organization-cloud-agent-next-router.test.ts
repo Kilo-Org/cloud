@@ -3177,6 +3177,11 @@ describe('organizationCloudAgentNextRouter.createWorktreeChat', () => {
       sourceKiloSessionId,
       operationKey: uuid,
       organizationId: ORGANIZATION_ID,
+      browser: {
+        scopedUtsBrowserSession: undefined,
+        webSessionId: undefined,
+        webSessionPepper: undefined,
+      },
     });
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
     expect(mockIsFeatureFlagEnabledOrDevelopment).not.toHaveBeenCalled();

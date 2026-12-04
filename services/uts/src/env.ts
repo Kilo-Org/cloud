@@ -5,6 +5,7 @@ import {
   UtsEnvironmentSchema,
   type UtsEndpoints,
   type UtsEnvironment,
+  type WebhookRuntimeAdmissionBinding,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestEnv } from './attest/config';
@@ -194,10 +195,13 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_WORK_SOURCES?: string;
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
+  UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   UTS_WORKTREE_RUNTIME_GRANTS?: string;
   UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
@@ -354,4 +358,22 @@ export function patLookupsInFlight(env: Env): number {
   return connections === undefined
     ? MAX_PAT_LOOKUPS_IN_FLIGHT
     : Math.min(MAX_PAT_LOOKUPS_IN_FLIGHT, 3 * connections);
+}
+
+export function runtimeDelegationSurface(
+  env: Pick<
+    Env,
+    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
+  >,
+  environment: UtsConfig['environment']
+) {
+  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
+  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
+  return {
+    runtime,
+    botStore,
+    botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on',
+    // Keep Stop and its cleanup available when workspace issuance is rolled back.
+    workspaceRevoke: environment !== 'staging' && (runtime || botStore),
+  };
 }

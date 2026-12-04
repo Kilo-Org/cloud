@@ -59,12 +59,21 @@ const ACCEPTANCE: Readonly<Record<PostAsUserCredentialAcceptMode, Acceptance>> =
   'sts-only': { legacy: false, sts: true },
 };
 
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function postAsUserAcceptance(mode: string | undefined): Acceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(ACCEPTANCE, mode)
-    ? ACCEPTANCE[mode as PostAsUserCredentialAcceptMode]
-    : null;
+/**
+ * The credentials `mode` admits, or null when the value is outside the closed set. Production
+ * requires STS without a selector; staging keeps the shared-secret profile behind the switch.
+ */
+export function postAsUserAcceptance(
+  mode: string | undefined,
+  stsEnvironment?: string
+): Acceptance | null {
+  const configured = mode === undefined || mode === '' ? 'legacy-only' : mode;
+  if (!Object.hasOwn(ACCEPTANCE, configured)) return null;
+  // Production requires STS without a selector; only an explicit disable still refuses.
+  if (stsEnvironment === 'production' && configured !== 'disabled') {
+    return ACCEPTANCE['sts-only'];
+  }
+  return ACCEPTANCE[configured as PostAsUserCredentialAcceptMode];
 }
 
 export const POST_AS_USER_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${POST_AS_USER_PATH}`;
@@ -113,7 +122,8 @@ const NO_STORE = { 'cache-control': 'no-store' };
 /** The RFC 9728 document for the internal STS route, separate from the user resource. */
 export function postAsUserResourceMetadata(c: InternalContext): Response | Promise<Response> {
   const env: Env & PostAsUserCredentialEnv = c.env;
-  if (!postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT)?.sts) return c.notFound();
+  if (!postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT, env.STS_ENVIRONMENT)?.sts)
+    return c.notFound();
   const resource = resolveStsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
   if (typeof resource === 'string') return c.notFound();
   return c.json(
@@ -260,7 +270,10 @@ export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
 
   return createMiddleware<InternalEnv>(async (c, next) => {
     const env: Env & PostAsUserCredentialEnv = c.env;
-    const acceptance = postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT);
+    const acceptance = postAsUserAcceptance(
+      env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT,
+      env.STS_ENVIRONMENT
+    );
     if (acceptance === null) return misconfigured('accept_mode');
 
     // The default: exactly the pre-phase-4 path and label.

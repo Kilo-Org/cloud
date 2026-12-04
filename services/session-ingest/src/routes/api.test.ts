@@ -1,4 +1,6 @@
 import { cli_session_retirements } from '@kilocode/db/schema';
+import { createHash } from 'node:crypto';
+import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { testSts } from '../sts-test-fixture';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -48,6 +50,7 @@ vi.mock('../util/ingest-limits', async importOriginal => {
 import { getWorkerDb } from '@kilocode/db/client';
 import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
+import type { TicketMintCorrelation, TicketMintRequest } from '../dos/connection-ticket-do';
 import type * as IngestLimitsModule from '../util/ingest-limits';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
@@ -113,14 +116,24 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
   };
 }
 
-function makeApiApp(options?: { deletionAudience?: boolean; internalAssertion?: boolean }) {
+function makeApiApp(options?: {
+  deletionAudience?: boolean;
+  internalAssertion?: boolean;
+  userBearer?: 'uts';
+}) {
   const app = new Hono<{
     Bindings: TestBindings;
-    Variables: { user_id: string; deletionAudience?: boolean; internalAssertion?: boolean };
+    Variables: {
+      user_id: string;
+      deletionAudience?: boolean;
+      internalAssertion?: boolean;
+      userBearer?: 'uts';
+    };
   }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
     c.set('deletionAudience', options?.deletionAudience === true);
+    if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
     await next();
   });
@@ -263,6 +276,7 @@ function makeDbFakes() {
   const deleteResult = vi.fn<() => Promise<unknown>>(async () => undefined);
   const del = {
     where: vi.fn((_condition: unknown) => del),
+    returning: vi.fn(() => del),
     then: vi.fn((resolve: (v: unknown) => unknown) => resolve(deleteResult())),
   };
 
@@ -2929,6 +2943,161 @@ describe('api routes', () => {
     });
   });
 
+  it.each(
+    [
+      { route: 'legacy', stages: ['access_checks'] },
+      { route: 'legacy', stages: ['access_checks', 'delete_transaction'] },
+      {
+        route: 'legacy',
+        stages: ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
+      },
+      { route: 'scoped personal', stages: ['delete_transaction', 'erase_worklist'] },
+      { route: 'scoped personal retry', stages: ['delete_transaction', 'retirement_lookup'] },
+      {
+        route: 'managed personal retry',
+        stages: ['access_checks', 'delete_transaction', 'retirement_lookup'],
+      },
+    ].map(({ route, stages }) => ({ route, stages, stalledStage: stages.at(-1) }))
+  )(
+    '$route DELETE retains $stalledStage when canceled before completion',
+    async ({ route, stages, stalledStage }) => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const suppliedId = crypto.randomUUID();
+      const deleteAttemptKey = createHash('sha256')
+        .update(`x-kilo-session-delete-attempt-id:${suppliedId}`)
+        .digest('hex');
+      const controller = new AbortController();
+      const suffix =
+        route === 'managed personal retry'
+          ? '/managed-personal?cloudAgentSessionId=workspace_12345678-1234-4234-9234-123456789abc'
+          : '';
+      const request = new Request(`http://localhost/session/${sessionId}${suffix}`, {
+        method: 'DELETE',
+        headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: suppliedId },
+        signal: controller.signal,
+      });
+      const entered = Promise.withResolvers<void>();
+      const worklist = Promise.withResolvers<unknown[]>();
+      const stall = () => {
+        entered.resolve();
+        return new Promise<never>((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+            once: true,
+          });
+        });
+      };
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      if (route === 'legacy') {
+        fns.executeResult.mockResolvedValueOnce({
+          rows: [{ session_id: sessionId, has_access: true }],
+        });
+      }
+      if (stalledStage === 'access_checks') {
+        vi.mocked(resolveAccessibleKiloSession).mockImplementationOnce(stall);
+      } else if (stalledStage === 'delete_transaction') {
+        fns.transaction.mockImplementationOnce(stall);
+      } else if (stalledStage === 'durable_object_cleanup') {
+        vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove: stall } as never);
+      } else if (stalledStage === 'retirement_lookup') {
+        fns.retirementResult.mockImplementationOnce(stall);
+      } else if (stalledStage === 'erase_worklist') {
+        fns.executeResult.mockResolvedValueOnce({ rows: [{ session_id: sessionId }] });
+        fns.selectResult
+          .mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }])
+          .mockResolvedValueOnce([
+            {
+              session_id: sessionId,
+              organization_id: null,
+              cloud_agent_session_id: null,
+              cloud_agent_worktree_id: null,
+              cloud_agent_session_scope_id: null,
+            },
+          ]);
+        fns.deleteResult.mockResolvedValueOnce([]);
+        fns.retirementResult.mockImplementationOnce(() => {
+          entered.resolve();
+          return worklist.promise;
+        });
+      }
+
+      const app = makeApiApp({
+        userBearer: route.startsWith('scoped personal') ? 'uts' : undefined,
+      });
+      app.onError(error => {
+        throw error;
+      });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const outcome = Promise.resolve(app.fetch(request, makeTestEnv())).catch(
+          (error: unknown) => error
+        );
+        await Promise.race([
+          entered.promise,
+          outcome.then(() => {
+            throw new Error('Delete completed before the stalled stage');
+          }),
+        ]);
+        const canceled = new Promise<unknown>(resolve => {
+          request.signal.addEventListener('abort', () => resolve(request.signal.reason), {
+            once: true,
+          });
+        });
+        controller.abort();
+        expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
+        if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
+        const lines = log.mock.calls.map(([line]) => String(line));
+        expect(lines.join('\n')).not.toContain(suppliedId);
+        expect(
+          lines
+            .filter(line => line.includes('session_ingest_delete_stage_entered'))
+            .map(line => JSON.parse(line))
+        ).toEqual(
+          stages.map((stage, index) => ({
+            event: 'session_ingest_delete_stage_entered',
+            deleteAttemptKey,
+            stage,
+            stageSequence: index + 1,
+          }))
+        );
+        if (stalledStage === 'erase_worklist') {
+          worklist.resolve([]);
+          expect(await outcome).toMatchObject({ status: 200 });
+        }
+      } finally {
+        worklist.resolve([]);
+        log.mockRestore();
+      }
+    }
+  );
+
+  it.each([undefined, 'not-an-opaque-attempt-id'])(
+    'DELETE /session/:sessionId does not log a missing or invalid attempt ID (%s)',
+    async attemptId => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+      fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([{ session_id: sessionId }]);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const result = await makeApiApp().fetch(
+          new Request(`http://localhost/session/${sessionId}`, {
+            method: 'DELETE',
+            headers:
+              attemptId === undefined ? {} : { [SESSION_DELETE_ATTEMPT_ID_HEADER]: attemptId },
+          }),
+          makeTestEnv()
+        );
+        expect(result.status).toBe(404);
+        expect(await result.json()).toEqual({ success: false, error: 'session_not_found' });
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    }
+  );
+
   it('DELETE /session/:sessionId revokes cache, clears DO, and deletes descendants child-first', async () => {
     const parentSessionId = 'ses_12345678901234567890123456';
     const childSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
@@ -4089,19 +4258,25 @@ describe('api routes', () => {
       expiresAt: 1_700_000_060,
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
-    expect(mint).toHaveBeenCalledWith({
-      tenant: 'account',
-      userId: 'usr_test',
-      expiresAt: 1_700_000_060_000,
-      secret: body.ticket.split('.')[1],
-    });
+    expect(mint).toHaveBeenCalledWith(
+      {
+        tenant: 'account',
+        userId: 'usr_test',
+        expiresAt: 1_700_000_060_000,
+        secret: body.ticket.split('.')[1],
+      },
+      { mintId: expect.any(String), attempt: 1 }
+    );
   });
 
   it('POST /user/web-ticket retries a retryable Durable Object error', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
       retryable: true,
     });
-    const mint = vi.fn().mockRejectedValueOnce(reset).mockResolvedValueOnce(undefined);
+    const mint = vi
+      .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
+      .mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce(undefined);
     const env = makeTestEnv();
     env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'b'.repeat(64) });
     env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
@@ -4114,12 +4289,98 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(mint).toHaveBeenCalledTimes(2);
     expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
+    const [[firstTicket, firstCorrelation], [secondTicket, secondCorrelation]] = mint.mock.calls;
+    expect(secondTicket).toEqual(firstTicket);
+    expect(firstCorrelation).toEqual({ mintId: expect.any(String), attempt: 1 });
+    expect(secondCorrelation).toEqual({ mintId: firstCorrelation.mintId, attempt: 2 });
   });
+
+  it.each([
+    { route: '/user/web-ticket', status: 503 },
+    { route: '/user/web-subscription-ticket', status: 200 },
+  ])(
+    'POST $route retains both attempts when a slow mint returns $status',
+    async ({ route, status }) => {
+      const reset = Object.assign(new Error('test reset'), { retryable: true });
+      const retry = Promise.withResolvers<void>();
+      const mint = vi
+        .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
+        .mockImplementationOnce(
+          () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
+        )
+        .mockReturnValueOnce(retry.promise);
+      const env = makeTestEnv();
+      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
+      env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const jitter = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      vi.useFakeTimers();
+      try {
+        const start = Date.now();
+        const pending = makeApiApp().fetch(
+          new Request(`http://local${route}`, { method: 'POST' }),
+          env
+        );
+        await vi.advanceTimersByTimeAsync(2_600);
+        const succeeded = status === 200;
+        if (succeeded) retry.resolve();
+        else await vi.advanceTimersByTimeAsync(400);
+
+        const res = await pending;
+        expect(res.status).toBe(status);
+        if (!succeeded) {
+          expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+          retry.resolve();
+          await retry.promise;
+        }
+        expect(mint).toHaveBeenCalledTimes(2);
+        const mintId = mint.mock.calls[0][1].mintId;
+        expect(mint.mock.calls.map(([, correlation]) => correlation)).toEqual([
+          { mintId, attempt: 1 },
+          { mintId, attempt: 2 },
+        ]);
+        const timing = {
+          mintId,
+          attempts: [
+            { attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 },
+            {
+              attempt: 2,
+              dispatchedAtMs: start + 2_550,
+              settledAtMs: succeeded ? start + 2_600 : null,
+            },
+          ],
+          observedAtMs: start + (succeeded ? 2_600 : 3_000),
+        };
+        if (succeeded) {
+          expect(info).toHaveBeenCalledExactlyOnceWith({
+            event: 'web_ticket_mint_slow',
+            ...timing,
+          });
+        } else {
+          expect(warn).toHaveBeenCalledWith({
+            event: 'web_ticket_mint_unavailable',
+            stage: 'web_ticket_do_mint',
+            budget: 'session_ingest_web_ticket_mint',
+            outcome: 'timeout',
+            ...timing,
+          });
+        }
+      } finally {
+        retry.resolve();
+        vi.useRealTimers();
+        info.mockRestore();
+        warn.mockRestore();
+        jitter.mockRestore();
+      }
+    }
+  );
 
   it.each(['transient_failure', 'timeout'] as const)(
     'POST /user/web-ticket identifies %s while keeping the answer retryable',
     async outcome => {
-      const mint = vi.fn<() => Promise<void>>();
+      const mint =
+        vi.fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>();
       if (outcome === 'timeout') {
         mint.mockImplementation(() => new Promise<never>(() => {}));
       } else {
@@ -4131,6 +4392,7 @@ describe('api routes', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.useFakeTimers();
       try {
+        const start = Date.now();
         const pending = makeApiApp().fetch(
           new Request('http://local/user/web-ticket', { method: 'POST' }),
           env
@@ -4139,11 +4401,22 @@ describe('api routes', () => {
         const res = await pending;
         expect(res.status).toBe(503);
         expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+        const correlation = mint.mock.calls[0][1];
+        expect(mint).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith({
           event: 'web_ticket_mint_unavailable',
           stage: 'web_ticket_do_mint',
           budget: 'session_ingest_web_ticket_mint',
           outcome,
+          mintId: correlation.mintId,
+          attempts: [
+            {
+              attempt: 1,
+              dispatchedAtMs: start,
+              settledAtMs: outcome === 'timeout' ? null : expect.any(Number),
+            },
+          ],
+          observedAtMs: outcome === 'timeout' ? start + 3_000 : expect.any(Number),
         });
       } finally {
         vi.useRealTimers();

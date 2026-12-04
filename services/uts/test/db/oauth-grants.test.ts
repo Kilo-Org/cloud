@@ -1,5 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema, OCSF_CLASS } from '@kilocode/sts-contracts';
+import {
+  KILO_API_PROFILE_READ_SCOPE,
+  TokenResponseSchema,
+  UTS_ENDPOINTS,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
+import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -13,6 +20,8 @@ import {
   type ProofBinding,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
+import { firstPartyRefreshToken } from '../../src/token/credentials';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 
 /**
@@ -743,6 +752,96 @@ describe('first-party refresh', () => {
       resources: null,
       ...overrides,
     });
+
+  it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
+    const accountId = await insertAccount(owner);
+    const grantId = randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, token());
+    const key = await generateKeyPair('EdDSA', { extractable: true });
+    const jwk = await exportJWK(key.publicKey);
+    const jkt = Buffer.from(await calculateJwkThumbprint(jwk), 'base64url');
+    const scopes = keepProfile
+      ? [KILO_API_PROFILE_READ_SCOPE, 'uts:probe.read']
+      : ['uts:probe.read'];
+    const code = await issueFirstPartyCode(
+      accountId,
+      { client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt } },
+      scopes
+    );
+    const seeded = await grants.exchangeCode(
+      exchangeInput({ ...code, jkt }, { grantId, refreshTokenHash: sha256(refreshToken) })
+    );
+    expect(seeded).toMatchObject({ outcome: 'issued', scopes });
+
+    const endpoint = `${UTS_ENDPOINTS.development.issuer}/token`;
+    const proof = await new SignJWT({ jti: randomUUID(), htm: 'POST', htu: endpoint })
+      .setIssuedAt()
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
+      .sign(key.privateKey);
+    const signingKey = await generateKeyPair('EdDSA');
+    const deps: TokenDeps = {
+      config: {
+        environment,
+        endpoints: UTS_ENDPOINTS.development,
+        jurisdiction: 'none',
+        relyingParty: { rpId: 'localhost', origins: ['http://localhost'] },
+        extensionReleaseClient: false,
+        managerBaseUrl: null,
+        loginRotation: { status: 'off' },
+      },
+      grants: work => work(grants),
+      scopes: utsScopeEntry,
+      sign: async (_grant, claims) => ({
+        status: 'signed',
+        tokens: await Promise.all(
+          claims.map(claim =>
+            new SignJWT(claim)
+              .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+              .sign(signingKey.privateKey)
+          )
+        ),
+      }),
+      publish: async () => 'published',
+      deviceCodeGrant: async () => ({ status: 'off' }),
+      webClient: async () => null,
+      exchange: null,
+      homeWidgetGrant: null,
+      ci: { status: 'off' },
+      attestation: async () => ({ kind: 'unavailable' }),
+    };
+    const response = await handleToken(
+      new Request(endpoint, {
+        method: 'POST',
+        headers: { DPoP: proof },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: 'kilo-cli',
+        }),
+      }),
+      deps
+    );
+    if (!keepProfile) {
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+      return;
+    }
+    expect(response.status).toBe(200);
+    const body = TokenResponseSchema.parse(await response.json());
+    expect(body.scope).toBe(KILO_API_PROFILE_READ_SCOPE);
+    expect(body.issued_tokens.map(issued => issued.scope)).toEqual([KILO_API_PROFILE_READ_SCOPE]);
+    const { payload } = await jwtVerify(body.access_token, signingKey.publicKey, {
+      audience: 'kilo-api',
+    });
+    expect(payload).toMatchObject({
+      scope: KILO_API_PROFILE_READ_SCOPE,
+      sub: accountId,
+      sid: grantId,
+    });
+    const audit = z.object({ scopes: z.array(z.string()), tokenRefs: z.array(z.string()) });
+    const issued = audit.parse((await auditRows(accountId)).at(-1)?.event.data.attributes);
+    expect(payload.jti).toBe(issued.tokenRefs[issued.scopes.indexOf(KILO_API_PROFILE_READ_SCOPE)]);
+  });
 
   it('records the proof jti under the proof key and refuses it a second time', async () => {
     const accountId = await insertAccount(owner);

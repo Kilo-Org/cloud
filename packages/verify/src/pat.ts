@@ -94,9 +94,10 @@ export type PatConfig = {
   /**
    * Reads the shared-cache HMAC keys from the workload's bundle on each shared-cache read and
    * write (such as two `Secrets.get` calls), so a rotation reaches a running instance. A rejection
-   * counts as a cache miss or a skipped write.
+   * counts as a cache miss or a skipped write. Without it, and without `sharedCache`, the verifier
+   * keeps only its per-instance entry, so a workload that holds no cache key signs nothing.
    */
-  cacheKeys: (ctx: { waitUntil: WaitUntil }) => Promise<PatCacheKeys>;
+  cacheKeys?: (ctx: { waitUntil: WaitUntil }) => Promise<PatCacheKeys>;
 };
 
 export type PatResolution =
@@ -182,8 +183,11 @@ export function createPatResolver(config: PatConfig): PatResolver {
   }
 
   /** The bundle's keys now; imported keys of versions it no longer lists are dropped. */
-  async function currentKeys(waitUntil: WaitUntil): Promise<PatCacheKeys> {
-    const keys = await config.cacheKeys({ waitUntil });
+  async function currentKeys(
+    readKeys: NonNullable<PatConfig['cacheKeys']>,
+    waitUntil: WaitUntil
+  ): Promise<PatCacheKeys> {
+    const keys = await readKeys({ waitUntil });
     for (const version of hmacKeys.keys()) {
       if (version !== keys.current.version && version !== keys.previous?.version) {
         hmacKeys.delete(version);
@@ -201,12 +205,14 @@ export function createPatResolver(config: PatConfig): PatResolver {
     now: number,
     waitUntil: WaitUntil
   ): Promise<SharedEntry | null> {
-    if (config.sharedCache === undefined) return null;
+    const sharedCache = config.sharedCache;
+    const readKeys = config.cacheKeys;
+    if (sharedCache === undefined || readKeys === undefined) return null;
     const timedOut = Promise.withResolvers<null>();
     const timer = setTimeout(() => timedOut.resolve(null), PAT_SHARED_CACHE_TIMEOUT_MS);
     try {
       return await Promise.race([
-        readSharedEntry(config.sharedCache, hash, now, waitUntil),
+        readSharedEntry(sharedCache, readKeys, hash, now, waitUntil),
         timedOut.promise,
       ]);
     } finally {
@@ -216,6 +222,7 @@ export function createPatResolver(config: PatConfig): PatResolver {
 
   async function readSharedEntry(
     sharedCache: SharedPatCache,
+    readKeys: NonNullable<PatConfig['cacheKeys']>,
     hash: string,
     now: number,
     waitUntil: WaitUntil
@@ -225,7 +232,7 @@ export function createPatResolver(config: PatConfig): PatResolver {
       const text = await sharedCache.get(key);
       if (text === null) return null;
       const envelope = EnvelopeSchema.parse(JSON.parse(text));
-      const { current, previous } = await currentKeys(waitUntil);
+      const { current, previous } = await currentKeys(readKeys, waitUntil);
       const signing =
         current.version === envelope.k
           ? current
@@ -255,11 +262,13 @@ export function createPatResolver(config: PatConfig): PatResolver {
     ttlMs: number,
     waitUntil: WaitUntil
   ): Promise<void> {
-    if (config.sharedCache === undefined) return;
+    const sharedCache = config.sharedCache;
+    const readKeys = config.cacheKeys;
+    if (sharedCache === undefined || readKeys === undefined) return;
     try {
       const key = sharedKey(hash);
       const e = JSON.stringify(entry);
-      const signing = (await currentKeys(waitUntil)).current;
+      const signing = (await currentKeys(readKeys, waitUntil)).current;
       const mac = new Uint8Array(
         await crypto.subtle.sign(
           'HMAC',
@@ -268,7 +277,7 @@ export function createPatResolver(config: PatConfig): PatResolver {
         )
       );
       const envelope = { v: 1, k: signing.version, e, m: btoa(String.fromCharCode(...mac)) };
-      await config.sharedCache.put(key, JSON.stringify(envelope), Math.ceil(ttlMs / 1000));
+      await sharedCache.put(key, JSON.stringify(envelope), Math.ceil(ttlMs / 1000));
     } catch {
       // A shared-cache write is an optimisation; the instance entry already holds the answer.
     }
@@ -354,6 +363,16 @@ export function createPatResolver(config: PatConfig): PatResolver {
         result = { status: 'unavailable', retryAfterSeconds: 0 };
       }
       const now = Date.now();
+      // An answer that arrives past its own deadline, or from an attempt a newer one superseded, is
+      // too late to be a lookup result: it changes neither the cache nor the retry record. The next
+      // request's sweep records the timeout, anchored at the deadline rather than at this answer.
+      if (
+        now - started.startedAt >= PAT_LOOKUP_TIMEOUT_MS ||
+        running.get(hash)?.id !== started.id
+      ) {
+        answered();
+        return;
+      }
       if (result.status === 'rate_limited' || result.status === 'unavailable') {
         fail(hash, started, now, result.retryAfterSeconds);
         answered();

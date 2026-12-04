@@ -95,8 +95,8 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * Trades a Pages sign-in code, or a Pages-audience token, for the person it
  * names.
  *
- * A Pages deployment calls this from its server with its `audience` (`pages` or
- * `pages-dev`) and its secret as a bearer credential, plus one of:
+ * The Pages dev deployment calls this from its server with its `audience`
+ * (`pages-dev`) and its secret as a bearer credential, plus one of:
  * - the code its callback received and the `state` it started the sign-in with
  *   (browser flow), or
  * - a legacy agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access

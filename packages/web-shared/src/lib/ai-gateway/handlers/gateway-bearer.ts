@@ -6,6 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { ipAddress } from '@vercel/functions';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -124,6 +125,7 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
+    headers,
     route && {
       requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
@@ -140,6 +142,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
+  headers: Headers,
   chat?: GatewayUtsBearerContext
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
@@ -158,7 +161,8 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, chat);
+  // Only the edge-observed address keys the PAT lookup limit, regardless of the route policy.
+  const result = await verifyGatewayUtsBearer(authorization, ipAddress(headers) ?? null, chat);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 

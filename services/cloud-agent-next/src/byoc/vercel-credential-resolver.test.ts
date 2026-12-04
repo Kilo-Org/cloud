@@ -554,6 +554,22 @@ describe('BYOC_LOOKUP_SENDER_AUTH=sts', () => {
     expect(test.internal).not.toHaveBeenCalled();
   });
 
+  it('pins STS in production even when the deployment switch says legacy', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ updated: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const test = stsEnv();
+
+    await expect(
+      projectByocVercelStatus(
+        { ...test.env, ENVIRONMENT: 'production', BYOC_LOOKUP_SENDER_AUTH: 'legacy' },
+        projection
+      )
+    ).resolves.toBe(true);
+
+    expect(test.STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_WRITE] });
+    expect(test.internal).not.toHaveBeenCalled();
+  });
+
   it('reads an enrollment with only the BYOC read token', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal('fetch', fetchMock);

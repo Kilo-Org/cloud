@@ -12,17 +12,11 @@ const stsCredential = {
 };
 
 it.each([
-  { mode: 'production', env: undefined, writerAuth: undefined, credential: stsCredential },
-  { mode: 'staging', env: 'staging', writerAuth: undefined, credential: stsCredential },
-  {
-    mode: 'production rollback',
-    env: undefined,
-    writerAuth: 'legacy',
-    credential: { secret: 'local-writer', authorization: undefined },
-  },
+  { mode: 'production', env: undefined },
+  { mode: 'staging', env: 'staging' },
 ])(
   'processes $mode through Queues and the real HTTP writer client',
-  async ({ env, writerAuth, credential }) => {
+  async ({ env }) => {
     const calls: {
       path: string | undefined;
       body: unknown;
@@ -72,12 +66,10 @@ it.each([
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-              ...(writerAuth === undefined ? {} : { USAGE_WRITER_AUTH: writerAuth }),
               STS_ENVIRONMENT: 'staging',
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
-              USAGE_WRITER_SECRET: 'local-writer',
               USAGE_WRITER_PROTECTION_BYPASS: 'local-bypass',
             },
           },
@@ -122,7 +114,7 @@ it.each([
         Array.from({ length: 2 }, () => ({
           path: '/api/internal/usage/record',
           body: toUsageRecordWireBody(event),
-          ...credential,
+          ...stsCredential,
           bypass: 'local-bypass',
           source: 'queue',
         }))
@@ -146,7 +138,6 @@ it.each([
       expect(processingLogs()[0].writer_duration_ms).toBeGreaterThanOrEqual(100);
       for (const sensitive of [
         'local-publisher',
-        'local-writer',
         'local-bypass',
         STS_STAND_IN_TOKEN,
         usage.metadata.http_user_agent,

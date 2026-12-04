@@ -300,6 +300,7 @@ describe('STS scope registry', () => {
           'uts:runtime-handle.verify',
           'uts:preview-session.issue',
           'uts:preview-session.verify',
+          'uts:pats.lookup',
           'uts:selected-organization-grants.current',
         ],
       },

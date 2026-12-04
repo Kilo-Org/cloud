@@ -78,7 +78,6 @@ function registrationRateLimitKey(userId: string): string {
  *   the client sends a new code.
  * - 401 `{ error }` with a stable `PasskeyVerificationError` code when the
  *   ceremony is refused.
- * - 422 `EMAIL_UNDELIVERABLE` when the account's address refuses email.
  * - 429 `EMAIL_CODE_COOLDOWN` (resend too soon), `EMAIL_CODE_HOURLY_LIMIT`
  *   (the account has been sent the hourly limit of codes) or
  *   `EMAIL_CODE_LOCKED`, each with `retryAfterSeconds` and `Retry-After`, or
@@ -517,9 +516,7 @@ async function sendEnrollmentCode(
     } catch (error) {
       captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
     }
-    return delivery.reason === 'neverbounce_rejected'
-      ? NextResponse.json({ error: 'EMAIL_UNDELIVERABLE' }, { status: 422 })
-      : NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
+    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
   }
 
   return NextResponse.json({

@@ -54,6 +54,7 @@ import {
   STS_USAGE_RECORD,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_PAT_LOOKUP,
   STS_UTS_SANDBOX_GRANT_ISSUE,
   STS_UTS_SANDBOX_TOKEN_MINT,
   STS_SCOPE_REGISTRY,
@@ -1148,22 +1149,21 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
   );
 });
 
-describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
+describe('UTS feed and PAT lookup grants of the shipped Web and AI Gateway policies', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
   const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
 
-  it('denies a kilocode-ai-gateway custom-staging function the UTS feed over HTTP', async () => {
+  it('grants the custom-staging Gateway the feed and PAT lookup over HTTP', async () => {
     const response = await postShipped(
       await kilocodeToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID, GATEWAY_STAGING_ID),
-      { tokens: [FEED] }
+      { tokens: [FEED, STS_UTS_PAT_LOOKUP] }
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       status: 'ok',
-      tokens: [{ status: 'denied', ...FEED, reason: 'audience_not_allowed' }],
+      tokens: [FEED, STS_UTS_PAT_LOOKUP].map(entry => ({ status: 'issued', ...entry })),
     });
-    expect(await issuedRows()).toEqual([]);
   });
 
   it('denies it every other audience and scope', async () => {
@@ -1175,7 +1175,7 @@ describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
     // One token per audience in a call, so the second uts and uts-feed entries go in a second call.
     const calls = [
       [
-        { audience: 'uts', scope: 'uts:subjects.revoke', reason: 'audience_not_allowed' },
+        { audience: 'uts', scope: 'uts:subjects.revoke', reason: 'scope_not_allowed' },
         {
           audience: 'usage-ingest',
           scope: 'usage-ingest:sts.canary',
@@ -1186,7 +1186,7 @@ describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
         { audience: 'kilo-gateway', scope: 'kilo-gateway:inference', reason: 'unknown_scope' },
       ],
       [
-        { audience: 'uts', scope: 'uts:token-exchange', reason: 'audience_not_allowed' },
+        { audience: 'uts', scope: 'uts:token-exchange', reason: 'scope_not_allowed' },
         { audience: 'uts-feed', scope: 'uts-feed:revocation.write', reason: 'unknown_scope' },
       ],
     ];
@@ -1203,15 +1203,31 @@ describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
     expect(await issuedRows()).toEqual([]);
   });
 
-  it('allows the production ai-gateway feed request to reach the signer', async () => {
-    // The fixture's signer belongs to staging. A production request that passes policy reaches
-    // that signer and returns unavailable, while the staging policy rejects the scope above.
-    expect(await mintAsShipped('production', 'ai-gateway', FEED)).toEqual({
+  it.each([FEED, STS_UTS_PAT_LOOKUP])('allows production Gateway $scope', async entry => {
+    // The fixture only runs a staging signer. An unavailable result here means policy passed.
+    expect(await mintAsShipped('production', 'ai-gateway', entry)).toEqual({
       status: 'unavailable',
       retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
     });
     expect(await issuedRows()).toEqual([]);
     expect(await flushedDenials()).toEqual([]);
+  });
+
+  it('denies PAT lookup to production and custom-staging Web', async () => {
+    expect(await mintAsShipped('production', 'web', STS_UTS_PAT_LOOKUP)).toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...STS_UTS_PAT_LOOKUP, reason: 'scope_not_allowed' }],
+    });
+    const response = await postShipped(
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
+      { tokens: [STS_UTS_PAT_LOOKUP] }
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...STS_UTS_PAT_LOOKUP }],
+    });
+    expect(await issuedRows()).toEqual([]);
   });
 
   it.each([

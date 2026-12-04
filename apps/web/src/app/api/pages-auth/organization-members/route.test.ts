@@ -15,12 +15,15 @@ jest.mock('@vercel/firewall');
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 
-const PAGES = 'pages';
+/** The retired production deployment; no longer a client. */
+const PAGES_RETIRED = 'pages';
 const PAGES_DEV = 'pages-dev';
+/** The retired production secret, kept configured to prove it buys nothing. */
 const SECRET = 'p'.repeat(40);
+/** The configured pages-dev deployment secret. */
 const DEV_SECRET = 'd'.repeat(40);
 
-function call(body: unknown, secret: string | null = SECRET) {
+function call(body: unknown, secret: string | null = DEV_SECRET) {
   return POST(
     new NextRequest('http://localhost:3000/api/pages-auth/organization-members', {
       method: 'POST',
@@ -39,10 +42,10 @@ let colleague: User;
 
 async function searchBody(overrides: Record<string, unknown> = {}) {
   return {
-    audience: PAGES,
+    audience: PAGES_DEV,
     searcher_id: searcher.id,
     organization_id: organization.id,
-    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES }),
+    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
     query: 'jes',
     ...overrides,
   };
@@ -51,7 +54,6 @@ async function searchBody(overrides: Record<string, unknown> = {}) {
 function setMemberSearch(value: string | undefined) {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    PAGES_AUTH_SECRET: SECRET,
     PAGES_DEV_AUTH_SECRET: DEV_SECRET,
     PAGES_MEMBER_SEARCH_ENABLED: value,
   });
@@ -85,9 +87,9 @@ describe('POST /api/pages-auth/organization-members', () => {
       setMemberSearch(value);
 
       for (const [body, secret] of [
-        [await searchBody(), SECRET],
+        [await searchBody(), DEV_SECRET],
         [await searchBody(), null],
-        ['not json', SECRET],
+        ['not json', DEV_SECRET],
       ] as const) {
         const response = await call(body, secret);
         expect(response.status).toBe(404);
@@ -150,10 +152,11 @@ describe('POST /api/pages-auth/organization-members', () => {
   });
 
   test.each([
-    ['no secret', null, PAGES],
-    ['a wrong secret', 'w'.repeat(40), PAGES],
-    ['another deployment secret', DEV_SECRET, PAGES],
-    ['an unknown audience', SECRET, 'pages-other'],
+    ['no secret', null, PAGES_DEV],
+    ['a wrong secret', 'w'.repeat(40), PAGES_DEV],
+    ['the retired production secret', SECRET, PAGES_DEV],
+    ['the retired production deployment', DEV_SECRET, PAGES_RETIRED],
+    ['an unknown audience', DEV_SECRET, 'pages-other'],
   ])(
     'refuses %s with 401 invalid_client before any rate limit',
     async (_label, secret, audience) => {
@@ -167,9 +170,13 @@ describe('POST /api/pages-auth/organization-members', () => {
 
   test('refuses a proof for another person, another deployment, or another purpose', async () => {
     const proofs = [
-      await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES }),
-      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
-      await createPagesAuthCode({ userId: searcher.id, audience: PAGES, state: 'A'.repeat(43) }),
+      await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES_DEV }),
+      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_RETIRED }),
+      await createPagesAuthCode({
+        userId: searcher.id,
+        audience: PAGES_DEV,
+        state: 'A'.repeat(43),
+      }),
     ];
 
     for (const proof of proofs) {
@@ -185,7 +192,7 @@ describe('POST /api/pages-auth/organization-members', () => {
     const response = await call(
       await searchBody({
         searcher_id: kiloAdmin.id,
-        proof: await createPagesMemberSearchProof({ userId: kiloAdmin.id, audience: PAGES }),
+        proof: await createPagesMemberSearchProof({ userId: kiloAdmin.id, audience: PAGES_DEV }),
       })
     );
 
@@ -199,9 +206,9 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(mockCheckRateLimit.mock.calls).toEqual([
       [
         'pages-member-search-searcher',
-        expect.objectContaining({ rateLimitKey: `${PAGES}:${searcher.id}` }),
+        expect.objectContaining({ rateLimitKey: `${PAGES_DEV}:${searcher.id}` }),
       ],
-      ['pages-member-search-deployment', expect.objectContaining({ rateLimitKey: PAGES })],
+      ['pages-member-search-deployment', expect.objectContaining({ rateLimitKey: PAGES_DEV })],
     ]);
   });
 

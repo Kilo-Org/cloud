@@ -109,12 +109,7 @@ describe('bot-token policies', () => {
       status: 'misconfigured',
       problems: [`${at}: a scope is not registered`],
     });
-    for (const scope of [
-      'kilo-api:sessions.write',
-      'kilo-api:mcp.read',
-      'uts:pats.manage',
-      'uts:probe.read',
-    ]) {
+    for (const scope of ['kilo-api:sessions.write', 'kilo-api:mcp.read', 'uts:pats.manage']) {
       expect(load([{ ...policy, scopes: [scope] }])).toEqual({
         status: 'misconfigured',
         problems: [`${at}: a scope is session-bound, privileged, staff-only or a UTS scope`],

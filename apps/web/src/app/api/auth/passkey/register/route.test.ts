@@ -992,12 +992,6 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(notConfigured.status).toBe(502);
     expect(await notConfigured.json()).toEqual({ error: 'EMAIL_DELIVERY_FAILED' });
     expect(await codeRows()).toEqual([]);
-
-    mockSendCodeEmail.mockResolvedValueOnce({ sent: false, reason: 'neverbounce_rejected' });
-    const undeliverable = await POST(createRequest({ action: 'send_code' }));
-    expect(undeliverable.status).toBe(422);
-    expect(await undeliverable.json()).toEqual({ error: 'EMAIL_UNDELIVERABLE' });
-    expect(await codeRows()).toEqual([]);
   });
 
   it('keeps a code whose send threw counted for the cooldown, but not redeemable', async () => {

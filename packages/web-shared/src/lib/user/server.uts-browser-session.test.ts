@@ -22,6 +22,15 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof UserLookup>('@kilocode/web-shared/lib/user/find-user-by-id');
+  return { findUserById: jest.fn(actual.findUserById) };
+});
+jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
+  readFeatureFlagValue: jest.fn(),
+  readFeatureFlagPayload: jest.fn(),
+}));
+
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
@@ -34,7 +43,9 @@ import {
   session_step_up_proofs,
   type User,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { readFeatureFlagPayload, readFeatureFlagValue } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -71,7 +82,6 @@ import {
   getUserFromAuth,
   getUserFromAuthOrRedirect,
   getUserFromSessionForStepUp,
-  sessionLookupNeedsPrimaryRetry,
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
@@ -683,70 +693,28 @@ describe('account and SSO policy', () => {
   });
 });
 
-describe('sessionLookupNeedsPrimaryRetry', () => {
-  const miss = { user: null, authFailedResponse: { status: 401 } };
-  const hit = { user: { id: 'user-1' }, authFailedResponse: undefined };
+test('a verified UTS session retries a replica account miss without a second issuer read', async () => {
+  const user = await insertTestUser();
+  requestWith(await signInThroughUts(user));
+  const lookup = jest.mocked(UserLookup.findUserById);
+  lookup.mockClear().mockResolvedValueOnce(undefined);
+  fetchSpy.mockClear();
+  const auth = await getUserFromAuth({ adminOnly: false });
+  expect(auth.user?.id).toBe(user.id);
+  expect(lookup.mock.calls).toEqual([[user.id, readDb], [user.id, db]]);
+  expect(uts.calls.filter(call => call.path === READ_PATH)).toHaveLength(1);
+});
 
-  test('reads the primary once for a session cookie the replica has not seen', () => {
-    expect(
-      sessionLookupNeedsPrimaryRetry(
-        false,
-        'kilo-web-binding-abc=value',
-        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
-    ).toBe(true);
-    expect(
-      sessionLookupNeedsPrimaryRetry(
-        false,
-        'next-auth.session-token=value',
-        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
-    ).toBe(true);
-    expect(
-      sessionLookupNeedsPrimaryRetry(
-        false,
-        'kilo-web-session=value',
-        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
-    ).toBe(true);
-  });
-
-  test('retries a stale SSO or domain refusal once', () => {
-    expect(
-      sessionLookupNeedsPrimaryRetry(false, 'next-auth.session-token=value', {
-        user: null,
-        authFailedResponse: { status: 403 },
-      } as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2])
-    ).toBe(true);
-  });
-
-  test('never retries a hit, an anonymous request, an unavailable read or a primary read', () => {
-    expect(
-      sessionLookupNeedsPrimaryRetry(
-        false,
-        'kilo-web-binding-abc=value',
-        hit as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
-    ).toBe(false);
-    expect(
-      sessionLookupNeedsPrimaryRetry(
-        false,
-        null,
-        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
-    ).toBe(false);
-    expect(
-      sessionLookupNeedsPrimaryRetry(false, 'kilo-web-binding-abc=value', {
-        user: null,
-        authFailedResponse: { status: 503 },
-      } as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2])
-    ).toBe(false);
-    expect(
-      sessionLookupNeedsPrimaryRetry(
-        true,
-        'kilo-web-binding-abc=value',
-        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
-    ).toBe(false);
-  });
+test('an unavailable allow-list leaves an active UTS session retryable', async () => {
+  const user = await insertTestUser({ google_user_email: 'allowlisted@example.test' });
+  requestWith(await signInThroughUts(user));
+  jest.replaceProperty(process.env, 'NODE_ENV', 'production');
+  jest.mocked(readFeatureFlagValue).mockResolvedValue('internal');
+  const payload = jest.mocked(readFeatureFlagPayload);
+  payload.mockResolvedValueOnce({ status: 'unavailable' });
+  expect(await getBrowserSessionState()).toMatchObject({ status: 'unavailable', retryAfterSeconds: expect.any(Number) });
+  payload.mockResolvedValueOnce({ status: 'ok', payload: null });
+  expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+  payload.mockResolvedValueOnce({ status: 'ok', payload: { allowUserIds: [user.id] } });
+  expect(await getBrowserSessionState()).toMatchObject({ status: 'signed_in', family: 'uts' });
 });

@@ -43,6 +43,7 @@ const MAX_BINDING_CANDIDATES = 8;
 // A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
 const BROWSER_START_RECOVERY = 'browser-start-recovery';
+const UTS_BROWSER_START_RECOVERY = 'uts-browser-start-recovery';
 
 export type BrowserAuthority = typeof web_browser_authorities.$inferSelect;
 export type BrowserContinuation = typeof web_browser_continuations.$inferSelect;
@@ -712,8 +713,12 @@ const idleReservation = {
   reservation_expires_at: null,
 };
 
-export function isBrowserStartRecovery(authority: BrowserAuthority): boolean {
-  return authority.state === 'ended' && authority.last_end_hash === BROWSER_START_RECOVERY;
+export function isBrowserStartRecovery(authority: BrowserAuthority, family?: 'uts'): boolean {
+  return (
+    authority.state === 'ended' &&
+    (authority.last_end_hash === UTS_BROWSER_START_RECOVERY ||
+      (family === undefined && authority.last_end_hash === BROWSER_START_RECOVERY))
+  );
 }
 
 /** A same-origin start can reconcile a dead generation without issuing a new binding. */
@@ -738,6 +743,10 @@ export async function recoverBrowserAuthority(
   ) {
     return undefined;
   }
+  const recoveryMarker =
+    authority.family === 'uts' || isBrowserStartRecovery(authority, 'uts')
+      ? UTS_BROWSER_START_RECOVERY
+      : BROWSER_START_RECOVERY;
   const recover = async (connection: DrizzleConnection) => {
     const [ended] = await connection
       .update(web_browser_authorities)
@@ -748,7 +757,7 @@ export async function recoverBrowserAuthority(
         family: null,
         user_id: null,
         credential_hash: null,
-        ...(startState === undefined ? {} : { last_end_hash: BROWSER_START_RECOVERY }),
+        ...(startState === undefined ? {} : { last_end_hash: recoveryMarker }),
       })
       .where(
         and(
@@ -758,7 +767,7 @@ export async function recoverBrowserAuthority(
           gt(web_browser_authorities.binding_expires_at, sql`now()`),
           claimableReservation('end'),
           read.kind === 'ended'
-            ? eq(web_browser_authorities.last_end_hash, BROWSER_START_RECOVERY)
+            ? eq(web_browser_authorities.last_end_hash, recoveryMarker)
             : read.retirement === 'expired'
               ? lte(web_browser_authorities.expires_at, sql`now()`)
               : eq(web_browser_authorities.family, 'nextauth')

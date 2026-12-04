@@ -195,7 +195,7 @@ describe('httpBatchStreamLink against /api/trpc', () => {
     const response = error.meta?.response as Response;
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(mockReadBrowserSession).toHaveBeenCalledTimes(2);
+    expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 });

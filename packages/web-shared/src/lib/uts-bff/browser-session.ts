@@ -498,11 +498,9 @@ export type BrowserCallbackOutcome =
       setCookies: string[];
     }
   | {
-      /**
-       * The ramp will not publish a new session for this sign-in. The fresh handle is ended and no
-       * predecessor session was touched (the decision runs before any irreversible prior end).
-       */
+      /** The rollout refused the subject before the code could rotate its UTS session. */
       kind: 'stage_refused';
+      returnTo: string;
       userId?: string;
       setCookies: string[];
     };
@@ -564,20 +562,7 @@ export async function completeBrowserSignIn(
     | { kind: 'retry' }
     | { kind: 'stale' }
   >,
-  /**
-   * Consulted after the reservation and before the code exchange. UTS rotates the existing
-   * session's handle at exchange, so a refusal for an established session must happen here. A
-   * false answer returns `stage_refused` and UTS is never called.
-   */
-  beforeExchange?: (
-    context: { kind: 'reauth'; subject: string } | { kind: 'fresh' }
-  ) => Promise<boolean>,
-  /**
-   * Consulted after the app admits the subject and before any irreversible predecessor end. A
-   * false answer ends only the fresh handle and returns `stage_refused`; the browser's existing
-   * session is untouched.
-   */
-  beforePriorEnd?: (session: BrowserSession, reauth: boolean) => Promise<boolean>
+  admitStage?: (subject: string) => Promise<boolean | null>
 ): Promise<BrowserCallbackOutcome> {
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
@@ -644,16 +629,41 @@ export async function completeBrowserSignIn(
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
-  if (beforeExchange !== undefined) {
-    const admitted = await beforeExchange(
-      reauthSubject === undefined ? { kind: 'fresh' } : { kind: 'reauth', subject: reauthSubject }
-    );
-    if (!admitted) {
-      // UTS is never called: the established session and its scoped cookie stay exactly as they
-      // were, and only the pending transaction cookie is cleared.
+  const { expectedSubject } = reservation ?? {};
+  let subject = reauthSubject;
+  if (subject === undefined && (admitStage !== undefined || expectedSubject !== undefined)) {
+    const inspected = await setup.client.inspectCode({
+      code,
+      codeVerifier: transaction.verifier,
+      redirectUri: setup.redirectUri,
+    });
+    if (inspected.kind === 'retryable') return retry(inspected.reason, inspected.retryAfterSeconds);
+    if (inspected.kind !== 'ok') {
+      return {
+        kind: 'failed',
+        reason: 'exchange_failed',
+        code: failureCode(inspected),
+        setCookies: [clearTransaction],
+      };
+    }
+    subject = inspected.value.subject;
+  }
+  if (expectedSubject !== undefined && subject !== expectedSubject) {
+    return {
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'conversion_subject_mismatch',
+      setCookies: [clearTransaction],
+    };
+  }
+  if (admitStage !== undefined && subject !== undefined) {
+    const eligible = await admitStage(subject);
+    if (eligible === null) return retry('rollout_check_unavailable', null);
+    if (!eligible) {
       return {
         kind: 'stage_refused',
-        ...(reauthSubject === undefined ? {} : { userId: reauthSubject }),
+        returnTo: transaction.return_to,
+        userId: subject,
         setCookies: [clearTransaction],
       };
     }
@@ -691,23 +701,7 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
-  const expectedSubject = reservation?.expectedSubject;
-  if (expectedSubject !== undefined && session.subject !== expectedSubject) {
-    const ended = await setup.client.endSession(handle);
-    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-      return retry(
-        'session_end_unavailable',
-        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-      );
-    }
-    return {
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'conversion_subject_mismatch',
-      setCookies: [clearTransaction],
-    };
-  }
-  if (reauthSubject !== undefined && session.subject !== reauthSubject) {
+  if (subject !== undefined && session.subject !== subject) {
     return {
       kind: 'failed',
       reason: 'account_refused',
@@ -738,21 +732,6 @@ export async function completeBrowserSignIn(
       ...(admission.userId === undefined ? {} : { userId: admission.userId }),
       setCookies: [clearTransaction],
     };
-  }
-
-  if (
-    beforePriorEnd !== undefined &&
-    !(await beforePriorEnd(session, reauthSubject !== undefined))
-  ) {
-    // Only the fresh handle ends; any predecessor session stays live. A reauth never reaches here.
-    const ended = await setup.client.endSession(handle);
-    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-      return retry(
-        'session_end_unavailable',
-        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-      );
-    }
-    return { kind: 'stage_refused', userId: admission.userId, setCookies: [clearTransaction] };
   }
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a

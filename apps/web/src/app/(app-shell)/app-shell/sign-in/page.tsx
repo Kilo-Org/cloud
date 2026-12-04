@@ -63,6 +63,18 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   // every anonymous arrival on a page whose normal state is anonymous.
   if (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader)) {
     const state = await getBrowserSessionState();
+    if (state.status === 'unavailable') {
+      return (
+        <div role="status" className="flex flex-col items-center gap-4 text-center">
+          <h1 className="text-2xl font-semibold">Could not check your sign-in</h1>
+          <p className="text-muted-foreground">
+            {state.retryAfterSeconds === null
+              ? 'Reload this page in a moment to try again.'
+              : `Reload this page in ${state.retryAfterSeconds} seconds to try again.`}
+          </p>
+        </div>
+      );
+    }
     // The stage-0 opt-in converts a NextAuth session only when the flag admits this account to
     // the internal stage; a live UTS session always returns the browser to the app.
     if (state.status === 'signed_in') {

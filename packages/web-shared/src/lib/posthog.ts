@@ -16,7 +16,7 @@ export default function PostHogClient(): Pick<
       capture: () => {},
       isFeatureEnabled: async () => false,
       getFeatureFlag: async () => undefined,
-      getFeatureFlagPayload: async () => undefined,
+      getFeatureFlagPayload: async () => null,
       debug: () => {},
       alias: () => {},
     };

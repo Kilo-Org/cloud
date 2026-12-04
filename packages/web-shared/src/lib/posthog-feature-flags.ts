@@ -307,11 +307,11 @@ export async function readFeatureFlagValue(
   });
 }
 
-/** Reads a flag's JSON payload; an unset or unreadable payload answers `undefined`. */
+/** A successful read can have no payload; an unavailable read must not be treated as empty. */
 export async function readFeatureFlagPayload(
   flagName: string,
   distinctId: string = 'server-config-fetch'
-): Promise<unknown> {
+): Promise<{ status: 'ok'; payload: unknown } | { status: 'unavailable' }> {
   const answer = await readFlag({
     flagName,
     distinctId,
@@ -321,7 +321,9 @@ export async function readFeatureFlagPayload(
     logMessage: "Error reading feature flag payload '%s':",
     extra: { flagName },
   });
-  return answer?.read === 'payload' ? answer.payload : undefined;
+  return answer?.read === 'payload' && answer.payload !== undefined
+    ? { status: 'ok', payload: answer.payload }
+    : { status: 'unavailable' };
 }
 
 /**

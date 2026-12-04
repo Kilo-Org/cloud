@@ -328,21 +328,30 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
-  test('a post-exchange refusal of a fresh sign-in leaves the prior session live', async () => {
+  test('an ordinary callback refuses before rotating the existing approved UTS handle', async () => {
     const prior = await signIn();
-    const pending = start();
+    const pending = start('/profile?tab=account');
+    const [handle] = prior.session.value.split('.');
+    const code = uts.issueCode(
+      SUBJECT,
+      REDIRECT_URI,
+      createHash('sha256').update(pending.verifier).digest('base64url'),
+      undefined,
+      { sessionHandle: handle }
+    );
     const outcome = await completeBrowserSignIn(
       setup,
       callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        requestUrl: callbackUrl({ code, state: pending.state, iss: uts.issuer }),
         cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
       }),
       admitAll,
-      async () => ({ kind: 'ready', priorCookieHeader: prior.sessionCookie, scoped: true }),
       undefined,
-      async () => false
+      async subject => subject !== SUBJECT
     );
-    expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
+    expect(outcome).toMatchObject({
+      kind: 'stage_refused', userId: SUBJECT, returnTo: '/profile?tab=account',
+    });
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 

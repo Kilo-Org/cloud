@@ -158,7 +158,8 @@ const issuesNextAuthSession = (response: Response) =>
  */
 async function nextAuthHandler(
   request: NextRequest,
-  context: { params: Promise<{ nextauth: string[] }> }
+  context: { params: Promise<{ nextauth: string[] }> },
+  resumeApple = false
 ) {
   const cookie = request.headers.get('cookie');
   const scoped =
@@ -202,7 +203,7 @@ async function nextAuthHandler(
             : nextAuthHttpHandler(authRequest, context, options =>
                 legacyOAuthAttemptOptions(options, attempt, secure)
               ),
-        'reauth'
+        resumeApple ? 'link' : 'reauth'
       );
     },
     issuesNextAuthSession
@@ -211,9 +212,18 @@ async function nextAuthHandler(
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const cookie = request.headers.get('cookie');
-  if (!(await servesUtsBrowserSignIn(cookie))) return nextAuthHandler(request, context);
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
+  if (
+    nextauth.length === 2 &&
+    action === 'callback' &&
+    provider === 'apple' &&
+    request.method === 'POST' &&
+    hasScopedOAuthAttempt(cookie)
+  ) {
+    return nextAuthHandler(request, context, true);
+  }
+  if (!(await servesUtsBrowserSignIn(cookie))) return nextAuthHandler(request, context);
   const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.

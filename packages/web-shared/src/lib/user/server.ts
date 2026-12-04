@@ -86,13 +86,13 @@ import {
   browserSessionCookieNames,
   cookieValues,
   hasNextAuthSessionCookie,
-  hasUtsSessionCookie,
   isBrowserSessionBindingCurrent,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { BrowserSessionSsoDecision } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   nextAuthCookieIsRetired,
   readBrowserSignInStage,
@@ -373,20 +373,26 @@ async function resolveUtsBrowserSession(
   }
   const { session, binding, handle } = read;
 
-  const admit = async (): Promise<UtsBrowserSessionResolution> => {
+  let ssoRead: { email: string; decision: BrowserSessionSsoDecision } | undefined;
+  const admit = async (fromDb: typeof db): Promise<UtsBrowserSessionResolution> => {
     const user = await findUserById(session.subject, fromDb);
-    if (!user) return ended('pending');
+    if (!user) return fromDb === db ? ended('pending') : admit(db);
     // Stage 0: only an internal tester may hold a UTS session. A session whose account left the
     // cohort stops admitting here, before any authority is granted.
-    if (!(await utsBrowserSessionServesAccount(await readBrowserSignInStage(), user))) {
-      return ended('pending');
-    }
+    const eligible = await utsBrowserSessionServesAccount(await readBrowserSignInStage(), user);
+    if (eligible === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
+    if (!eligible) return fromDb === db ? ended('pending') : admit(db);
     // As for a NextAuth session, the primary decides whether the pepper rotated.
     const pepper =
       fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
-    const sso = await bff.browserSessionSsoDecision(user, session);
+    const email = user.google_user_email;
+    const sso = ssoRead?.email === email ? ssoRead.decision : await bff.browserSessionSsoDecision(user, session);
     if (sso.decision === 'refuse') {
+      if (fromDb !== db) {
+        ssoRead = { email, decision: sso };
+        return admit(db);
+      }
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
       });
@@ -411,6 +417,10 @@ async function resolveUtsBrowserSession(
       },
     });
     if (!auth.user) {
+      if (fromDb !== db && auth.refusalReason !== undefined) {
+        ssoRead = { email, decision: sso };
+        return admit(db);
+      }
       const result = refused(auth);
       if (scopedCredential !== undefined && auth.refusalReason) {
         result.restrictedSession = {
@@ -445,7 +455,7 @@ async function resolveUtsBrowserSession(
   };
 
   try {
-    return await admit();
+    return await admit(fromDb);
   } catch (error) {
     const failure = findDatabaseQueryError(error);
     if (failure === null) throw error;
@@ -621,7 +631,7 @@ async function resolveScopedBrowserSession(
       kiloUserId: current.user_id,
       user,
       opts,
-      fromDb,
+      fromDb: db,
       isNewUser: token.data.isNewUser,
       webSession: {
         id: token.data.webSessionId,
@@ -2020,43 +2030,16 @@ async function resolveUserFromAuth(
     return result;
   }
 
-  // An admin request reads the row from the primary: the staff admission needs
-  // the current role and pepper, and this read then serves both. Every other browser-session
-  // read starts on the replica; a session cookie the replica has not seen yet is read from the
-  // primary once, so a sign-in that just committed never bounces its own first request.
+  // Administrative requests start on primary; verified sessions may retry only their account read.
   const cookieHeader = headersList.get('cookie');
   const discoveryCookieHeader =
     opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined;
-  const fromPrimary = opts.adminOnly === true;
-  const result = await resolveUserFromSession(
+  return resolveUserFromSession(
     opts,
-    fromPrimary ? db : readDb,
+    opts.adminOnly ? db : readDb,
     cookieHeader,
     false,
     discoveryCookieHeader
-  );
-  if (!sessionLookupNeedsPrimaryRetry(fromPrimary, cookieHeader, result)) return result;
-  return resolveUserFromSession(opts, db, cookieHeader, false, discoveryCookieHeader);
-}
-
-/**
- * A replica that has not seen a session cookie yet answers a 401 or a stale SSO/domain refusal,
- * which would bounce the browser back to sign-in. Only a presented session cookie makes the
- * primary worth one more read; an unavailable check is not a miss.
- */
-export function sessionLookupNeedsPrimaryRetry(
-  fromPrimary: boolean,
-  cookieHeader: string | null,
-  result: Pick<GetAuthResponse, 'user' | 'authFailedResponse'>
-): boolean {
-  if (fromPrimary || result.user !== null) return false;
-  const status = result.authFailedResponse?.status;
-  if (status === undefined || status === 503) return false;
-  return (
-    hasScopedBrowserAuthority(cookieHeader) ||
-    hasBrowserBinding(cookieHeader) ||
-    hasUtsSessionCookie(cookieHeader) ||
-    hasNextAuthSessionCookie(cookieHeader)
   );
 }
 
@@ -2135,7 +2118,11 @@ async function resolveNextAuthSession(
   }
 
   const user = await findUserById(maybeKiloUserId, fromDb);
-  if (!user) return authError(401, 'Unauthorized (D)', maybeKiloUserId);
+  if (!user) {
+    return fromDb === db
+      ? authError(401, 'Unauthorized (D)', maybeKiloUserId)
+      : resolveNextAuthSession(session, opts, db, discoveryCookieHeader);
+  }
 
   // `revokeWebSessions` commits the pepper on the primary and that write is the
   // authoritative revocation. A replica cannot answer either way: after a
@@ -2148,7 +2135,7 @@ async function resolveNextAuthSession(
     return authError(401, 'Reauthentication required', maybeKiloUserId);
 
   // NOTE: we currently do not thread organization id through here as its only used for extension-originated requests
-  return await validateUserAuthorization({
+  const auth = await validateUserAuthorization({
     kiloUserId: maybeKiloUserId,
     user,
     opts,
@@ -2161,6 +2148,9 @@ async function resolveNextAuthSession(
       ssoSourceOrganizationId: session.ssoSourceOrganizationId,
     },
   });
+  return fromDb !== db && !auth.user && auth.refusalReason !== undefined
+    ? resolveNextAuthSession(session, opts, db, discoveryCookieHeader)
+    : auth;
 }
 
 /**
@@ -2322,7 +2312,7 @@ async function validateUserAuthorization({
   // The self-cleanup admission covers only the account refusals below, so every
   // other gate — including `adminOnly` — still runs for a cleanup request.
   if (!opts.allowRefusedAccountSelfCleanup) {
-    if (await isUserBlacklistedByDomain(user, readDb)) {
+    if (await isUserBlacklistedByDomain(user, webSession === undefined ? readDb : fromDb)) {
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',

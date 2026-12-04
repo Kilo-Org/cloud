@@ -13,6 +13,7 @@ import {
   type BrowserSessionTicket,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
@@ -198,6 +199,7 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
+  inspectCode(input: { code: string; codeVerifier: string; redirectUri: string }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -533,6 +535,18 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
     },
+
+    inspectCode: ({ code, codeVerifier, redirectUri }) =>
+      call(
+        UTS_TOKEN_PATH,
+        {
+          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: codeVerifier,
+        },
+        z.object({ subject: z.string().min(1).max(255) })
+      ),
 
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(

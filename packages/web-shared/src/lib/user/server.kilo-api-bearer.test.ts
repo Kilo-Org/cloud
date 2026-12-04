@@ -1481,7 +1481,7 @@ describe('the discovery challenge needs a request that presented no session', ()
     });
 
     await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Reauthentication required');
-    expect(mockGetServerSession).toHaveBeenCalledTimes(2);
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a NextAuth session naming no account keeps its plain 401', async () => {
@@ -1492,7 +1492,7 @@ describe('the discovery challenge needs a request that presented no session', ()
     });
 
     await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized (D)');
-    expect(mockGetServerSession).toHaveBeenCalledTimes(2);
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a NextAuth session without an account id keeps its plain 401', async () => {
@@ -1500,7 +1500,7 @@ describe('the discovery challenge needs a request that presented no session', ()
     mockGetServerSession.mockResolvedValue({ webSessionPepper: null });
 
     await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
-    expect(mockGetServerSession).toHaveBeenCalledTimes(2);
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test.each([

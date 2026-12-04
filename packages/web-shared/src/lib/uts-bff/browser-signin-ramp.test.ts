@@ -73,7 +73,7 @@ beforeEach(() => {
   jest.replaceProperty(process.env, 'NODE_ENV', 'production');
   flagValue.mockReset();
   flagPayload.mockReset();
-  flagPayload.mockResolvedValue(undefined);
+  flagPayload.mockResolvedValue({ status: 'ok', payload: null });
   readAuthority.mockReset();
   readAuthority.mockResolvedValue({ kind: 'unbound' });
   setup.mockReset();
@@ -289,7 +289,7 @@ describe('utsBrowserSessionServesAccount', () => {
   const INTERNAL = { kind: 'internal' } as const;
 
   test('at stage internal, a domain tester is admitted even when the payload fails', async () => {
-    flagPayload.mockResolvedValue(undefined);
+    flagPayload.mockResolvedValue({ status: 'unavailable' });
     expect(
       await utsBrowserSessionServesAccount(
         INTERNAL,
@@ -299,13 +299,18 @@ describe('utsBrowserSessionServesAccount', () => {
   });
 
   test('at stage internal, an allow-listed account is admitted', async () => {
-    flagPayload.mockResolvedValue({ allowUserIds: ['user-1'] });
+    flagPayload.mockResolvedValue({ status: 'ok', payload: { allowUserIds: ['user-1'] } });
     expect(await utsBrowserSessionServesAccount(INTERNAL, user({}))).toBe(true);
   });
 
   test('at stage internal, a non-internal account is refused', async () => {
     expect(await utsBrowserSessionServesAccount(INTERNAL, user({}))).toBe(false);
     expect(await utsBrowserSessionServesAccount(INTERNAL, null)).toBe(false);
+  });
+
+  test('an unavailable list cannot decide that an existing session is no longer eligible', async () => {
+    flagPayload.mockResolvedValue({ status: 'unavailable' });
+    expect(await utsBrowserSessionServesAccount(INTERNAL, user({}))).toBeNull();
   });
 
   test('every other stage admits the account without reading the allow-list', async () => {
@@ -335,9 +340,9 @@ describe('utsPublicationAdmitsAccount', () => {
   test('internal publishes only for an internal tester', async () => {
     const stage = { kind: 'internal' } as const;
     expect(await utsPublicationAdmitsAccount(stage, internalUser)).toBe(true);
-    flagPayload.mockResolvedValue({ allowUserIds: ['user-1'] });
+    flagPayload.mockResolvedValue({ status: 'ok', payload: { allowUserIds: ['user-1'] } });
     expect(await utsPublicationAdmitsAccount(stage, user({}))).toBe(true);
-    flagPayload.mockResolvedValue(undefined);
+    flagPayload.mockResolvedValue({ status: 'unavailable' });
     expect(await utsPublicationAdmitsAccount(stage, user({}))).toBe(false);
     expect(await utsPublicationAdmitsAccount(stage, null)).toBe(false);
   });
@@ -369,9 +374,9 @@ describe('utsCallbackMayPublish', () => {
 
   test('internal publishes only for the internal tester', async () => {
     expect(await utsCallbackMayPublish({ kind: 'internal' }, internalUser)).toBe(true);
-    flagPayload.mockResolvedValue(undefined);
+    flagPayload.mockResolvedValue({ status: 'unavailable' });
     expect(await utsCallbackMayPublish({ kind: 'internal' }, user({}))).toBe(false);
-    flagPayload.mockResolvedValue({ allowUserIds: ['user-1'] });
+    flagPayload.mockResolvedValue({ status: 'ok', payload: { allowUserIds: ['user-1'] } });
     expect(await utsCallbackMayPublish({ kind: 'internal' }, user({}))).toBe(true);
     expect(await utsCallbackMayPublish({ kind: 'internal' }, null)).toBe(false);
   });

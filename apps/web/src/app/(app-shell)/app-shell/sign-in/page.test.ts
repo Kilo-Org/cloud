@@ -23,6 +23,7 @@ jest.mock('@/components/auth/UtsSignInButton', () => ({ UtsSignInButton: () => n
 jest.mock('../components/shell-outcome', () => ({ ShellOutcome: () => null }));
 
 import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   readBrowserSignInStage,
@@ -81,4 +82,13 @@ test('a non-tester at internal is returned to the app', async () => {
   stage.mockResolvedValue({ kind: 'internal' });
   mayPublish.mockResolvedValue(false);
   await expect(page()).rejects.toThrow('NEXT_REDIRECT:/app-shell');
+});
+
+test.each([17, null])('keeps an unavailable session on the retry page (%s)', async seconds => {
+  state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: seconds });
+  const html = renderToStaticMarkup(await page());
+  expect(html).toContain('Could not check your sign-in');
+  expect(html).toContain(seconds === null ? 'in a moment' : `in ${seconds} seconds`);
+  expect(entry).not.toHaveBeenCalled();
+  expect(mockRedirect).not.toHaveBeenCalled();
 });

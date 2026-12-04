@@ -9,6 +9,7 @@ import {
 import {
   hasBrowserBinding,
   readBrowserAuthority,
+  isBrowserStartRecovery,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -145,8 +146,9 @@ async function verifiedScopedUtsBrowser(cookieHeader: string | null): Promise<bo
     case 'current':
     case 'recoverable':
     case 'missing_credential':
-    case 'ended':
       return selected.authority.family === 'uts';
+    case 'ended':
+      return isBrowserStartRecovery(selected.authority, 'uts');
     case 'unbound':
     case 'initial':
     case 'unavailable':
@@ -252,10 +254,6 @@ export function parseAllowUserIds(payload: unknown): ReadonlySet<string> {
   return allowed;
 }
 
-async function readInternalAllowUserIds(): Promise<ReadonlySet<string>> {
-  return parseAllowUserIds(await readFeatureFlagPayload(BROWSER_SIGN_IN_FLAG));
-}
-
 function domainOfEmail(email: string): string | null {
   const at = email.lastIndexOf('@');
   if (at === -1 || at === email.length - 1) return null;
@@ -282,10 +280,13 @@ export function accountIsInternalTester(
 }
 
 /** Whether this account is an internal tester (the exact primary domain or the allow-list). */
-export async function internalAccountEligible(
+async function internalAccountEligibility(
   user: Pick<User, 'id' | 'google_user_email'> | null
-): Promise<boolean> {
-  return user !== null && accountIsInternalTester(user, await readInternalAllowUserIds());
+): Promise<boolean | null> {
+  if (user === null) return false;
+  if (domainOfEmail(user.google_user_email) === INTERNAL_EMAIL_DOMAIN) return true;
+  const result = await readFeatureFlagPayload(BROWSER_SIGN_IN_FLAG);
+  return result.status === 'ok' ? parseAllowUserIds(result.payload).has(user.id) : null;
 }
 
 /**
@@ -296,9 +297,9 @@ export async function internalAccountEligible(
 export async function utsBrowserSessionServesAccount(
   stage: BrowserSignInStage,
   user: Pick<User, 'id' | 'google_user_email'> | null
-): Promise<boolean> {
+): Promise<boolean | null> {
   if (stage.kind !== 'internal') return true;
-  return internalAccountEligible(user);
+  return internalAccountEligibility(user);
 }
 
 /**
@@ -312,7 +313,7 @@ export async function utsCallbackMayPublish(
   user: Pick<User, 'id' | 'google_user_email'> | null
 ): Promise<boolean> {
   if (stage.kind !== 'internal') return true;
-  return internalAccountEligible(user);
+  return (await internalAccountEligibility(user)) === true;
 }
 
 /**
@@ -326,5 +327,5 @@ export async function utsPublicationAdmitsAccount(
 ): Promise<boolean> {
   if (stage.kind === 'off' || stage.kind === 'invalid') return false;
   if (stage.kind !== 'internal') return true;
-  return internalAccountEligible(user);
+  return (await internalAccountEligibility(user)) === true;
 }

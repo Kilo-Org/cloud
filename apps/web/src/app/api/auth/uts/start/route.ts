@@ -311,15 +311,13 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
             const value = (facts as Record<string, unknown>)[name];
             return typeof value === 'string' ? value : null;
           };
-          const expected = fact('expected_subject');
           const webSessionId = fact('nextauth_web_session_id');
           const auth = await getUserFromSessionForCredentialIssuance();
           const unavailable = auth.authFailedResponse?.status === 503;
           const stillValid =
-            expected !== null &&
             webSessionId !== null &&
             auth.user !== null &&
-            auth.user.id === expected &&
+            auth.user.id === claimedConversion.user_id &&
             auth.webSessionId === webSessionId;
           if (!unavailable && !stillValid) {
             await releaseBrowserReservation(authority);
@@ -371,8 +369,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
                 }
               : {
                   kind: 'conversion',
+                  user_id: conversion.userId,
                   facts: {
-                    expected_subject: conversion.userId,
                     nextauth_web_session_id: conversion.webSessionId,
                   },
                 },

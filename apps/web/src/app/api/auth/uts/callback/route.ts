@@ -9,7 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   readBrowserSignInStage,
-  utsCallbackMayPublish,
+  utsBrowserSessionServesAccount,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { runAfterResponse } from '@/lib/after-response';
@@ -34,7 +34,6 @@ import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/li
 
 const ROUTE = '/api/auth/uts/callback';
 const conversionFacts = z.object({
-  expected_subject: z.string(),
   nextauth_web_session_id: z.string(),
 });
 
@@ -75,13 +74,14 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (conversion !== undefined) {
       const proof = conversionFacts.safeParse(conversion.facts);
       if (
+        conversion.user_id === null ||
         !proof.success ||
         conversion.generation !== authority.generation ||
         conversion.binding_hash !== authority.binding_hash
       ) {
         return { kind: 'stale' as const };
       }
-      expectedSubject = proof.data.expected_subject;
+      expectedSubject = conversion.user_id;
       expectedSessionId = proof.data.nextauth_web_session_id;
       operation = `${ordinaryOperation}\0conversion\0${expectedSubject}`;
       const auth = await getUserFromSessionForCredentialIssuance();
@@ -99,9 +99,8 @@ export async function GET(request: NextRequest): Promise<Response> {
         if (conversion === undefined) return row.facts === null && row.user_id === reauthSubject;
         const facts = conversionFacts.safeParse(row.facts);
         return (
-          row.user_id === null &&
+          row.user_id === expectedSubject &&
           facts.success &&
-          facts.data.expected_subject === expectedSubject &&
           facts.data.nextauth_web_session_id === expectedSessionId
         );
       };
@@ -145,21 +144,9 @@ export async function GET(request: NextRequest): Promise<Response> {
     request,
     undefined,
     reserve,
-    async context => {
-      // Every flow that reaches here was started for a UTS-bound browser or the ramp, so a
-      // rollback never discards a valid flow. An internal reauth still needs the internal tester,
-      // decided before the exchange (which would rotate the existing handle).
-      if (stage.kind === 'internal' && context.kind === 'reauth') {
-        const account = (await findUserById(context.subject)) ?? null;
-        return utsCallbackMayPublish(stage, account);
-      }
-      return true;
-    },
-    async session => {
-      const account =
-        stage.kind === 'internal' ? ((await findUserById(session.subject)) ?? null) : null;
-      return utsCallbackMayPublish(stage, account);
-    }
+    stage.kind === 'internal'
+      ? async subject => utsBrowserSessionServesAccount(stage, (await findUserById(subject)) ?? null)
+      : undefined
   ).catch(() => ({
     kind: 'retry' as const,
     retryAfterSeconds: null,
@@ -246,11 +233,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         action: 'auth.sign_in',
         outcome: 'failure',
         method: 'uts',
-        failureReason: stage.kind === 'internal' ? 'not_internal' : 'stage_off',
+        failureReason: 'not_internal',
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: 303,
-        location: `${setup.appOrigin}/users/sign_in`,
+        location: `${setup.appOrigin}/users/sign_in?${new URLSearchParams({ callbackPath: outcome.returnTo })}`,
         setCookies: [...outcome.setCookies],
       });
     }

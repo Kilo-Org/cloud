@@ -693,7 +693,7 @@ describe('table privileges', () => {
       ...Object.entries({
         personal_access_tokens: ['account_id', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'org_id', 'gate_pass_id', 'expires_at'],
         org_bot_keys: ['org_id', 'created_by', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'gate_pass_id', 'expires_at'],
-        gate_passes: ['device_session_id', 'status', 'consumed_at'],
+        gate_passes: ['status', 'consumed_at'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),

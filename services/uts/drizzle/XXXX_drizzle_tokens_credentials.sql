@@ -4,7 +4,7 @@ GRANT INSERT (account_id, name, token_hash, last_four, audience, scope, org_id, 
   UPDATE (status, revoked_at, revoke_reason) ON uts.personal_access_tokens TO uts_app;
 GRANT INSERT (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at),
   UPDATE (status, revoked_at, revoked_by, kept_at, kept_by) ON uts.org_bot_keys TO uts_app;
-GRANT INSERT (device_session_id, status, consumed_at) ON uts.gate_passes TO uts_app;
+GRANT INSERT (status, consumed_at) ON uts.gate_passes TO uts_app;
 
 -- PostgreSQL requires UPDATE privilege for a locking SELECT. Keep the locking paths
 -- narrow instead of granting unrelated writes to accounts or memberships.
@@ -29,6 +29,8 @@ RETURN EXISTS (
 
 GRANT EXECUTE ON FUNCTION uts.lock_credential_account(text, boolean),
   uts.lock_credential_member(uuid, text, boolean, boolean, boolean) TO uts_app;
+REVOKE ALL ON FUNCTION uts.lock_credential_account(text, boolean),
+  uts.lock_credential_member(uuid, text, boolean, boolean, boolean) FROM PUBLIC;
 
 -- A credential may only use a consumed, session-bound pass issued in this transaction.
 -- The unique gate_pass_id on each credential table prevents a second use.
@@ -134,3 +136,5 @@ CREATE CONSTRAINT TRIGGER personal_access_tokens_require_effects
 CREATE CONSTRAINT TRIGGER org_bot_keys_require_effects
   AFTER INSERT OR UPDATE ON uts.org_bot_keys DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.require_credential_effects();
+
+REVOKE ALL ON FUNCTION uts.require_fresh_credential_gate(), uts.require_credential_effects() FROM PUBLIC;

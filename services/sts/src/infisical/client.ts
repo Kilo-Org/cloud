@@ -345,13 +345,17 @@ export class InfisicalClient {
         `/api/v1/dynamic-secrets/leases/${encodeURIComponent(leaseId)}`,
         { method: 'DELETE', body: this.leaseScope(secret) }
       );
-      const body: unknown = await response.json().catch(() => null);
       if (response.status === 404) {
+        const body: unknown = await response.json().catch(() => null);
         if (isLeaseNotFound(body, leaseId)) return { status: 'gone' };
         throw unreachableFor(response, 'lease revoke');
       }
-      if (!response.ok) throw unreachableFor(response, 'lease revoke');
-      const parsed = LeaseRevokedSchema.safeParse(body);
+      if (!response.ok) {
+        // A redirect or error answer is never a revocation: drop its body unread.
+        await response.body?.cancel();
+        throw unreachableFor(response, 'lease revoke');
+      }
+      const parsed = LeaseRevokedSchema.safeParse(await response.json().catch(() => null));
       if (!parsed.success || parsed.data.lease.id !== leaseId) {
         throw new ManagerUnreachableError('manager lease revoke response did not match', null);
       }

@@ -32,8 +32,7 @@ type Call = {
  */
 function standInStep(
   answer: (call: Call) => Response,
-  login: () => Response = () =>
-    Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 })
+  login: () => Response = () => Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 })
 ): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -95,14 +94,35 @@ describe('InfisicalClient redirects', () => {
     const calls = standInStep(() => redirectTo('https://elsewhere.test/api/v1/leases'));
     const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
 
+    expect(await client.createLease({ name: 'replica-read', path: '/admin/replica' }, 900)).toEqual(
+      {
+        status: 'unreachable',
+        detail: 'manager lease create failed with status 307',
+        retryAfterMs: null,
+      }
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls.every(call => call.redirect === 'manual')).toBe(true);
+    expect(calls.every(call => call.url.origin === 'https://manager.sts-test.invalid')).toBe(true);
+  });
+
+  it('refuses a lease-revoke redirect without reading its body', async () => {
+    const redirect = redirectTo('https://elsewhere.test/api/v1/dynamic-secrets/leases/lease-1');
+    const bodyRead = vi.fn(() => Promise.reject(new Error('redirect body was read')));
+    Object.defineProperty(redirect, 'json', { value: bodyRead });
+    const calls = standInStep(() => redirect);
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
     expect(
-      await client.createLease({ name: 'replica-read', path: '/admin/replica' }, 900)
+      await client.revokeLease({ name: 'replica-read', path: '/admin/replica' }, 'lease-1')
     ).toEqual({
       status: 'unreachable',
-      detail: 'manager lease create failed with status 307',
+      detail: 'manager lease revoke failed with status 307',
       retryAfterMs: null,
     });
-    expect(calls).toHaveLength(2);
+    expect(bodyRead).not.toHaveBeenCalled();
+    const [, revoke] = calls;
+    expect(revoke?.method).toBe('DELETE');
     expect(calls.every(call => call.redirect === 'manual')).toBe(true);
     expect(calls.every(call => call.url.origin === 'https://manager.sts-test.invalid')).toBe(true);
   });

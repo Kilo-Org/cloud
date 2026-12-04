@@ -1725,11 +1725,14 @@ settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently 
 object mapping providers to the versions that deployment serves. A missing serving version is
 invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
 
-Production attests Apple, Claude, OpenAI, Anaconda and LinkedIn as `same_registration`, since UTS
-signs in through Web's own registrations. Their reviewed record is `import-continuity-evidence.json`;
-each version is the SHA-256 of `JSON.stringify` of that provider's entry, and `test/repo` checks that
-the deployed attestations match it. Changing an entry changes its version, so update both settings
-in the same change. Web's `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
+Production attests Apple, Claude, OpenAI and LinkedIn as `same_registration`, since UTS signs in
+through Web's own registrations, and Anaconda as `public_oidc_subject`: UTS has its own Anaconda
+client, and the issuer offers only public subjects (`subject_types_supported: ["public"]` in its
+discovery document), so a user has the same `sub` at both clients. The reviewed record is
+`import-continuity-evidence.json`; each version is the SHA-256 of `JSON.stringify` of that
+provider's entry, and `test/repo` checks that the deployed attestations match it. Changing an entry
+changes its version, so update both settings in the same change. Web's
+`UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
 
 The registration is the proof. Web copies a method row of a provider whose pair is
 `same_registration` (or `public_oidc_subject` for Anaconda) without a callback observation when its
@@ -2016,7 +2019,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of public Ed25519 client keys for `kilo-web`: `kty: OKP`, `crv: Ed25519`, `alg: EdDSA`, `use: sig`, `x` in unpadded base64url, and `kid` equal to `kilo-web-` plus the RFC 7638 SHA-256 thumbprint. Staging and production each publish one distinct public key; UTS accepts up to two for rotation. The matching private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Both environments set all five (Production sign-in providers) |
-| `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_APPLE_ENABLED` | var | Production only: the Web app's own OpenAI, Anaconda and Claude registrations and Claude federation identifiers, and the Apple switch (Production sign-in providers) |
+| `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_APPLE_ENABLED` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, UTS's own Anaconda client, and the Apple switch (Production sign-in providers) |
 | `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
 
@@ -2024,10 +2027,10 @@ secrets have no Worker secret (Production sign-in providers).
 
 Production offers GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude
 sign-in through the client id vars (and `SIGNIN_APPLE_ENABLED`) in the top level of
-`wrangler.jsonc`. OpenAI, Anaconda, Apple, Claude and LinkedIn reuse the Web app's registrations,
-each with the UTS callback added beside Web's. Their client secrets and keys exist only in
-production's `/workloads/uts` folder, never as Worker secrets; STS is the only source of runtime
-secrets (Runtime secrets), so a client id needs no other switch.
+`wrangler.jsonc`. OpenAI, Apple, Claude and LinkedIn reuse the Web app's registrations, each with
+the UTS callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and
+keys exist only in production's `/workloads/uts` folder, never as Worker secrets; STS is the only
+source of runtime secrets (Runtime secrets), so a client id needs no other switch.
 
 The changes land in this order, each only after the one before it passed:
 

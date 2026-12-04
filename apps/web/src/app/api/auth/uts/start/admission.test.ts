@@ -82,9 +82,13 @@ beforeEach(() => {
   });
 });
 
-function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile') {
+function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile', cookie?: string) {
   return new NextRequest(`${APP}${path}`, {
-    headers: { host: 'localhost:3000', 'sec-fetch-site': 'same-origin' },
+    headers: {
+      host: 'localhost:3000',
+      'sec-fetch-site': 'same-origin',
+      ...(cookie === undefined ? {} : { cookie }),
+    },
   });
 }
 
@@ -129,7 +133,8 @@ describe('start admission for an internal reauth', () => {
       start(
         `/api/auth/uts/start?callbackPath=%2Fprofile&reauth=${encodeURIComponent(
           credentialSessionRef(GENERATION)
-        )}`
+        )}`,
+        `kilo-web-authority-${GENERATION}=credential`
       )
     );
     expect(response.status).toBe(403);

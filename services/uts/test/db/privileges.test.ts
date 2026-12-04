@@ -124,7 +124,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   known_devices: 'last_seen_at',
   known_networks: 'last_seen_at',
   sign_ins: 'new_device',
-  notices: 'delivery',
+  notices: 'created_at',
   org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
 };
@@ -392,7 +392,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ],
     ['insert a watermark row', 'INSERT INTO uts.audit_relay_watermarks (shard) VALUES (0)'],
     ['delete a watermark row', 'DELETE FROM uts.audit_relay_watermarks'],
-    ['move a watermark directly', 'UPDATE uts.audit_relay_watermarks SET last_id = last_id + 1'],
+    ['overwrite the watermark time', 'UPDATE uts.audit_relay_watermarks SET updated_at = now()'],
     [
       'call partition maintenance with a chosen time',
       `SELECT uts.audit_partition_maintenance_at(now() + interval '30 days', 7)`,
@@ -442,7 +442,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   });
 
   it.each(FUNCTION_WRITTEN_TABLES)(
-    'cannot insert, update or delete uts.%s directly, only read it',
+    'cannot write outside the granted columns of uts.%s',
     async table => {
       const app = await db.connect(login);
       // Closed here: this file opens a connection per test, and these cases alone are dozens.
@@ -450,7 +450,11 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         for (const statement of [
-          `INSERT INTO uts.${table} DEFAULT VALUES`,
+          ...(table === 'notice_attempts'
+            ? []
+            : table === 'notices' || table === 'revocations'
+              ? [`INSERT INTO uts.${table} (id) VALUES (DEFAULT)`]
+              : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
           `DELETE FROM uts.${table} WHERE false`,
         ]) {
@@ -693,6 +697,22 @@ describe('table privileges', () => {
         app(`uts.audit_events(${column})`, 'INSERT')
       ),
       app('uts.audit_relay_watermarks', 'SELECT'),
+      ...['last_id', 'last_seq', 'last_txid'].map(column =>
+        app(`uts.audit_relay_watermarks(${column})`, 'UPDATE')
+      ),
+      ...[
+        'delivery', 'claim_id', 'claimed_at', 'rounds', 'delivered_at', 'failed_at',
+        'recipient_email', 'old_email', 'next_attempt_at',
+      ].map(column => app(`uts.notices(${column})`, 'UPDATE')),
+      ...['notice_id', 'round', 'position', 'channel', 'outcome', 'attempted_at'].map(column =>
+        app(`uts.notice_attempts(${column})`, 'INSERT')
+      ),
+      ...['account_id', 'kind', 'details', 'audit_event_id'].map(column =>
+        app(`uts.notices(${column})`, 'INSERT')
+      ),
+      ...['kind', 'subject_id', 'feed_expires_at'].map(column =>
+        app(`uts.revocations(${column})`, 'INSERT')
+      ),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,

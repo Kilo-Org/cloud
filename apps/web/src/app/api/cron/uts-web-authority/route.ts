@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   }
   try {
     // A failed pass leaves its organizations unsynced; the next run retries them.
-    const ssoBackfill = await backfillSsoAuthority().catch(() => {
+    const ssoBackfill = await backfillSsoAuthority({ lookupSso }).catch(() => {
       console.error('[cron/uts-web-authority] SSO backfill failed');
       return 'failed' as const;
     });

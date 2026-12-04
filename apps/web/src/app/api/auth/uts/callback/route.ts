@@ -109,11 +109,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         return { kind: 'stale' as const };
       }
       const auth = await getUserFromAuth({ adminOnly: false });
-      if (
-        auth.user?.id !== expected ||
-        auth.authFailedResponse !== undefined ||
-        (webSessionId !== null && auth.webSessionId !== webSessionId)
-      ) {
+      if (auth.user === null || auth.authFailedResponse !== undefined) {
+        return { kind: 'stale' as const };
+      }
+      if (auth.user.id !== expected) return { kind: 'stale' as const };
+      if (webSessionId !== null && (auth.webSessionId ?? null) !== webSessionId) {
         return { kind: 'stale' as const };
       }
     }

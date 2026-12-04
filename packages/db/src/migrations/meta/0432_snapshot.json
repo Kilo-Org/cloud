@@ -1,5 +1,5 @@
 {
-  "id": "c91e4b5d-3d08-469e-a89c-5ccbf9cba498",
+  "id": "7109793a-4da0-4fe2-b8ee-6e2ec3e20488",
   "prevId": "37ebda7e-f84e-4656-aff4-bfa1aa7265bc",
   "version": "7",
   "dialect": "postgresql",
@@ -15184,7 +15184,7 @@
           "name": "session_numeric_id",
           "type": "bigint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "id": {
           "name": "id",
@@ -15196,7 +15196,7 @@
           "name": "microdollar_usage_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "organization_numeric_id": {
           "name": "organization_numeric_id",
@@ -15214,31 +15214,31 @@
           "name": "requested_model_id",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "project_id": {
           "name": "project_id",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "enkrypt_credits_cost": {
           "name": "enkrypt_credits_cost",
           "type": "real",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "latency_ms": {
           "name": "latency_ms",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "scanned_characters": {
           "name": "scanned_characters",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "decision_id": {
           "name": "decision_id",
@@ -15256,7 +15256,7 @@
           "name": "fired_detector_ids",
           "type": "smallint[]",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         }
       },
       "indexes": {

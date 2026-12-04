@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import {
-  ENKRYPT_USAGE_NO_DIMENSION_ID,
   enkrypt_usage_guardrail,
   enkrypt_usage_v2,
   kilocode_users,
@@ -278,9 +277,9 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
         id: usageWrite.id,
         guardrail: 'input',
         session_id: null,
-        session_numeric_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        session_numeric_id: null,
         requested_model: null,
-        requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        requested_model_id: null,
         project_id: null,
         microdollar_usage_id: usageWrite.microdollarUsageId,
       }),
@@ -289,7 +288,7 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     expect(rows[0]).not.toHaveProperty('api_kind_id');
   });
 
-  test('records a call without credits or latency as zeros', async () => {
+  test('records a call without credits or latency as nulls', async () => {
     const usageWrite = {
       ...(await usageWriteForNewOrganization()),
       decision: 'error' as const,
@@ -303,9 +302,9 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     expect(await ledgerRows(usageWrite.organizationId)).toEqual([
       expect.objectContaining({
         id: usageWrite.id,
-        enkrypt_credits_cost: 0,
+        enkrypt_credits_cost: null,
         charged_microdollars: 0,
-        latency_ms: 0,
+        latency_ms: null,
       }),
     ]);
     expect(await microdollarsUsed(usageWrite.organizationId)).toBe(0);

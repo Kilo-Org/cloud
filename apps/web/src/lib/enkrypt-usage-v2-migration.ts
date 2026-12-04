@@ -1,6 +1,5 @@
 import { asc, sql } from 'drizzle-orm';
 import {
-  ENKRYPT_USAGE_NO_DIMENSION_ID,
   enkrypt_usage,
   enkrypt_usage_guardrail,
   enkrypt_usage_v2,
@@ -32,9 +31,6 @@ export const ENKRYPT_USAGE_MIGRATION_BATCH_SIZE = 2_000;
 /** Values longer than the dictionaries hold are capped like the gateway writer caps them. */
 const USAGE_DIMENSION_MAX_LENGTH = 256;
 const USAGE_SESSION_MAX_LENGTH = 500;
-
-/** Stands in for a legacy row without a request id; production has none. */
-const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
 type MigrationDb = Pick<typeof defaultDb, 'select' | 'transaction'>;
 type MigrationReadDb = Pick<typeof defaultReadDb, 'select'>;
@@ -163,22 +159,22 @@ export async function migrateEnkryptUsageBatch(params: {
       SELECT
         u.created_at,
         u.charged_microdollars,
-        coalesce(s.session_numeric_id, ${ENKRYPT_USAGE_NO_DIMENSION_ID}),
+        s.session_numeric_id,
         u.id,
-        coalesce(u.microdollar_usage_id, ${NIL_UUID}::uuid),
+        u.microdollar_usage_id,
         o.organization_numeric_id,
         k.user_numeric_id,
-        coalesce(m.usage_model_id, ${ENKRYPT_USAGE_NO_DIMENSION_ID}),
-        coalesce(p.usage_project_id, ${ENKRYPT_USAGE_NO_DIMENSION_ID}),
-        coalesce(u.enkrypt_credits_cost, 0),
-        coalesce(u.added_latency_ms, 0),
-        coalesce(u.scanned_characters, 0),
+        m.usage_model_id,
+        p.usage_project_id,
+        u.enkrypt_credits_cost,
+        u.added_latency_ms,
+        u.scanned_characters,
         u.decision_id,
         coalesce(
           u.guardrail_id,
           (SELECT g.guardrail_id FROM ${enkrypt_usage_guardrail} g WHERE g.guardrail = 'input')
         ),
-        coalesce(u.fired_detector_ids, '{}')::smallint[]
+        nullif(u.fired_detector_ids, '{}')::smallint[]
       FROM ${enkrypt_usage} u
       JOIN ${organizations} o ON o.id = u.organization_id
       JOIN ${kilocode_users} k ON k.id = u.kilo_user_id

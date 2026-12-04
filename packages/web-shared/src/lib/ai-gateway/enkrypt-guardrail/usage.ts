@@ -4,7 +4,6 @@ import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { after } from 'next/server';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
-  ENKRYPT_USAGE_NO_DIMENSION_ID,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
@@ -229,9 +228,9 @@ type UsageDictionaryIds = {
   userNumericId: number;
   decisionId: number;
   guardrailId: number;
-  requestedModelId: number;
-  projectId: number;
-  sessionNumericId: number;
+  requestedModelId: number | null;
+  projectId: number | null;
+  sessionNumericId: number | null;
 };
 
 /**
@@ -240,7 +239,7 @@ type UsageDictionaryIds = {
  * ordered insert-if-absent and fresh read after a lost concurrent insert, as `lookupId`
  * documents. New values are inserted in a fixed order (decision, guardrail, model, project,
  * session), the order the `enkrypt_usage_v2` migration also uses, so concurrent writers cannot
- * deadlock on them. A missing dimension is `ENKRYPT_USAGE_NO_DIMENSION_ID`.
+ * deadlock on them. A missing dimension is null.
  */
 async function usageDictionaryIds(
   tx: DrizzleTransaction,
@@ -310,7 +309,7 @@ async function usageDictionaryIds(
     ));
   const requestedModelId =
     requestedModel === null
-      ? ENKRYPT_USAGE_NO_DIMENSION_ID
+      ? null
       : (warm.requestedModelId ??
         (await lookupId(
           () =>
@@ -327,7 +326,7 @@ async function usageDictionaryIds(
         )));
   const projectLookupId =
     projectId === null
-      ? ENKRYPT_USAGE_NO_DIMENSION_ID
+      ? null
       : (warm.projectId ??
         (await lookupId(
           () =>
@@ -344,7 +343,7 @@ async function usageDictionaryIds(
         )));
   const sessionNumericId =
     sessionId === null
-      ? ENKRYPT_USAGE_NO_DIMENSION_ID
+      ? null
       : warm.sessionNumericId !== null
         ? Number(warm.sessionNumericId)
         : await lookupId(
@@ -395,7 +394,7 @@ export async function recordEnkryptUsageLocally(
     const ids = await usageDictionaryIds(tx, usageWrite, usageDimensions(usageWrite));
     const firedDetectorIds = usageWrite.detectorsFired?.length
       ? await detectorIds(tx, usageWrite.detectorsFired)
-      : [];
+      : null;
 
     const [inserted] = await tx
       .insert(enkrypt_usage_v2)
@@ -408,12 +407,12 @@ export async function recordEnkryptUsageLocally(
         session_numeric_id: ids.sessionNumericId,
         microdollar_usage_id: usageWrite.microdollarUsageId,
         decision_id: ids.decisionId,
-        enkrypt_credits_cost: usageWrite.creditsCost ?? 0,
+        enkrypt_credits_cost: usageWrite.creditsCost,
         charged_microdollars: chargedMicrodollars,
-        latency_ms: usageWrite.addedLatencyMs ?? 0,
+        latency_ms: usageWrite.addedLatencyMs,
         guardrail_id: ids.guardrailId,
         fired_detector_ids: firedDetectorIds,
-        scanned_characters: usageWrite.scannedCharacters ?? 0,
+        scanned_characters: usageWrite.scannedCharacters ?? null,
         created_at: occurredAt,
       })
       .onConflictDoNothing({ target: [enkrypt_usage_v2.id, enkrypt_usage_v2.created_at] })

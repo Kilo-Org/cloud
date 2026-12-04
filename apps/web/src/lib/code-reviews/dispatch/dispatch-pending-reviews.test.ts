@@ -10,6 +10,7 @@ const mockHasPRCommentWithMarker = jest.fn();
 const mockSetCommitStatus = jest.fn();
 const mockCreateMRNote = jest.fn();
 const mockHasMRNoteWithMarker = jest.fn();
+const mockUpdateCodeReviewStatusIfNonTerminal = jest.fn();
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => {
   const timeoutCode = 'CODE_REVIEW_WORKER_TIMEOUT';
@@ -59,6 +60,17 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+// The dispatch module reaches these functions through the same resolved module,
+// so the wrapper below decides when a parent status write throws.
+jest.mock('../db/code-reviews', () => {
+  const actual = jest.requireActual('../db/code-reviews') as Record<string, unknown>;
+  return {
+    ...actual,
+    updateCodeReviewStatusIfNonTerminal: (...args: unknown[]) =>
+      mockUpdateCodeReviewStatusIfNonTerminal(...args),
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
   warnExceptInTest: jest.fn(),
@@ -91,6 +103,9 @@ import {
   cancelSupersededReviewsForPR,
   updateRepositoryReviewInstructionsMetadata,
 } from '../db/code-reviews';
+import type * as CodeReviewDbModule from '../db/code-reviews';
+
+const actualCodeReviewDb = jest.requireActual<typeof CodeReviewDbModule>('../db/code-reviews');
 
 const REPO = `test-org/dispatch-pending-${Date.now()}`;
 const FUNDED_BALANCE_MICRODOLLARS = 5_000_001;
@@ -140,6 +155,15 @@ function dispatchProbeEvents(): Array<Record<string, unknown>> {
     .mocked(logExceptInTest)
     .mock.calls.map(([line]) => String(line))
     .filter(line => line.includes('"event":"code_review.dispatch_ambiguous_failure"'))
+    .map(line => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** The structured lines the dispatch path emits when a probe cannot be reconciled. */
+function reconcileFailureEvents(): Array<Record<string, unknown>> {
+  return jest
+    .mocked(logExceptInTest)
+    .mock.calls.map(([line]) => String(line))
+    .filter(line => line.includes('"event":"code_review.dispatch_probe_reconcile_failed"'))
     .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
@@ -212,6 +236,11 @@ describe('tryDispatchPendingReviews', () => {
   beforeEach(() => {
     jest.mocked(captureException).mockClear();
     jest.mocked(logExceptInTest).mockClear();
+    mockUpdateCodeReviewStatusIfNonTerminal.mockReset();
+    mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(
+      (...args: Parameters<typeof actualCodeReviewDb.updateCodeReviewStatusIfNonTerminal>) =>
+        actualCodeReviewDb.updateCodeReviewStatusIfNonTerminal(...args)
+    );
     mockDispatchReview.mockResolvedValue(undefined);
     mockGetReviewStatus.mockResolvedValue(null);
     mockGetAgentConfigForOwner.mockResolvedValue({
@@ -1833,6 +1862,74 @@ describe('tryDispatchPendingReviews', () => {
         probeOutcome: 'unrecovered',
       }),
     ]);
+  });
+
+  it('reports a reconcile failure separately when a terminal status write throws', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockDispatchReview.mockRejectedValue(workerTimeout());
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected review to be inserted');
+    }
+
+    mockGetReviewStatus.mockResolvedValue({ reviewId: review.id, status: 'completed' });
+    const reconcileError = new Error('review status write failed');
+    mockUpdateCodeReviewStatusIfNonTerminal.mockRejectedValueOnce(reconcileError);
+
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    const storedReview = await getStoredReview(review.id);
+
+    expect(result).toEqual({
+      dispatched: 0,
+      notDispatched: 1,
+      activeCount: 0,
+    });
+    // The Worker answered the probe, so the dispatch timeout is not reported.
+    // The database error is reported on its own and named in its own event.
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(reconcileError, {
+      tags: { operation: 'dispatch-review-probe-reconcile' },
+      extra: expect.objectContaining({
+        reviewId: review.id,
+        probeObservation: 'completed',
+      }),
+    });
+    expect(dispatchProbeEvents()).toEqual([]);
+    expect(reconcileFailureEvents()).toEqual([
+      expect.objectContaining({
+        event: 'code_review.dispatch_probe_reconcile_failed',
+        reviewId: review.id,
+        platform: 'github',
+        probeObservation: 'completed',
+        error: 'review status write failed',
+      }),
+    ]);
+    // The failed write leaves the claim in place for stale-queued recovery.
+    expect(storedReview).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        dispatchReservationId: expect.any(String),
+      })
+    );
   });
 
   it('fails a manual review when the worker refuses both the dispatch and the status probe', async () => {

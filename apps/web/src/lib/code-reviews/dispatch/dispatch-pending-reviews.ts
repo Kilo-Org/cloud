@@ -37,6 +37,7 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 import {
   codeReviewWorkerClient,
   isCodeReviewWorkerTimeout,
+  type ReviewStatusResponse,
 } from '../client/code-review-worker-client';
 import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '../core/schemas';
 import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
@@ -954,6 +955,27 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
   return true;
 }
 
+/**
+ * One structured line when a successful status response cannot be reconciled
+ * into the database, so a write failure is countable without being reported as
+ * a dispatch timeout.
+ */
+function logDispatchReconcileFailure(
+  review: CloudAgentCodeReview,
+  workerStatus: ReviewStatusResponse | null,
+  error: unknown
+): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'code_review.dispatch_probe_reconcile_failed',
+      reviewId: review.id,
+      platform: review.platform,
+      probeObservation: workerStatus === null ? 'no_state' : workerStatus.status,
+      error: getErrorMessage(error),
+    })
+  );
+}
+
 async function handleAmbiguousDispatchFailure(
   review: CloudAgentCodeReview,
   owner: Owner,
@@ -962,160 +984,220 @@ async function handleAmbiguousDispatchFailure(
   dispatchError: unknown
 ): Promise<boolean> {
   const isManualReview = getManualCodeReviewConfig(review) !== null;
+
+  let workerStatus: ReviewStatusResponse | null;
   try {
-    const workerStatus = await codeReviewWorkerClient.getReviewStatus(review.id, attemptId);
+    workerStatus = await codeReviewWorkerClient.getReviewStatus(review.id, attemptId);
+  } catch (statusError) {
+    return handleWorkerStatusRequestFailure(
+      review,
+      owner,
+      attemptId,
+      dispatchReservationId,
+      isManualReview,
+      dispatchError,
+      statusError
+    );
+  }
 
-    if (!workerStatus) {
-      const released = await releaseQueuedReviewClaim(review.id, dispatchReservationId);
-      logExceptInTest('[dispatchReview] Worker has no DO state after dispatch failure', {
+  try {
+    return await reconcileProbedDispatch(
+      review,
+      owner,
+      attemptId,
+      dispatchReservationId,
+      isManualReview,
+      dispatchError,
+      workerStatus
+    );
+  } catch (reconcileError) {
+    // The Worker answered the probe, but the database writes failed. That is a
+    // reconciliation failure, not an unrecovered dispatch outcome: report the
+    // database error and leave the review queued for stale-queued recovery.
+    logDispatchReconcileFailure(review, workerStatus, reconcileError);
+    captureException(reconcileError, {
+      tags: { operation: 'dispatch-review-probe-reconcile' },
+      extra: {
         reviewId: review.id,
-        released,
-      });
-      logDispatchProbe(
-        review,
-        isManualReview,
-        dispatchError,
-        released ? 'released' : 'claim_changed'
-      );
-      return false;
-    }
+        owner,
+        probeObservation: workerStatus === null ? 'no_state' : workerStatus.status,
+      },
+    });
+    return false;
+  }
+}
 
-    if (workerStatus.status === 'queued' || workerStatus.status === 'running') {
-      logExceptInTest('[dispatchReview] Worker accepted review despite dispatch failure', {
-        reviewId: review.id,
-        status: workerStatus.status,
-      });
-      logDispatchProbe(review, isManualReview, dispatchError, 'queued');
-      return true;
-    }
-
-    const completedAt = workerStatus.completedAt ? new Date(workerStatus.completedAt) : undefined;
-    const workerTerminalReason = parseTerminalReason(workerStatus.terminalReason);
-    const classifiedReason = classifyCodeReviewActionRequiredFailure(workerStatus.errorMessage);
-    const terminalReason = workerTerminalReason ?? classifiedReason ?? undefined;
-    const actionRequiredReason = isCodeReviewActionRequiredReason(workerTerminalReason)
-      ? workerTerminalReason
-      : classifiedReason;
-
-    if (actionRequiredReason && !isManualReview) {
-      try {
-        await disableCodeReviewForActionRequiredFailure({
-          owner,
-          platform: parseCodeReviewPlatform(review.platform),
-          reviewId: review.id,
-          reason: actionRequiredReason,
-          errorMessage: workerStatus.errorMessage ?? actionRequiredReason,
-        });
-        await finalizeActionRequiredGateCheck(review, actionRequiredReason);
-      } catch (disableError) {
-        errorExceptInTest('[dispatchReview] Failed to disable Code Reviewer', {
-          reviewId: review.id,
-          reason: actionRequiredReason,
-          disableError,
-        });
-        captureException(disableError, {
-          tags: { operation: 'dispatch-review-action-required-disable' },
-          extra: { reviewId: review.id, owner, reason: actionRequiredReason },
-        });
-      }
-    }
-
+/** The status request itself failed: report it with the dispatch error context. */
+async function handleWorkerStatusRequestFailure(
+  review: CloudAgentCodeReview,
+  owner: Owner,
+  attemptId: string,
+  dispatchReservationId: string,
+  isManualReview: boolean,
+  dispatchError: unknown,
+  statusError: unknown
+): Promise<boolean> {
+  if (
+    isManualReview &&
+    isWorkerConnectionRefused(dispatchError) &&
+    isWorkerConnectionRefused(statusError)
+  ) {
+    // The worker refused the dispatch and then refused the status probe, so
+    // it never accepted this review. A manual review is started by a user
+    // who is watching the detail screen; leaving it `queued` there would
+    // strand them on "Queued" with the transcript sheet stuck on "Waiting
+    // for the review transcript" and no way out. Surface a retryable
+    // failure instead. Webhook reviews keep the stale-queued cron recovery.
+    const errorMessage =
+      'Dispatch failed: could not reach the code review service. ' +
+      'It may be offline — retry the review once it is running.';
     await updateCodeReviewAttemptForCallback({
       codeReviewId: review.id,
       attemptId,
+      status: 'failed',
+      errorMessage,
+      terminalReason: 'upstream_error',
+      completedAt: new Date(),
+    });
+    await failReservedQueuedReview(
+      review.id,
+      dispatchReservationId,
+      errorMessage,
+      'upstream_error'
+    );
+    errorExceptInTest(
+      '[dispatchReview] Worker refused dispatch and status probe, failing manual review',
+      {
+        reviewId: review.id,
+        attemptId,
+        error: dispatchError,
+      }
+    );
+    logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
+    return false;
+  }
+
+  errorExceptInTest('[dispatchReview] Worker status probe failed, leaving review queued', {
+    reviewId: review.id,
+    error: statusError,
+  });
+  logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
+  if (isCodeReviewWorkerTimeout(dispatchError)) {
+    // The dispatch call timed out and the probe could not say whether the
+    // Worker took the review, so this timeout is not recovered: report it,
+    // with the probe failure as context.
+    captureException(dispatchError, {
+      tags: { operation: 'dispatch-review-worker-call' },
+      extra: {
+        reviewId: review.id,
+        owner,
+        probeOutcome: 'unrecovered',
+        statusProbeError: getErrorMessage(statusError),
+      },
+    });
+  } else {
+    captureException(statusError, {
+      tags: { operation: 'dispatch-review-worker-status-probe' },
+      extra: { reviewId: review.id, owner },
+    });
+  }
+  return false;
+}
+
+/** Apply a status response the Worker returned after the dispatch call failed. */
+async function reconcileProbedDispatch(
+  review: CloudAgentCodeReview,
+  owner: Owner,
+  attemptId: string,
+  dispatchReservationId: string,
+  isManualReview: boolean,
+  dispatchError: unknown,
+  workerStatus: ReviewStatusResponse | null
+): Promise<boolean> {
+  if (!workerStatus) {
+    const released = await releaseQueuedReviewClaim(review.id, dispatchReservationId);
+    logExceptInTest('[dispatchReview] Worker has no DO state after dispatch failure', {
+      reviewId: review.id,
+      released,
+    });
+    logDispatchProbe(
+      review,
+      isManualReview,
+      dispatchError,
+      released ? 'released' : 'claim_changed'
+    );
+    return false;
+  }
+
+  if (workerStatus.status === 'queued' || workerStatus.status === 'running') {
+    logExceptInTest('[dispatchReview] Worker accepted review despite dispatch failure', {
+      reviewId: review.id,
       status: workerStatus.status,
+    });
+    logDispatchProbe(review, isManualReview, dispatchError, 'queued');
+    return true;
+  }
+
+  const completedAt = workerStatus.completedAt ? new Date(workerStatus.completedAt) : undefined;
+  const workerTerminalReason = parseTerminalReason(workerStatus.terminalReason);
+  const classifiedReason = classifyCodeReviewActionRequiredFailure(workerStatus.errorMessage);
+  const terminalReason = workerTerminalReason ?? classifiedReason ?? undefined;
+  const actionRequiredReason = isCodeReviewActionRequiredReason(workerTerminalReason)
+    ? workerTerminalReason
+    : classifiedReason;
+
+  if (actionRequiredReason && !isManualReview) {
+    try {
+      await disableCodeReviewForActionRequiredFailure({
+        owner,
+        platform: parseCodeReviewPlatform(review.platform),
+        reviewId: review.id,
+        reason: actionRequiredReason,
+        errorMessage: workerStatus.errorMessage ?? actionRequiredReason,
+      });
+      await finalizeActionRequiredGateCheck(review, actionRequiredReason);
+    } catch (disableError) {
+      errorExceptInTest('[dispatchReview] Failed to disable Code Reviewer', {
+        reviewId: review.id,
+        reason: actionRequiredReason,
+        disableError,
+      });
+      captureException(disableError, {
+        tags: { operation: 'dispatch-review-action-required-disable' },
+        extra: { reviewId: review.id, owner, reason: actionRequiredReason },
+      });
+    }
+  }
+
+  await updateCodeReviewAttemptForCallback({
+    codeReviewId: review.id,
+    attemptId,
+    status: workerStatus.status,
+    sessionId: workerStatus.sessionId,
+    cliSessionId: workerStatus.cliSessionId,
+    errorMessage: workerStatus.errorMessage,
+    terminalReason,
+    completedAt,
+  });
+  const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
+    review.id,
+    workerStatus.status,
+    {
       sessionId: workerStatus.sessionId,
       cliSessionId: workerStatus.cliSessionId,
       errorMessage: workerStatus.errorMessage,
       terminalReason,
       completedAt,
-    });
-    const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
-      review.id,
-      workerStatus.status,
-      {
-        sessionId: workerStatus.sessionId,
-        cliSessionId: workerStatus.cliSessionId,
-        errorMessage: workerStatus.errorMessage,
-        terminalReason,
-        completedAt,
-      },
-      dispatchReservationId
-    );
+    },
+    dispatchReservationId
+  );
 
-    logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
-      reviewId: review.id,
-      attemptId,
-      status: workerStatus.status,
-      parentUpdated,
-    });
-    logDispatchProbe(review, isManualReview, dispatchError, 'terminal');
-    return true;
-  } catch (statusError) {
-    if (
-      isManualReview &&
-      isWorkerConnectionRefused(dispatchError) &&
-      isWorkerConnectionRefused(statusError)
-    ) {
-      // The worker refused the dispatch and then refused the status probe, so
-      // it never accepted this review. A manual review is started by a user
-      // who is watching the detail screen; leaving it `queued` there would
-      // strand them on "Queued" with the transcript sheet stuck on "Waiting
-      // for the review transcript" and no way out. Surface a retryable
-      // failure instead. Webhook reviews keep the stale-queued cron recovery.
-      const errorMessage =
-        'Dispatch failed: could not reach the code review service. ' +
-        'It may be offline — retry the review once it is running.';
-      await updateCodeReviewAttemptForCallback({
-        codeReviewId: review.id,
-        attemptId,
-        status: 'failed',
-        errorMessage,
-        terminalReason: 'upstream_error',
-        completedAt: new Date(),
-      });
-      await failReservedQueuedReview(
-        review.id,
-        dispatchReservationId,
-        errorMessage,
-        'upstream_error'
-      );
-      errorExceptInTest(
-        '[dispatchReview] Worker refused dispatch and status probe, failing manual review',
-        {
-          reviewId: review.id,
-          attemptId,
-          error: dispatchError,
-        }
-      );
-      logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
-      return false;
-    }
-
-    errorExceptInTest('[dispatchReview] Worker status probe failed, leaving review queued', {
-      reviewId: review.id,
-      error: statusError,
-    });
-    logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
-    if (isCodeReviewWorkerTimeout(dispatchError)) {
-      // The dispatch call timed out and the probe could not say whether the
-      // Worker took the review, so this timeout is not recovered: report it,
-      // with the probe failure as context.
-      captureException(dispatchError, {
-        tags: { operation: 'dispatch-review-worker-call' },
-        extra: {
-          reviewId: review.id,
-          owner,
-          probeOutcome: 'unrecovered',
-          statusProbeError: getErrorMessage(statusError),
-        },
-      });
-    } else {
-      captureException(statusError, {
-        tags: { operation: 'dispatch-review-worker-status-probe' },
-        extra: { reviewId: review.id, owner },
-      });
-    }
-    return false;
-  }
+  logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
+    reviewId: review.id,
+    attemptId,
+    status: workerStatus.status,
+    parentUpdated,
+  });
+  logDispatchProbe(review, isManualReview, dispatchError, 'terminal');
+  return true;
 }

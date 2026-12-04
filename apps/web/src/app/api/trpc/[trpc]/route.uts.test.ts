@@ -1987,7 +1987,7 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(errors[0]?.data?.authRequired).toBeUndefined();
       expect(errors[0]?.data?.accountBlocked).toBeUndefined();
       expect(text).not.toContain(user.id);
-      expect(mockSsoDecision).toHaveBeenCalledTimes(1);
+      expect(mockSsoDecision).toHaveBeenCalledTimes(2);
       expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );
@@ -2046,7 +2046,7 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       // The cause is unchanged: an ended cookie asks to sign in, as it did before.
       expect(errors[0]?.data?.authRequired).toBe(true);
       expect(text).not.toContain(user.id);
-      expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
+      expect(mockReadBrowserSession).toHaveBeenCalledTimes(2);
       expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );

@@ -332,7 +332,7 @@ describe('Web passkey browser-session check', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    configured.mockReset();
+    configured.mockReset().mockReturnValue(null);
     verifyBody = { action: 'verify', challengeId: randomUUID(), response: assertion };
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
     environment.mockReturnValue('development');

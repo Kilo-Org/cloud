@@ -353,12 +353,6 @@ export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
 export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
-export const UTS_GUIDED_IMPORT_STATUS_PATH = '/internal/accounts/import/status';
-export const GuidedImportStatusRequestSchema = z.strictObject({
-  app_user_id: SubjectSchema.refine(id => !id.startsWith('uts_')),
-});
-export const GuidedImportStatusAnswerSchema = z.strictObject({ imported: z.boolean() });
-
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
  * exactly the given id. It reads the read replica's `uts_read.accounts` view, so it reports what

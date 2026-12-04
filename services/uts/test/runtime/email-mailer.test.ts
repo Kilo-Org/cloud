@@ -63,6 +63,8 @@ function storeRecording(withCode = true) {
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
+    readFlow: unexpected,
+    finishResolvedEmail: unexpected,
     completeFlow: unexpected,
     readEmailLink: unexpected,
     completeEmailLink: unexpected,

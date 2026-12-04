@@ -234,7 +234,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     // The Web sign-in is served only with its cutover (`UTS_BROWSER_SESSIONS=on`): otherwise an
     // unknown identity could create a UTS-only account Web cannot admit.
-    if (deps.config.guidedMigration === undefined) return webClientUnavailable();
+    if (!deps.config.webBrowserSignIn) return webClientUnavailable();
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready') return webClientUnavailable();
     webKeys = keySet.keys;

@@ -830,21 +830,6 @@ export const STS_UTS_GRANTS_LIVE_READ = {
   scope: 'uts:grants.live.read',
 } as const;
 
-export const STS_UTS_ACCOUNTS_GUIDED_START = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.start',
-} as const;
-
-export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.claim',
-} as const;
-
-export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.resume',
-} as const;
-
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
   scope: 'uts:selected-organization-grants.current',
@@ -978,9 +963,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:discord-stream.redeem',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
-      STS_UTS_ACCOUNTS_GUIDED_START.scope,
-      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
-      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
       STS_UTS_GRANTS_LIVE_READ.scope,
       STS_UTS_SANDBOX_GRANT_ISSUE.scope,
       STS_UTS_SANDBOX_TOKEN_MINT.scope,

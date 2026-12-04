@@ -137,7 +137,7 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' | 'migration' = 'issue',
+  mode: 'issue' | 'reauth' | 'signup' = 'issue',
   cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
@@ -237,11 +237,11 @@ function finish(
   );
 }
 
-test('an OAuth callback preserves the recorded migration intent instead of issuing a session', async () => {
+test('a signup callback retains create-only intent without issuing a session', async () => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
-  const state = 'previous-method-state';
-  const path = '/users/move-account';
-  const started = await start('github', state, path, 'migration');
+  const state = 'signup-state';
+  const path = '/users/after-sign-in?signup=true';
+  const started = await start('github', state, path, 'signup');
   const callback = await finish(
     'github',
     state,
@@ -254,7 +254,7 @@ test('an OAuth callback preserves the recorded migration intent instead of issui
   expect(callback.headers.getSetCookie()).toEqual([
     expect.stringContaining('kilo-web-sign-in-proof-'),
   ]);
-  expect([...stored.values()][0]?.facts).toMatchObject({ guidedProof: true, returnPath: path });
+  expect([...stored.values()][0]?.facts).toMatchObject({ signup: true, returnPath: path });
 });
 
 test.each(['old first', 'old last'])(

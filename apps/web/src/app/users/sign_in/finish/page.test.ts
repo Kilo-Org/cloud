@@ -114,22 +114,3 @@ test.each([
     else expect(assign).not.toHaveBeenCalled();
   });
 });
-
-test('a new guided account continues to its issuer resume without announcing a session', async () => {
-  const destination = '/users/move-account/signup/resume?attempt=fixture&flow=fixture';
-  await mount(
-    Response.json({ outcome: 'guided_enrollment_completed', location: destination }),
-    (container, assign) => {
-      expect(assign).toHaveBeenCalledTimes(1);
-      expect(assign).toHaveBeenCalledWith(new URL(`${origin}${destination}`));
-      expect(container.textContent).not.toContain('Signed in');
-    }
-  );
-});
-
-test('a guided account result on an unsuccessful response is not followed', async () => {
-  await mount(
-    Response.json({ outcome: 'guided_enrollment_completed', location }, { status: 409 }),
-    (_container, assign) => expect(assign).not.toHaveBeenCalled()
-  );
-});

@@ -12,7 +12,6 @@ import {
   UTS_EXACT_MAILBOX_REPLAY,
   UTS_IMPORT_REPLAY_HEADER,
   createUtsAccountOperator,
-  type GuidedAccountImportRequest,
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -531,8 +530,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     ).toEqual([{ provider_subject: subject, verified_email: null }]);
   }
 
-  // Combined continuity + guided replay: a scoped snapshot with no provider mailbox is refused
-  // ordinarily and admitted only by the route-validated exact mailbox header.
+  // Ordinary import requires provider mailbox evidence; exact mailbox replay has its own gate.
   const openaiPair = pairs.openai;
   if (openaiPair === undefined) throw new Error('fixture pair missing');
   const replayPasskey = (): AccountImportRequest['passkeys'][number] => ({
@@ -567,7 +565,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     source_version: 1,
   });
   async function replayImport(
-    snapshot: AccountImportRequest | GuidedAccountImportRequest,
+    snapshot: AccountImportRequest,
     mode: string
   ) {
     const now = Math.floor(Date.now() / 1000);
@@ -595,7 +593,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       {
         authoritySyncEnabled: true,
         bulkRequested: false,
-        guidedReplayEnabled: true,
+        exactReplayEnabled: true,
         serviceTokens,
         canary,
         subjects,
@@ -668,93 +666,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   );
   expect(aliasResponse?.status).toBe(409);
   expect(await aliasResponse?.json()).toEqual(denied);
-
-  const boundId = randomUUID();
-  canary.appUserId = boundId;
-  const intent = randomUUID();
-  const flow = randomUUID();
-  const now = new Date();
-  const app = await database.connect('uts_app_a');
-  const launch = randomBytes(32);
-  const state = randomBytes(32);
-  const binder = randomBytes(32);
-  const completion = randomBytes(32);
-  const registration = vars.SIGNIN_OPENAI_CLIENT_ID;
-  const issuer = 'https://auth.openai.com';
-  const alias = 'legacy-openai-bound';
-  const subject = 'current-openai-bound';
-  await app.query(
-    `SELECT uts.begin_bound_guided_provider_attempt('production', $1, 'openai', $2, $3,
-      $4, NULL, NULL, NULL, $5, $6, $7)`,
-    [intent, registration, launch, new Date(now.getTime() + 60_000), boundId, flow, alias]
-  );
-  await app.query(
-    "SELECT uts.launch_guided_provider_attempt('production', $1, $2, $3, NULL, NULL)",
-    [launch, state, binder]
-  );
-  await app.query("SELECT uts.take_guided_provider_callback('production', 'openai', $1, $2, $3)", [
-    registration,
-    state,
-    binder,
-  ]);
-  await app.query(
-    "SELECT uts.settle_guided_provider_callback('production', $1, $2, $3, NULL, NULL, NULL, $4)",
-    [intent, subject, issuer, completion]
-  );
-  const bound: GuidedAccountImportRequest = {
-    ...mailboxSnapshot(boundId, 'guided.bound@example.test'),
-    verified_identities: [
-      {
-        provider: 'openai',
-        provider_subject: subject,
-        legacy_provider_subject: alias,
-        verified_email: null,
-        linked_at: now.toISOString(),
-        workos_connection_id: null,
-      },
-    ],
-    guided_import: {
-      web_flow_id: flow,
-      attempts: [
-        {
-          intent_id: intent,
-          provider: 'openai',
-          legacy_provider_subject: alias,
-          registration,
-          issuer,
-        },
-      ],
-    },
-  };
-  const unclaimed = await replayImport(bound, UTS_EXACT_MAILBOX_REPLAY);
-  expect(unclaimed?.status).toBe(409);
-  expect(await unclaimed?.json()).toEqual(denied);
-  expect(await operator.checkAccount(boundId)).toEqual({ exists: false });
-  await app.query("SELECT uts.claim_guided_provider_attempt('production', $1, $2)", [
-    intent,
-    completion,
-  ]);
-  for (const outcome of ['imported', 'already_imported']) {
-    const response = await replayImport(bound, UTS_EXACT_MAILBOX_REPLAY);
-    expect(response?.status).toBe(200);
-    expect(await response?.json()).toEqual({
-      outcome,
-      account_id: boundId,
-      replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
-    });
-  }
-  expect(
-    (
-      await owner.query(
-        `SELECT provider, provider_subject, verified_email,
-    legacy_credential_ref = uts.identity_credential_ref('openai', $2) AS alias_matches
-    FROM uts.sign_in_methods WHERE account_id = $1`,
-        [boundId, alias]
-      )
-    ).rows
-  ).toEqual([
-    { provider: 'openai', provider_subject: subject, verified_email: null, alias_matches: true },
-  ]);
 
   // An unscoped snapshot keeps its ordinary mail method and needs no replay evidence.
   const plainId = randomUUID();

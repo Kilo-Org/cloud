@@ -56,9 +56,11 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
+    readFlow: record('readFlow', implementation.readFlow),
     completeFlow: record('completeFlow', implementation.completeFlow),
     startEmail: record('startEmail', implementation.startEmail),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
+    finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
   };

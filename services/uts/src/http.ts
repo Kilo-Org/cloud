@@ -64,7 +64,6 @@ import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
-import { handleGuidedInternalRequest } from './signin/guided-routes';
 import { mailSettingsFor } from './signin/providers/config';
 import {
   BULK_HEARTBEAT_PATH,
@@ -578,15 +577,6 @@ export async function handleRequest(
     environment: config.environment,
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
-  if (config.guidedMigration !== undefined) {
-    const guided = await handleGuidedInternalRequest(
-      request,
-      pathname,
-      mint.serviceTokens,
-      async () => (oauth.kind === 'ready' ? (await oauth.deps.secretDeps()).signIn.methods : null)
-    );
-    if (guided !== null) return guided;
-  }
   const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
@@ -615,7 +605,7 @@ export async function handleRequest(
         ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
-    guidedReplayEnabled: config.guidedMigration !== undefined,
+    exactReplayEnabled: config.webBrowserSignIn === true,
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config, importContinuity),

@@ -212,7 +212,7 @@ async function settleNewMethod(
       .limit(1);
     if (pending.length !== 0) return { outcome: 'link_required' };
   }
-  if (newAccountId === '') return { outcome: 'migration_required' };
+  if (newAccountId === '') return { outcome: 'account_missing' };
   if (email === null) return { outcome: 'email_required' };
 
   const ref = sql`sha256(convert_to(${'identity:' + provider + ':' + subject}, 'UTF8'))`;

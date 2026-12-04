@@ -10,11 +10,8 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
-  UTS_GUIDED_CLAIM_SCOPE,
-  UTS_GUIDED_RESUME_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
-  UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_EXCHANGE_POLICY,
@@ -81,7 +78,7 @@ const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
 ]);
 
-/** Work-source revocation and guided sign-in require their exact caller and scope. */
+/** Exact caller and scope checks for restricted internal routes. */
 function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
@@ -142,13 +139,6 @@ function internalAdmission(
   ) {
     return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
-  if (
-    routeScope === UTS_GUIDED_START_SCOPE ||
-    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
-    routeScope === UTS_GUIDED_RESUME_SCOPE
-  ) {
-    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
-  }
   if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
@@ -176,9 +166,6 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
-    UTS_GUIDED_START_SCOPE,
-    UTS_GUIDED_CLAIM_SCOPE,
-    UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,

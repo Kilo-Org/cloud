@@ -14,13 +14,9 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
@@ -63,6 +59,8 @@ const startProof = {
   generation: initial.generation,
   binding_hash: initial.binding_hash,
   kind: 'uts_start',
+  facts: null,
+  user_id: null,
 } as BrowserContinuation;
 let authority: BrowserAuthority;
 let proof: BrowserContinuation | undefined;
@@ -87,7 +85,6 @@ beforeEach(() => {
   issuer = 'retry';
   authority = initial;
   proof = startProof;
-  jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({ user: null } as never);
   jest
     .mocked(readBrowserAuthority)
     .mockImplementation(async () =>
@@ -220,70 +217,6 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
   );
 });
 
-test('a subject-bound claim keeps its subject across a freeze and another callback result', async () => {
-  authority = { ...initial, user_id: launchedSubject, family: 'nextauth' };
-  proof = { ...startProof, facts: { expected_subject: launchedSubject } };
-
-  const first = await callback();
-  expect({ status: first.status, reservation: lastReservation }).toMatchObject({
-    status: 503,
-    reservation: { kind: 'ready', expectedSubject: launchedSubject },
-  });
-
-  const other = await callback('synthetic-other-code');
-  expect({ status: other.status, cookies: other.headers.getSetCookie() }).toEqual({
-    status: 400,
-    cookies: [],
-  });
-  expect(releaseBrowserAuthority).not.toHaveBeenCalled();
-
-  issuer = 'terminal';
-  const terminal = await callback();
-  expect({ status: terminal.status, reservation: lastReservation }).toMatchObject({
-    status: 400,
-    reservation: { kind: 'ready', expectedSubject: launchedSubject },
-  });
-  const ordinary = createHash('sha256').update(state).update('\0').update(code).digest('hex');
-  expect(releaseBrowserAuthority).toHaveBeenCalledWith(
-    authority,
-    `${ordinary}\0cohort\0${launchedSubject}`
-  );
-  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(2);
-});
-
-test.each(['other-subject', null])(
-  'a continuation with subject %s never becomes ready',
-  async subject => {
-    authority = { ...initial, user_id: launchedSubject, family: 'nextauth' };
-    proof = { ...startProof, facts: { expected_subject: subject } };
-    expect((await callback()).status).toBe(400);
-    expect(lastReservation).toEqual({ kind: 'stale' });
-    expect(publishBrowserAuthority).not.toHaveBeenCalled();
-    expect(releaseBrowserAuthority).not.toHaveBeenCalled();
-  }
-);
-
-test('a transient failure of a start bound only by its own record frees the browser to start again', async () => {
-  proof = { ...startProof, facts: { expected_subject: launchedSubject } };
-
-  const first = await callback();
-  expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
-  expect(first.status).toBe(503);
-  expect(await first.text()).toBe('The sign-in could not finish. Start the sign-in again.');
-  const ordinary = createHash('sha256').update(state).update('\0').update(code).digest('hex');
-  expect(releaseBrowserAuthority).toHaveBeenCalledWith(
-    initial,
-    `${ordinary}\0cohort\0${launchedSubject}`
-  );
-  expect(publishBrowserAuthority).not.toHaveBeenCalled();
-
-  // The consumed start named the account; a reload finds nothing to claim and never signs in.
-  const reload = await callback();
-  expect(reload.status).toBe(400);
-  expect(lastReservation).toEqual({ kind: 'stale' });
-  expect(publishBrowserAuthority).not.toHaveBeenCalled();
-});
-
 test('a reauth callback uses only the reauth subject and the existing issue claim', async () => {
   authority = { ...initial, user_id: launchedSubject, family: 'uts' };
   proof = { ...startProof, user_id: launchedSubject };
@@ -295,7 +228,5 @@ test('a reauth callback uses only the reauth subject and the existing issue clai
     });
   expect((await callback()).status).toBe(503);
   expect(lastReservation).toMatchObject({ kind: 'ready', reauthSubject: launchedSubject });
-  expect(lastReservation).not.toHaveProperty('expectedSubject');
   expect(readBrowserContinuation).not.toHaveBeenCalled();
-  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
 });

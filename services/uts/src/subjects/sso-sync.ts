@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import { auditEvents, orgSsoPolicies, ssoConnections, ssoDomains, subjectOperations, webOrganizationAuthorityDomains, webOrganizationAuthorityHolds } from '../db/schema';
-import { lockOrganizationAuthority, lockSsoDomain } from './authority-locks';
+import { lockOrganizationAuthority, ssoDomainLockKey } from './authority-locks';
 
 type SsoSync = {
   environment: string;
@@ -30,14 +30,17 @@ export function invalidAuthorityInput(): never {
 
 export async function lockOrganizationDomains(tx: UtsDb, orgId: string, incoming: readonly string[]) {
   await lockOrganizationAuthority(tx, orgId);
+  // PostgreSQL evaluates the lock expression after sorting, since it is not a sort key.
   const { rows } = await tx.execute<{ domain: string }>(sql`
-    select domain from unnest(${sql.param(incoming)}::text[]) as domains(domain)
-    union
-    select ${ssoDomains.domain} from ${ssoDomains}
-    where ${ssoDomains.orgId} = ${orgId} and ${ssoDomains.status} = 'verified'
-    order by 1
+    select domain, pg_advisory_xact_lock(${ssoDomainLockKey(sql`domain`)})
+    from (
+      select domain from unnest(${sql.param(incoming)}::text[]) as domains(domain)
+      union
+      select ${ssoDomains.domain} from ${ssoDomains}
+      where ${ssoDomains.orgId} = ${orgId} and ${ssoDomains.status} = 'verified'
+    ) as candidates
+    order by domain
   `);
-  for (const { domain } of rows) await lockSsoDomain(tx, domain, 'exclusive');
   return rows.map(({ domain }) => domain);
 }
 
@@ -48,14 +51,19 @@ export async function writeSsoReceipt(tx: UtsDb, operationId: string, orgId: str
   `);
 }
 
-export async function syncSsoRows(tx: UtsDb, input: SsoSync): Promise<'applied' | 'already_applied'> {
-  const { orgId, operationId, sourceVersion, enforcement, workosConnectionIds, verifiedDomains, workosOrganizationId } = input;
+export async function ssoReceiptExists(tx: UtsDb, operationId: string, orgId: string | null) {
   const [receipt] = await tx.select({ operation: subjectOperations.operation, target: subjectOperations.target })
     .from(subjectOperations).where(eq(subjectOperations.operationId, operationId));
-  if (receipt) {
-    if (receipt.operation !== 'sso_organization_sync' || receipt.target !== orgId.toLowerCase()) invalidAuthorityInput();
-    return 'already_applied';
+  if (!receipt) return false;
+  if (orgId !== null && (receipt.operation !== 'sso_organization_sync' || receipt.target !== orgId.toLowerCase())) {
+    invalidAuthorityInput();
   }
+  return true;
+}
+
+export async function syncSsoRows(tx: UtsDb, input: SsoSync): Promise<'applied' | 'already_applied'> {
+  const { orgId, operationId, sourceVersion, enforcement, workosConnectionIds, verifiedDomains, workosOrganizationId } = input;
+  if (await ssoReceiptExists(tx, operationId, orgId)) return 'already_applied';
   const [policy] = await tx.select({ version: orgSsoPolicies.eventVersion })
     .from(orgSsoPolicies).where(eq(orgSsoPolicies.orgId, orgId));
   let changed = 0;

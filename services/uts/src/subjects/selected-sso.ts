@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { authorityHolds, browserSessions, webOrganizationAuthorityHolds } from '../db/schema';
+import { accounts, authorityHolds, browserSessions, orgMemberships, ssoConnections, webOrganizationAuthorityHolds } from '../db/schema';
 import { tryLockOrganizationAuthorityShared } from './authority-locks';
 
 export async function organizationAuthorityUnheld(tx: UtsDb, orgId: string | null) {
@@ -22,13 +22,15 @@ function authorityChanging(): never {
 
 export async function selectedOrgSsoIsCurrent(
   tx: UtsDb,
-  subject: string,
-  orgId: string,
+  subject: string | null,
+  orgId: string | null,
   connection: string | null,
   workosOrg: string | null,
   activation: string | null
 ): Promise<boolean> {
-  if (connection === null || workosOrg === null || activation === null) return false;
+  if (subject === null || orgId === null || connection === null || workosOrg === null || activation === null) {
+    return false;
+  }
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
   `);
@@ -39,10 +41,21 @@ export async function selectedOrgSsoIsCurrent(
     .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
     .limit(1);
   if (hold) authorityChanging();
-  const { rows: proof } = await tx.execute<{ current: boolean }>(sql`
-    select uts.lock_live_selected_sso(${subject}, ${orgId}, ${connection}, ${workosOrg}, ${activation}) as current
-  `);
-  return proof[0]?.current === true;
+  const [proof] = await tx.select({ id: ssoConnections.id }).from(ssoConnections)
+    .innerJoin(orgMemberships, eq(orgMemberships.orgId, ssoConnections.orgId))
+    .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
+    .where(and(
+      eq(ssoConnections.orgId, orgId),
+      eq(ssoConnections.workosConnectionId, connection),
+      eq(ssoConnections.workosOrganizationId, workosOrg),
+      eq(ssoConnections.selectedSsoActivation, activation),
+      eq(ssoConnections.status, 'active'),
+      eq(orgMemberships.accountId, subject),
+      eq(orgMemberships.status, 'active'),
+      eq(accounts.status, 'active')
+    ))
+    .for('share', { noWait: true });
+  return proof !== undefined;
 }
 
 export function orgRequirementMet(

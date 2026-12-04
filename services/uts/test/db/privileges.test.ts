@@ -170,6 +170,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
 };
 
 const SSO_COLUMN_GRANTS = {
+  accounts: { UPDATE: ['id'] },
   sso_connections: {
     INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
     UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
@@ -179,12 +180,8 @@ const SSO_COLUMN_GRANTS = {
     INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
     UPDATE: ['enforcement', 'event_version', 'updated_at'],
   },
+  org_memberships: { UPDATE: ['account_id'] },
   web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
-  subject_operations: {
-    SELECT: ['operation_id', 'operation', 'target', 'feed_entries'],
-    INSERT: ['operation_id', 'operation', 'target', 'source_version', 'expires_at', 'feed_entries'],
-  },
-  authority_holds: { SELECT: ['subject', 'state'] },
 };
 
 let db: TestDatabase;
@@ -894,7 +891,6 @@ describe('functions', () => {
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
-      { routine: 'lock_live_selected_sso', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },

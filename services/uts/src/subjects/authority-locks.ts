@@ -1,5 +1,6 @@
-import { sql } from 'drizzle-orm';
+import { and, eq, type SQL, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
+import { accounts, orgMemberships } from '../db/schema';
 
 export function lockOrganizationAuthority(tx: UtsDb, orgId: string) {
   return tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`);
@@ -12,7 +13,20 @@ export async function tryLockOrganizationAuthorityShared(tx: UtsDb, orgId: strin
   return rows[0]?.locked === true;
 }
 
+export function ssoDomainLockKey(domain: string | SQL) {
+  return sql`hashtextextended('uts.sso_domain:' || ${domain}::text, 0)`;
+}
+
 export function lockSsoDomain(tx: UtsDb, domain: string, mode: 'shared' | 'exclusive') {
   const lock = mode === 'shared' ? sql`pg_advisory_xact_lock_shared` : sql`pg_advisory_xact_lock`;
-  return tx.execute(sql`select ${lock}(hashtextextended('uts.sso_domain:' || ${domain}::text, 0))`);
+  return tx.execute(sql`select ${lock}(${ssoDomainLockKey(domain)})`);
+}
+
+export function lockAccount(tx: UtsDb, id: string, mode: 'share' | 'update') {
+  return tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, id)).for(mode);
+}
+
+export function lockMembership(tx: UtsDb, orgId: string, accountId: string, mode: 'share' | 'update') {
+  return tx.select({ accountId: orgMemberships.accountId }).from(orgMemberships)
+    .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId))).for(mode);
 }

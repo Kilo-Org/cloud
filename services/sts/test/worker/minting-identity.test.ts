@@ -75,9 +75,7 @@ describe('minting identity', () => {
     const minting = new InfisicalClient(config.minting, () =>
       signManagerAssertion(env, config, 'minting')
     );
-    const refresher = new InfisicalClient(config.manager, () =>
-      signManagerAssertion(env, config)
-    );
+    const refresher = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
     expect(await minting.readMintingSecret(CLOUDFLARE_MINTING_TOKEN_SECRET)).toMatchObject({
       status: 'ok',
     });

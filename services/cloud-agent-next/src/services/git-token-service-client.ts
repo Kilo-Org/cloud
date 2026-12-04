@@ -22,6 +22,54 @@ type GitTokenServiceEnv = {
   GITHUB_LITE_APP_BOT_USER_ID?: string;
 };
 
+export type GitTokenServiceOperation =
+  | 'getTokenForRepo'
+  | 'getCloudAgentAuthForRepo'
+  | 'authorizeCloudAgentGitHubRepo'
+  | 'issueGitHubSessionCapability';
+
+/** Error names the token service can throw across the binding. */
+const GIT_TOKEN_SERVICE_ERROR_NAMES = new Set([
+  'GitHubTokenGenerationError',
+  'GitHubRepositoryPermissionsUnavailableError',
+  'GitHubInstallationAccessDeniedError',
+  'Error',
+  'AbortError',
+  'TimeoutError',
+  'TypeError',
+]);
+
+/**
+ * Bounded fields for a rejected service-binding call. The RPC error message can
+ * carry caller data, so only an allowlisted error name and an HTTP-like status
+ * are kept. Cloudflare's enhanced error serialization, enabled on both workers,
+ * preserves these own properties across RPC.
+ */
+function gitTokenServiceRpcFailureFields(
+  operation: GitTokenServiceOperation,
+  error: unknown
+): Record<string, string | number> {
+  const fields: Record<string, string | number> = {
+    diagnosticEvent: 'git_token_service_rpc_failed',
+    operation,
+  };
+  if (typeof error !== 'object' || error === null) return fields;
+  const record = error as { name?: unknown; status?: unknown };
+  fields.errorName =
+    typeof record.name === 'string' && GIT_TOKEN_SERVICE_ERROR_NAMES.has(record.name)
+      ? record.name
+      : 'other';
+  if (
+    typeof record.status === 'number' &&
+    Number.isInteger(record.status) &&
+    record.status >= 100 &&
+    record.status <= 599
+  ) {
+    fields.errorCode = record.status;
+  }
+  return fields;
+}
+
 export function installationGitAuthorFromEnv(
   env: GitTokenServiceEnv,
   githubAppType: 'standard' | 'lite'
@@ -126,8 +174,10 @@ export async function resolveGitHubTokenForRepo(
         message: `GitHub token lookup failed (${result.reason})`,
       },
     };
-  } catch {
-    logger.error('Failed to call git-token-service getTokenForRepo');
+  } catch (error) {
+    logger
+      .withFields(gitTokenServiceRpcFailureFields('getTokenForRepo', error))
+      .error('Failed to call git-token-service getTokenForRepo');
     return {
       success: false,
       error: { reason: 'rpc_error', message: 'GitHub credential service is unavailable' },
@@ -270,8 +320,10 @@ export async function resolveCloudAgentGitHubAuthForRepo(
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
       },
     };
-  } catch {
-    logger.error('Failed to call git-token-service getCloudAgentAuthForRepo');
+  } catch (error) {
+    logger
+      .withFields(gitTokenServiceRpcFailureFields('getCloudAgentAuthForRepo', error))
+      .error('Failed to call git-token-service getCloudAgentAuthForRepo');
     return {
       success: false,
       error: { reason: 'rpc_error', message: 'GitHub credential service is unavailable' },
@@ -318,7 +370,10 @@ export async function authorizeCloudAgentGitHubRepo(
           success: false,
           error: { reason: result.reason, message: 'GitHub repository authorization failed' },
         };
-  } catch {
+  } catch (error) {
+    logger
+      .withFields(gitTokenServiceRpcFailureFields('authorizeCloudAgentGitHubRepo', error))
+      .error('Failed to call git-token-service authorizeCloudAgentGitHubRepo');
     return {
       success: false,
       error: { reason: 'rpc_error', message: 'GitHub credential service is unavailable' },
@@ -389,8 +444,10 @@ export async function issueCloudAgentGitHubSessionCapability(
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
       },
     };
-  } catch {
-    logger.error('Failed to call git-token-service issueGitHubSessionCapability');
+  } catch (error) {
+    logger
+      .withFields(gitTokenServiceRpcFailureFields('issueGitHubSessionCapability', error))
+      .error('Failed to call git-token-service issueGitHubSessionCapability');
     return {
       success: false,
       error: { reason: 'rpc_error', message: 'GitHub credential service is unavailable' },

@@ -530,6 +530,58 @@ describe('issueCloudAgentGitHubSessionCapability', () => {
     expectSecretSafeLogs();
     expect(JSON.stringify(result)).not.toContain(BROKER_ERROR_SECRET);
   });
+
+  it('records bounded diagnostics for a typed GitHub denial', async () => {
+    const issueGitHubSessionCapability = vi.fn().mockRejectedValue(
+      Object.assign(new Error('Failed to generate GitHub installation token'), {
+        name: 'GitHubTokenGenerationError',
+        status: 403,
+      })
+    );
+
+    const result = await issueCloudAgentGitHubSessionCapability(
+      createEnv({ issueGitHubSessionCapability }),
+      {
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        outboundContainerId: 'container-test',
+        allowUserAuthorization: false,
+      }
+    );
+
+    expect(result).toEqual({
+      success: false,
+      error: { reason: 'rpc_error', message: 'GitHub credential service is unavailable' },
+    });
+    expect(logger.withFields).toHaveBeenCalledWith({
+      diagnosticEvent: 'git_token_service_rpc_failed',
+      operation: 'issueGitHubSessionCapability',
+      errorName: 'GitHubTokenGenerationError',
+      errorCode: 403,
+    });
+  });
+
+  it('keeps an unrecognized error name and message out of the diagnostic fields', async () => {
+    const issueGitHubSessionCapability = vi.fn().mockRejectedValue(
+      Object.assign(new Error(`upstream rejected ${BROKER_ERROR_SECRET}`), {
+        name: 'SyntheticProviderError',
+      })
+    );
+
+    await issueCloudAgentGitHubSessionCapability(createEnv({ issueGitHubSessionCapability }), {
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'container-test',
+      allowUserAuthorization: false,
+    });
+
+    expect(logger.withFields).toHaveBeenCalledWith({
+      diagnosticEvent: 'git_token_service_rpc_failed',
+      operation: 'issueGitHubSessionCapability',
+      errorName: 'other',
+    });
+    expectSecretSafeLogs();
+  });
 });
 
 describe.each([

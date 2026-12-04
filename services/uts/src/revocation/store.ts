@@ -1,4 +1,6 @@
+import { and, gt, gte, sql } from 'drizzle-orm';
 import type { IdentityStore } from '../db/client';
+import { revocations } from '../db/schema';
 import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entries';
 
 /**
@@ -17,27 +19,31 @@ export type FeedEntriesResult =
   | { status: 'read'; entries: FeedEntry[] }
   | { status: 'too_many'; limit: number };
 
-const COLUMNS = `kind, subject_id AS id,
-  floor(extract(epoch FROM revoked_before) * 1000)::float8 AS revoked_before,
-  floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
-  floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at`;
-
-export const RECENT_FEED_ENTRIES = `SELECT ${COLUMNS} FROM uts.revocations
-  WHERE revoked_at >= $1 AND feed_expires_at > now() LIMIT $2`;
-
-export const ALL_FEED_ENTRIES = `SELECT ${COLUMNS} FROM uts.revocations
-  WHERE feed_expires_at > now() LIMIT $1`;
+const columns = {
+  kind: revocations.kind,
+  id: revocations.subjectId,
+  revoked_before: sql<
+    number | null
+  >`floor(extract(epoch FROM ${revocations.revokedBefore}) * 1000)::float8`,
+  revoked_at: sql<number>`floor(extract(epoch FROM ${revocations.revokedAt}) * 1000)::float8`,
+  expires_at: sql<number>`floor(extract(epoch FROM ${revocations.feedExpiresAt}) * 1000)::float8`,
+};
 
 export async function readFeedEntries(
   store: IdentityStore,
   read: FeedEntriesRead
 ): Promise<FeedEntriesResult> {
-  const limit = FEED_MAX_ENTRIES + 1;
-  const statement =
-    read.kind === 'recent'
-      ? { text: RECENT_FEED_ENTRIES, values: [read.since, limit] }
-      : { text: ALL_FEED_ENTRIES, values: [limit] };
-  const entries = await store.rows(statement, StoredFeedEntrySchema);
+  const live = gt(revocations.feedExpiresAt, sql`now()`);
+  const where =
+    read.kind === 'recent' ? and(gte(revocations.revokedAt, sql`${read.since}`), live) : live;
+  const rows = await store.drizzle(db =>
+    db
+      .select(columns)
+      .from(revocations)
+      .where(where)
+      .limit(FEED_MAX_ENTRIES + 1)
+  );
+  const entries = rows.map(row => StoredFeedEntrySchema.parse(row));
   if (entries.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
   return { status: 'read', entries };
 }

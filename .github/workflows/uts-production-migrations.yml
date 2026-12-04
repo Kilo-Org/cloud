@@ -15,7 +15,7 @@ on:
         type: choice
         options: [status, apply]
       expect_top:
-        description: 'apply only: the next pending migration (NNNN_name, a file in services/uts/migrations on main); the run applies exactly that one. Dispatch one apply per recorded window: CI does not enforce it'
+        description: 'apply only: the next pending migration on main (NNNN_name or drizzle/NNNN_name). Dispatch one apply per recorded window'
         required: false
         type: string
         default: ''

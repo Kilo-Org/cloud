@@ -106,12 +106,19 @@ refuses() {
   printf 'PASS %s\n' "$label"
 }
 
-LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2 >"$fixture/names"
+{
+  LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2
+  jq -r '.entries[1:][] | "drizzle/\(.tag).sql"' drizzle/meta/_journal.json
+} >"$fixture/names"
 expected=$(paste -sd, "$fixture/names")
 sed 's/^/pending /' "$fixture/names" >"$fixture/pending"
 sed 's/^/applied /' "$fixture/names" >"$fixture/applied"
 while IFS= read -r migration; do
-  digest=$(sha256sum "migrations/$migration")
+  if [[ $migration == drizzle/* ]]; then
+    digest=$(sha256sum "$migration")
+  else
+    digest=$(sha256sum "migrations/$migration")
+  fi
   printf '%s|%s\n' "$migration" "${digest%% *}"
 done <"$fixture/names" >"$fixture/expected-ledger"
 awk -F'|' '{ print "applied " $1 " " $2 }' "$fixture/expected-ledger" >"$fixture/status-applied"
@@ -236,15 +243,14 @@ prefix_ledger_unchanged
 refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
 echo 'PASS a bounded apply is refused with the ledger unchanged'
 
-git -C "$fixture/main.git" update-ref refs/heads/main "$(git rev-parse HEAD)"
-gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" \
+gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" --main-files \
   >"$fixture/stdout"
 diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"
 query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
 diff -u "$fixture/expected-ledger" "$fixture/ledger"
 gate --status >"$fixture/stdout"
 diff -u "$fixture/status-applied" "$fixture/stdout"
-echo 'PASS launcher exact suffix apply and TLS ledger readback'
+echo 'PASS launcher applies the exact suffix when main has the same migration manifest'
 
 refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
 gate --expect= --apply >"$fixture/stdout"

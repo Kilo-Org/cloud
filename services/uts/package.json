@@ -17,7 +17,7 @@
     "db:down": "bash scripts/local-db.sh down",
     "db:migrate:local": "tsx scripts/migrate-local.ts",
     "db:check-access": "tsx scripts/check-platform-access.ts",
-    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts/src services/uts/test services/uts/scripts"
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts/src services/uts/test services/uts/scripts services/uts/drizzle.config.ts"
   },
   "dependencies": {
     "@kilocode/secrets-client": "workspace:*",

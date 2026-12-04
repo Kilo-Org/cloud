@@ -318,7 +318,7 @@ export const orgSsoPolicies = uts.table(
       .notNull()
       .defaultNow(),
   },
-  table => [check('org_sso_policies_event_version_check', sql`(event_version >= 0)`)]
+  () => [check('org_sso_policies_event_version_check', sql`(event_version >= 0)`)]
 );
 
 export const ssoConnections = uts.table(
@@ -383,8 +383,8 @@ export const signInMethods = uts.table(
       name: 'sign_in_methods_sso_connection_id_fkey',
     }),
     foreignKey({
-      columns: [table.accountId, table.gatePassId, table.gatePassAction],
-      foreignColumns: [gatePasses.accountId, gatePasses.action, gatePasses.id],
+      columns: [table.gatePassId, table.accountId, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
       name: 'sign_in_methods_gate_pass_fkey',
     }),
     unique('sign_in_methods_provider_subject_key').on(table.provider, table.providerSubject),
@@ -662,8 +662,8 @@ export const thirdPartyConsents = uts.table(
       name: 'third_party_consents_client_id_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.accountId, table.gatePassId, table.gatePassAction],
-      foreignColumns: [gatePasses.accountId, gatePasses.action, gatePasses.id],
+      columns: [table.gatePassId, table.accountId, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
       name: 'third_party_consents_gate_pass_fkey',
     }),
     unique('third_party_consents_gate_pass_key').on(table.gatePassId),
@@ -871,8 +871,8 @@ export const personalAccessTokens = uts.table(
       name: 'personal_access_tokens_account_id_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.accountId, table.gatePassId, table.gatePassAction],
-      foreignColumns: [gatePasses.accountId, gatePasses.action, gatePasses.id],
+      columns: [table.gatePassId, table.accountId, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
       name: 'personal_access_tokens_gate_pass_fkey',
     }),
     unique('personal_access_tokens_token_hash_key').on(table.tokenHash),
@@ -1072,8 +1072,8 @@ export const ciTrustPolicies = uts.table(
       name: 'ci_trust_policies_account_id_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.accountId, table.gatePassId, table.gatePassAction],
-      foreignColumns: [gatePasses.accountId, gatePasses.action, gatePasses.id],
+      columns: [table.gatePassId, table.accountId, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
       name: 'ci_trust_policies_gate_pass_fkey',
     }),
     unique('ci_trust_policies_gate_pass_key').on(table.gatePassId),
@@ -1196,7 +1196,7 @@ export const auditRelayWatermarks = uts.table(
       .notNull()
       .defaultNow(),
   },
-  table => [
+  () => [
     check('audit_relay_watermarks_shard_check', sql`((shard >= 0) AND (shard <= 7))`),
     check('audit_relay_watermarks_last_id_check', sql`(last_id >= 0)`),
     check('audit_relay_watermarks_last_seq_check', sql`(last_seq >= 0)`),
@@ -1497,8 +1497,8 @@ export const deviceCodes = uts.table(
       name: 'device_codes_account_id_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.accountId, table.gatePassId, table.gatePassAction],
-      foreignColumns: [gatePasses.accountId, gatePasses.action, gatePasses.id],
+      columns: [table.gatePassId, table.accountId, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
       name: 'device_codes_gate_pass_fkey',
     }),
     unique('device_codes_device_code_hash_key').on(table.deviceCodeHash),
@@ -1577,8 +1577,8 @@ export const passkeyCredentials = uts.table(
       name: 'passkey_credentials_account_id_fkey',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [table.accountId, table.gatePassId, table.gatePassAction],
-      foreignColumns: [gatePasses.accountId, gatePasses.action, gatePasses.id],
+      columns: [table.gatePassId, table.accountId, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
       name: 'passkey_credentials_gate_pass_fkey',
     }),
     unique('passkey_credentials_credential_id_key').on(table.credentialId),
@@ -1762,7 +1762,7 @@ export const browserSessions = uts.table(
       .where(sql`(status = 'active'::uts.session_status)`),
     index('browser_sessions_cleanup_idx').using(
       'btree',
-      sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at`
+      sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`
     ),
     foreignKey({
       columns: [table.accountId],
@@ -2026,7 +2026,7 @@ export const appAccountEvents = uts.table(
       foreignColumns: [accounts.id],
       name: 'app_account_events_account_id_fkey',
     }).onDelete('cascade'),
-    unique('app_account_events_account_key').on(table.eventType, table.accountId),
+    unique('app_account_events_account_key').on(table.accountId, table.eventType),
     check('app_account_events_event_type_check', sql`(event_type = 'user.created'::text)`),
     check('app_account_events_created_id', sql`((account_id)::text ~ '^uts_[a-z2-7]{26}$'::text)`),
   ]
@@ -2192,7 +2192,7 @@ export const authorityHolds = uts.table(
   },
   table => [
     index('authority_holds_committed_versions_idx')
-      .using('btree', table.subject, table.lastVersion.desc())
+      .using('btree', table.subject, table.lastVersion.desc().nullsFirst())
       .where(sql`(state = 'committed'::text)`),
     uniqueIndex('authority_holds_pending_subject_key')
       .using('btree', table.subject)
@@ -2254,7 +2254,7 @@ export const webAuthorityReadiness = uts.table(
       .notNull()
       .default(sql`0`),
   },
-  table => [
+  () => [
     check(
       'web_authority_readiness_environment_check',
       sql`(environment = ANY (ARRAY['development'::text, 'staging'::text, 'production'::text]))`
@@ -2435,7 +2435,7 @@ export const retiredSandboxSessions = uts.table(
       .notNull()
       .defaultNow(),
   },
-  table => [
+  () => [
     check(
       'retired_sandbox_sessions_sandbox_session_id_check',
       sql`((length(sandbox_session_id) >= 1) AND (length(sandbox_session_id) <= 256))`
@@ -2495,7 +2495,7 @@ export const runtimeDelegationPepperGenerations = uts.table(
     environment: text().primaryKey().notNull(),
     generation: integer().notNull(),
   },
-  table => [
+  () => [
     check(
       'runtime_delegation_pepper_generations_environment_check',
       sql`(environment = ANY (ARRAY['production'::text, 'development'::text]))`
@@ -2577,8 +2577,8 @@ export const workSources = uts.table(
       name: 'work_sources_parent_grant_id_fkey',
     }).onDelete('cascade'),
     unique('work_sources_parent_grant_id_target_derivation_scope_key').on(
-      table.target,
       table.parentGrantId,
+      table.target,
       table.derivationScope
     ),
     check(

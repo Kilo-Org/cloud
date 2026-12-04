@@ -9,7 +9,8 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { userInfo } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir, userInfo } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
@@ -17,8 +18,10 @@ import pg from 'pg';
 import { z } from 'zod';
 import { operatorClientConfig } from './connection.ts';
 import {
+  type Migration,
   applyMigrations,
   loadMigrations,
+  migrationName,
   MigrationLockTimeoutError,
   readAppliedPrefixLength,
 } from './migrator.ts';
@@ -44,6 +47,57 @@ async function mainIsCheckout(url: string, timeout: number): Promise<boolean> {
   ]);
   const main = remote.stdout.split('\t')[0];
   return main !== undefined && main !== '' && main === head.stdout.trim();
+}
+
+/** Automatic runs may apply an unchanged prefix when main has added later migrations. */
+async function mainMigrationsMatch(
+  url: string,
+  timeout: number,
+  local: readonly Migration[]
+): Promise<boolean> {
+  const dir = await mkdtemp(join(tmpdir(), 'uts-main-'));
+  const repo = join(dir, 'git');
+  const git = promisify(execFile);
+  const end = Date.now() + timeout;
+  const run = (args: string[]) =>
+    git('git', args, {
+      timeout: Math.max(1, end - Date.now()),
+      env: { PATH: process.env.PATH },
+    });
+  try {
+    await run([
+      'clone',
+      '--quiet',
+      '--bare',
+      '--depth=1',
+      '--filter=blob:none',
+      '--no-local',
+      '--single-branch',
+      '--branch=main',
+      '--',
+      url,
+      repo,
+    ]);
+    const args = [`--git-dir=${repo}`, `--work-tree=${dir}`];
+    const migrations = 'services/uts/migrations';
+    const drizzle = 'services/uts/drizzle';
+    const trees = await run([...args, 'ls-tree', '-d', '--name-only', 'HEAD', '--', drizzle]);
+    await run([
+      ...args,
+      'restore',
+      '--source=HEAD',
+      '--worktree',
+      '--',
+      migrations,
+      ...(trees.stdout.trim() === drizzle ? [drizzle] : []),
+    ]);
+    const main = await loadMigrations(join(dir, migrations), join(dir, drizzle));
+    return local.every(
+      (entry, index) => entry.name === main[index]?.name && entry.checksum === main[index].checksum
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 const targetSchema = z.strictObject({
@@ -120,15 +174,26 @@ try {
       apply: { type: 'boolean' },
       deadline: { type: 'string' },
       'main-url': { type: 'string' },
+      'main-files': { type: 'boolean' },
+      through: { type: 'string' },
     },
   });
   if (values.status ? values.expect !== undefined || values.apply : values.expect === undefined) {
     throw new Error('Use --status alone or supply --expect with optional --apply');
   }
-  if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
-    throw new Error('--deadline and --main-url bound an apply');
+  const mainFiles = values['main-files'] === true;
+  if (
+    (!values.apply &&
+      (values.deadline !== undefined ||
+        values['main-url'] !== undefined ||
+        mainFiles ||
+        values.through !== undefined)) ||
+    (mainFiles && (values['main-url'] === undefined || values.through !== undefined))
+  ) {
+    throw new Error('Invalid migration approval options');
   }
-  const expected = values.expect ? values.expect.split(',') : [];
+  const expected = values.expect ? z.array(migrationName).parse(values.expect.split(',')) : [];
+  const through = migrationName.optional().parse(values.through);
   const deadline =
     values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
   const mainUrl =
@@ -204,15 +269,22 @@ try {
         if (!matchesExpected(pending)) return false;
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         if (mainUrl !== undefined) {
-          const timeout = deadline === undefined ? 30_000 : deadline - Date.now();
-          if (!(await mainIsCheckout(mainUrl, timeout).catch(() => false))) {
-            return refuse('main has moved since this dispatch; nothing was applied.');
+          const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
+          const agrees = mainFiles
+            ? await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false)
+            : await mainIsCheckout(mainUrl, timeout).catch(() => false);
+          if (!agrees) {
+            return refuse(
+              mainFiles
+                ? 'main has changed the migrations since this commit; nothing was applied.'
+                : 'main has moved since this dispatch; nothing was applied.'
+            );
           }
         }
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         return true;
       };
-      const run = await applyMigrations(client, migrations, approve, deadline);
+      const run = await applyMigrations(client, migrations, approve, deadline, through);
       for (const name of run.applied) console.log(`applied ${name}`);
     }
   } finally {

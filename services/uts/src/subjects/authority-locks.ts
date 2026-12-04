@@ -2,6 +2,12 @@ import { and, eq, type SQL, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, orgMemberships } from '../db/schema';
 
+export function lockSubject(tx: UtsDb, subject: string) {
+  return tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`
+  );
+}
+
 export function lockOrganizationAuthority(tx: UtsDb, orgId: string) {
   return tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`);
 }

@@ -33,8 +33,10 @@ import {
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import { ssoConnection } from '../signin/guided-store';
 import type { ImportContinuity } from './import-continuity';
-import { syncSsoOrganization } from './sso-sync';
+import { lockSubject } from './authority-locks';
+import { syncOrgMembership } from './membership-sync';
 import { freshReadiness } from './readiness-store';
+import { syncSsoOrganization } from './sso-sync';
 
 const READINESS_EXPIRED = Symbol('authority readiness expired');
 const BOUND_REPLACEMENT_LOST = Symbol('bound replacement no longer attested');
@@ -43,12 +45,6 @@ function boundParameters(values: readonly unknown[]) {
   return sql.join(
     values.map(value => sql.param(value)),
     sql`, `
-  );
-}
-
-async function lockSubject(tx: UtsDb, subject: string) {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`
   );
 }
 
@@ -784,23 +780,7 @@ export function identityStoreSubjects(
         : { outcome: row.outcome, feedEntries: row.feed_entries };
     },
 
-    async syncMembership(input) {
-      const row = await one(
-        'SELECT result.outcome, result.feed_entries FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.subject,
-          input.orgId,
-          input.role,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        MembershipRowSchema
-      );
-      return { outcome: row.outcome, feedEntries: row.feed_entries };
-    },
+    syncMembership: input => store.transaction(tx => syncOrgMembership(tx, input)),
 
     syncSsoOrganization: input => syncSsoOrganization(store, input),
 

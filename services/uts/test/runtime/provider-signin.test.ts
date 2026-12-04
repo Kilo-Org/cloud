@@ -33,7 +33,7 @@ it('opens Web signup only after a known-new mailbox and masks a collision', asyn
   const destination = `/authorize?${new URLSearchParams({
     client_id: 'kilo-web',
     redirect_uri: 'http://localhost:3201/api/auth/uts/callback',
-  })}`;
+  }).toString()}`;
   const email = 'matched-user@example.test';
   const signup = lazyImportRefusal(config, 'missing', destination, email);
   expect(signup.status).toBe(303);

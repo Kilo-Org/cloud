@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
-import { parseEnv } from 'node:util';
+import { parseEnv, stripVTControlCharacters } from 'node:util';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
@@ -49,7 +49,7 @@ function launch(name: string, dir: string, bin: string, args: string[], env: Nod
   });
   children.push({ name, process: child });
   const trace = (chunk: Buffer) => {
-    const text = chunk.toString().replace(/\x1b\[[\d;]*m/g, '');
+    const text = stripVTControlCharacters(chunk.toString());
     for (const line of text.split('\n')) {
       const request = line.match(/\b(?:GET|POST) (\/(?:api\/internal\/uts\/sign-in\/resolve|internal\/accounts\/import|api\/auth\/uts\/(?:callback|session)|users\/(?:after-sign-in|continue)|organizations\/new))(?:\?\S*)? (\d{3})\b/);
       if (request) console.log(`${name} ${request[1]} ${request[2]}`);
@@ -423,7 +423,7 @@ try {
       await page.getByLabel('Email address').fill(linkedin.email);
       await page.getByRole('button', { name: 'Email me a sign-in link and code' }).click();
       await page.getByRole('heading', { name: 'Check your email' }).waitFor();
-      const outbox = await fetch(`${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email })}`, {
+      const outbox = await fetch(`${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`, {
         headers: { authorization: `Bearer ${mailFixtureKey}` },
       });
       assert.equal(outbox.status, 200);

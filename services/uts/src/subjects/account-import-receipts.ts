@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { accountImportReceipts, signInMethods } from '../db/schema';
+import { accountImportReceipts, type signInMethods } from '../db/schema';
 
 type Method = Pick<typeof signInMethods.$inferInsert, 'provider' | 'providerSubject'>;
 

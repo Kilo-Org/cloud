@@ -4,7 +4,6 @@ import {
   type ImportContinuityAttestation,
   type ImportContinuityProvider,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
-  UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ENDPOINTS,

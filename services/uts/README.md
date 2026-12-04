@@ -1138,11 +1138,11 @@ provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, 
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
 
-`UTS_BROWSER_SESSIONS=on` serves the `kilo-web` authorization and keeps account creation on Web.
-With `UTS_LAZY_SIGN_IN_IMPORT=on`, an exact provider subject that has not been copied to UTS can
-sign in as its existing Web account. A provider email cannot attach a method. If that email already
-belongs to an account, the issuer directs the user to an existing method or a separate email
-sign-in link. A new identity and email proceed to the ordinary Web signup page.
+`UTS_BROWSER_SESSIONS=on` serves the `kilo-web` authorization. Web remains responsible for account
+creation and method enrollment during account copy. A provider subject not yet present in UTS can
+sign in as its existing Web account only if the exact subject is already linked there. If a new
+subject's email already belongs to an account, the issuer offers an existing sign-in method or a
+separate email sign-in link. A new identity and email proceed to ordinary Web signup.
 
 The loopback browser proof is `scripts/lazy-signin-e2e.ts`. Run it in an isolated checkout with
 egress disabled outside loopback, a local migrated Web database (`UTS_E2E_WEB_DB_URL`), and a

@@ -267,7 +267,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   });
   if (!request) return null;
   const answer =
-    send === production
+    suppliedTransport === undefined
       ? await withWebAuthorityReadiness(
           AbortSignal.timeout(30_000),
           deadline => send(request, deadline),

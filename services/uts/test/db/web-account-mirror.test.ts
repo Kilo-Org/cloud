@@ -311,12 +311,13 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
   await owner.query(`insert into uts.sso_domains (org_id, domain, status, verified_at)
     values ($1,'company.example.test','verified',now())`, [org]);
   const subject = randomUUID();
+  const ssoAuthority = {
+    app_organization_id: org, workos_connection_id: connection, workos_organization_id: externalOrg, role: 'member',
+  } as const;
   const snapshot: Snapshot = {
     ...account(),
     primary_email: 'member@company.example.test',
-    sso_authority: {
-      app_organization_id: org, workos_connection_id: connection, workos_organization_id: externalOrg, role: 'member',
-    },
+    sso_authority: ssoAuthority,
     verified_identities: [{ provider: 'workos', provider_subject: subject, linked_at: linkedAt,
       verified_email: null, workos_connection_id: connection }],
   };
@@ -343,6 +344,59 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
     sessionTokenHash: randomBytes(32), expectedAccount: snapshot.app_user_id,
     network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
   })).resolves.toMatchObject({ outcome: 'signed_in', signedIn: { accountId: snapshot.app_user_id, accountCreated: false } });
+
+  const prepareMembership = async (predecessor: number, role: 'member' | 'admin') => {
+    const accountId = snapshot.app_user_id;
+    const operationId = randomUUID();
+    const sourceVersion = predecessor + 1;
+    const actor = 'system:web';
+    const prepared = await authority.authorityHold({
+      ...caller,
+      action: 'prepare',
+      request: {
+        subject: accountId,
+        intent_id: randomUUID(),
+        predecessor_version: predecessor,
+        mutation_digest: 'a'.repeat(64),
+        effects: [{ kind: 'membership', body: {
+          subject: accountId, app_organization_id: org, role, actor,
+          operation_id: operationId, source_version: sourceVersion,
+        } }],
+      },
+    });
+    if (prepared.outcome !== 'prepared') throw new Error(JSON.stringify(prepared));
+    return {
+      deliver: () => authority.syncMembership({
+        ...caller, subject: accountId, orgId: org, role, actor, operationId, sourceVersion,
+      }),
+      commit: () => authority.authorityHold({
+        ...caller,
+        action: 'commit',
+        request: { subject: accountId, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest },
+      }),
+    };
+  };
+  const initialHold = await prepareMembership(100, 'member');
+  expect(await initialHold.deliver()).toMatchObject({ outcome: 'already_applied' });
+  expect(await initialHold.commit()).toMatchObject({ outcome: 'committed' });
+  const unchanged = { ...snapshot, source_version: 102 };
+  expect(await write(unchanged)).toMatchObject({ outcome: 'imported' });
+
+  const changed: Snapshot = {
+    ...unchanged, source_version: 104, sso_authority: { ...ssoAuthority, role: 'admin' },
+  };
+  const reconcile = () => runWebMirrorImport({
+    environment, rpId, subjects: work => work(app), publish: async () => 'published',
+  }, changed);
+  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
+  const changedHold = await prepareMembership(102, 'admin');
+  expect(await changedHold.deliver()).toMatchObject({ outcome: 'applied' });
+  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
+  expect(await changedHold.commit()).toMatchObject({ outcome: 'committed' });
+  expect(await reconcile()).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(`select role, status, event_version from uts.org_memberships
+    where org_id=$1 and account_id=$2`, [org, snapshot.app_user_id])).rows)
+    .toEqual([{ role: 'admin', status: 'active', event_version: 103n }]);
 });
 
 it('reconciles an attached method where ordinary import only acknowledges the existing ID', async () => {

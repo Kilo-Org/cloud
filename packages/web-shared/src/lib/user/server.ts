@@ -522,6 +522,14 @@ const ScopedLegacyClaims = z.strictObject({
   isNewUser: z.boolean(),
   authProvider: z.string(),
   ssoSourceOrganizationId: z.string().optional(),
+  // Previously issued cookies may carry these claims; they no longer grant any authority.
+  guidedMethodKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  guidedWorkos: z
+    .strictObject({
+      appOrganizationId: z.uuid(),
+      workosOrganizationId: z.string().min(1).max(255),
+    })
+    .optional(),
   iat: z.int(),
   exp: z.int(),
   jti: z.string(),

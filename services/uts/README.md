@@ -2660,7 +2660,9 @@ To refresh an **unapplied** baseline after the legacy chain changes, replay only
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
 Use Kit `pull` with the `uts` and `uts_read` schemas, leaving rolling children out, and reconcile
 the typed schema with that catalog. Replace the unshipped reference artifacts with a fresh
-`generate --name=baseline`, then run
+`generate --name=baseline`. Keep any later snapshot at the journal entry that actually changes
+those tables; do not add generated SQL for a change that the journal already applies. Remove
+the superseded, unapplied marker and run
 `pnpm exec tsx scripts/create-drizzle-baseline.ts > migrations/<final-number>_drizzle_baseline.sql`.
 Land the legacy chain before shipping the marker. If another numbered migration lands before the
 marker is applied, refresh the marker so it follows and pins the new legacy tip. A checkout with

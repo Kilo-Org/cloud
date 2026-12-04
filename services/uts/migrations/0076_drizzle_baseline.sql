@@ -1,4 +1,4 @@
--- Drizzle baseline: 0000_baseline da8077344a0d7a2daf59ab65e4cfe6b34b0f44feadd292eff83ebaaa3180fe24
+-- Drizzle baseline: 0000_baseline f91af71b774b29de1a9a734840a10bda2dca2eabda516a4c61c684a2f722818a
 -- Legacy prefix: 3eb5ebd69d4ef4ffc538abb5a0bf4a46d02ec12b871b8afde63bfa506a1d29c8
 -- This marker asserts the legacy catalog; the Drizzle reference DDL is never executed.
 SET LOCAL search_path = pg_catalog;

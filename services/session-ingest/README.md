@@ -58,18 +58,21 @@ audience `session-ingest` and the exact route scope:
 | `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
 | `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
 
-Production Web holds these grants; staging does not. After verifying the broker rollout, deploy
-Session Ingest with `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` before selecting
-either Web sender. The active-sessions sender uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+Production Web holds these grants; staging does not. Production deploys the receiver strict,
+`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=sts-only`: both routes admit exactly the route-scoped
+`web` STS bearer beside their user proof, and the shared secret is refused. `legacy-and-sts`
+remains selectable only for rollback. The active-sessions sender
+uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
 Scoped rename has independent switches: the receiver requires
 `SESSION_INGEST_UTS_RENAME_NOTIFY=legacy-and-uts` and UTS user admission, and Web requires both
 `SESSION_INGEST_RENAME_SENDER_AUTH=sts` and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
 The scoped rename user bearer must authorize the target session; the service token cannot substitute
-for it. Keep the existing legacy arm during receiver rollout.
+for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and advertise the scoped
+arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.
 
-To roll back, restore the previous Web sender and user issuer settings before restoring
-`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-only`. If scoped rename was enabled, restore its
-previous receiver setting as well.
+To roll back the shared web routes, restore the dual receiver first, then the previous Web sender
+and user issuer settings, and only then `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-only`.
+If scoped rename was enabled, restore its previous receiver setting as well.
 
 ## Cloud Agent Next caller credentials
 

@@ -368,12 +368,6 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ outcome: 'sent' }, { status: 200 });
   }
-  if (result.reason === 'neverbounce_rejected') {
-    return NextResponse.json(
-      { outcome: 'permanent_failure', reason: 'email_verification_rejected' },
-      { status: 422 }
-    );
-  }
   return NextResponse.json(
     { outcome: 'retryable_failure', reason: 'provider_unavailable' },
     { status: 503 }

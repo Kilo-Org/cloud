@@ -495,7 +495,7 @@ describe('private resumable pool notices', () => {
   it('permits explicit retries of a known not-sent result without resending successful targets', async () => {
     const sendEmail = jest
       .fn<() => Promise<SendResult>>()
-      .mockResolvedValueOnce({ sent: false, reason: 'neverbounce_rejected' })
+      .mockResolvedValueOnce({ sent: false, reason: 'provider_not_configured' })
       .mockResolvedValue({ sent: true });
     await runPoolNotifications({ cutoverAt, stateDir, send: false, owners, sendEmail });
     expect(

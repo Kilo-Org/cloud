@@ -10,6 +10,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
+  enrollSelectedGitLabProjects: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
@@ -1733,6 +1734,42 @@ describe('organization review agent router: source branch exclusions', () => {
         ],
       })
     );
+  });
+
+  it('keeps the revision when a settings patch preserves a concurrently written GitLab selection', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'test-model',
+      selectedRepositoryIds: [101],
+      autoConfigureWebhooks: false,
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+
+    // The settings patch reads [101] before the selection write commits, then queues on the row
+    // lock. Its request config keeps the stale [101], but the stored row ends with [202], so the
+    // revision must not move: [202] was not enrolled by this write.
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'org', id: organization.id },
+      platform: 'gitlab',
+      concurrentConfigPatch: { selected_repository_ids: [202] },
+      settingsCall: () =>
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          focusAreas: ['security'],
+        }),
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [202], focus_areas: ['security'] })
+    );
+    expect(stored?.config_revision).toBe(before?.config_revision);
   });
 
   // The Bitbucket save keeps `preserveCodeReviewFeatureSettings` false, so this covers the

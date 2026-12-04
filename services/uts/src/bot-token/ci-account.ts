@@ -94,22 +94,25 @@ export function ensureInternalBotAccount(
 
 export async function handleCiBotAccount(
   request: Request,
-  payerOrganizationId: string | undefined,
+  payerOrganizationIds: ReadonlyArray<string | undefined>,
   verify: ServiceTokenVerifier,
   ensure: ((organizationId: string) => Promise<boolean>) | null
 ): Promise<Response> {
-  const payer = CiBotAccountInputSchema.safeParse({ organizationId: payerOrganizationId });
-  if (!payer.success) return jsonResponse({ error: 'not_found' }, 404);
+  const payers = payerOrganizationIds.flatMap(payerOrganizationId => {
+    const payer = CiBotAccountInputSchema.safeParse({ organizationId: payerOrganizationId });
+    return payer.success ? [payer.data.organizationId] : [];
+  });
+  if (payers.length === 0) return jsonResponse({ error: 'not_found' }, 404);
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
   const input = CiBotAccountInputSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  if (input.data.organizationId !== payer.data.organizationId) {
+  if (!payers.includes(input.data.organizationId)) {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
   try {
     if (ensure !== null) {
-      return (await ensure(payer.data.organizationId))
+      return (await ensure(input.data.organizationId))
         ? jsonResponse({ outcome: 'ensured' }, 200)
         : jsonResponse({ error: 'account_unusable' }, 409);
     }

@@ -623,7 +623,7 @@ export async function handleRequest(
     const binding = identityStoreBinding(env);
     return await handleCiBotAccount(
       request,
-      env.CI_BOT_PAYER_ORGANIZATION_ID,
+      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.BENCH_BOT_PAYER_ORGANIZATION_ID],
       mint.serviceTokens,
       binding.kind === 'ready'
         ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)

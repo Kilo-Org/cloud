@@ -114,6 +114,45 @@ describe('writeGraderUsage', () => {
     ]);
   });
 
+  it('mints the grader token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    const usage = await graderUsage();
+    fetchMock.mockResolvedValueOnce(recorded(usage));
+    const secret = vi.fn(async () => 'secret');
+    const minted: unknown[] = [];
+    const outcome = await writeGraderUsage(
+      {
+        KILO_WEB_API_BASE_URL: 'https://web.test',
+        STS_ENVIRONMENT: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
+        STS: {
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-grader-token',
+                jti: 'jti-grader',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      },
+      usage
+    );
+    expect(outcome.kind).toBe('recorded');
+    expect(headersOfCall(0).get('authorization')).toBe('Bearer sts-grader-token');
+    expect(headersOfCall(0).has('x-internal-api-key')).toBe(false);
+    expect(secret).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }] },
+    ]);
+  });
+
   it('returns unavailable without a request when sts has no STS binding', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const usage = await graderUsage();

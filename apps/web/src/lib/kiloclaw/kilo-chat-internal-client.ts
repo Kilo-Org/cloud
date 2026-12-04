@@ -162,7 +162,9 @@ function secretReadRetryable(error: unknown): boolean | null {
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
 ): Promise<KiloChatSendResult> {
-  const usesSts = KILO_CHAT_SENDER_AUTH === 'sts';
+  // Vercel production always sends only the post-as-user STS token; the switch governs the other
+  // deployments, where `legacy` keeps the shared secret and local development may opt into STS.
+  const usesSts = process.env.VERCEL_ENV === 'production' || KILO_CHAT_SENDER_AUTH === 'sts';
   const destination = readKiloChatDestination(usesSts);
   if (!destination.ok) {
     if (destination.reason === 'disallowed_origin') {
@@ -195,7 +197,7 @@ export async function postMessageAsUser(
   }
 
   const resolved = resolveServiceSenderAuth({
-    auth: KILO_CHAT_SENDER_AUTH,
+    auth: usesSts ? 'sts' : KILO_CHAT_SENDER_AUTH,
     url: baseUrl,
     runtime: process.env,
   });

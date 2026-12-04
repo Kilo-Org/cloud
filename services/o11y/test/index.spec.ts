@@ -14,8 +14,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const TEST_CLIENT_SECRET = 'test-client-secret-value';
-
 function makeWriteDataPointSpy() {
   return { writeDataPoint: vi.fn() };
 }
@@ -53,7 +51,6 @@ function makeTestEnv(overrides?: Partial<Env>): Env {
   return {
     ...STS_ENV,
     STS: stsBundle({
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: TEST_CLIENT_SECRET,
       CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/test-page',
       O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/test-ticket',

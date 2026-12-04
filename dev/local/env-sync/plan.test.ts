@@ -740,6 +740,14 @@ test('leaves the session share signing secret to the strict local profile', () =
   assert.deepEqual(rendered.secrets_store_secrets, []);
 });
 
+test('keeps the session-ingest web routes on the dual receiver locally', () => {
+  const { vars } = renderStrictWorker('services/session-ingest');
+  // The local launcher labels the receiver staging and pins no canonical resource origin, so the
+  // strict production value would answer both web routes with 500 server_misconfigured.
+  assert.equal(vars.STS_ENVIRONMENT, 'staging');
+  assert.equal(vars.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, 'legacy-and-sts');
+});
+
 test('applies generation only to the annotated Secrets Store binding', () => {
   const repo = createAnnotatedSecretRepo({
     rootSecretBinding: `{

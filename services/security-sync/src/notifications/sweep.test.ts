@@ -407,24 +407,58 @@ describe('runSecurityNotificationSweep secrets source', () => {
     }
   );
 
-  it.each([
-    ['development', 'sts'],
-    ['production', 'secrets-store'],
-  ])('dispatches with the STS bundle in %s even with source %s', async (environment, source) => {
+  it('dispatches with the STS bundle in development even with SECRETS_SOURCE=sts', async () => {
     const { db } = createSourceDispatchDb();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
       okBundle({ INTERNAL_API_SECRET: BUNDLE_SECRET })
     );
-    const { env, storeGet, mintTokens } = sourceDispatchEnv(source, getBundle);
+    const { env, storeGet, mintTokens } = sourceDispatchEnv('sts', getBundle);
 
-    const result = await runSecurityNotificationSweep({ ...env, ENVIRONMENT: environment });
+    const result = await runSecurityNotificationSweep({ ...env, ENVIRONMENT: 'development' });
 
     expect(result).toMatchObject({ processed: 1, sent: 1 });
     expect(sentHeader()).toBe(BUNDLE_SECRET);
     expect(getBundle).toHaveBeenCalledOnce();
     expect(storeGet).not.toHaveBeenCalled();
     expect(mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('pins the dispatch credential to STS in production whatever WEB_INTERNAL_AUTH says', async () => {
+    const { db } = createSourceDispatchDb();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const secret = vi.fn(async () => STORE_SECRET);
+    const bundle = vi.fn<BundleBinding['getBundle']>();
+    const mintTokens = vi.fn<MintBinding['mintTokens']>(async request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'sts-dispatch-token',
+        jti: 'jti-dispatch',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://app.test',
+      SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
+      SECRETS_SOURCE: 'secrets-store',
+      ENVIRONMENT: 'production',
+      WEB_INTERNAL_AUTH: 'legacy',
+      INTERNAL_API_SECRET: { get: secret },
+      STS: { getBundle: bundle, mintTokens },
+    });
+
+    expect(result).toMatchObject({ processed: 1, sent: 1 });
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer sts-dispatch-token');
+    expect(headers.has('X-Internal-Secret')).toBe(false);
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(secret).not.toHaveBeenCalled();
+    expect(bundle).not.toHaveBeenCalled();
   });
 
   it('skips dispatch under sts when the bundle cannot serve the name, with no fallback', async () => {

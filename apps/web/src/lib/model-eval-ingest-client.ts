@@ -28,12 +28,13 @@ type ModelEvalSyncRequest = {
 };
 
 /**
- * `MODEL_EVAL_INGEST_SENDER_AUTH` (`service-sender-auth.ts`): `legacy` sends the internal API secret
- * in `x-internal-api-key`, as before (also when unset); explicit `sts` sends only a
- * `model-eval-ingest:internal.call` STS token.
+ * `MODEL_EVAL_INGEST_SENDER_AUTH` (`service-sender-auth.ts`): Vercel production always sends only a
+ * `model-eval-ingest:internal.call` STS token, whatever the switch says. The switch governs the
+ * other deployments only: `legacy` (also when unset) sends the internal API secret in
+ * `x-internal-api-key`, and explicit `sts` sends the token.
  */
 const modelEvalIngestSender = resolveServiceSenderAuth({
-  auth: MODEL_EVAL_INGEST_SENDER_AUTH,
+  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : MODEL_EVAL_INGEST_SENDER_AUTH,
   url: MODEL_EVAL_INGEST_URL,
   runtime: process.env,
 });

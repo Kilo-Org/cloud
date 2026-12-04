@@ -20,13 +20,13 @@ const ENVIRONMENT = 'community-dashboard-cron';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/cron-sync.yml@refs/heads/main`;
 
 const CRON_SECRET = 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET';
-const LOCAL_SECRETS = [
-  'GITHUB_TOKEN',
-  'SUPABASE_SECRET_KEY',
-  'TRIAGE_PASSWORD',
-  'AGENT_API_TOKEN',
-  'SYNC_SECRET',
+/** Read only from /ci/ci-community-dashboard-cron; a same-named /shared value never serves them. */
+const CI_LOCAL_SECRETS = [
+  'COMMUNITY_CONTRIBUTIONS_APP_KEY',
+  'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY',
 ];
+const CI_SECRETS = [...CI_LOCAL_SECRETS, CRON_SECRET];
+const LOCAL_SECRETS = ['SUPABASE_SECRET_KEY', 'TRIAGE_PASSWORD', 'AGENT_API_TOKEN', 'SYNC_SECRET'];
 const DASHBOARD_SECRETS = [...LOCAL_SECRETS, CRON_SECRET];
 
 const DEPLOY_WORKLOAD = 'ci-deploy-community-dashboard';
@@ -96,7 +96,7 @@ function verifier(environment: 'production' | 'staging' = 'production') {
 describe('shipped community dashboard policies', () => {
   it.each([
     [DASHBOARD_WORKLOAD, '/workloads', DASHBOARD_SECRETS],
-    [CI_WORKLOAD, '/ci', [CRON_SECRET]],
+    [CI_WORKLOAD, '/ci', CI_SECRETS],
     [DEPLOY_WORKLOAD, '/ci', [DEPLOY_TOKEN]],
   ])('grants %s only the named production bundle', (workload, root, secrets) => {
     const policy = policyIndex.get('production', workload);
@@ -200,30 +200,64 @@ describe('shipped community dashboard policies', () => {
     expect(sharedOnly.missing).toEqual(LOCAL_SECRETS);
   });
 
-  it('resolves the cron job key from /shared, not from its own /ci folder', () => {
+  it('reads the cron job App key and Supabase key only from its own /ci folder, the cron secret from /shared', () => {
     const policy = policyIndex.get('production', CI_WORKLOAD);
     if (policy === null) throw new Error('Expected a production policy');
+    expect(policy.localOnlySecrets).toEqual(CI_LOCAL_SECRETS);
+
     const path = bundleFolder(policy).path;
     const shared: FolderCopy = {
-      entries: [
-        { path: '/shared', name: CRON_SECRET, value: 'shared-fixture', id: 'shared', version: 1 },
-      ],
+      entries: CI_SECRETS.map(name => ({
+        path: '/shared',
+        name,
+        value: `shared:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
       refused: [],
     };
-    const own: FolderCopy = { entries: [], refused: [] };
-    expect(
-      resolveWorkloadSecrets(
+    const own: FolderCopy = {
+      entries: CI_LOCAL_SECRETS.map(name => ({
         path,
-        [CRON_SECRET],
-        own,
-        shared,
-        policy.aliases,
-        policy.localOnlySecrets
-      )
-    ).toMatchObject({
-      secrets: { [CRON_SECRET]: { value: 'shared-fixture', source: 'shared' } },
-      missing: [],
+        name,
+        value: `local:${name}`,
+        id: `${path}/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const both = resolveWorkloadSecrets(
+      path,
+      CI_SECRETS,
+      own,
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(both.missing).toEqual([]);
+    expect(Object.keys(both.secrets).sort()).toEqual([...CI_SECRETS].sort());
+    for (const name of CI_LOCAL_SECRETS) {
+      expect(both.secrets[name]).toMatchObject({ value: `local:${name}`, source: 'own' });
+    }
+    expect(both.secrets[CRON_SECRET]).toMatchObject({
+      value: `shared:${CRON_SECRET}`,
+      source: 'shared',
     });
+
+    // Without its own folder the two local names are missing even though /shared holds the same
+    // names: a local-only grant never falls through. The cron secret still comes from /shared.
+    own.entries = [];
+    const sharedOnly = resolveWorkloadSecrets(
+      path,
+      CI_SECRETS,
+      own,
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(Object.keys(sharedOnly.secrets)).toEqual([CRON_SECRET]);
+    expect(sharedOnly.secrets[CRON_SECRET]).toMatchObject({ source: 'shared' });
+    expect(sharedOnly.missing).toEqual(CI_LOCAL_SECRETS);
   });
 
   it('serves the deploy token only from its own /ci folder, never /shared', () => {

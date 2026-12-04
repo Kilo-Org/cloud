@@ -302,14 +302,11 @@ Keep dual acceptance during compatibility. Consider removing compatibility only 
 
 An unread claim can resume through native queue redelivery; if the native retry budget is exhausted, there is no automatic redrive.
 
-For the service-binding rollout, use `legacy-and-binding` then
-`CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=binding`; this is an alternative to the STS rollout, not
-a way to switch directly from an active STS sender. Drain any target lacking a live capability,
-prove isolated settlement through the binding, and verify a request really settles on the exact
-deployed versions. Dispatch still includes the legacy token. Before turning off legacy acceptance, verify the full
-legacy drain. To roll back, first restore `legacy-and-binding` if needed, then set the sender to
-`legacy` and verify settlement, with no binding delivery or retry still pending, before removing
-binding acceptance or rolling either Worker back below this change.
+Cloud Agent Next no longer sends execution callbacks over the service binding: its
+`CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST` accepts only `legacy` and `sts`, and `binding` sends
+nothing. The receiver's `legacy-and-binding` and `binding-only` modes still admit a caller that
+binds `cloudflare-webhook-agent-ingest` with `props: { caller: 'cloud-agent-next' }` and a live
+capability, but no sender selects them.
 
 ## Cloudflare Resources
 

@@ -20,12 +20,10 @@ export type CallbackSenderAuthEnv = {
   CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
-  WEBHOOK_AGENT_INGEST?: Pick<Fetcher, 'fetch'>;
   SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
 };
 
 type CallbackSwitch = Extract<keyof CallbackSenderAuthEnv, `CALLBACK_SENDER_AUTH_${string}`>;
-type CallbackBinding = 'WEBHOOK_AGENT_INGEST';
 
 const WEBHOOK_CAPABILITY_HEADER = 'x-webhook-callback-capability';
 const WEBHOOK_CAPABILITY_EXPIRY = 'x-webhook-callback-capability-expires-at';
@@ -45,7 +43,6 @@ type CallbackRoute = {
   legacyHeaders: readonly string[];
   switch: CallbackSwitch;
   webProofHeader?: string;
-  binding?: CallbackBinding;
 };
 
 /**
@@ -93,7 +90,6 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     path: /^\/api\/callbacks\/execution$/,
     legacyHeaders: ['x-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
-    binding: 'WEBHOOK_AGENT_INGEST',
   },
   {
     audience: 'security-auto-analysis',
@@ -131,14 +127,12 @@ export function callbackRouteOf(url: string): CallbackRoute | null {
 
 export type CallbackAuthUnavailableReason =
   | 'invalid_auth'
-  | 'callback_binding_missing'
   | 'webhook_callback_capability_unavailable'
   | StsTokenUnavailableReason;
 
 /** The headers of one callback request, or why it is not sent. */
 export type CallbackAuth =
   | { kind: 'headers'; headers: Record<string, string>; legacyWebhook?: true }
-  | { kind: 'binding'; headers: Record<string, string>; fetcher: Pick<Fetcher, 'fetch'> }
   | {
       kind: 'unavailable';
       reason: CallbackAuthUnavailableReason;
@@ -201,15 +195,6 @@ export async function callbackAuth(
     for (const name in stored) {
       if (name.toLowerCase() === WEBHOOK_CAPABILITY_EXPIRY) delete stored[name];
     }
-  }
-  if (webhookAuth === undefined && configured === 'binding' && route.binding !== undefined) {
-    const fetcher = env[route.binding];
-    if (fetcher === undefined) return { kind: 'unavailable', reason: 'callback_binding_missing' };
-    const headers: Record<string, string> = {};
-    for (const [name, value] of Object.entries(stored)) {
-      if (!route.legacyHeaders.includes(name.toLowerCase())) headers[name] = value;
-    }
-    return { kind: 'binding', headers, fetcher };
   }
   if (webhookAuth === 'legacy') {
     let hasLegacyToken = false;

@@ -862,12 +862,9 @@ describe('UTS browser session routes', () => {
     const state = location.searchParams.get('state') ?? '';
     uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
     const retryable = await callback(
-      new NextRequest(
-        `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
-        {
-          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-        }
-      )
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
     );
     expect(retryable.status).toBe(503);
     await revokeWebSessions(owner.id);

@@ -1582,6 +1582,73 @@ describe('idle workspace disk checkpoint', () => {
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 
+  it('restarts the idle wait when a busy episode longer than one minute ends', async () => {
+    const test = await setup({ heartbeatAck: true });
+    const wrapper = await test.start();
+    const nextHeartbeatAck = async () => {
+      for (;;) {
+        const frame = await wrapper.next(5_000);
+        if (frame === null) throw new Error('Missing heartbeat ack');
+        if (frame.type === 'heartbeat_ack') return;
+      }
+    };
+    const disk = () =>
+      runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
+    const busy = () =>
+      wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
+    const idle = () => wrapper.send({ type: 'heartbeat', active: false, degraded: false });
+
+    await test.idle(wrapper);
+    await nextHeartbeatAck();
+    busy();
+    await nextHeartbeatAck();
+    // The busy period lasted longer than the idle wait: move the fence that
+    // opened it back, which a real busy episode would have produced.
+    await runInDurableObject(test.sandbox, instance => {
+      const current = readWorkspaceSnapshotAllocation(instance['db']);
+      if (current === undefined) throw new Error('Missing workspace disk');
+      writeWorkspaceSnapshotAllocation(instance['db'], {
+        ...current,
+        lastMutationAt: Date.now() - WORKSPACE_SNAPSHOT_IDLE_MS - 30_000,
+      });
+    });
+    await test.alarm();
+    expect(test.captures).toHaveLength(0);
+
+    const idleAt = Date.now();
+    idle();
+    await nextHeartbeatAck();
+    const restored = await disk();
+    expect(restored?.idleConnectionId).toBeTruthy();
+    expect(restored?.lastMutationAt).toBeGreaterThanOrEqual(idleAt);
+
+    // The long busy period must not count toward the idle wait.
+    await test.alarm();
+    expect(test.captures).toHaveLength(0);
+    expect(await test.snapshot()).toBeUndefined();
+
+    await runInDurableObject(test.sandbox, async instance => {
+      const state = await instance.getAllocationState();
+      await instance['writeAllocation'](
+        { ...state, lastActivityAt: Date.now() - WORKSPACE_SNAPSHOT_IDLE_MS - 1 },
+        state
+      );
+      const current = readWorkspaceSnapshotAllocation(instance['db']);
+      if (current !== undefined)
+        writeWorkspaceSnapshotAllocation(instance['db'], {
+          ...current,
+          lastMutationAt: Date.now() - WORKSPACE_SNAPSHOT_IDLE_MS - 1,
+        });
+    });
+    await test.alarm();
+    expect(test.captures).toHaveLength(1);
+    expect(await test.snapshot()).toMatchObject({
+      snapshotId: 'session-snapshot',
+      workspaceId: test.workspaceId,
+    });
+    test.wrappers.forEach(wrapper => wrapper.close());
+  });
+
   it('does not capture while a sibling remains active', async () => {
     const test = await setup();
     const wrapper = await test.start();

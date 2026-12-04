@@ -15,10 +15,13 @@ import {
   UTS_EXACT_MAILBOX_REPLAY,
   UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
+import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
+import { accounts, appAccountEvents } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
+import { freshReadiness } from './readiness-store';
 
 /**
  * The identity-import, authority-sync and subject-operation statements (migration
@@ -240,13 +243,6 @@ const SsoRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-const AppEventRowSchema = z.object({
-  event_id: z.uuid(),
-  account_id: z.string(),
-  primary_email: z.string(),
-  occurred_at: z.date(),
-});
-
 const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
 /** The providers the bulk import statement admits without an additional-provider setting. */
@@ -257,9 +253,6 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   discord: true,
   email: true,
 };
-
-const ReadinessRowSchema = z.object({ ready: z.boolean() });
-const GuidedStatusRowSchema = z.object({ imported: z.boolean().nullable() });
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -306,14 +299,14 @@ export function identityStoreSubjects(
     },
 
     async readGuidedImportStatus(appUserId, environment) {
-      const { imported } = await one(
-        `SELECT CASE WHEN $2::text IS NULL OR uts.bulk_import_ready($2, false) THEN EXISTS (
-           SELECT 1 FROM uts.accounts WHERE id = $1 AND imported_at IS NOT NULL
-         ) END AS imported`,
-        [appUserId, additionalBulkProviders === undefined ? null : environment],
-        GuidedStatusRowSchema
-      );
-      return imported;
+      return await store.drizzle(async db => {
+        const imported = exists(db.select({ id: accounts.id }).from(accounts)
+          .where(and(eq(accounts.id, appUserId), isNotNull(accounts.importedAt))));
+        const expression = additionalBulkProviders === undefined ? imported :
+          sql`CASE WHEN ${exists(freshReadiness(db, environment))} THEN ${imported} END`;
+        const { rows } = await db.execute<{ imported: boolean | null }>(sql`SELECT ${expression} AS imported`);
+        return rows[0].imported;
+      });
     },
 
     async importAccount({
@@ -337,12 +330,8 @@ export function identityStoreSubjects(
             !additionalBulkProviders.includes(identity.provider)
         )
       ) {
-        const readiness = await one(
-          'SELECT uts.bulk_import_ready($1, false) AS ready',
-          [environment],
-          ReadinessRowSchema
-        );
-        return readiness.ready
+        const ready = await store.drizzle(async db => (await freshReadiness(db, environment)).length !== 0);
+        return ready
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
       }
@@ -540,18 +529,19 @@ export function identityStoreSubjects(
     },
 
     async readAppEvents(limit) {
-      const rows = await store.rows(
-        {
-          text: 'SELECT event_id, account_id, primary_email, occurred_at FROM uts.read_app_account_events($1)',
-          values: [limit],
-        },
-        AppEventRowSchema
-      );
+      const rows = await store.drizzle(db => db.select({
+        eventId: appAccountEvents.eventId,
+        accountId: appAccountEvents.accountId,
+        primaryEmail: appAccountEvents.primaryEmail,
+        occurredAt: appAccountEvents.occurredAt,
+      }).from(appAccountEvents)
+        .orderBy(appAccountEvents.occurredAt, appAccountEvents.eventId)
+        .limit(Math.min(Math.max(limit, 1), 100)));
       return rows.map((row): AppUserCreatedEvent => ({
-        event_id: row.event_id,
+        event_id: row.eventId,
         type: 'user.created',
-        occurred_at: row.occurred_at.toISOString(),
-        account: { id: row.account_id, primary_email: row.primary_email },
+        occurred_at: new Date(row.occurredAt).toISOString(),
+        account: { id: row.accountId, primary_email: row.primaryEmail },
       }));
     },
 

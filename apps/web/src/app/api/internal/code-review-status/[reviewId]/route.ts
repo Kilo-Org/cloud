@@ -49,6 +49,10 @@ import {
   updateKiloReviewComment,
   updateCheckRun,
 } from '@/lib/integrations/platforms/github/adapter';
+import {
+  GITHUB_CHECK_RUN_UPDATE_REQUEST,
+  GitHubCheckRunUpdateError,
+} from '@/lib/integrations/platforms/github/check-run-update-error';
 import type { CheckRunConclusion } from '@/lib/integrations/platforms/github/adapter';
 import {
   addReactionToMR,
@@ -197,6 +201,17 @@ type TerminalOwnerResolution = {
 
 function parseCodeReviewPlatform(platform: string): CodeReviewPlatform {
   return CodeReviewPlatformSchema.parse(platform);
+}
+
+/**
+ * Reads the HTTP status GitHub answered with. The check run adapter wraps its
+ * failures with `httpStatus`; a raw Octokit error carries `status`.
+ */
+export function getGitHubFailureStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const record = error as { httpStatus?: unknown; status?: unknown };
+  const status = record.httpStatus ?? record.status;
+  return typeof status === 'number' ? status : undefined;
 }
 
 function getModelNotFoundRuntimeDiagnostics(
@@ -2386,6 +2401,47 @@ export async function POST(
               requestPath: gateCheckError.requestPath,
               reason: gateCheckError.reason,
             });
+          }
+        } else if (reviewPlatform === PLATFORM.GITHUB) {
+          const httpStatus = getGitHubFailureStatus(gateCheckError);
+          const checkRunUpdateFailure =
+            gateCheckError instanceof GitHubCheckRunUpdateError ? gateCheckError : null;
+          const missingCheckRun = checkRunUpdateFailure?.httpStatus === 404;
+          const failureFields = {
+            reviewId,
+            status,
+            checkRunId: String(review.check_run_id ?? ''),
+            // A failure before the PATCH (installation token or authorization)
+            // is not a missing check run and stays reportable.
+            stage: checkRunUpdateFailure ? 'check_run_update' : 'gate_check_setup',
+            request: checkRunUpdateFailure ? GITHUB_CHECK_RUN_UPDATE_REQUEST : null,
+          };
+          if (missingCheckRun) {
+            // The check run, its pull request or its repository was removed or
+            // is no longer visible to the app while the review ran. There is
+            // nothing left to update, so this is expected and stays out of
+            // Sentry; the Axiom event keeps it countable.
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_gate_check_missing',
+                ...failureFields,
+                httpStatus: 404,
+              })
+            );
+          } else {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_gate_check_update_failed',
+                ...failureFields,
+                httpStatus: httpStatus ?? null,
+              })
+            );
+            if (isTerminal) {
+              captureException(gateCheckError, {
+                tags: { source: 'code-review-status-gate-check' },
+                extra: { ...failureFields, httpStatus: httpStatus ?? null },
+              });
+            }
           }
         } else {
           logExceptInTest('[code-review-status] Failed to update PR gate check:', gateCheckError);

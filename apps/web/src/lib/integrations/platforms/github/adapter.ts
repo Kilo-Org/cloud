@@ -29,6 +29,7 @@ import { gitHubEgressFetchForInstallation } from './egress';
 import { createGitHubOctokit } from './octokit';
 import { fetchGitHubBranchRefSha } from './branch-ref';
 import { encodeGitHubPath } from './safe-paths';
+import { GitHubCheckRunUpdateError } from './check-run-update-error';
 
 export type { GitHubAppType } from './app-selector';
 
@@ -2542,12 +2543,28 @@ export async function getCheckRunConclusion(
   }
 }
 
+/** Waits between retries of a check run update that GitHub answered with a 5xx. */
+const CHECK_RUN_UPDATE_RETRY_DELAYS_MS = [250, 750] as const;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isTransientGitHubError(error: unknown): error is { status: number } {
+  return isHttpError(error) && error.status >= 500 && error.status <= 599;
+}
+
 /**
  * Updates an existing GitHub Check Run.
  *
  * Called as the review progresses through its lifecycle:
  * - queued  -> in_progress  (review starts running)
  * - in_progress -> completed (review finishes, with a conclusion)
+ *
+ * A 5xx is a transient GitHub failure and is retried a bounded number of times:
+ * a terminal update that gives up leaves the check unfinished on the pull
+ * request, which blocks merging when the check is required. A 404 is not
+ * retried; the check run or its repository is gone and will not come back.
  */
 export async function updateCheckRun(
   installationId: string,
@@ -2565,7 +2582,7 @@ export async function updateCheckRun(
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
   const octokit = await installationOctokit(installationId, tokenData.token);
 
-  await octokit.checks.update({
+  const request = {
     owner,
     repo,
     check_run_id: checkRunId,
@@ -2574,7 +2591,34 @@ export async function updateCheckRun(
     ...(options.detailsUrl ? { details_url: options.detailsUrl } : {}),
     ...(options.output ? { output: options.output } : {}),
     ...(options.status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
-  });
+  };
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await octokit.checks.update(request);
+      break;
+    } catch (error) {
+      const retryDelay = CHECK_RUN_UPDATE_RETRY_DELAYS_MS[attempt];
+      if (isTransientGitHubError(error) && retryDelay !== undefined) {
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github_check_run_update_retry',
+            checkRunId,
+            httpStatus: error.status,
+            attempt: attempt + 1,
+          })
+        );
+        await sleep(retryDelay);
+        continue;
+      }
+
+      throw new GitHubCheckRunUpdateError(
+        isHttpError(error) ? error.status : undefined,
+        attempt + 1,
+        { cause: error }
+      );
+    }
+  }
 
   logExceptInTest('[updateCheckRun] Updated check run', {
     owner,

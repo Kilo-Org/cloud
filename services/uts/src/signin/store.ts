@@ -4,13 +4,16 @@ import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/cli
 import { AUTH_METHODS, type WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
-
-/**
- * The sign-in statements (migration `0008_passkeys_device_tickets.sql`): browser sessions,
- * WebAuthn challenges and passkeys, step-ups and the device grant. Each call is one SQL statement,
- * a SECURITY DEFINER function that writes its rows and audit row together, or a read. Results
- * arrive as one row whose `outcome` column picks the shape.
- */
+import { exchangeDeviceCode } from './device/exchange-store';
+import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import {
+  completeSignIn,
+  completeStepUp,
+  createChallenge,
+  readAssertion,
+  recordPasskeyFailure,
+  registerPasskey,
+} from './passkey/store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
@@ -258,7 +261,6 @@ export function signInAccess(connectionString: string, context: WaitUntil): Sign
     withIdentityStore(connectionString, context, store => work(identityStoreSignIn(store)));
 }
 
-const bytes = z.instanceof(Uint8Array);
 const amr = z.array(z.enum(AUTH_METHODS)).min(1);
 
 const SessionRowSchema = z.object({
@@ -269,129 +271,6 @@ const SessionRowSchema = z.object({
 });
 
 const SessionEndRowSchema = z.object({ feed_entries: StatementFeedEntriesSchema });
-
-const ChallengeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('created'),
-    account_email: z.string().nullable(),
-    user_handle: bytes.nullable(),
-    credential_ids: z.array(bytes).nullable(),
-    credential_transports: z.array(z.string()).nullable(),
-  }),
-  z.object({ outcome: z.enum(['no_session', 'no_passkey', 'limit_reached']) }),
-]);
-
-const AssertionRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('ok'),
-    passkey_id: z.uuid(),
-    passkey_account: z.string(),
-    public_key: bytes,
-    sign_count: z.bigint(),
-    user_handle: bytes,
-    transports: z.array(z.string()),
-  }),
-  z.object({ outcome: z.enum(['unknown_challenge', 'unknown_passkey']) }),
-]);
-
-const SignInRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('signed_in'),
-    session_id: z.uuid(),
-    session_account: z.string(),
-    signed_in_at: z.date(),
-  }),
-  z.object({
-    outcome: z.enum(['challenge_used', 'counter_conflict', 'account_inactive', 'sso_required']),
-  }),
-]);
-
-const StepUpRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('completed'), step_up_id: z.uuid(), step_up_expires_at: z.date() }),
-  z.object({ outcome: z.enum(['no_session', 'challenge_used', 'counter_conflict']) }),
-]);
-
-const RegistrationRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('registered'), passkey_id: z.uuid() }),
-  z.object({
-    outcome: z.enum([
-      'no_session',
-      'challenge_used',
-      'gate_required',
-      'already_registered',
-      'limit_reached',
-    ]),
-  }),
-]);
-
-const DeviceCodeCreatedRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('created'),
-    code_expires_at: z.date(),
-    interval_seconds: z.number().int().positive(),
-  }),
-  z.object({ outcome: z.literal('user_code_taken') }),
-  z.object({ outcome: z.literal('too_many_pending') }),
-]);
-
-const DeviceCodeReadRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('pending'),
-    account_email: z.string(),
-    code_client_id: z.string(),
-    code_scopes: z.array(z.string()).min(1),
-    code_created_at: z.date(),
-    code_expires_at: z.date(),
-    code_user_agent: z.string().nullable(),
-    code_country: z.string().nullable(),
-    code_city: z.string().nullable(),
-  }),
-  z.object({ outcome: z.enum(['no_session', 'unknown_code', 'too_many_attempts']) }),
-]);
-
-const DeviceDecisionRowSchema = z.object({
-  outcome: z.enum([
-    'approved',
-    'denied',
-    'no_session',
-    'unknown_code',
-    'too_many_attempts',
-    'gate_required',
-  ]),
-});
-
-const DeviceExchangeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    subject_id: z.string(),
-    bound_org_id: z.uuid().nullable(),
-    signed_in_at: z.date(),
-    sign_in_methods: z.array(z.string()).min(1),
-    token_ids: z.array(z.uuid()).min(1),
-    token_scopes: z.array(z.string()).min(1),
-    refresh_expires_at: z.date(),
-  }),
-  z.object({
-    outcome: z.enum([
-      'authorization_pending',
-      'slow_down',
-      'access_denied',
-      'expired_token',
-      'invalid_grant',
-      'invalid_scope',
-      'invalid_target',
-      'dpop_replay',
-    ]),
-  }),
-]);
-
-/** The transports of each listed passkey travel as one comma-joined text per passkey. */
-function descriptors(ids: Uint8Array[] | null, transports: string[] | null): PasskeyDescriptor[] {
-  return (ids ?? []).map((credentialId, index) => {
-    const joined = transports?.[index] ?? '';
-    return { credentialId, transports: joined === '' ? [] : joined.split(',') };
-  });
-}
 
 /** Every sign-in statement over one identity-store connection. */
 export function identityStoreSignIn(store: IdentityStore): SignInStore {
@@ -435,222 +314,17 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       return row.feed_entries;
     },
 
-    async createChallenge(input) {
-      const row = await one(
-        'SELECT * FROM uts.create_webauthn_challenge($1, $2, $3, $4, $5)',
-        [
-          input.ceremony,
-          input.challengeHash,
-          input.rpId,
-          input.sessionTokenHash,
-          input.newUserHandle,
-        ],
-        ChallengeRowSchema
-      );
-      if (row.outcome !== 'created') return { outcome: row.outcome };
-      const passkeys = descriptors(row.credential_ids, row.credential_transports);
-      if (input.ceremony !== 'registration') {
-        return { outcome: 'created', registration: null, passkeys };
-      }
-      if (row.account_email === null || row.user_handle === null) {
-        throw new Error('a registration challenge returned no user');
-      }
-      return {
-        outcome: 'created',
-        registration: { accountEmail: row.account_email, userHandle: row.user_handle },
-        passkeys,
-      };
-    },
+    createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    readAssertion: input => store.drizzle(db => readAssertion(db, input)),
+    completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
+    completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
+    recordPasskeyFailure: (environment, id, ceremony, reason) =>
+      store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
+    registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
-    async readAssertion(input) {
-      const row = await one(
-        'SELECT * FROM uts.read_passkey_assertion($1, $2, $3, $4)',
-        [input.ceremony, input.challengeHash, input.credentialId, input.sessionTokenHash],
-        AssertionRowSchema
-      );
-      if (row.outcome !== 'ok') return { outcome: row.outcome };
-      return {
-        outcome: 'ok',
-        passkeyId: row.passkey_id,
-        accountId: row.passkey_account,
-        publicKey: row.public_key,
-        signCount: row.sign_count,
-        userHandle: row.user_handle,
-        transports: row.transports,
-      };
-    },
-
-    async completeSignIn(input) {
-      const row = await one(
-        'SELECT * FROM uts.complete_passkey_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)',
-        [
-          input.environment,
-          input.challengeHash,
-          input.passkeyId,
-          input.previousCount,
-          input.newCount,
-          input.backedUp,
-          input.sessionTokenHash,
-          input.network.userAgent,
-          input.network.clientIp,
-          input.network.asn,
-          input.network.country,
-          input.network.city,
-        ],
-        SignInRowSchema
-      );
-      if (row.outcome !== 'signed_in') return { outcome: row.outcome };
-      return {
-        outcome: 'signed_in',
-        session: {
-          sessionId: row.session_id,
-          accountId: row.session_account,
-          authTime: row.signed_in_at,
-          amr: ['passkey'],
-        },
-      };
-    },
-
-    async completeStepUp(input) {
-      const row = await one(
-        'SELECT * FROM uts.complete_passkey_step_up($1, $2, $3, $4, $5, $6, $7)',
-        [
-          input.environment,
-          input.challengeHash,
-          input.sessionTokenHash,
-          input.passkeyId,
-          input.previousCount,
-          input.newCount,
-          input.backedUp,
-        ],
-        StepUpRowSchema
-      );
-      if (row.outcome !== 'completed') return { outcome: row.outcome };
-      return { outcome: 'completed', stepUpId: row.step_up_id, expiresAt: row.step_up_expires_at };
-    },
-
-    async recordPasskeyFailure(environment, passkeyId, ceremony, reason) {
-      await store.rows(
-        {
-          text: 'SELECT uts.record_passkey_failure($1, $2, $3, $4)',
-          values: [environment, passkeyId, ceremony, reason],
-        },
-        z.unknown()
-      );
-    },
-
-    async registerPasskey(input) {
-      const row = await one(
-        'SELECT * FROM uts.register_passkey($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        [
-          input.environment,
-          input.challengeHash,
-          input.sessionTokenHash,
-          input.credentialId,
-          input.publicKey,
-          input.signCount,
-          input.aaguid,
-          input.transports,
-          input.backupEligible,
-          input.backedUp,
-          input.name,
-        ],
-        RegistrationRowSchema
-      );
-      if (row.outcome !== 'registered') return { outcome: row.outcome };
-      return { outcome: 'registered', passkeyId: row.passkey_id };
-    },
-
-    async createDeviceCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.create_device_code($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-        [
-          input.deviceCodeHash,
-          input.userCodeHash,
-          input.clientId,
-          input.scopes,
-          input.network.userAgent,
-          input.network.clientIp,
-          input.network.asn,
-          input.network.country,
-          input.network.city,
-        ],
-        DeviceCodeCreatedRowSchema
-      );
-      if (row.outcome !== 'created') return { outcome: row.outcome };
-      return { outcome: 'created', expiresAt: row.code_expires_at, interval: row.interval_seconds };
-    },
-
-    async readDeviceCode(entry) {
-      const row = await one(
-        'SELECT * FROM uts.read_device_code($1, $2, $3)',
-        [entry.userCodeHash, entry.sessionTokenHash, entry.clientIp],
-        DeviceCodeReadRowSchema
-      );
-      if (row.outcome !== 'pending') return { outcome: row.outcome };
-      return {
-        outcome: 'pending',
-        accountEmail: row.account_email,
-        clientId: row.code_client_id,
-        scopes: row.code_scopes,
-        createdAt: row.code_created_at,
-        expiresAt: row.code_expires_at,
-        userAgent: row.code_user_agent,
-        country: row.code_country,
-        city: row.code_city,
-      };
-    },
-
-    async decideDeviceCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.decide_device_code($1, $2, $3, $4, $5, $6)',
-        [
-          input.environment,
-          input.userCodeHash,
-          input.sessionTokenHash,
-          input.clientIp,
-          input.source === 'typed',
-          input.approve,
-        ],
-        DeviceDecisionRowSchema
-      );
-      return row.outcome;
-    },
-
-    async exchangeDeviceCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.exchange_device_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
-        [
-          input.environment,
-          input.deviceCodeHash,
-          input.clientId,
-          input.clientClass,
-          input.proof.jkt,
-          input.proof.jti,
-          input.grantId,
-          input.refreshTokenHash,
-          input.device.label,
-          input.device.platform,
-          input.device.clientIp,
-          input.device.asn,
-          input.device.country,
-          input.device.city,
-          input.scopes,
-          input.resources,
-        ],
-        DeviceExchangeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return {
-        outcome: 'issued',
-        subjectId: row.subject_id,
-        orgId: row.bound_org_id,
-        authTime: row.signed_in_at,
-        amr: row.sign_in_methods,
-        tokenIds: row.token_ids,
-        scopes: row.token_scopes,
-        refreshExpiresAt: row.refresh_expires_at,
-      };
-    },
+    createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
+    readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
+    decideDeviceCode: input => store.transaction(tx => decideDeviceCode(tx, input)),
+    exchangeDeviceCode: input => store.transaction(tx => exchangeDeviceCode(tx, input)),
   };
 }

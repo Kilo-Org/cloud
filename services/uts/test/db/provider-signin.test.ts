@@ -9,6 +9,7 @@ import {
   type FlowIntent,
   type FlowProvider,
   type ProviderIdentity,
+  type CompleteFlowResult,
   type ProviderSignInStore,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
@@ -1250,20 +1251,36 @@ describe('concurrent sign-ins', () => {
         network,
         newAccountId: newAccountId(),
       });
-    // The first sign-in's transaction stays open, holding the address's lock.
-    await firstClient.query('BEGIN');
-    const first = await completion(firstStore, google.flow);
-    const second = completion(secondStore, github.flow);
-    // The second sign-in waits on that lock: the server shows its advisory lock not granted.
-    let waiting = 0;
-    for (let probe = 0; probe < 200 && waiting === 0; probe += 1) {
-      const locks = await owner.query<{ waiting: number }>(
-        `SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+    const firstPid = (await firstClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+      .rows[0].pid;
+    const secondPid = (await secondClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+      .rows[0].pid;
+    const blocked = (pid: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await owner.query<{ waiting: boolean }>(
+            'SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting',
+            [pid]
+          );
+          expect(rows[0].waiting).toBe(true);
+        },
+        { interval: 5, timeout: 500 }
       );
-      waiting = locks.rows[0].waiting;
+    await owner.query('BEGIN');
+    await owner.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))",
+      [email]
+    );
+    const firstPending = completion(firstStore, google.flow);
+    let second: Promise<CompleteFlowResult>;
+    try {
+      await blocked(firstPid);
+      second = completion(secondStore, github.flow);
+      await blocked(secondPid);
+    } finally {
+      await owner.query('COMMIT');
     }
-    expect(waiting).toBe(1);
-    await firstClient.query('COMMIT');
+    const first = await firstPending;
     if (first.outcome !== 'signed_in') throw new Error(first.outcome);
     expect(await second).toMatchObject({
       outcome: 'signed_in',
@@ -1277,26 +1294,35 @@ describe('concurrent sign-ins', () => {
 });
 
 describe('privileges and maintenance', () => {
-  it('leaves the app login no direct write on methods, emails, limits or flows', async () => {
-    const accountId = await insertAccount(owner);
+  it('does not let the app login change identity keys, reset limits or delete codes', async () => {
     expect(
       await sqlStateOf(() =>
-        app.query(
-          `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject) VALUES ($1, 'google', 'x')`,
-          [accountId]
-        )
+        app.query('UPDATE uts.sign_in_methods SET provider_subject = provider_subject WHERE false')
+      )
+    ).toBe('42501');
+    const email = `retained-${randomUUID()}@example.test`;
+    const hash = sha256(email);
+    await store.startEmail({
+      email,
+      emailHash: hash,
+      codeHash: sha256(token()),
+      linkHash: sha256(token()),
+      binderHash: sha256(token()),
+      returnTo: '/',
+    });
+    expect(
+      await sqlStateOf(() => app.query('DELETE FROM uts.email_codes WHERE email_hash = $1', [hash]))
+    ).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.email_code_limits SET purpose = purpose WHERE false')
       )
     ).toBe('42501');
     expect(
-      await sqlStateOf(() => app.query(`DELETE FROM uts.email_codes WHERE purpose = 'sign_in'`))
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.sign_in_flows SET binder_hash = binder_hash WHERE false')
+      )
     ).toBe('42501');
-    expect(
-      await sqlStateOf(() => app.query('UPDATE uts.email_code_limits SET sent_in_hour = 0'))
-    ).toBe('42501');
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.sign_in_flows'))).toBe('42501');
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.network_email_code_failures'))).toBe(
-      '42501'
-    );
   });
 
   it('refuses a return path to another origin in the stored flow', async () => {

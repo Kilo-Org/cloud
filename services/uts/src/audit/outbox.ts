@@ -1,10 +1,12 @@
 import { eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
+import { maintainAttestationRows } from '../attest/statements';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
+import { maintainProviderSignInRows } from '../signin/providers/maintenance';
 import { maintainGuidedAttempts, maintainSubjectOperationRows } from '../subjects/maintenance-store';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
@@ -94,15 +96,17 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
  */
 const ROW_MAINTENANCE = {
   sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
-  provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
+  provider_sign_in_rows: maintainProviderSignInRows,
   guided_attempts: maintainGuidedAttempts,
   subject_operation_rows: maintainSubjectOperationRows,
-  attestation_rows: 'SELECT kind, deleted FROM uts.maintain_attestation_rows()',
+  attestation_rows: maintainAttestationRows,
+  oauth_rows: maintainOAuthRows,
+  third_party_client_rows: maintainThirdPartyClients,
   runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_runtime_delegations()',
   bot_runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_bot_runtime_delegations()',
 } as const;
 
-export type RowMaintenance = keyof typeof ROW_MAINTENANCE | 'oauth_rows' | 'third_party_client_rows';
+export type RowMaintenance = keyof typeof ROW_MAINTENANCE;
 
 /** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
 const END_LONG_TRANSACTIONS = `SELECT pid, login,
@@ -190,8 +194,6 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
-  if (which === 'oauth_rows') return store.transaction(maintainOAuthRows);
-  if (which === 'third_party_client_rows') return store.transaction(maintainThirdPartyClients);
   const maintenance = ROW_MAINTENANCE[which];
   return typeof maintenance === 'string'
     ? store.rows({ text: maintenance, values: [] }, OAuthStepSchema)

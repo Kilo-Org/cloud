@@ -2,10 +2,7 @@ import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 
-/**
- * The attestation statements (migration `0017_mobile_attestation.sql`), one SQL statement each:
- * claim a code's attestation before verifying it, and settle the claim with the result.
- */
+import { claimCodeAttestation, settleCodeAttestation } from './statements';
 
 export type ClaimInput = {
   codeHash: Uint8Array;
@@ -58,81 +55,12 @@ export type AttestationAccess = <Result>(
   work: (store: AttestationStore) => Promise<Result>
 ) => Promise<Result>;
 
-const ClaimRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('claimed'),
-    public_key: z.instanceof(Uint8Array).nullable(),
-    sign_count: z.bigint().nullable(),
-  }),
-  z.object({
-    outcome: z.enum([
-      'attested',
-      'proof_required',
-      'unknown_key',
-      'busy',
-      'refused',
-      'reused',
-      'invalid_grant',
-    ]),
-  }),
-]);
-
-const SettleRowSchema = z.object({
-  outcome: z.enum(['attested', 'refused', 'key_known', 'released', 'stale']),
-});
-
 const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
-    async claim(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.claim_code_attestation($1, $2, $3, $4, $5, $6, $7, $8)',
-          values: [
-            input.codeHash,
-            input.clientId,
-            input.redirectUri,
-            input.codeChallenge,
-            input.dpopJkt,
-            input.claimId,
-            input.proof?.type ?? null,
-            input.proof?.keyId ?? null,
-          ],
-        },
-        ClaimRowSchema
-      );
-      if (row === null) throw new Error('uts.claim_code_attestation returned no row');
-      if (row.outcome !== 'claimed') return { outcome: row.outcome };
-      return {
-        outcome: 'claimed',
-        storedKey:
-          row.public_key === null || row.sign_count === null
-            ? null
-            : { publicKey: row.public_key, signCount: Number(row.sign_count) },
-      };
-    },
-
-    async settle(input) {
-      const { result } = input;
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.settle_code_attestation($1, $2, $3, $4, $5, $6, $7)',
-          values: [
-            input.environment,
-            input.codeHash,
-            input.claimId,
-            result.kind,
-            result.kind === 'attested' ? result.publicKey : null,
-            result.kind === 'attested' ? result.signCount : null,
-            result.kind === 'refused' ? result.reason : null,
-          ],
-        },
-        SettleRowSchema
-      );
-      if (row === null) throw new Error('uts.settle_code_attestation returned no row');
-      return row.outcome;
-    },
+    claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
+    settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
 
     async exempt(input) {
       const row = await store.maybeOne(

@@ -27,12 +27,15 @@ import {
 import { AuthorizationServerMetadataSchema } from './metadata';
 import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
 import {
-  BENCH_CI_BOT_WORKLOAD_PREFIX,
+  GATEWAY_CI_BOTS,
   GATEWAY_CI_BOT_WORKLOADS,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotAccountId,
   isGatewayCiBotWorkload,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
 } from './ci';
+import { InternalBotAccountInputSchema } from './bot-token';
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
@@ -1066,7 +1069,8 @@ describe('the account check contract', () => {
 });
 
 describe('the Gateway CI bot workloads', () => {
-  it('cap the bench jobs at the CI hour and every other CI job at the Gateway lifetime', () => {
+  it('register one exact internal bot per job under the fixed Kilo payer', () => {
+    expect(KILO_CI_BOT_PAYER_ORGANIZATION_ID).toBe('9d278969-5453-4ae3-a51f-a8d2274a7b56');
     expect(GATEWAY_CI_BOT_WORKLOADS).toEqual([
       'ci-kilocode-docs-sync',
       'ci-kilocode-v2-port-tracker',
@@ -1079,24 +1083,33 @@ describe('the Gateway CI bot workloads', () => {
       'ci-handbook-weekly-digest',
       'ci-handbook-kilo-review',
     ]);
-    for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
-      expect(isGatewayCiBotWorkload(workload)).toBe(true);
-      expect(gatewayCiBotMaxLifetimeSeconds(workload)).toBe(
-        workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX) ? 3600 : 600
-      );
-    }
-    const bench = GATEWAY_CI_BOT_WORKLOADS.filter(workload =>
-      workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)
-    );
-    expect(bench).toEqual([
+    const bench = [
       'ci-kilo-bench-eval',
       'ci-kilo-bench-deepswe',
       'ci-kilo-bench-frontier',
       'ci-kilo-bench-smoke',
-    ]);
+    ];
+    for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
+      const bot = GATEWAY_CI_BOTS[workload];
+      expect(isGatewayCiBotWorkload(workload)).toBe(true);
+      expect(bot.accountId).toBe(`bot-internal-${bot.slug}`);
+      expect(bot.accountId.length).toBeLessThanOrEqual(40);
+      expect(bot.email).toBe(`${bot.slug}-internal-bot@kilocode.internal`);
+      expect(gatewayCiBotAccountId(workload)).toBe(bot.accountId);
+      expect(isGatewayCiBotAccountId(bot.accountId)).toBe(true);
+      expect(gatewayCiBotMaxLifetimeSeconds(workload)).toBe(bench.includes(workload) ? 3600 : 600);
+      expect(InternalBotAccountInputSchema.safeParse({ bot: bot.slug }).success).toBe(true);
+    }
+    expect(GATEWAY_CI_BOTS['ci-kilocode-landing-review-bot']).toMatchObject({
+      slug: 'ci-kilocode-landing-review',
+      accountId: 'bot-internal-ci-kilocode-landing-review',
+    });
     expect(isGatewayCiBotWorkload('ci-kilo-bench-unknown')).toBe(false);
-    expect(gatewayCiBotAccountId('94947E28-8963-4217-9D15-DA7C0531023A')).toBe(
-      'bot-ci-94947e28-8963-4217-9d15-da7c0531023a'
-    );
+    expect(gatewayCiBotAccountId('ci-kilo-bench-unknown')).toBeUndefined();
+    expect(gatewayCiBotMaxLifetimeSeconds('ci-kilo-bench-unknown')).toBe(0);
+    expect(isGatewayCiBotAccountId('bot-internal-ci-kilo-bench-unknown')).toBe(false);
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'bouncer-watch' }).success).toBe(true);
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'benchmark' }).success).toBe(true);
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'ci' }).success).toBe(false);
   });
 });

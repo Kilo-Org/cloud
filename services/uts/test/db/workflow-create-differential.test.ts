@@ -1,12 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { BOUNCER_WATCH_BOT, UTS_INTERNAL_BOT_ACCOUNT_PATH } from '@kilocode/uts-contracts';
+import {
+  BOUNCER_WATCH_BOT,
+  GATEWAY_CI_BOTS,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_INTERNAL_BOT_ACCOUNT_PATH,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import {
-  ensureCiBotAccount,
-  ensureInternalBotAccount,
-  handleInternalBotAccount,
-} from '../../src/bot-token/ci-account';
+import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { IdentityStore } from '../../src/db/client';
 import { workSources } from '../../src/workflow-grants/work-source-store';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
@@ -37,60 +38,6 @@ async function blocked(owner: pg.Client, observer: pg.Client, count: number) {
     expect(waiters.count).toBe(count);
   });
 }
-
-it('serializes old and new CI provisions and rechecks the subject after a concurrent retirement', async () => {
-  const owner = await db.connectAsOwner();
-  const oldA = await db.connect('uts_app_a');
-  const oldB = await db.connect('uts_app_b');
-  const observer = await db.connect();
-  const old = (session: pg.Client) => async (org: string) =>
-    (
-      await session.query<{ ensured: boolean }>('select uts.ensure_ci_bot_account($1) as ensured', [
-        org,
-      ])
-    ).rows[0].ensured;
-  const current = (org: string) => ensureCiBotAccount(db.url('uts_app_b'), ctx, org);
-  for (const [first, second] of [
-    [old(oldA), old(oldB)],
-    [current, current],
-    [old(oldA), current],
-    [current, old(oldB)],
-  ]) {
-    for (const retire of [false, true]) {
-      const org = randomUUID();
-      const subject = `bot-ci-${org}`;
-      await owner.query('begin');
-      try {
-        await owner.query('select uts.lock_subject($1)', [subject]);
-        const winner = first(org);
-        await blocked(owner, observer, 1);
-        const outcomes = Promise.all([winner, second(org)]);
-        await blocked(owner, observer, 2);
-        if (retire) {
-          await owner.query(
-            `insert into uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
-            values ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`,
-            [subject]
-          );
-        }
-        await owner.query('commit');
-        expect(await outcomes).toEqual([!retire, !retire]);
-      } finally {
-        await owner.query('rollback');
-      }
-      expect(
-        (
-          await owner.query(
-            `select membership.status, membership.role, membership.event_version
-        from uts.accounts as account join uts.org_memberships as membership on membership.account_id = account.id
-        where account.id = $1`,
-            [subject]
-          )
-        ).rows
-      ).toEqual(retire ? [] : [{ status: 'active', role: 'member', event_version: 0n }]);
-    }
-  }
-});
 
 it('serializes old and new internal provisioning and writes one audit event per attempt', async () => {
   const owner = await db.connectAsOwner();
@@ -343,10 +290,17 @@ it('matches unbound issuance, denial precedence and audit payload across readers
 it('restricts reserved bot provisioning to its fixed identity and matching membership', async () => {
   const owner = await db.connectAsOwner();
   const app = await db.connect('uts_app_a');
-  const org = randomUUID();
-  const bot = `bot-ci-${org}`;
+  const kilo = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+  const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
+  const bot = ciBot.accountId;
   const ensure = (id: string, email: string) =>
     app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
+  const membership = (orgId: string, role: string, eventVersion: number) =>
+    app.query(
+      `insert into uts.org_memberships (org_id,account_id,role,event_version)
+    values ($1,$2,$3,$4)`,
+      [orgId, bot, role, eventVersion]
+    );
   // The same app role registers ordinary accounts through the sign-in flow.
   await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
     rowCount: 1,
@@ -354,25 +308,26 @@ it('restricts reserved bot provisioning to its fixed identity and matching membe
   await expect(ensure('bot-ci-unknown', 'ci-bot-unknown@kilocode.internal')).rejects.toMatchObject({
     code: '42501',
   });
-  await expect(ensure('bot-internal-unknown', 'unknown@kilocode.internal')).rejects.toMatchObject({
-    code: '42501',
-  });
+  await expect(
+    ensure('bot-internal-unknown', 'unknown-internal-bot@kilocode.internal')
+  ).rejects.toMatchObject({ code: '42501' });
+  await expect(
+    ensure(
+      'bot-internal-ci-kilo-bench-unknown',
+      'ci-kilo-bench-unknown-internal-bot@kilocode.internal'
+    )
+  ).rejects.toMatchObject({ code: '42501' });
   await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
-  expect(await ensureCiBotAccount(db.url('uts_app_b'), ctx, org)).toBe(true);
-  await expect(
-    app.query(
-      `insert into uts.org_memberships (org_id,account_id,role,event_version)
-    values ($1,$2,'member',0)`,
-      [randomUUID(), bot]
-    )
-  ).rejects.toMatchObject({ code: '42501' });
-  await expect(
-    app.query(
-      `insert into uts.org_memberships (org_id,account_id,role,event_version)
-    values ($1,$2,'owner',0)`,
-      [org, bot]
-    )
-  ).rejects.toMatchObject({ code: '42501' });
+  await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
+  await expect(membership(randomUUID(), 'member', 0)).rejects.toMatchObject({ code: '42501' });
+  await expect(membership(kilo, 'owner', 0)).rejects.toMatchObject({ code: '42501' });
+  await expect(membership(kilo, 'member', 1)).rejects.toMatchObject({ code: '42501' });
+  await expect(membership(kilo, 'member', 0)).resolves.toMatchObject({ rowCount: 1 });
+  for (const registered of Object.values(GATEWAY_CI_BOTS)) {
+    expect(
+      await ensureInternalBotAccount(db.url('uts_app_b'), ctx, environment, registered.slug)
+    ).toMatchObject({ outcome: 'ensured' });
+  }
   const account = await insertAccount(owner);
   await app.query('begin');
   try {

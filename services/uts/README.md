@@ -823,8 +823,8 @@ the new binding.
 
 A workload that runs as a bot account gets one short-lived UTS access token for that account at
 `POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). The account is either an
-internal bot (`bot-internal-<slug>`, such as the bouncer watch or the auto-routing benchmark) or a
-per-organization product bot (`bot-webhook-<organization uuid>` or `bot-ci-<organization uuid>`).
+internal bot (`bot-internal-<slug>`, such as the bouncer watch, the auto-routing benchmark or one
+of the per-job CI bots) or a per-organization product bot (`bot-webhook-<organization uuid>`).
 It replaces the web app's `/api/internal/bot-token` and its shared
 `BOT_TOKEN_MINT_SECRET`. The wire contract is `bot-token.ts` in `@kilocode/uts-contracts`.
 
@@ -859,12 +859,24 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of it per call.
   The account is an internal bot id or a product bot id (`bot-webhook-<organization uuid>`). A
   workload that calls two services mints one token per audience.
-  The exact GitHub CI workloads for Docs Sync, Port Tracker and Landing Review instead send only
+  The registered per-job GitHub CI workloads instead send only
   `{"audience":"kilo-gateway","scope":"kilo-gateway:inference"}`; UTS derives the account and
-  organization from the workload's policy. These policies must name the CI bot of the configured
-  `CI_BOT_PAYER_ORGANIZATION_ID` and grant no other scope. A Web administrator ensures the bot for
-  that organization through `admin.internalBotUsers.ensureCiBot`, which provisions the Web and UTS
-  records and membership. A blocked or removed account is not re-created by retrying the request.
+  organization from the workload's policy. Each such policy must name that workload's exact
+  registered `bot-internal-<slug>` account in the Kilo organization and grant no other scope; no
+  other workload may claim a registered CI bot account. A Web administrator provisions all ten
+  bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
+  which creates the Web records and ensures the UTS accounts and memberships through
+  `/internal/internal-bot-account`. Provisioning has two gates, and both must be on first:
+  `INTERNAL_BOT_ENSURE_MODE=on` on Web (with admin step-up enabled) and
+  `UTS_INTERNAL_BOT_ENSURE_MODE=on` on this Worker. With the Web gate off the mutation refuses
+  before writing anything; with only the UTS gate off, the Web records and spend caps are
+  created but every UTS account and membership is refused (the route answers 404), so the bots
+  exist in Cloud with no UTS identity. After provisioning, verify every bot's UTS result is
+  `ensured` (the mutation reports one outcome per bot, and its audit row records a
+  `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
+  that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
+  every call is refused `account_inactive` or `membership_denied`. A blocked or removed account
+  is not re-created by retrying the request.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,

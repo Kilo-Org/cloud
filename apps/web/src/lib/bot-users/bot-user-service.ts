@@ -178,7 +178,7 @@ async function ensureBotIsOrgMember(
 
   if (existing) {
     if (requireMemberRole && existing.role !== 'member') {
-      throw new InternalBotUnusableError('CI bot does not have a direct member role');
+      throw new InternalBotUnusableError('Bot does not have a direct member role');
     }
     logExceptInTest('[ensureBotIsOrgMember] Bot is already an org member', {
       botUserId,
@@ -202,7 +202,7 @@ async function ensureBotIsOrgMember(
   if (requireMemberRole && !inserted) {
     const [concurrent] = await membershipQuery;
     if (concurrent?.role !== 'member') {
-      throw new InternalBotUnusableError('CI bot does not have a direct member role');
+      throw new InternalBotUnusableError('Bot does not have a direct member role');
     }
   }
 
@@ -220,7 +220,6 @@ async function ensureBotIsOrgMember(
  */
 export async function ensureBotUserForOrg(organizationId: string, botType: BotType): Promise<User> {
   try {
-    if (botType === 'ci') organizationId = organizationId.toLowerCase();
     const botId = generateBotUserId(organizationId, botType);
     const { user: botUser } = await findOrCreateBotUser(
       {
@@ -228,23 +227,14 @@ export async function ensureBotUserForOrg(organizationId: string, botType: BotTy
         email: generateBotUserEmail(organizationId, botType),
         displayName: getBotDisplayName(botType),
       },
-      botType === 'ci' ? selectUserById : selectBotUserById
+      selectBotUserById
     );
 
-    if (
-      botType === 'ci' &&
-      (!botUser.is_bot ||
-        botUser.is_admin ||
-        isBlockedBotUser(botUser) ||
-        botUser.google_user_email !== generateBotUserEmail(organizationId, botType))
-    ) {
-      throw new InternalBotUnusableError('CI bot identity is unusable');
-    }
     if (isBlockedBotUser(botUser)) {
       throw new Error(`Cannot use blocked bot user ${botId}`);
     }
 
-    await ensureBotIsOrgMember(botUser.id, organizationId, botType === 'ci');
+    await ensureBotIsOrgMember(botUser.id, organizationId);
 
     logExceptInTest('[ensureBotUserForOrg] Bot user is ready', { botId, organizationId });
 
@@ -300,8 +290,14 @@ export async function ensureInternalBotUser(input: {
   if (!user.api_token_pepper?.trim()) {
     throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
   }
+  if (user.is_admin || user.is_super_admin) {
+    throw new InternalBotUnusableError(`Bot user ${id} is staff`);
+  }
+  if (user.google_user_email !== internalBotUserEmail(input.slug)) {
+    throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
+  }
 
-  await ensureBotIsOrgMember(user.id, input.organizationId);
+  await ensureBotIsOrgMember(user.id, input.organizationId, true);
   return { user, created };
 }
 

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE } from '@kilocode/uts-contracts';
+import {
+  GATEWAY_CI_BOTS,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+} from '@kilocode/uts-contracts';
+import { organization_user_limits, organizations } from '@kilocode/db/schema';
 import type * as InternalBotUsersRouterModule from './internal-bot-users-router';
 
 // @swc/jest does not hoist `jest.mock`, so the router must load after these `doMock` calls.
@@ -19,15 +24,24 @@ jest.doMock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(async () => 'uts-service-token'),
 }));
 
+jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+  isAdminStepUpEnabled: jest.fn(() => true),
+}));
+
+jest.doMock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
+  updateOrganizationUserLimit: jest.fn(async () => undefined),
+  insertOrganizationUserLimitIfAbsent: jest.fn(async () => true),
+}));
+
 jest.doMock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
   addAdminAuditMetadata: jest.fn(),
+  setAdminAuditOutcome: jest.fn(),
   setAdminAuditTarget: jest.fn(),
   userActionTarget: jest.fn((id: string) => ({ kind: 'user', id })),
 }));
 
 jest.doMock('@/lib/bot-users/bot-user-service', () => ({
-  ensureBotUserForOrg: jest.fn(async () => ({ id: 'bot-user-id' })),
-  ensureInternalBotUser: jest.fn(),
+  ensureInternalBotUser: jest.fn(async () => ({ user: { id: 'bot-user-id' }, created: true })),
   listInternalBotUsers: jest.fn(),
   InternalBotUnusableError: class InternalBotUnusableError extends Error {},
 }));
@@ -36,119 +50,318 @@ const { adminInternalBotUsersRouter } = jest.requireActual<typeof InternalBotUse
   './internal-bot-users-router'
 );
 
-const CI_PAYER = '1944703b-ea86-4f97-849a-64364a7f21e7';
-const BENCH_PAYER = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
-const OTHER_ORGANIZATION = '87c9c1a9-998d-4f6a-a7de-65e3b05a3b97';
-
 // The `trpc/init` mock turns every procedure into its raw resolver, which the public
 // procedure type (middleware included) cannot express.
-const ensureCiBot = adminInternalBotUsersRouter.ensureCiBot as unknown as (args: {
-  input: { organizationId: string };
-}) => Promise<{ id: string }>;
+type ProvisionResult = {
+  organizationId: string;
+  bots: Array<{
+    bot: string;
+    workload: string;
+    accountId: string;
+    cloud: string;
+    uts: string;
+    limit: string;
+    dailyLimitUsd: number;
+    error?: string;
+  }>;
+};
+const provisionCiBots = adminInternalBotUsersRouter.provisionCiBots as unknown as (args: {
+  input: {
+    limits?: Array<{ bot: string; dailyLimitUsd: number }>;
+    overwriteLimits?: boolean;
+  };
+}) => Promise<ProvisionResult>;
+
 const select = jest.requireMock<{ db: { select: jest.Mock } }>('@kilocode/web-shared/lib/drizzle')
   .db.select;
-const { ensureBotUserForOrg: ensureForOrg } = jest.requireMock<{
-  ensureBotUserForOrg: jest.Mock<
-    (organizationId: string, botType: string) => Promise<{ id: string }>
+const botUserService = jest.requireMock<{
+  ensureInternalBotUser: jest.Mock<
+    (input: {
+      slug: string;
+      displayName: string;
+      organizationId: string;
+    }) => Promise<{ user: { id: string }; created: boolean }>
   >;
+  InternalBotUnusableError: new (message: string) => Error;
 }>('@/lib/bot-users/bot-user-service');
+const ensureInternal = botUserService.ensureInternalBotUser;
+const {
+  updateOrganizationUserLimit: updateLimit,
+  insertOrganizationUserLimitIfAbsent: insertLimitIfAbsent,
+} = jest.requireMock<{
+  updateOrganizationUserLimit: jest.Mock;
+  insertOrganizationUserLimitIfAbsent: jest.Mock<
+    (organizationId: string, userId: string, dailyLimitUsd: number) => Promise<boolean>
+  >;
+}>('@kilocode/web-shared/lib/organizations/organization-usage');
+const { isAdminStepUpEnabled: stepUpEnabled } = jest.requireMock<{
+  isAdminStepUpEnabled: jest.Mock;
+}>('@kilocode/web-shared/lib/config.server');
 const { stsServiceToken: serviceToken } = jest.requireMock<{ stsServiceToken: jest.Mock }>(
   '@kilocode/web-shared/lib/sts-service-tokens'
 );
+const { addAdminAuditMetadata: auditMetadata, setAdminAuditOutcome: setAuditOutcome } =
+  jest.requireMock<{
+    addAdminAuditMetadata: jest.Mock;
+    setAdminAuditOutcome: jest.Mock;
+  }>('@kilocode/web-shared/lib/admin/admin-action-audit');
 const originalFetch = globalThis.fetch;
-const originalEnv = {
-  CI_BOT_PAYER_ORGANIZATION_ID: process.env.CI_BOT_PAYER_ORGANIZATION_ID,
-  BENCH_BOT_PAYER_ORGANIZATION_ID: process.env.BENCH_BOT_PAYER_ORGANIZATION_ID,
-};
+const originalMode = process.env.INTERNAL_BOT_ENSURE_MODE;
 
-function setPayers(ciPayer: string | undefined, benchPayer: string | undefined) {
-  process.env.CI_BOT_PAYER_ORGANIZATION_ID = ciPayer;
-  process.env.BENCH_BOT_PAYER_ORGANIZATION_ID = benchPayer;
-}
+let requireSeats = false;
+let organizationExists = true;
+let hasExistingLimit = false;
 
-function setOrganizationExists(exists: boolean) {
-  const chain = {
-    from: () => chain,
-    where: () => chain,
-    limit: async () => (exists ? [{ id: CI_PAYER }] : []),
-  };
-  select.mockReturnValue(chain);
+function mockSelects() {
+  select.mockImplementation(() => {
+    let table: unknown;
+    const chain = {
+      from: (fromTable: unknown) => {
+        table = fromTable;
+        return chain;
+      },
+      where: () => chain,
+      limit: async () => {
+        if (table === organizations) {
+          return organizationExists
+            ? [{ id: KILO_CI_BOT_PAYER_ORGANIZATION_ID, requireSeats }]
+            : [];
+        }
+        if (table === organization_user_limits) return hasExistingLimit ? [{ id: 1 }] : [];
+        return [];
+      },
+    };
+    return chain;
+  });
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
-  setPayers(CI_PAYER, undefined);
-  setOrganizationExists(true);
-  ensureForOrg.mockResolvedValue({ id: 'bot-user-id' });
+  process.env.INTERNAL_BOT_ENSURE_MODE = 'on';
+  stepUpEnabled.mockReturnValue(true);
+  requireSeats = false;
+  organizationExists = true;
+  hasExistingLimit = false;
+  mockSelects();
+  ensureInternal.mockResolvedValue({ user: { id: 'bot-user-id' }, created: true });
+  insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
   globalThis.fetch = jest.fn(
-    async () => new Response(JSON.stringify({ outcome: 'ensured' }), { status: 200 })
+    async () =>
+      new Response(
+        JSON.stringify({ outcome: 'ensured', accountCreated: true, membershipCreated: true }),
+        { status: 200 }
+      )
   );
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  setPayers(originalEnv.CI_BOT_PAYER_ORGANIZATION_ID, originalEnv.BENCH_BOT_PAYER_ORGANIZATION_ID);
+  process.env.INTERNAL_BOT_ENSURE_MODE = originalMode;
 });
 
-describe('admin internal bot users: ensureCiBot payers', () => {
-  it('provisions the CI bot account for the configured CI payer', async () => {
-    await expect(ensureCiBot({ input: { organizationId: CI_PAYER } })).resolves.toEqual({
-      id: 'bot-user-id',
-    });
-    expect(ensureForOrg).toHaveBeenCalledWith(CI_PAYER, 'ci');
+describe('admin internal bot users: provisionCiBots', () => {
+  it('provisions all ten per-job bots in the fixed Kilo organization', async () => {
+    const result = await provisionCiBots({ input: {} });
+
+    expect(result.organizationId).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
+    expect(result.bots).toHaveLength(10);
+    expect(result.bots.map(bot => bot.accountId)).toEqual(
+      Object.values(GATEWAY_CI_BOTS).map(bot => bot.accountId)
+    );
+    for (const bot of result.bots) {
+      expect(bot.cloud).toBe('created');
+      expect(bot.uts).toBe('ensured');
+      expect(bot.limit).toBe('applied');
+      expect(bot.error).toBeUndefined();
+    }
+    expect(result.bots.find(bot => bot.bot === 'ci-kilocode-publish-version')?.dailyLimitUsd).toBe(
+      0
+    );
+    expect(result.bots.find(bot => bot.bot === 'ci-kilo-bench-eval')?.dailyLimitUsd).toBe(100);
+    expect(result.bots.find(bot => bot.bot === 'ci-kilocode-docs-sync')?.dailyLimitUsd).toBe(20);
+    expect(ensureInternal).toHaveBeenCalledTimes(10);
+    expect(ensureInternal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slug: 'ci-kilocode-landing-review',
+        organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      })
+    );
+    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(10);
+    expect(insertLimitIfAbsent).toHaveBeenCalledWith(
+      KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      'bot-internal-ci-kilocode-publish-version',
+      0
+    );
+    expect(updateLimit).not.toHaveBeenCalled();
     expect(serviceToken).toHaveBeenCalledWith('production', {
       audience: 'uts',
       scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
     });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(10);
     const [url, init] = jest.mocked(globalThis.fetch).mock.calls[0];
-    expect(String(url)).toBe('https://uts.kiloapps.io/internal/ci-bot-account');
-    expect(init?.body).toBe(JSON.stringify({ organizationId: CI_PAYER }));
+    expect(String(url)).toBe('https://uts.kiloapps.io/internal/internal-bot-account');
+    expect(init?.body).toBe(JSON.stringify({ bot: 'ci-kilocode-docs-sync' }));
   });
 
-  it('provisions the CI bot account for the distinct bench payer', async () => {
-    setPayers(CI_PAYER, BENCH_PAYER);
-    await expect(ensureCiBot({ input: { organizationId: BENCH_PAYER } })).resolves.toEqual({
-      id: 'bot-user-id',
+  it('preserves established caps atomically, and overwrite touches only the edited rows', async () => {
+    hasExistingLimit = true;
+    insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
+    const kept = await provisionCiBots({
+      input: { limits: [{ bot: 'ci-kilo-bench-smoke', dailyLimitUsd: 55 }] },
     });
-    expect(ensureForOrg).toHaveBeenCalledWith(BENCH_PAYER, 'ci');
-    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(kept.bots.every(bot => bot.limit === 'kept')).toBe(true);
+    expect(insertLimitIfAbsent).toHaveBeenCalledWith(
+      KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      'bot-internal-ci-kilo-bench-smoke',
+      55
+    );
+    expect(updateLimit).not.toHaveBeenCalled();
+
+    const overwritten = await provisionCiBots({
+      input: {
+        limits: [{ bot: 'ci-kilo-bench-smoke', dailyLimitUsd: 55 }],
+        overwriteLimits: true,
+      },
+    });
+    // Only the one edited row is overwritten; every untouched bot keeps its established cap.
+    expect(updateLimit).toHaveBeenCalledTimes(1);
+    expect(updateLimit).toHaveBeenCalledWith(
+      KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      'bot-internal-ci-kilo-bench-smoke',
+      55
+    );
+    expect(overwritten.bots.find(bot => bot.bot === 'ci-kilo-bench-smoke')?.limit).toBe('applied');
+    expect(
+      overwritten.bots.filter(bot => bot.bot !== 'ci-kilo-bench-smoke' && bot.limit === 'kept')
+    ).toHaveLength(9);
+    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(19);
   });
 
-  it('fails closed before provisioning when no payer is configured', async () => {
-    setPayers(undefined, undefined);
-    await expect(ensureCiBot({ input: { organizationId: CI_PAYER } })).rejects.toMatchObject({
+  it('fails closed before any write when the Kilo organization requires seats', async () => {
+    requireSeats = true;
+    await expect(provisionCiBots({ input: {} })).rejects.toMatchObject({
       code: 'PRECONDITION_FAILED',
     });
-    expect(select).not.toHaveBeenCalled();
-    expect(ensureForOrg).not.toHaveBeenCalled();
+    expect(ensureInternal).not.toHaveBeenCalled();
+    expect(updateLimit).not.toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it('fails closed when both configured payers are the same organization', async () => {
-    setPayers(CI_PAYER.toUpperCase(), CI_PAYER);
-    await expect(ensureCiBot({ input: { organizationId: CI_PAYER } })).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
+  it('fails closed when the Kilo organization is missing', async () => {
+    organizationExists = false;
+    await expect(provisionCiBots({ input: {} })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(ensureInternal).not.toHaveBeenCalled();
+  });
+
+  it('refuses while the ensure mode is off or step-up is disabled', async () => {
+    process.env.INTERNAL_BOT_ENSURE_MODE = 'off';
+    await expect(provisionCiBots({ input: {} })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    process.env.INTERNAL_BOT_ENSURE_MODE = 'on';
+    stepUpEnabled.mockReturnValue(false);
+    await expect(provisionCiBots({ input: {} })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(ensureInternal).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('reports a conflicting Cloud row per bot without adopting or unblocking it', async () => {
+    ensureInternal.mockImplementation(async (input: { slug: string }) => {
+      if (input.slug === 'ci-handbook-kilo-review') {
+        throw new botUserService.InternalBotUnusableError('Bot user is blocked');
+      }
+      return { user: { id: 'bot-user-id' }, created: false };
     });
-    expect(ensureForOrg).not.toHaveBeenCalled();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
-
-  it('refuses an organization that is neither configured payer', async () => {
-    setPayers(CI_PAYER, BENCH_PAYER);
-    await expect(
-      ensureCiBot({ input: { organizationId: OTHER_ORGANIZATION } })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(select).not.toHaveBeenCalled();
-    expect(ensureForOrg).not.toHaveBeenCalled();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
-
-  it('keeps the organization existence check for an allowed payer', async () => {
-    setOrganizationExists(false);
-    await expect(ensureCiBot({ input: { organizationId: CI_PAYER } })).rejects.toMatchObject({
-      code: 'NOT_FOUND',
+    const result = await provisionCiBots({ input: {} });
+    const failed = result.bots.find(bot => bot.bot === 'ci-handbook-kilo-review');
+    expect(failed).toMatchObject({ cloud: 'error', uts: 'skipped', error: 'Bot user is blocked' });
+    expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+    expect(setAuditOutcome).toHaveBeenCalledWith({
+      outcome: 'failure',
+      errorCode: 'batch_incomplete',
     });
-    expect(ensureForOrg).not.toHaveBeenCalled();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(auditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudOk: 9,
+        cloudFailed: 1,
+        limitOk: 9,
+        limitFailed: 0,
+        utsOk: 9,
+        utsFailed: 0,
+      })
+    );
+  });
+
+  it('records a failure audit outcome with per-stage counts for a UTS conflict, UI response unchanged', async () => {
+    globalThis.fetch = jest.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      const body = JSON.parse(String(init?.body)) as { bot: string };
+      return body.bot === 'ci-kilo-bench-frontier'
+        ? new Response(JSON.stringify({ error: 'account_unusable' }), { status: 409 })
+        : new Response(
+            JSON.stringify({ outcome: 'ensured', accountCreated: false, membershipCreated: false }),
+            { status: 200 }
+          );
+    });
+    const result = await provisionCiBots({ input: {} });
+    expect(result.bots).toHaveLength(10);
+    expect(result.bots.find(bot => bot.bot === 'ci-kilo-bench-frontier')).toMatchObject({
+      cloud: 'created',
+      limit: 'applied',
+      uts: 'error',
+    });
+    expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+    expect(setAuditOutcome).toHaveBeenCalledWith({
+      outcome: 'failure',
+      errorCode: 'batch_incomplete',
+    });
+    expect(auditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudOk: 10,
+        cloudFailed: 0,
+        limitOk: 10,
+        limitFailed: 0,
+        utsOk: 9,
+        utsFailed: 1,
+      })
+    );
+  });
+
+  it('records no failure outcome when the whole batch provisions', async () => {
+    await provisionCiBots({ input: {} });
+    expect(setAuditOutcome).not.toHaveBeenCalled();
+    expect(auditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudOk: 10,
+        cloudFailed: 0,
+        limitOk: 10,
+        limitFailed: 0,
+        utsOk: 10,
+        utsFailed: 0,
+      })
+    );
+  });
+
+  it('keeps the legacy ensure input to the two fixed bots only', () => {
+    const { EnsureInternalBotInputSchema } = jest.requireActual<
+      typeof InternalBotUsersRouterModule
+    >('./internal-bot-users-router');
+    expect(EnsureInternalBotInputSchema.safeParse({ bot: 'bouncer-watch' }).success).toBe(true);
+    expect(EnsureInternalBotInputSchema.safeParse({ bot: 'benchmark' }).success).toBe(true);
+    for (const slug of Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug)) {
+      expect(EnsureInternalBotInputSchema.safeParse({ bot: slug }).success).toBe(false);
+    }
+  });
+
+  it('refuses a reserved CI slug in the generic create, before any lookup or write', async () => {
+    const create = adminInternalBotUsersRouter.create as unknown as (args: {
+      input: { slug: string; displayName: string; organizationId: string };
+    }) => Promise<unknown>;
+    for (const slug of ['ci-kilocode-docs-sync', 'ci-kilocode-landing-review']) {
+      await expect(
+        create({
+          input: { slug, displayName: 'Sneaky', organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(select).not.toHaveBeenCalled();
+    expect(ensureInternal).not.toHaveBeenCalled();
   });
 });

@@ -1,10 +1,11 @@
 import { and, eq, exists, sql } from 'drizzle-orm';
+import { isGatewayCiBotAccountId } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../db/client';
 import { revocations, subjectTombstones } from '../db/schema';
 
 export function botAccountRevoked(tx: UtsDb, accountId: string) {
   const ensurable =
-    /^bot-ci-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(accountId) ||
+    isGatewayCiBotAccountId(accountId) ||
     accountId === 'bot-internal-benchmark' ||
     accountId === 'bot-internal-bouncer-watch';
   const feed = exists(

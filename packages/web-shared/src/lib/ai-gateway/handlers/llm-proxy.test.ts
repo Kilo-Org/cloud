@@ -186,6 +186,8 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  gatewayCiBotAccountId,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_AUDIENCE,
   UTS_FEED_READ_SCOPE,
@@ -1589,11 +1591,11 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       );
     });
 
-    it('uses the signed CI bot payer and live membership only for chat', async () => {
-      const organizationId = randomUUID();
-      const botId = `bot-ci-${organizationId}`;
-      const bot = { ...user, id: botId, is_bot: true };
+    it('uses the signed per-job CI bot and live membership on every inference route', async () => {
+      const organizationId = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       const workload = 'ci-kilocode-landing-review-bot';
+      const botId = gatewayCiBotAccountId(workload) ?? '';
+      const bot = { ...user, id: botId, is_bot: true };
       await runWithDualMode(async () => {
         const member = jest.mocked(hasEffectiveOrganizationAccess);
         jest.mocked(findUserById).mockResolvedValue(bot);
@@ -1668,8 +1670,19 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
               )
             )
           ).status
-        ).toBe(403);
-        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
+        ).toBe(200);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(
+                { ...makeBody(), max_tokens: 100 },
+                { authorization: `Bearer ${token}` },
+                '/messages'
+              )
+            )
+          ).status
+        ).toBe(200);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls + 2);
       });
     });
 

@@ -12,6 +12,7 @@ import {
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   isGatewayCiClientId,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
@@ -86,6 +87,7 @@ export type GatewayChatContext = {
   allowBot?: boolean;
   allowBotRuntime?: boolean;
   allowCi?: boolean;
+  allowCiBot?: boolean;
   watch?: boolean;
 };
 
@@ -210,9 +212,9 @@ export async function decideGatewayUtsAccess(
     const organizationId = org === null ? null : canonicalUuid(org);
     if (
       !ci ||
-      !ci.allowCi ||
-      organizationId === null ||
-      subject !== gatewayCiBotAccountId(organizationId) ||
+      !(ci.allowCi || ci.allowCiBot) ||
+      organizationId !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
+      subject !== gatewayCiBotAccountId(clientId) ||
       claims.req !== clientId ||
       actor !== null ||
       claims.scope !== SCOPE ||

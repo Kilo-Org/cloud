@@ -3,7 +3,10 @@ import type { RuntimeHandleBinding } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import { issueRuntimeHandle, verifyRuntimeHandle } from '../../src/local-credentials/runtime-handle-store';
+import {
+  issueRuntimeHandle,
+  verifyRuntimeHandle,
+} from '../../src/local-credentials/runtime-handle-store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -62,7 +65,11 @@ function issueLegacy(binding: RuntimeHandleBinding, hash: Buffer, previous: Buff
 }
 
 describe.each(['legacy', 'drizzle'])('UTS runtime handles (%s)', arm => {
-  async function issue(binding: RuntimeHandleBinding, hash: Buffer, previous: Buffer | null = null) {
+  async function issue(
+    binding: RuntimeHandleBinding,
+    hash: Buffer,
+    previous: Buffer | null = null
+  ) {
     if (arm === 'legacy') return issueLegacy(binding, hash, previous);
     const row = await new IdentityStore(app).transaction(tx =>
       issueRuntimeHandle(tx, 'development', hash, previous, binding)

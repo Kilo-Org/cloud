@@ -1,10 +1,6 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
--- These selectors still back the legacy writers during the rollback window.
-REVOKE EXECUTE ON FUNCTION uts.live_feed_entries(uts.revocation_kind, text),
-  uts.selected_org_mcp_grant_is_current(text, uuid, text, uuid, text) FROM uts_app;
---> statement-breakpoint
 DROP FUNCTION uts.lock_credential_account(text, boolean),
   uts.lock_credential_member(uuid, text, boolean, boolean, boolean),
   uts.lock_session_ingest_mint_parent(uuid),

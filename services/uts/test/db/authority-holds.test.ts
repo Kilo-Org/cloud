@@ -383,9 +383,15 @@ it('does not commit a stale membership removal or change the newer access', asyn
     "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 8)",
     [racingOrg, subject]
   );
-  const ref = await heldReference({ ...batch, effects: [{
-    ...membership, body: { ...membership.body, app_organization_id: racingOrg },
-  }] });
+  const ref = await heldReference({
+    ...batch,
+    effects: [
+      {
+        ...membership,
+        body: { ...membership.body, app_organization_id: racingOrg },
+      },
+    ],
+  });
   await owner.query(
     'UPDATE uts.org_memberships SET event_version = 10 WHERE org_id = $1 AND account_id = $2',
     [racingOrg, subject]

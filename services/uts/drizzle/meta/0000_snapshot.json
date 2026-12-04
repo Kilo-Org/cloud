@@ -1,5 +1,5 @@
 {
-  "id": "13e175b8-9270-4b98-8d2e-d3fb88cdf236",
+  "id": "c06f1191-5159-43b1-a381-35c7dc0e67b0",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2354,6 +2354,146 @@
           "value": "(((status = 'active'::uts.session_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.session_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))"
         }
       },
+      "isRLSEnabled": false
+    },
+    "uts.discord_run_stream_tickets": {
+      "name": "discord_run_stream_tickets",
+      "schema": "uts",
+      "columns": {
+        "ticket_hash": {
+          "name": "ticket_hash",
+          "type": "bytea",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "discord_run_stream_ticket_run_idx": {
+          "name": "discord_run_stream_ticket_run_idx",
+          "columns": [
+            {
+              "expression": "run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "discord_run_stream_tickets_run_id_fkey": {
+          "name": "discord_run_stream_tickets_run_id_fkey",
+          "tableFrom": "discord_run_stream_tickets",
+          "tableTo": "discord_run_streams",
+          "schemaTo": "uts",
+          "columnsFrom": [
+            "run_id"
+          ],
+          "columnsTo": [
+            "run_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "discord_run_stream_tickets_ticket_hash_check": {
+          "name": "discord_run_stream_tickets_ticket_hash_check",
+          "value": "(octet_length(ticket_hash) = 32)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "uts.discord_run_streams": {
+      "name": "discord_run_streams",
+      "schema": "uts",
+      "columns": {
+        "run_id": {
+          "name": "run_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "reference": {
+          "name": "reference",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "kilo_session_id": {
+          "name": "kilo_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payer_id": {
+          "name": "payer_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payer_org": {
+          "name": "payer_org",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "discord_run_streams_run_id_fkey": {
+          "name": "discord_run_streams_run_id_fkey",
+          "tableFrom": "discord_run_streams",
+          "tableTo": "bot_runtime_delegations",
+          "schemaTo": "uts",
+          "columnsFrom": [
+            "run_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "discord_run_streams_reference_key": {
+          "name": "discord_run_streams_reference_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "reference"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "uts.dpop_proofs": {
@@ -7453,6 +7593,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "selected_sso_activation": {
+          "name": "selected_sso_activation",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -7551,6 +7697,10 @@
         "third_party_consents_status_shape": {
           "name": "third_party_consents_status_shape",
           "value": "((status = 'revoked'::uts.credential_status) = (revoked_at IS NOT NULL))"
+        },
+        "third_party_consent_selected_sso_shape": {
+          "name": "third_party_consent_selected_sso_shape",
+          "value": "CASE\n    WHEN ('kilo-mcp:cloud-agent.pending-interactions.read'::text = ANY ((scopes)::text[])) THEN ((org_id IS NOT NULL) AND (selected_sso_activation IS NOT NULL) AND ((scopes)::text[] = ARRAY['kilo-mcp:cloud-agent.pending-interactions.read'::text]))\n    ELSE (selected_sso_activation IS NULL)\nEND"
         }
       },
       "isRLSEnabled": false
@@ -7646,6 +7796,24 @@
         "denied_audited_at": {
           "name": "denied_audited_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "selected_sso_browser_session_id": {
+          "name": "selected_sso_browser_session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "selected_sso_connection": {
+          "name": "selected_sso_connection",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "selected_sso_organization": {
+          "name": "selected_sso_organization",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         }
@@ -7758,6 +7926,10 @@
         "third_party_grant_families_status_shape": {
           "name": "third_party_grant_families_status_shape",
           "value": "(((status = 'active'::uts.grant_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.grant_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))"
+        },
+        "third_party_selected_sso_shape": {
+          "name": "third_party_selected_sso_shape",
+          "value": "((num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 0)))"
         }
       },
       "isRLSEnabled": false
@@ -8670,6 +8842,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "source_bound": {
+          "name": "source_bound",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {

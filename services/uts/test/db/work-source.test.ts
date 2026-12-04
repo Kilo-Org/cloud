@@ -66,9 +66,17 @@ async function membership(account: string, org: string, role: string) {
 
 async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = randomBytes(32)) {
   return workSources(db.url('uts_app_a'), { waitUntil: () => undefined }).create({
-    environment, handleHash: hash, assertion: { jti, jkt, expiresAt: new Date(Date.now() + 300_000) },
-    purpose: source.purpose, requestingWorkload: source.actor, scopes: [source.scope], orgId: source.org,
-    source: source.kind, subjectAudience: source.audience, target: source.target, principal: source.principal,
+    environment,
+    handleHash: hash,
+    assertion: { jti, jkt, expiresAt: new Date(Date.now() + 300_000) },
+    purpose: source.purpose,
+    requestingWorkload: source.actor,
+    scopes: [source.scope],
+    orgId: source.org,
+    source: source.kind,
+    subjectAudience: source.audience,
+    target: source.target,
+    principal: source.principal,
   });
 }
 
@@ -379,12 +387,17 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   const { hash } = await browserAuthority(await insertAccount(owner));
   const grant = await enrolled(hash);
   const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
-  const revoke = (actor: string, target: string) => store.revoke({ environment, actor, grantId: grant, target });
+  const revoke = (actor: string, target: string) =>
+    store.revoke({ environment, actor, grantId: grant, target });
   async function legacyRevoke(actor: string, target: string) {
     const { rows } = await app.query<{ outcome: string; feed_entries: unknown }>(
-      'SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [environment, actor, grant, target]
+      'SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)',
+      [environment, actor, grant, target]
     );
-    return { outcome: rows[0].outcome, feed_entries: StatementFeedEntriesSchema.parse(rows[0].feed_entries) };
+    return {
+      outcome: rows[0].outcome,
+      feed_entries: StatementFeedEntriesSchema.parse(rows[0].feed_entries),
+    };
   }
   expect(await revoke('web', review.target)).toEqual(await legacyRevoke('web', review.target));
   expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
@@ -398,8 +411,11 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
     feed_entries: [{ kind: 'workflow_grant', id: grant, revokedBefore: null }],
   });
   expect(first).toEqual(await legacyRevoke(review.actor, review.target));
-  const { rows } = await owner.query(`SELECT feed_expires_at - revoked_at = interval '20 minutes' AS lifetime
-    FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1`, [grant]);
+  const { rows } = await owner.query(
+    `SELECT feed_expires_at - revoked_at = interval '20 minutes' AS lifetime
+    FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1`,
+    [grant]
+  );
   expect(rows).toEqual([{ lifetime: true }]);
   expect(await revoke(review.actor, review.target)).toEqual(first);
   expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
@@ -414,18 +430,36 @@ it('derives an exact idempotent child from an active root, never from another ch
   };
   const run = { ...review, target: `review-attempt:${randomUUID()}` };
   const root = await enrolled(hash, installation);
-  expect(await sqlStateOf(() => app.query(
-    `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`, [root]
-  ))).toBe('23514');
-  expect((await owner.query('SELECT kind FROM uts.revocations WHERE subject_id = $1', [root])).rows)
-    .toEqual([]);
+  expect(
+    await sqlStateOf(() =>
+      app.query(
+        `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`,
+        [root]
+      )
+    )
+  ).toBe('23514');
+  expect(
+    (await owner.query('SELECT kind FROM uts.revocations WHERE subject_id = $1', [root])).rows
+  ).toEqual([]);
   const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
-  const candidate = UTS_EXCHANGE_POLICY[review.actor]?.find(rule => rule.source !== 'access_token' && rule.targetScope === review.scope);
-  if (candidate === undefined || candidate.source === 'access_token') throw new Error('Missing review exchange rule');
+  const candidate = UTS_EXCHANGE_POLICY[review.actor]?.find(
+    rule => rule.source !== 'access_token' && rule.targetScope === review.scope
+  );
+  if (candidate === undefined || candidate.source === 'access_token')
+    throw new Error('Missing review exchange rule');
   const rule = candidate;
-  async function derive(grant: string, source = run, env: 'development' | 'production' = environment) {
-    return store.derive({ environment: env, grantId: grant, actor: source.actor,
-      rule: { ...rule, targetScope: source.scope }, target: source.target });
+  async function derive(
+    grant: string,
+    source = run,
+    env: 'development' | 'production' = environment
+  ) {
+    return store.derive({
+      environment: env,
+      grantId: grant,
+      actor: source.actor,
+      rule: { ...rule, targetScope: source.scope },
+      target: source.target,
+    });
   }
 
   expect(await derive(root, { ...run, actor: 'web' })).toBeNull();
@@ -440,9 +474,19 @@ it('derives an exact idempotent child from an active root, never from another ch
   for (const legacyFirst of [true, false]) {
     const competing = { ...run, target: `review-attempt:${randomUUID()}` };
     const legacy = async () => {
-      const { rows: [row] } = await app.query<{ grant_id: string | null }>(
+      const {
+        rows: [row],
+      } = await app.query<{ grant_id: string | null }>(
         'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
-        [environment, root, review.actor, rule.purpose, rule.targetScope, rule.source, competing.target]
+        [
+          environment,
+          root,
+          review.actor,
+          rule.purpose,
+          rule.targetScope,
+          rule.source,
+          competing.target,
+        ]
       );
       return row.grant_id;
     };
@@ -455,9 +499,12 @@ it('derives an exact idempotent child from an active root, never from another ch
       `SELECT source.parent_grant_id, grant_row.allowed_scopes, count(audit.id)::int AS audit_count
        FROM uts.work_sources AS source JOIN uts.workflow_grants AS grant_row ON grant_row.id = source.grant_id
        JOIN uts.audit_events AS audit ON audit.event #>> '{data,attributes,grantId}' = grant_row.id::text
-       WHERE source.target = $1 GROUP BY source.parent_grant_id, grant_row.allowed_scopes`, [competing.target]
+       WHERE source.target = $1 GROUP BY source.parent_grant_id, grant_row.allowed_scopes`,
+      [competing.target]
     );
-    expect(rows).toEqual([{ parent_grant_id: root, allowed_scopes: [rule.targetScope], audit_count: 1 }]);
+    expect(rows).toEqual([
+      { parent_grant_id: root, allowed_scopes: [rule.targetScope], audit_count: 1 },
+    ]);
   }
   expect(await derive(child)).toBeNull();
   expect(await exchange(child, run)).toMatchObject({
@@ -472,9 +519,18 @@ it('derives an exact idempotent child from an active root, never from another ch
     target: run.target,
     resolvedSubject: null,
   };
-  expect(await store.findRoot({ ...lookup, grantId: root })).toEqual({ target: installation.target, org_id: null });
-  expect(await store.exchange({ ...lookup, linkValidated: false })).toMatchObject({ outcome: 'validate_link', parent_grant_id: root });
-  expect(await store.exchange({ ...lookup, linkValidated: true })).toMatchObject({ outcome: 'issued', parent_grant_id: root });
+  expect(await store.findRoot({ ...lookup, grantId: root })).toEqual({
+    target: installation.target,
+    org_id: null,
+  });
+  expect(await store.exchange({ ...lookup, linkValidated: false })).toMatchObject({
+    outcome: 'validate_link',
+    parent_grant_id: root,
+  });
+  expect(await store.exchange({ ...lookup, linkValidated: true })).toMatchObject({
+    outcome: 'issued',
+    parent_grant_id: root,
+  });
   expect(await exchange(child, run, null, true)).toMatchObject({
     outcome: 'issued',
     parent_grant_id: root,
@@ -548,8 +604,14 @@ it('derives an exact idempotent child from an active root, never from another ch
   expect(await exchange(otherChild, newerRun, null, true)).toMatchObject({
     outcome: 'invalid_grant',
   });
-  expect(await store.exchange({ ...lookup, grantId: otherChild, target: newerRun.target, linkValidated: true }))
-    .toEqual({ outcome: 'invalid_grant' });
+  expect(
+    await store.exchange({
+      ...lookup,
+      grantId: otherChild,
+      target: newerRun.target,
+      linkValidated: true,
+    })
+  ).toEqual({ outcome: 'invalid_grant' });
 });
 
 it('binds bot exchange and revocation to each consenting member and the exact installation', async () => {

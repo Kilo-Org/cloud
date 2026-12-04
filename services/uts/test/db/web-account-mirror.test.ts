@@ -104,3 +104,61 @@ it('orders block/unblock and does not restore an erased subject', async () => {
     .toEqual([{ reason: 'account_deleted' }]);
   expect((await owner.query('select id from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
+
+it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const { rows: [bound] } = await owner.query<{ id: string }>(
+    'insert into uts.sso_connections (org_id, workos_organization_id, workos_connection_id) values ($1,$2,$3) returning id',
+    [org, externalOrg, connection]
+  );
+  await owner.query(`insert into uts.org_sso_policies (org_id, enforcement, event_version) values ($1,'required',1)`, [org]);
+  await owner.query(`insert into uts.sso_domains (org_id, domain, status, verified_at)
+    values ($1,'company.example.test','verified',now())`, [org]);
+  const subject = randomUUID();
+  const snapshot: Snapshot = {
+    ...account(),
+    primary_email: 'member@company.example.test',
+    sso_authority: {
+      app_organization_id: org, workos_connection_id: connection, workos_organization_id: externalOrg, role: 'member',
+    },
+    verified_identities: [{ provider: 'workos', provider_subject: subject, linked_at: linkedAt,
+      verified_email: null, workos_connection_id: connection }],
+  };
+  expect(await write({ ...snapshot, sso_authority: {
+    app_organization_id: org, workos_connection_id: connection, workos_organization_id: 'org_wrong', role: 'member',
+  } })).toEqual({ outcome: 'refused', error: 'sso_authority_mismatch' });
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(`select m.sso_connection_id, o.org_id, o.status, o.role
+      from uts.sign_in_methods m join uts.org_memberships o on o.account_id=m.account_id
+      where m.account_id=$1 and m.provider_subject=$2`, [snapshot.app_user_id, subject])).rows)
+    .toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
+});
+
+it('reconciles an attached method where ordinary import only acknowledges the existing ID', async () => {
+  const { mode: _mode, rp_id: _rp, ...initial } = account();
+  const caller = { environment: 'development', workload: 'web', rpId } as const;
+  expect(await app.importAccount({ ...caller, request: initial })).toEqual({ outcome: 'imported' });
+  const next = {
+    ...initial,
+    source_version: 101,
+    verified_identities: [...initial.verified_identities, {
+      provider: 'github' as const, provider_subject: randomUUID(), linked_at: linkedAt,
+      verified_email: null, workos_connection_id: null,
+    }],
+  };
+  expect(await app.importAccount({ ...caller, request: next })).toEqual({ outcome: 'already_imported' });
+  const exact = `select provider_subject from uts.sign_in_methods where account_id=$1 and provider='github'`;
+  expect((await owner.query(exact, [initial.app_user_id])).rowCount).toBe(0);
+  expect(await write({ ...next, mode: 'web_mirror', rp_id: rpId })).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(exact, [initial.app_user_id])).rows)
+    .toEqual([{ provider_subject: next.verified_identities[2].provider_subject }]);
+});
+
+it('does not bypass an existing bulk readiness fence in mirror mode', async () => {
+  const bulk = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')), undefined, []);
+  const snapshot = account();
+  expect(await bulk.reconcileWebAccount(snapshot, 'development', rpId)).toEqual({ outcome: 'not_ready' });
+  expect((await owner.query('select id from uts.accounts where id=$1', [snapshot.app_user_id])).rowCount).toBe(0);
+});

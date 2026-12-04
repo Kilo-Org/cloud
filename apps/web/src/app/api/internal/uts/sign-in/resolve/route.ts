@@ -2,6 +2,7 @@ import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   kilocode_users as users, passkey_credentials as passkeys, user_auth_provider as methods,
+  organization_memberships,
   uts_mailbox_proof_corrections, uts_web_authority_intents, uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import {
@@ -64,7 +65,7 @@ async function enrollMailbox(email: string): Promise<{ id: string } | typeof mis
       where: and(eq(users.id, id), webCopySubject(users.id, users.is_bot)),
       columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
     });
-    if (!user || isBlockedAccount(user) || user.blocked_reason !== null || user.account_deletion_requested_at) return refused;
+    if (!user || isBlockedAccount(user) || user.account_deletion_requested_at) return refused;
     const version = await readUserAuthorityVersion(tx, id);
     if (version?.deleted || version?.mailboxUnconfirmed) return refused;
     if (await pendingAuthority(tx, id)) return retry;
@@ -142,10 +143,23 @@ async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolve
       where: and(eq(users.id, subject), webCopySubject(users.id, users.is_bot)),
       columns: { blocked_at: true, blocked_reason: true, updated_at: true, account_deletion_requested_at: true },
     });
-    if (!user || isBlockedAccount(user) || user.blocked_reason !== null || user.account_deletion_requested_at) return false;
+    if (!user || isBlockedAccount(user) || user.account_deletion_requested_at) return false;
     const version = await readUserAuthorityVersion(tx, subject);
-    return !version?.deleted && !version?.mailboxUnconfirmed &&
-      (version?.version ?? Date.parse(user.updated_at)) === snapshot.source_version && !(await pendingAuthority(tx, subject));
+    if (version?.deleted || version?.mailboxUnconfirmed ||
+      (version?.version ?? Date.parse(user.updated_at)) !== snapshot.source_version ||
+      await pendingAuthority(tx, subject)) return false;
+    const domain = getLowerDomainFromEmail(snapshot.primary_email);
+    if (domain === null) return false;
+    const policy = await resolveSsoAuthorityForDomain(domain, tx);
+    if (snapshot.sso_authority === null) return policy.status === 'not_required';
+    const sso = snapshot.sso_authority;
+    if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id) return false;
+    const members = organization_memberships;
+    const membership = await tx.query.organization_memberships.findFirst({
+      where: and(eq(members.organization_id, sso.app_organization_id), eq(members.kilo_user_id, subject)),
+      columns: { role: true },
+    });
+    return membership?.role === sso.role;
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   if (!(await ready())) return retry;
   const operator = webMirrorAccountOperator();

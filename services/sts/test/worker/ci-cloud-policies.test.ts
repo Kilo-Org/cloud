@@ -540,7 +540,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
             const outcome = await verify(claims(policy.environment, file, event));
             expect(outcome, `${file} ${event}`).not.toMatchObject({ workload: policy.workload });
             // A token of another file may match only that file's own policy, which then is not a
-            // secret bundle of another workflow: ci-db-migrate owns deploy-production.yml.
+            // secret bundle of another workflow.
             if (outcome.status === 'verified') {
               expect(holders.has(outcome.workload), `${file} ${event}`).toBe(
                 EXPECTED.some(

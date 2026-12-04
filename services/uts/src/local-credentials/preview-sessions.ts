@@ -19,7 +19,11 @@ import {
   readLocalCredentialRequest,
   type LocalCredentialDeps,
 } from './request';
-import { inspectPreviewEntry, issuePreviewSession, verifyPreviewSession } from './preview-session-store';
+import {
+  inspectPreviewEntry,
+  issuePreviewSession,
+  verifyPreviewSession,
+} from './preview-session-store';
 
 export async function handlePreviewSessionRequest(request: Request, deps: LocalCredentialDeps) {
   const issue = new URL(request.url).pathname === UTS_PREVIEW_SESSION_PATH;

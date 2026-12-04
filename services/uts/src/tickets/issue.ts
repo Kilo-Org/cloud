@@ -3,10 +3,22 @@ import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter, readSessionAuthority } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, deviceSessions, orgMemberships, orgSsoPolicies, refreshGrants, tickets } from '../db/schema';
+import {
+  accounts,
+  deviceSessions,
+  orgMemberships,
+  orgSsoPolicies,
+  refreshGrants,
+  tickets,
+} from '../db/schema';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import { orgRequirementMet } from '../subjects/selected-sso';
-import type { IssueTicketInput, IssueScopeTicketInput, IssueTicketResult, IssueScopeTicketResult } from './store';
+import type {
+  IssueTicketInput,
+  IssueScopeTicketInput,
+  IssueTicketResult,
+  IssueScopeTicketResult,
+} from './store';
 
 const issued = z.object({ expires_at: z.string() });
 
@@ -14,46 +26,96 @@ export function issueGrantTicket(tx: UtsDb, input: IssueTicketInput): Promise<Is
   return issue(tx, input, null);
 }
 
-export function issueScopedGrantTicket(tx: UtsDb, input: IssueScopeTicketInput): Promise<IssueScopeTicketResult> {
+export function issueScopedGrantTicket(
+  tx: UtsDb,
+  input: IssueScopeTicketInput
+): Promise<IssueScopeTicketResult> {
   return issue(tx, input, input);
 }
 
-async function issue(tx: UtsDb, input: IssueTicketInput, scoped: IssueScopeTicketInput): Promise<IssueScopeTicketResult>;
+async function issue(
+  tx: UtsDb,
+  input: IssueTicketInput,
+  scoped: IssueScopeTicketInput
+): Promise<IssueScopeTicketResult>;
 async function issue(tx: UtsDb, input: IssueTicketInput, scoped: null): Promise<IssueTicketResult>;
-async function issue(tx: UtsDb, input: IssueTicketInput, scoped: IssueScopeTicketInput | null): Promise<IssueScopeTicketResult> {
-  if (scoped && (input.clientId !== 'kilo-mobile' || input.audience !== 'cloud-agent-stream' ||
-      input.purpose !== 'stream' || scoped.scope !== 'kilo-api:cloud-agent.sessions.read')) {
+async function issue(
+  tx: UtsDb,
+  input: IssueTicketInput,
+  scoped: IssueScopeTicketInput | null
+): Promise<IssueScopeTicketResult> {
+  if (
+    scoped &&
+    (input.clientId !== 'kilo-mobile' ||
+      input.audience !== 'cloud-agent-stream' ||
+      input.purpose !== 'stream' ||
+      scoped.scope !== 'kilo-api:cloud-agent.sessions.read')
+  ) {
     return { outcome: 'invalid_target' };
   }
-  const [row] = await tx.select({
-    grant: refreshGrants, amr: deviceSessions.amr,
-    membership: orgMemberships.status, enforcement: orgSsoPolicies.enforcement,
-  }).from(refreshGrants)
+  const [row] = await tx
+    .select({
+      grant: refreshGrants,
+      amr: deviceSessions.amr,
+      membership: orgMemberships.status,
+      enforcement: orgSsoPolicies.enforcement,
+    })
+    .from(refreshGrants)
     .innerJoin(deviceSessions, eq(refreshGrants.deviceSessionId, deviceSessions.id))
     .innerJoin(accounts, eq(refreshGrants.accountId, accounts.id))
-    .leftJoin(orgMemberships, and(eq(orgMemberships.orgId, refreshGrants.orgId), eq(orgMemberships.accountId, refreshGrants.accountId)))
+    .leftJoin(
+      orgMemberships,
+      and(
+        eq(orgMemberships.orgId, refreshGrants.orgId),
+        eq(orgMemberships.accountId, refreshGrants.accountId)
+      )
+    )
     .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, refreshGrants.orgId))
-    .where(and(
-      eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
-      eq(refreshGrants.id, input.grantId), eq(refreshGrants.clientId, input.clientId),
-      eq(refreshGrants.status, 'active'), eq(deviceSessions.status, 'active'), eq(accounts.status, 'active'),
-      gt(refreshGrants.expiresAt, sql`now()`), gt(refreshGrants.idleExpiresAt, sql`now()`),
-      isNull(refreshGrants.parentGrantId)
-    ));
+    .where(
+      and(
+        eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
+        eq(refreshGrants.id, input.grantId),
+        eq(refreshGrants.clientId, input.clientId),
+        eq(refreshGrants.status, 'active'),
+        eq(deviceSessions.status, 'active'),
+        eq(accounts.status, 'active'),
+        gt(refreshGrants.expiresAt, sql`now()`),
+        gt(refreshGrants.idleExpiresAt, sql`now()`),
+        isNull(refreshGrants.parentGrantId)
+      )
+    );
   if (!row) return { outcome: 'invalid_grant' };
   const { grant } = row;
-  if (!scoped && (grant.selectedSsoActivation !== null || grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read'))) {
+  if (
+    !scoped &&
+    (grant.selectedSsoActivation !== null ||
+      grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read'))
+  ) {
     return { outcome: 'invalid_grant' };
   }
   if (!grant.dpopJkt.equals(byteaParameter(input.proof.jkt))) {
-    const [audited] = await tx.update(refreshGrants).set({ deniedAuditedAt: sql`now()` }).where(and(
-      eq(refreshGrants.id, grant.id), or(isNull(refreshGrants.deniedAuditedAt),
-        lte(refreshGrants.deniedAuditedAt, sql`now() - interval '1 minute'`))
-    )).returning({ id: refreshGrants.id });
-    if (audited) await writeSessionAudit(tx, {
-      environment: input.environment, type: 'ai.kilo.uts.ticket.denied', activity: 1,
-      accountId: grant.accountId, detail: 'dpop key mismatch', attributes: { clientId: grant.clientId, grantId: grant.id },
-    });
+    const [audited] = await tx
+      .update(refreshGrants)
+      .set({ deniedAuditedAt: sql`now()` })
+      .where(
+        and(
+          eq(refreshGrants.id, grant.id),
+          or(
+            isNull(refreshGrants.deniedAuditedAt),
+            lte(refreshGrants.deniedAuditedAt, sql`now() - interval '1 minute'`)
+          )
+        )
+      )
+      .returning({ id: refreshGrants.id });
+    if (audited)
+      await writeSessionAudit(tx, {
+        environment: input.environment,
+        type: 'ai.kilo.uts.ticket.denied',
+        activity: 1,
+        accountId: grant.accountId,
+        detail: 'dpop key mismatch',
+        attributes: { clientId: grant.clientId, grantId: grant.id },
+      });
     return { outcome: 'dpop_mismatch' };
   }
   if (!(await consumeProof(tx, grant.dpopJkt, input.proof.jti))) return { outcome: 'dpop_replay' };
@@ -61,26 +123,49 @@ async function issue(tx: UtsDb, input: IssueTicketInput, scoped: IssueScopeTicke
   if (scoped) {
     if (!grant.allowedScopes.includes(scoped.scope)) return { outcome: 'invalid_target' };
     const requestedOrgId = scoped.orgId?.toLowerCase() ?? null;
-    if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId) return { outcome: 'org_denied' };
+    if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId)
+      return { outcome: 'org_denied' };
     orgId ??= requestedOrgId;
-    const authority = orgId === null ? undefined : await readSessionAuthority(tx, grant.accountId, orgId);
-    if (!orgRequirementMet(orgId, authority?.membership ?? null, authority?.enforcement ?? null, row.amr) ||
-        !roleAllowsScopes([scoped.scope], authority?.role ?? null)) return { outcome: 'org_denied' };
+    const authority =
+      orgId === null ? undefined : await readSessionAuthority(tx, grant.accountId, orgId);
+    if (
+      !orgRequirementMet(
+        orgId,
+        authority?.membership ?? null,
+        authority?.enforcement ?? null,
+        row.amr
+      ) ||
+      !roleAllowsScopes([scoped.scope], authority?.role ?? null)
+    )
+      return { outcome: 'org_denied' };
   } else {
-    if (!orgRequirementMet(grant.orgId, row.membership, row.enforcement, row.amr)) return { outcome: 'invalid_grant' };
-    if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`))) return { outcome: 'invalid_target' };
+    if (!orgRequirementMet(grant.orgId, row.membership, row.enforcement, row.amr))
+      return { outcome: 'invalid_grant' };
+    if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
+      return { outcome: 'invalid_target' };
   }
   const hash = byteaParameter(input.ticketHash);
   const maxLifetime = sql`now() + interval '60 seconds'`;
-  const expiry = scoped ? sql`least(${maxLifetime}, ${grant.expiresAt}::timestamptz, ${grant.idleExpiresAt}::timestamptz)` : maxLifetime;
+  const expiry = scoped
+    ? sql`least(${maxLifetime}, ${grant.expiresAt}::timestamptz, ${grant.idleExpiresAt}::timestamptz)`
+    : maxLifetime;
   const result = await tx.execute(sql`INSERT INTO ${tickets}
     (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, org_id, grant_id)
     VALUES (${hash}, ${input.purpose}, ${input.audience}, ${grant.accountId}, ${input.resource},
       ${expiry}, ${grant.clientId}, ${orgId}, ${grant.id}) RETURNING expires_at::text`);
   await writeSessionAudit(tx, {
-    environment: input.environment, type: 'ai.kilo.uts.ticket.issued', activity: 1, accountId: grant.accountId,
-    attributes: { ticketRef: hash.toString('base64url').slice(0, 8), purpose: input.purpose,
-      audience: input.audience, clientId: grant.clientId, grantId: grant.id, org: orgId },
+    environment: input.environment,
+    type: 'ai.kilo.uts.ticket.issued',
+    activity: 1,
+    accountId: grant.accountId,
+    attributes: {
+      ticketRef: hash.toString('base64url').slice(0, 8),
+      purpose: input.purpose,
+      audience: input.audience,
+      clientId: grant.clientId,
+      grantId: grant.id,
+      org: orgId,
+    },
   });
   return { outcome: 'issued', expiresAt: new Date(issued.parse(result.rows[0]).expires_at) };
 }

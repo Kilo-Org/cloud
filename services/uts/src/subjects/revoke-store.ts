@@ -3,37 +3,86 @@ import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { endBrowserSessionsOf, endDeviceGrantsOf } from '../bff/session-end';
 import type { UtsDb } from '../db/client';
-import { accounts, authorizationCodes, ciTrustPolicies, credentialRemovalFences, deviceCodes, notices, orgBotKeys, orgMemberships, personalAccessTokens, revocations, sandboxGrants, subjectTombstones, thirdPartyConsents, thirdPartyGrantFamilies } from '../db/schema';
+import {
+  accounts,
+  authorizationCodes,
+  ciTrustPolicies,
+  credentialRemovalFences,
+  deviceCodes,
+  notices,
+  orgBotKeys,
+  orgMemberships,
+  personalAccessTokens,
+  revocations,
+  sandboxGrants,
+  subjectTombstones,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../db/schema';
 import { endGrant } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
-import { beginAuthorityEffect, rejectAuthorityEffect, restoreHeldAccount, settleAuthorityEffect } from './held-effects';
+import {
+  beginAuthorityEffect,
+  rejectAuthorityEffect,
+  restoreHeldAccount,
+  settleAuthorityEffect,
+} from './held-effects';
 import { recordOperation, repeatedOperation } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
 const now = sql`now()`;
 const operationNames = {
-  revoke: 'revoke', unblock: 'unblock', 'end-browser-sessions': 'end_browser_sessions',
-  'end-device-sessions': 'end_device_sessions', 'revoke-api-credentials': 'revoke_api_credentials',
+  revoke: 'revoke',
+  unblock: 'unblock',
+  'end-browser-sessions': 'end_browser_sessions',
+  'end-device-sessions': 'end_device_sessions',
+  'revoke-api-credentials': 'revoke_api_credentials',
 } as const;
 
-function audit(tx: UtsDb, input: OperationInput, event: string, classUid: number, activityId: number, attributes: Record<string, unknown>) {
+function audit(
+  tx: UtsDb,
+  input: OperationInput,
+  event: string,
+  classUid: number,
+  activityId: number,
+  attributes: Record<string, unknown>
+) {
   return writeAuditEvent(tx, {
-    environment: input.environment, type: `ai.kilo.uts.${event}`, classUid, activityId,
-    accountId: input.subject, actor: { kind: 'workload', id: input.workload }, outcome: 'success',
-    attributes: { operationId: input.operationId, reason: input.reason, requestedBy: input.actor,
-      sourceVersion: input.sourceVersion, ...attributes },
+    environment: input.environment,
+    type: `ai.kilo.uts.${event}`,
+    classUid,
+    activityId,
+    accountId: input.subject,
+    actor: { kind: 'workload', id: input.workload },
+    outcome: 'success',
+    attributes: {
+      operationId: input.operationId,
+      reason: input.reason,
+      requestedBy: input.actor,
+      sourceVersion: input.sourceVersion,
+      ...attributes,
+    },
   });
 }
 
-async function revokePats(tx: UtsDb, subject: string, reason: Reason, auditContext?: { environment: string }) {
+async function revokePats(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  auditContext?: { environment: string }
+) {
   const p = personalAccessTokens;
-  const ended = await tx.update(p).set({ status: 'revoked', revokedAt: now, revokeReason: reason })
-    .where(and(eq(p.accountId, subject), eq(p.status, 'active'))).returning({ id: p.id, hash: p.tokenHash });
-  if (ended.length) await tx.execute(sql`
+  const ended = await tx
+    .update(p)
+    .set({ status: 'revoked', revokedAt: now, revokeReason: reason })
+    .where(and(eq(p.accountId, subject), eq(p.status, 'active')))
+    .returning({ id: p.id, hash: p.tokenHash });
+  if (ended.length)
+    await tx.execute(sql`
     INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     SELECT 'pat', id, now() + interval '15 minutes'
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
@@ -42,8 +91,13 @@ async function revokePats(tx: UtsDb, subject: string, reason: Reason, auditConte
   if (auditContext) {
     for (const { id, hash } of ended) {
       await writeAuditEvent(tx, {
-        environment: auditContext.environment, accountId: subject, type: 'ai.kilo.uts.pat.revoked',
-        classUid: 6003, activityId: 4, outcome: 'success', actor: { kind: 'system', id: 'uts' },
+        environment: auditContext.environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.pat.revoked',
+        classUid: 6003,
+        activityId: 4,
+        outcome: 'success',
+        actor: { kind: 'system', id: 'uts' },
         attributes: { patId: id, patRef: base64url(hash).slice(0, 8), reason },
       });
     }
@@ -53,20 +107,34 @@ async function revokePats(tx: UtsDb, subject: string, reason: Reason, auditConte
 
 async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   const keys = orgBotKeys;
-  const flagged = await tx.update(keys).set({ status: 'flagged', flaggedAt: now })
+  const flagged = await tx
+    .update(keys)
+    .set({ status: 'flagged', flaggedAt: now })
     .where(and(eq(keys.createdBy, input.subject), eq(keys.status, 'active')))
     .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
   if (!flagged.length) return 0;
-  const { rows: [{ stops_at: stopsAt }] } = await tx.execute<{ stops_at: string }>(sql`
+  const {
+    rows: [{ stops_at: stopsAt }],
+  } = await tx.execute<{ stops_at: string }>(sql`
     SELECT to_char((now() + interval '168 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at
   `);
   const counts = new Map<string, number>();
   for (const { id, org, tokenHash } of flagged) {
     counts.set(org, (counts.get(org) ?? 0) + 1);
-    await writeAuditEvent(tx, { environment: input.environment, accountId: input.subject,
-      type: 'ai.kilo.uts.bot_key.flagged', classUid: 6003, activityId: 3, outcome: 'success',
-      actor: { kind: 'system', id: 'uts' }, attributes: {
-        botKeyId: id, botKeyRef: base64url(tokenHash).slice(0, 8), org, reason: input.reason, stopsAt,
+    await writeAuditEvent(tx, {
+      environment: input.environment,
+      accountId: input.subject,
+      type: 'ai.kilo.uts.bot_key.flagged',
+      classUid: 6003,
+      activityId: 3,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: {
+        botKeyId: id,
+        botKeyRef: base64url(tokenHash).slice(0, 8),
+        org,
+        reason: input.reason,
+        stopsAt,
       },
     });
   }
@@ -82,9 +150,17 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   return flagged.length;
 }
 
-export async function revokeEverything(tx: UtsDb, subject: string, reason: Reason, keepMinutes: number, auditContext?: { environment: string }) {
+export async function revokeEverything(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  keepMinutes: number,
+  auditContext?: { environment: string }
+) {
   const r = revocations;
-  const { rows: [{ cutoff }] } = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
+  const {
+    rows: [{ cutoff }],
+  } = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
   await tx.execute(sql`
     INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
     VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
@@ -92,31 +168,61 @@ export async function revokeEverything(tx: UtsDb, subject: string, reason: Reaso
       revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
       feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
   `);
-  await tx.update(accounts).set({ revokedBefore: cutoff, updatedAt: now }).where(eq(accounts.id, subject));
+  await tx
+    .update(accounts)
+    .set({ revokedBefore: cutoff, updatedAt: now })
+    .where(eq(accounts.id, subject));
   const browserSessions = await endBrowserSessionsOf(tx, subject, reason);
   const deviceGrants = await endDeviceGrantsOf(tx, subject, reason);
   const f = thirdPartyGrantFamilies;
-  const families = await tx.select({ id: f.id }).from(f).where(and(eq(f.accountId, subject), eq(f.status, 'active')));
+  const families = await tx
+    .select({ id: f.id })
+    .from(f)
+    .where(and(eq(f.accountId, subject), eq(f.status, 'active')));
   let thirdPartyFamilies = 0;
-  for (const { id } of families) if (await endGrant(tx, 'third_party', id, reason) !== null) thirdPartyFamilies++;
+  for (const { id } of families)
+    if ((await endGrant(tx, 'third_party', id, reason)) !== null) thirdPartyFamilies++;
   const pats = await revokePats(tx, subject, reason, auditContext);
   const ci = ciTrustPolicies;
-  const policies = await tx.update(ci).set({ status: 'revoked', revokedAt: now, updatedAt: now })
+  const policies = await tx
+    .update(ci)
+    .set({ status: 'revoked', revokedAt: now, updatedAt: now })
     .where(and(eq(ci.accountId, subject), eq(ci.status, 'active')));
   const s = sandboxGrants;
-  const sandboxes = await tx.update(s).set({ status: 'ended', endedAt: now })
+  const sandboxes = await tx
+    .update(s)
+    .set({ status: 'ended', endedAt: now })
     .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
   const d = deviceCodes;
-  const denied = await tx.update(d).set({ status: 'denied', deniedAt: now, approvedAt: null,
-    gatePassId: null, authTime: null, amr: null }).where(and(eq(d.accountId, subject), eq(d.status, 'approved')));
+  const denied = await tx
+    .update(d)
+    .set({
+      status: 'denied',
+      deniedAt: now,
+      approvedAt: null,
+      gatePassId: null,
+      authTime: null,
+      amr: null,
+    })
+    .where(and(eq(d.accountId, subject), eq(d.status, 'approved')));
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
   const consent = thirdPartyConsents;
-  const consents = await tx.update(consent).set({ status: 'revoked', revokedAt: now })
+  const consents = await tx
+    .update(consent)
+    .set({ status: 'revoked', revokedAt: now })
     .where(and(eq(consent.accountId, subject), eq(consent.status, 'active')));
-  return { browserSessions, deviceGrants, thirdPartyFamilies, pats, ciTrustPolicies: policies.rowCount,
-    sandboxGrants: sandboxes.rowCount, deviceCodes: denied.rowCount, authorizationCodes: removed.rowCount,
-    consents: consents.rowCount };
+  return {
+    browserSessions,
+    deviceGrants,
+    thirdPartyFamilies,
+    pats,
+    ciTrustPolicies: policies.rowCount,
+    sandboxGrants: sandboxes.rowCount,
+    deviceCodes: denied.rowCount,
+    authorizationCodes: removed.rowCount,
+    consents: consents.rowCount,
+  };
 }
 
 export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
@@ -129,24 +235,38 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   `);
 }
 
-async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string): Promise<OperationRow> {
+async function applyUnheld(
+  tx: UtsDb,
+  input: OperationInput,
+  operationId: string
+): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
   const a = accounts;
   const target = eq(a.id, subject);
   if (operation === 'unblock') {
-    const [account] = await tx.select({ recovery: a.credentialRecoveryRequired }).from(a).where(target);
+    const [account] = await tx
+      .select({ recovery: a.credentialRecoveryRequired })
+      .from(a)
+      .where(target);
     if (account?.recovery) return { outcome: 'refused', error: 'credential_recovery_required' };
   }
   const repeated = await repeatedOperation(tx, operationId, dbOperation, subject);
   if (repeated !== null) {
-    if (reason === 'account_deleted') await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
+    if (reason === 'account_deleted')
+      await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
     return { outcome: 'already_applied', feedEntries: repeated };
   }
-  const [account] = await tx.select({ status: a.status, version: a.statusVersion,
-    wait: sql<number>`CASE WHEN ${a.blockedAt} > now() - interval '60 seconds'
+  const [account] = await tx
+    .select({
+      status: a.status,
+      version: a.statusVersion,
+      wait: sql<number>`CASE WHEN ${a.blockedAt} > now() - interval '60 seconds'
       THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - ${a.blockedAt}))::integer)) ELSE 0 END`,
-  }).from(a).where(target).for('update');
+    })
+    .from(a)
+    .where(target)
+    .for('update');
   const tombstones = subjectTombstones;
   const version = String(sourceVersion);
   const tombstone = sql`
@@ -154,16 +274,23 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
     VALUES (${subject}, ${dbOperation}, ${reason}, ${version}, ${operationId})
   `;
   if (!account) {
-    const [deleted] = await tx.select({ subject: tombstones.subject }).from(tombstones)
-      .where(and(eq(tombstones.subject, subject), eq(tombstones.reason, 'account_deleted'))).limit(1);
+    const [deleted] = await tx
+      .select({ subject: tombstones.subject })
+      .from(tombstones)
+      .where(and(eq(tombstones.subject, subject), eq(tombstones.reason, 'account_deleted')))
+      .limit(1);
     if (deleted && operation === 'unblock') return { outcome: 'refused', error: 'account_deleted' };
     if (!deleted) {
       await tx.execute(tombstone);
       await audit(tx, input, 'subject.tombstoned', 3001, 99, { operation: dbOperation });
     }
     await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, []);
-    if (reason === 'account_deleted') await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
-    return { outcome: deleted && reason === 'account_deleted' ? 'already_applied' : 'no_subject', feedEntries: [] };
+    if (reason === 'account_deleted')
+      await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
+    return {
+      outcome: deleted && reason === 'account_deleted' ? 'already_applied' : 'no_subject',
+      feedEntries: [],
+    };
   }
   const r = revocations;
   const stale = BigInt(account.version) > BigInt(version);
@@ -178,14 +305,21 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
       changed = !stale && account.status === 'blocked';
       if (changed) {
         if (account.wait > 0) return { outcome: 'retry_later', retryAfterSeconds: account.wait };
-        await tx.update(a).set({ status: 'active', blockedAt: null, statusVersion: version, updatedAt: now }).where(target);
+        await tx
+          .update(a)
+          .set({ status: 'active', blockedAt: null, statusVersion: version, updatedAt: now })
+          .where(target);
         await tx.execute(sql`
           INSERT INTO ${r} (kind, subject_id, feed_expires_at)
           VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
           ON CONFLICT (kind, subject_id) DO UPDATE SET feed_expires_at = excluded.feed_expires_at
         `);
-        await tx.update(r).set({ feedExpiresAt: sql`now() + interval '10 minutes'` }).where(and(
-          eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now)));
+        await tx
+          .update(r)
+          .set({ feedExpiresAt: sql`now() + interval '10 minutes'` })
+          .where(
+            and(eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now))
+          );
       }
       break;
     }
@@ -195,39 +329,65 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
       if (changed) {
         const deleting = reason === 'account_deleted';
         const block = reason === 'access_block';
-        const revokeReason = block ? 'account_blocked' : reason === 'account_reset' ? 'account_reset'
-          : deleting ? 'account_deleted' : 'account_recovery';
+        const revokeReason = block
+          ? 'account_blocked'
+          : reason === 'account_reset'
+            ? 'account_reset'
+            : deleting
+              ? 'account_deleted'
+              : 'account_recovery';
         const keep = deleting ? 1440 : 70;
         counts = await revokeEverything(tx, subject, revokeReason, keep);
         if (!deleting) counts.flaggedBotKeys = await flagBotKeys(tx, input);
-        if (block) await tx.update(a).set({ status: 'blocked', blockedAt: now, updatedAt: now }).where(target);
+        if (block)
+          await tx
+            .update(a)
+            .set({ status: 'blocked', blockedAt: now, updatedAt: now })
+            .where(target);
         if (block || deleting) await blockInFeed(tx, subject, keep);
       }
       break;
     }
     case 'end-browser-sessions': {
-      event = 'browser_sessions.ended'; classUid = 3002; activityId = 2;
-      const browserReason = reason === 'sign_out' || reason === 'workos_relink' || reason === 'scim_mailbox_move' ||
-        reason === 'apple_consent_revoked' ? reason : 'staff_signout';
+      event = 'browser_sessions.ended';
+      classUid = 3002;
+      activityId = 2;
+      const browserReason =
+        reason === 'sign_out' ||
+        reason === 'workos_relink' ||
+        reason === 'scim_mailbox_move' ||
+        reason === 'apple_consent_revoked'
+          ? reason
+          : 'staff_signout';
       const count = await endBrowserSessionsOf(tx, subject, browserReason);
-      counts = { browserSessions: count }; changed = count > 0;
+      counts = { browserSessions: count };
+      changed = count > 0;
       break;
     }
     case 'end-device-sessions': {
-      event = 'device_sessions.ended'; classUid = 3002; activityId = 2;
+      event = 'device_sessions.ended';
+      classUid = 3002;
+      activityId = 2;
       const count = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked');
-      counts = { deviceGrants: count }; changed = count > 0;
+      counts = { deviceGrants: count };
+      changed = count > 0;
       break;
     }
     case 'revoke-api-credentials': {
-      event = 'api_credentials.revoked'; classUid = 6003; activityId = 4;
+      event = 'api_credentials.revoked';
+      classUid = 6003;
+      activityId = 4;
       const count = await revokePats(tx, subject, 'staff_api_reset');
-      counts = { pats: count }; changed = count > 0;
+      counts = { pats: count };
+      changed = count > 0;
       break;
     }
   }
   if (reason === 'access_block' || reason === 'access_unblock') {
-    await tx.update(a).set({ statusVersion: version }).where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
+    await tx
+      .update(a)
+      .set({ statusVersion: version })
+      .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
   if (reason === 'account_deleted') {
@@ -241,23 +401,43 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
   return { outcome: changed ? 'applied' : 'already_applied', feedEntries };
 }
 
-export async function applySubjectOperation(tx: UtsDb, input: OperationInput): Promise<OperationRow> {
+export async function applySubjectOperation(
+  tx: UtsDb,
+  input: OperationInput
+): Promise<OperationRow> {
   if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
   const operationId = input.operationId.toLowerCase();
   await lockSubject(tx, subject);
-  const effect = await beginAuthorityEffect(tx, { operationId, subject, workload, kind: operation,
+  const effect = await beginAuthorityEffect(tx, {
+    operationId,
+    subject,
+    workload,
+    kind: operation,
     body: { operation_id: operationId, subject, reason, actor, source_version: sourceVersion },
   });
-  if (effect.kind === 'replay') return effect.outcome === 'refused'
-    ? { outcome: 'refused', error: effect.error === 'account_deleted' ? 'account_deleted' : 'credential_recovery_required' }
-    : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  if (effect.kind === 'replay')
+    return effect.outcome === 'refused'
+      ? {
+          outcome: 'refused',
+          error:
+            effect.error === 'account_deleted' ? 'account_deleted' : 'credential_recovery_required',
+        }
+      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const result = await applyUnheld(tx, { ...input, operationId }, operationId);
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind: operation, hold: effect,
-      result: { outcome: result.outcome, error: 'error' in result ? result.error : null, feedEntries },
+    await settleAuthorityEffect(tx, {
+      subject,
+      operationId,
+      effectKind: operation,
+      hold: effect,
+      result: {
+        outcome: result.outcome,
+        error: 'error' in result ? result.error : null,
+        feedEntries,
+      },
     });
   }
   return result;

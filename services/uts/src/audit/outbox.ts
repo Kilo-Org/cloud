@@ -8,7 +8,10 @@ import { AuditEventRowSchema } from '../db/rows';
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import { maintainProviderSignInRows } from '../signin/providers/maintenance';
-import { maintainGuidedAttempts, maintainSubjectOperationRows } from '../subjects/maintenance-store';
+import {
+  maintainGuidedAttempts,
+  maintainSubjectOperationRows,
+} from '../subjects/maintenance-store';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 /**
@@ -42,7 +45,10 @@ export const RELAY_READ = new PgDialect().sqlToQuery(relayRead(sql.raw('$1'), sq
 
 export const RelayReadRowSchema = AuditEventRowSchema.extend({ watermark_seq: z.bigint() });
 
-const DecimalBigint = z.string().regex(/^\d+$/).transform(value => BigInt(value));
+const DecimalBigint = z
+  .string()
+  .regex(/^\d+$/)
+  .transform(value => BigInt(value));
 const DrizzleRelayReadRowSchema = RelayReadRowSchema.extend({
   id: DecimalBigint,
   txid: DecimalBigint,
@@ -166,7 +172,11 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
         // against the row we hold locked, even for direct SQL and older callers.
         await tx
           .update(watermark)
-          .set({ lastTxid: to.txid.toString(), lastId: to.id.toString(), lastSeq: to.seq.toString() })
+          .set({
+            lastTxid: to.txid.toString(),
+            lastId: to.id.toString(),
+            lastSeq: to.seq.toString(),
+          })
           .where(eq(watermark.shard, shard));
         return true;
       });

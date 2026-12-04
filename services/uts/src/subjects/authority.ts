@@ -43,8 +43,6 @@ export function identityStoreSsoAuthority(store: IdentityStore): SsoAuthorityChe
           )
         )
     );
-    return row
-      ? { status: 'verified', appOrganizationId: row.orgId }
-      : { status: 'unverified' };
+    return row ? { status: 'verified', appOrganizationId: row.orgId } : { status: 'unverified' };
   };
 }

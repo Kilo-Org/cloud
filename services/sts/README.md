@@ -1171,9 +1171,11 @@ minutes, or 2,880 a day in production.
 
 ## Migration run attestation
 
-The migration proxy (`services/migration-proxy`, design Q64a) applies production database
-migrations for the deploy workflows' `db-gate` job, which no longer holds a database credential.
-The job sends its GitHub OIDC token, requested with the proxy's own audience
+The migration proxy (`services/migration-proxy`, design Q64a) applies database migrations for a
+GitHub `db-gate` job that holds no database credential. No deploy workflow uses it today: both
+`db-gate` jobs hold the direct credential (Exception #12), and this section describes the
+attestation path the proxy keeps. The job sends its GitHub OIDC token, requested with the proxy's
+own audience
 (`MIGRATION_PROXY_AUDIENCE`: `https://migration-proxy.kiloapps.io`, staging
 `https://migration-proxy-staging.kiloapps.io`), to the proxy; the proxy passes the raw token to
 `SecretsBroker.attestGithubRun({ token })` over its STS binding, and STS answers
@@ -1196,9 +1198,10 @@ policy's `migration-run` grant. The audiences never swap: every other route veri
 token for STS starts no run. A policy holding `migration-run` is left out of every other route's
 verifier, so its job's token opens nothing there even with the STS audience.
 
-**Trigger-only policies.** `ci-db-migrate` (production, `deploy-production.yml`) and
-`ci-db-migrate-staging` (staging, `deploy-staging.yml`) hold the dynamic grant
-`{ grant: migration-run }` and nothing else. The loader requires: a `github-oidc` identity with an
+**Trigger-only policies.** No shipped policy holds `{ grant: migration-run }`: both deploy gates
+use the direct credential, and the policies that named `deploy-production.yml` and
+`deploy-staging.yml` were removed with their proxy arms. The loader still accepts the shape and
+requires: a `github-oidc` identity with an
 `environment` (production also only `refs/heads/main`); no secret, audience, scope, other dynamic
 grant or environment grant; and no other policy, in any environment, naming one of its workflow
 files (on top of the rule that two policies may not share a repository, environment and workflow

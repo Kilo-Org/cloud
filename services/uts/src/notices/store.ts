@@ -86,7 +86,10 @@ const ClaimedRowSchema = z
     account_id: z.string(),
     kind: z.enum(NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
-    created_at: z.string().transform(value => new Date(value)).pipe(z.date()),
+    created_at: z
+      .string()
+      .transform(value => new Date(value))
+      .pipe(z.date()),
     round: z.number().int().min(1).max(3),
     recipient_email: z.string(),
     primary_email: z.string(),
@@ -203,7 +206,9 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
           FROM given_up
           WHERE notice.id = given_up.id
         `);
-        return claim(tx, sql`
+        return claim(
+          tx,
+          sql`
           SELECT due.id FROM (
             (SELECT id, next_attempt_at AS due_at FROM ${notices}
              WHERE ${pending} ORDER BY next_attempt_at LIMIT ${limit})
@@ -212,7 +217,8 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
              WHERE ${retry} ORDER BY claimed_at LIMIT ${limit})
           ) AS due
           ORDER BY due.due_at LIMIT ${limit}
-        `);
+        `
+        );
       });
     },
 

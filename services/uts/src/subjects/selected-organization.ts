@@ -40,7 +40,12 @@ export function selectedOrganizationMobileCurrent(
           current:
             source !== undefined &&
             (await selectedOrgSsoIsCurrent(
-              tx, subject, organizationId, source.connection, source.organization, source.activation
+              tx,
+              subject,
+              organizationId,
+              source.connection,
+              source.organization,
+              source.activation
             )),
         };
       })

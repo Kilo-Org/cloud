@@ -478,8 +478,9 @@ export async function handleInternalRequest(
       if (!deps.webAccountCopyEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       const mirror = WebMirrorImportRequestSchema.safeParse(body);
       if (!mirror.success || requestedMode !== null) return invalidRequest();
-      if (deps.bulkRequested && !(await deps.bulk?.ready())) return bulkNotReady();
-      return importResponse(await runWebMirrorImport(deps.subjects, mirror.data));
+      const writer = deps.bulkRequested ? deps.bulk?.subjects : deps.subjects;
+      if (writer === undefined) return bulkNotReady();
+      return importResponse(await runWebMirrorImport(writer, mirror.data));
     }
     if (!deps.authoritySyncEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     const snapshot = AccountImportRequestSchema.safeParse(body).data;

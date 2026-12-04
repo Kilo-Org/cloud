@@ -1,5 +1,4 @@
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import type { Env } from '../env';
 import { type GrantsAccess, identityStoreGrants } from './store';
 
 /**
@@ -11,7 +10,9 @@ export type IdentityStoreBinding =
   | { kind: 'unprovisioned' }
   | { kind: 'ready'; connectionString: string };
 
-export function identityStoreBinding(env: Pick<Env, 'IDENTITY_STORE'>): IdentityStoreBinding {
+export function identityStoreBinding(env: {
+  IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'>;
+}): IdentityStoreBinding {
   return env.IDENTITY_STORE === undefined
     ? { kind: 'unprovisioned' }
     : { kind: 'ready', connectionString: env.IDENTITY_STORE.connectionString };

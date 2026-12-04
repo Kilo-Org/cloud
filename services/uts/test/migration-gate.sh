@@ -205,8 +205,10 @@ query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "
 diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 echo 'PASS launcher dry run leaves the existing ledger unchanged'
 
-# An apply bound to a window and to main: refused with the ledger unchanged when the lock stays
-# held past the deadline, when the deadline has passed, or when main is not this checkout.
+# An apply bound to a window and to the freshness of main: refused with the ledger unchanged when
+# the lock stays held past the deadline, when the deadline has passed, when a file it would apply
+# changed on main, or when main inserted a migration before one of them. A newer migration on main
+# is allowed and waits for its own run.
 utc_in() {
   date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
 }
@@ -234,23 +236,58 @@ refuses 'deadline passed before the write' 'The migration window has ended; noth
 prefix_ledger_unchanged
 git init -q --bare "$fixture/main.git"
 git rev-parse --path-format=absolute --git-path objects >"$fixture/main.git/objects/info/alternates"
-moved=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
-  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m moved 'HEAD^{tree}')
-git -C "$fixture/main.git" update-ref refs/heads/main "$moved"
-refuses 'main moved past the checkout' 'main has moved since this dispatch; nothing was applied.' \
+migrations_dir=services/uts/migrations
+first_pending=$(head -n 1 "$fixture/suffix-names")
+# A pending file whose bytes main replaced is refused, with the ledger unchanged.
+changed_blob=$(printf '%s\n' '-- changed while pending' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/changed-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/changed-index" git update-index --cacheinfo 100644,"$changed_blob","$migrations_dir/$first_pending"
+changed=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m changed \
+  "$(GIT_INDEX_FILE="$fixture/changed-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$changed"
+refuses 'main changed a pending migration' \
+  'main has changed the migrations since this commit; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
+prefix_ledger_unchanged
+# A migration main inserted before one this run applies would have to run first: refused.
+inserted_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/inserted-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/inserted-index" git update-index --add --cacheinfo 100644,"$inserted_blob","$migrations_dir/0037_inserted.sql"
+inserted=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m inserted \
+  "$(GIT_INDEX_FILE="$fixture/inserted-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$inserted"
+refuses 'main inserted a migration before this run applies' \
+  'main has changed the migrations since this commit; nothing was applied.' \
   "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
 prefix_ledger_unchanged
 refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
 echo 'PASS a bounded apply is refused with the ledger unchanged'
 
-gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" --main-files \
+# A Drizzle migration appended to main waits for its own run.
+drizzle_dir=services/uts/drizzle
+journal="$drizzle_dir/meta/_journal.json"
+printf -v late_tag '%04d_late' "$(jq '.entries | length' drizzle/meta/_journal.json)"
+late_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+late_journal=$(jq --arg tag "$late_tag" '
+  .entries += [(.entries[-1] | .idx += 1 | .when += 1 | .tag = $tag)]
+' drizzle/meta/_journal.json | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/late-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/late-index" git update-index --add --cacheinfo 100644,"$late_blob","$drizzle_dir/$late_tag.sql"
+GIT_INDEX_FILE="$fixture/late-index" git update-index --cacheinfo 100644,"$late_journal","$journal"
+late=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m late \
+  "$(GIT_INDEX_FILE="$fixture/late-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$late"
+gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" \
   >"$fixture/stdout"
 diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"
 query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
 diff -u "$fixture/expected-ledger" "$fixture/ledger"
 gate --status >"$fixture/stdout"
 diff -u "$fixture/status-applied" "$fixture/stdout"
-echo 'PASS launcher applies the exact suffix when main has the same migration manifest'
+echo 'PASS launcher applies the exact suffix when main appends a later Drizzle migration'
 
 refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
 gate --expect= --apply >"$fixture/stdout"

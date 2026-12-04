@@ -1,16 +1,19 @@
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 
-export async function writeSessionAudit(tx: UtsDb, event: {
-  environment: string;
-  type: string;
-  classUid?: 3002;
-  activity: number;
-  accountId: string;
-  attributes: Record<string, string | string[] | boolean | number | null>;
-  detail?: string;
-  system?: true;
-}) {
+export async function writeSessionAudit(
+  tx: UtsDb,
+  event: {
+    environment: string;
+    type: string;
+    classUid?: 3002;
+    activity: number;
+    accountId: string;
+    attributes: Record<string, string | string[] | boolean | number | null>;
+    detail?: string;
+    system?: true;
+  }
+) {
   await writeAuditEvent(tx, {
     environment: event.environment,
     type: event.type,

@@ -1,5 +1,7 @@
 import 'server-only';
 
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
+
 /**
  * `USAGE_PUBLISHER_AUTH`, the publisher's credential switch and its rollback:
  * - absent or `legacy`: `USAGE_INGEST_PUBLISH_SECRET` to the configured `USAGE_INGEST_URL`, exactly
@@ -15,13 +17,9 @@ import 'server-only';
  */
 export type UsagePublisherAuth = 'legacy' | 'sts';
 
-/** Vercel's system variables of the deployment; `process.env` in production. */
-type VercelRuntime = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
-
 export function usagePublisherAuth(
   value: string | undefined,
-  // `process.env` itself in production; a cast because its index signature shares no named keys.
-  runtime: VercelRuntime = process.env as VercelRuntime
+  runtime: VercelRuntime = process.env
 ): UsagePublisherAuth | null {
   if (runtime.VERCEL_ENV === 'production' && runtime.VERCEL_TARGET_ENV === 'production') {
     return 'sts';

@@ -93,6 +93,7 @@ import {
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
   deniedAutoRoutingCandidates,
+  policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import {
   enabledStoredByokKeys,
@@ -463,6 +464,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
   candidateModelIdsFromTable: jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'
   ).candidateModelIdsFromTable,
+  // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
+  policyNeedsCandidateEvaluation: jest.fn(() => false),
   collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
   collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
   deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
@@ -5987,6 +5990,140 @@ describe('kilo-auto/efficient classifier billing', () => {
     );
   });
 
+  it('serves the fallback when the policy denies a pick missing from the gateway routing table', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([]);
+    mockedDeniedAutoRoutingCandidates.mockImplementationOnce(async (_policy, candidateIds) =>
+      candidateIds.filter(id => id === 'anthropic/claude-haiku-4')
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(
+      jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      ).applyResolvedAutoModel
+    );
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v2',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
+      'anthropic/claude-haiku-4',
+    ]);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+  });
+
+  it('does not recheck a pick the denials already evaluated', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    jest.mocked(policyNeedsCandidateEvaluation).mockReturnValueOnce(true);
+    jest.mocked(getCachedRoutingTable).mockResolvedValueOnce({
+      routes: { 'implementation/feature_development': [{ model: 'anthropic/claude-haiku-4' }] },
+    } as never);
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v1',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedDeniedAutoRoutingCandidates).not.toHaveBeenCalled();
+  });
+
+  it('serves an admitted pick although the organization deny list names other models', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['openai/gpt-4o']);
+    mockedDeniedAutoRoutingCandidates.mockResolvedValueOnce(['openai/gpt-4o']);
+    mockedApplyResolvedAutoModel.mockImplementation(
+      jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      ).applyResolvedAutoModel
+    );
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v1',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe('anthropic/claude-haiku-4');
+  });
+
   it('passes models forbidden by provider access policy to the efficient decision worker', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: {
@@ -7779,7 +7916,8 @@ describe('auto routing with organization gateway settings', () => {
     it('reads them once when the region check runs several times', async () => {
       regionEnabled();
       const { keysSeenByRegionCheck } = consultKeysLikeRouting();
-      // The classifier picks a model outside the region after the denials were computed.
+      // The classifier picks a model outside the region from a newer table than the gateway's.
+      mockedGetCachedRoutingTable.mockResolvedValue(routingTable(inRegionModel, 'openai/gpt-5'));
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: {
           model: outOfRegionModel,

@@ -993,7 +993,10 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           plan: 'enterprise',
           settings: {
             default_model: autoModel,
-            org_auto_model: { routes: { code: customTarget }, fallback_model: 'kilo-auto/balanced' },
+            org_auto_model: {
+              routes: { code: customTarget },
+              fallback_model: 'kilo-auto/balanced',
+            },
           },
         });
         mockedFindCustomRouter.mockResolvedValueOnce(router);

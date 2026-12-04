@@ -7,7 +7,8 @@ const nextFetchEvent = {} as NextFetchEvent;
 
 function run(url: string) {
   const middleware = withKiloEditorCookie(async () => NextResponse.next());
-  return middleware(new NextRequest(url), nextFetchEvent);
+  const request = Object.assign(new NextRequest(url), { nextauth: { token: null } });
+  return middleware(request, nextFetchEvent);
 }
 
 describe('withKiloEditorCookie', () => {

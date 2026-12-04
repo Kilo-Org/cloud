@@ -38,7 +38,6 @@ export type EnrollmentRefusal =
   | { kind: 'locked'; retryAt: number }
   | { kind: 'cooldown'; retryAt: number }
   | { kind: 'hourly_limit'; retryAt: number }
-  | { kind: 'undeliverable' }
   | { kind: 'delivery_failed' }
   | { kind: 'failed' };
 
@@ -106,8 +105,6 @@ async function refusalOf(response: Response): Promise<EnrollmentRefusal> {
       return retryAfterSeconds === undefined
         ? { kind: 'failed' }
         : { kind: 'hourly_limit', retryAt: Date.now() + retryAfterSeconds * 1000 };
-    case 'EMAIL_UNDELIVERABLE':
-      return { kind: 'undeliverable' };
     case 'EMAIL_DELIVERY_FAILED':
       return { kind: 'delivery_failed' };
     default:
@@ -190,7 +187,7 @@ export async function registerPasskeyWithEmailCode(emailCode: {
 
 /** A refusal that ends the enrollment rather than the current code attempt. */
 function endsEnrollment(refusal: EnrollmentRefusal): boolean {
-  return refusal.kind === 'reauth_required' || refusal.kind === 'undeliverable';
+  return refusal.kind === 'reauth_required';
 }
 
 export type PasskeyEnrollment = {
@@ -380,8 +377,6 @@ function refusalMessage(refusal: EnrollmentRefusal, now: number): string {
       return refusal.retryAt > now
         ? `Too many codes were sent for this account in the last hour. Try again in ${waitMinutesText(refusal.retryAt, now)}.`
         : 'You can send a new code now.';
-    case 'undeliverable':
-      return 'We cannot deliver email to your account address, so we cannot send a code.';
     case 'delivery_failed':
       return 'We could not send the code email. Try again.';
     case 'failed':
@@ -450,8 +445,7 @@ export function PasskeyEnrollmentSteps({
           </Button>
           {refusal.kind === 'reauth_required' ? (
             <StepUpSignInAgainButton size="default" />
-          ) : refusal.kind === 'undeliverable' ? null : refusal.kind === 'locked' ||
-            refusal.kind === 'cooldown' ? (
+          ) : refusal.kind === 'locked' || refusal.kind === 'cooldown' ? (
             <Button onClick={sendNewCode} disabled={waiting}>
               Send a new code
             </Button>

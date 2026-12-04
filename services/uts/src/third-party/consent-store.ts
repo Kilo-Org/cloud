@@ -1,0 +1,225 @@
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import { and, eq, exists, gt, isNull, sql } from 'drizzle-orm';
+import { auditClientId, writeAuditEvent } from '../audit/write';
+import type { UtsDb } from '../db/client';
+import {
+  accounts,
+  browserSessions,
+  gatePasses,
+  notices,
+  orgMemberships,
+  stepUps,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../db/schema';
+import { endGrant } from '../grants/end';
+import { feedEntriesOfTransaction } from '../revocation/store';
+import { lockAccount } from '../subjects/authority-locks';
+import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { claimDeniedAudit } from '../token/denied-audit';
+import type {
+  GrantConsentInput,
+  GrantConsentResult,
+  WithdrawConsentInput,
+  WithdrawConsentResult,
+} from './store';
+
+async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
+  const [session] = await tx
+    .select({
+      id: browserSessions.id,
+      accountId: browserSessions.accountId,
+      authTime: browserSessions.authTime,
+    })
+    .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+    .where(
+      and(
+        sql`${browserSessions.tokenHash} = ${tokenHash}`,
+        eq(browserSessions.status, 'active'),
+        eq(accounts.status, 'active'),
+        gt(browserSessions.expiresAt, sql`now()`),
+        gt(browserSessions.idleExpiresAt, sql`now()`)
+      )
+    );
+  return session;
+}
+
+export async function grantConsent(
+  tx: UtsDb,
+  input: GrantConsentInput
+): Promise<GrantConsentResult> {
+  const { clientId, orgId, scopes, environment } = input;
+  const session = await readSession(tx, input.sessionTokenHash);
+  if (!session) return { outcome: 'no_session' };
+  const [client] = await tx
+    .select({ id: thirdPartyClients.clientId })
+    .from(thirdPartyClients)
+    .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
+  if (!client) return { outcome: 'unknown_client' };
+  await lockAccount(tx, session.accountId, 'no key update');
+  if (orgId !== null) {
+    const [member] = await tx
+      .select({ account: orgMemberships.accountId })
+      .from(orgMemberships)
+      .where(
+        and(
+          eq(orgMemberships.orgId, orgId),
+          eq(orgMemberships.accountId, session.accountId),
+          eq(orgMemberships.status, 'active')
+        )
+      );
+    if (!member) return { outcome: 'org_denied' };
+  }
+  let activation: string | null = null;
+  if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+    if (orgId === null || scopes.length !== 1) return { outcome: 'org_denied' };
+    const proof = await selectedOrgSsoFromBrowser(
+      tx,
+      session.id,
+      session.accountId,
+      orgId,
+      new Date(session.authTime).toISOString()
+    );
+    if (!proof) return { outcome: 'org_denied' };
+    activation = proof.activation;
+  }
+
+  const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
+    WHERE account_id = ${session.accountId} AND client_id = ${clientId}
+      AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
+      AND selected_sso_activation IS NOT DISTINCT FROM ${activation}::uuid AND status = 'active'`);
+  if (typeof rows[0]?.id === 'string') return { outcome: 'granted', consentId: rows[0].id };
+
+  const [gate] = await tx
+    .select({
+      recent: sql<boolean>`${browserSessions.tokenHash} IS NOT NULL
+      AND ${browserSessions.authTime} > now() - interval '10 minutes' AND ${browserSessions.authTime} <= now()`,
+      passkey: sql<boolean>`${exists(
+        tx
+          .select({ accountId: stepUps.accountId })
+          .from(stepUps)
+          .where(
+            and(
+              eq(stepUps.accountId, session.accountId),
+              eq(stepUps.browserSessionId, session.id),
+              isNull(stepUps.deviceSessionId),
+              eq(stepUps.purpose, 'gate'),
+              gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
+              gt(stepUps.expiresAt, sql`now()`)
+            )
+          )
+      )}`,
+    })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, session.id),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.idleExpiresAt, sql`now()`),
+        gt(browserSessions.expiresAt, sql`now()`)
+      )
+    );
+  const checks = [
+    ...(gate?.recent ? ['recent_sign_in'] : []),
+    ...(gate?.passkey ? ['passkey'] : []),
+  ];
+  if (checks.length === 0) {
+    if (await claimDeniedAudit(tx, 'confidential_web', session.id))
+      await writeAuditEvent(tx, {
+        environment,
+        type: 'ai.kilo.uts.gate.refused',
+        classUid: 3001,
+        activityId: 99,
+        outcome: 'denied',
+        outcomeDetail: 'sign-in or passkey check required',
+        accountId: session.accountId,
+        attributes: { action: 'third_party_approve', tier: 'b', sessionId: session.id },
+      });
+    return { outcome: 'gate_required' };
+  }
+
+  const consentId = crypto.randomUUID();
+  const gatePass = await tx.execute(sql`INSERT INTO ${gatePasses} (
+    account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
+  ) VALUES (${session.accountId}, ${session.id}, 'b', 'third_party_approve',
+    ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()) RETURNING id`);
+  const passId: unknown = gatePass.rows[0]?.id;
+  if (typeof passId !== 'string') throw new Error('consent gate insert returned no ID');
+  await tx.execute(sql`INSERT INTO ${thirdPartyConsents} (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation)
+    VALUES (${consentId}, ${session.accountId}, ${clientId}, ${orgId}, ${sql.param(scopes)}::text[], ${passId}, ${activation})`);
+  const clientRef = await auditClientId(clientId);
+  const eventId = await writeAuditEvent(tx, {
+    environment,
+    type: 'ai.kilo.uts.consent.granted',
+    classUid: 3002,
+    activityId: 1,
+    outcome: 'success',
+    accountId: session.accountId,
+    attributes: {
+      clientId: clientRef,
+      clientKind: 'third_party',
+      consentId,
+      gatePassId: passId,
+      gateChecks: checks,
+      scopes,
+      org: orgId,
+      sessionId: session.id,
+    },
+  });
+  await tx.execute(sql`INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
+    VALUES (${session.accountId}, 'third_party_client_approved', ${JSON.stringify({ clientId: clientRef })}::jsonb, ${eventId})`);
+  return { outcome: 'granted', consentId };
+}
+
+export async function withdrawConsent(
+  tx: UtsDb,
+  input: WithdrawConsentInput
+): Promise<WithdrawConsentResult> {
+  const session = await readSession(tx, input.sessionTokenHash);
+  if (!session) return { outcome: 'no_session' };
+  const [withdrawn] = await tx
+    .update(thirdPartyConsents)
+    .set({ status: 'revoked', revokedAt: sql`now()` })
+    .where(
+      and(
+        eq(thirdPartyConsents.id, input.consentId),
+        eq(thirdPartyConsents.accountId, session.accountId),
+        eq(thirdPartyConsents.status, 'active')
+      )
+    )
+    .returning({ clientId: thirdPartyConsents.clientId });
+  if (!withdrawn) return { outcome: 'not_found' };
+  const families = await tx
+    .select({ id: thirdPartyGrantFamilies.id })
+    .from(thirdPartyGrantFamilies)
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.consentId, input.consentId),
+        eq(thirdPartyGrantFamilies.status, 'active')
+      )
+    )
+    .orderBy(thirdPartyGrantFamilies.id)
+    .for('update');
+  let endedFamilies = 0;
+  for (const family of families) {
+    if ((await endGrant(tx, 'third_party', family.id, 'user_revoke')) !== null) endedFamilies++;
+  }
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.consent.withdrawn',
+    classUid: 3002,
+    activityId: 4,
+    outcome: 'success',
+    accountId: session.accountId,
+    attributes: {
+      clientId: await auditClientId(withdrawn.clientId),
+      clientKind: 'third_party',
+      consentId: input.consentId,
+      endedFamilies,
+      sessionId: session.id,
+    },
+  });
+  return { outcome: 'withdrawn', endedFamilies, feedEntries: await feedEntriesOfTransaction(tx) };
+}

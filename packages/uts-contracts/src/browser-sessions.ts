@@ -40,6 +40,14 @@ export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
 
 export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 
+/** An effective membership in the organization named by the form's `org` field. */
+export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
+export const BrowserInheritedMembershipSchema = z.strictObject({
+  source: z.literal('inherited'),
+  role: z.enum(['owner', 'admin']),
+});
+export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
+
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 

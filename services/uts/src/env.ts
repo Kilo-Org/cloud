@@ -133,12 +133,8 @@ export type UtsConfig = {
   extensionReleaseClient: boolean;
   /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
   extensionSelectedOrg?: true;
-  /**
-   * The Web browser sign-in cutover (`UTS_BROWSER_SESSIONS=on`, the switch Web reads under the same
-   * name): the `kilo-web` authorization is served, and an unknown subject cannot attach or create.
-   * A missing Web origin fails closed.
-   */
-  guidedMigration?: { webOrigin: string | null };
+  /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
+  webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -188,7 +184,10 @@ export type Env = {
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
   CI_BOT_PAYER_ORGANIZATION_ID?: string;
-  RELEASE_SMOKE_PAYER_ORGANIZATION_ID?: string;
+  /** `on` admits Web's ensure of the two fixed internal bots; every other value answers 404. */
+  UTS_INTERNAL_BOT_ENSURE_MODE?: string;
+  /** The payer organization of the bench CI jobs (`ci-kilo-bench-*`); absent turns them off. */
+  BENCH_BOT_PAYER_ORGANIZATION_ID?: string;
   /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
   UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /** `on` lets Web prepare and resolve a durable subject authority hold. */
@@ -196,6 +195,7 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_WORK_SOURCES?: string;
   UTS_SECURITY_WORK_GRANTS?: string;
@@ -204,6 +204,7 @@ export type Env = {
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   UTS_WORKTREE_RUNTIME_GRANTS?: string;
   UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
+  UTS_DISCORD_RUN_STREAMS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;
@@ -216,6 +217,7 @@ export type Env = {
    */
   UTS_RUNTIME_DELEGATION_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  UTS_WEB_ACCOUNT_COPY?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
@@ -229,11 +231,10 @@ export type Env = {
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
   /**
-   * `on` serves the `kilo-web` browser sign-in with guided account migration (`guidedMigration`);
+   * `on` serves the `kilo-web` browser sign-in;
    * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
    */
   UTS_BROWSER_SESSIONS?: string;
-  UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -243,6 +244,8 @@ export type Env = {
    * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the only reader.
    */
   IDENTITY_STORE?: Hyperdrive;
+  /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
+  IDENTITY_STORE_IMPORT?: Hyperdrive;
   /**
    * The identity store's PAT lookup Hyperdrive config (login `uts_pat`), bound once the
    * environment's identity store is provisioned; it serves PAT lookups only (design 5.2).
@@ -307,28 +310,13 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
-function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment): string | null {
-  if (value === undefined || !OriginSchema.safeParse(value).success) return null;
-  const url = new URL(value);
-  return url.protocol === 'https:' ||
-    (environment === 'development' && url.protocol === 'http:' && url.hostname === 'localhost')
-    ? value
-    : null;
-}
-
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(env.UTS_BROWSER_SESSIONS === 'on'
-      ? {
-          guidedMigration: {
-            webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
-          },
-        }
-      : {}),
+    ...(env.UTS_BROWSER_SESSIONS === 'on' ? { webBrowserSignIn: true as const } : {}),
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined

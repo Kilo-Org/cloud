@@ -21,7 +21,14 @@ import {
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isUtsAccountImportScrubEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  isUtsAccountImportScrubEnabled,
+  webAccountCopyEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { UtsAuthMethodObservation } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -317,7 +324,8 @@ export type CreateOrUpdateUserOptions = {
    * proof that costs a provider request is not spent on ordinary sign-ins.
    */
   resolveEmailProof?: () => Promise<boolean>;
-  attachNewAccount?: (user: User, tx: DrizzleTransaction) => Promise<void>;
+  newAccountOnly?: true;
+  ssoSignup?: { organizationId: string; domain: string; proof: UtsAuthMethodObservation };
 };
 
 /**
@@ -587,12 +595,12 @@ export async function createOrUpdateUser(
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
   if (
-    options.attachNewAccount &&
+    options.newAccountOnly &&
     (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
   ) {
     return failureResult('EMAIL-ALREADY-USED');
   }
-  const existingUser = options.attachNewAccount ? null : await findAndSyncExistingUser(args);
+  const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
     if (deferSignInAnalytics) {
       return successResult({
@@ -628,7 +636,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email
   const userByEmail = await findUserByEmail(args.google_user_email);
   if (userByEmail) {
-    if (options.attachNewAccount) return failureResult('EMAIL-ALREADY-USED');
+    if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -924,6 +932,11 @@ export async function createOrUpdateUser(
       method: args.provider,
     });
   }
+  if (webAccountCopyEnabled()) {
+    const exists = await webMirrorAccountOperator()?.emailExists(getDeliveredEmailAddress(args.google_user_email));
+    if (exists === true) return failureResult('EMAIL-ALREADY-USED');
+    if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');
+  }
   const newUserId = turnstile_guid ?? randomUUID();
 
   // New user creation path — Stripe customer is created before the DB
@@ -968,7 +981,13 @@ export async function createOrUpdateUser(
   let txResult: TxResult;
   let caughtError: unknown;
   try {
-    txResult = await db.transaction(async tx => {
+    const writeSignup = async (tx: DrizzleTransaction): Promise<TxResult> => {
+      const sso = options.ssoSignup;
+      if (sso) {
+        const authority = await resolveSsoAuthorityForDomain(sso.domain, tx);
+        if (authority.status !== 'required' || authority.sourceOrganizationId !== sso.organizationId)
+          return failureResult('SYSTEM_ERROR');
+      }
       const dedupResult = await checkNormalizedEmailUnique(
         args.google_user_email,
         newUser.normalized_email,
@@ -996,12 +1015,19 @@ export async function createOrUpdateUser(
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
+        ...(sso ? { uts_import_proof: sso.proof } : {}),
       });
+      if (sso && !(await addSsoUserToOrganization(sso.organizationId, inserted.id, { isNewUser: true, tx })))
+        tx.rollback();
 
-      await options.attachNewAccount?.(inserted, tx);
-
+      if (webAccountCopyEnabled() && args.provider !== 'fake-login') {
+        await advanceUserAuthorityVersion(tx, inserted.id);
+      }
       return successResult({ user: inserted });
-    });
+    };
+    txResult = webAccountCopyEnabled()
+      ? await withWebAuthorityWriter(writeSignup)
+      : await db.transaction(writeSignup);
   } catch (error) {
     caughtError = error;
     txResult = failureResult('SYSTEM_ERROR');

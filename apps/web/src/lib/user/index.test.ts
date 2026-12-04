@@ -1,5 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
@@ -178,7 +179,6 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { reserveGuidedSubjects } from '@kilocode/web-shared/lib/uts-bff/guided-subject-owner';
 import {
   softDeleteUser,
   anonymizeCloudUserData,
@@ -231,6 +231,12 @@ import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
 import type * as PostHogModule from '@kilocode/web-shared/lib/posthog';
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
+
+const mockUtsEmailExists = jest.fn<Promise<boolean | null>, [string]>();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
+  webMirrorAccountOperator: () => ({ emailExists: mockUtsEmailExists }),
+}));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
@@ -343,9 +349,19 @@ const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+  // Both apps install the Bouncer auth in `instrumentation.ts`; tests do the same, so a signup
+  // call carries its route's token instead of failing locally with `sts_token_unavailable`.
+  globalThis.__kilocodeBouncerAuth = {
+    headers: async ({ scope }) => ({
+      'x-kilo-caller': 'kilocode-app',
+      authorization: `Bearer token-for-${scope}`,
+    }),
+    refused: () => undefined,
+  };
 });
 
 afterEach(() => {
+  globalThis.__kilocodeBouncerAuth = undefined;
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
 });
@@ -979,12 +995,94 @@ describe('User', () => {
     beforeEach(() => {
       mockRecordAffiliateAttributionAndQueueParentEvent.mockResolvedValue(null);
       mockSignupDecide.mockReset().mockResolvedValue({ enforced: false, flags: [] });
+      mockUtsEmailExists.mockReset().mockResolvedValue(false);
       jest.mocked(createStripeCustomer).mockClear();
       jest.mocked(deleteStripeCustomer).mockClear();
     });
 
     afterEach(() => {
       jest.restoreAllMocks();
+    });
+
+    it('checks UTS and commits the first-link copy marker without synchronously importing', async () => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env, UTS_WEB_ACCOUNT_COPY: 'on', UTS_BROWSER_SESSIONS: 'off',
+      });
+      const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      const email = 'copy-new-account@example.test';
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Copy Fixture',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        true,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' })
+      );
+      if (!created.success) throw new Error(created.error);
+      try {
+        expect(created.isNew).toBe(true);
+        const link = await db.query.user_auth_provider.findFirst({
+          where: eq(user_auth_provider.kilo_user_id, created.user.id),
+        });
+        const marker = await db.query.uts_account_import_outbox.findFirst({
+          where: eq(uts_account_import_outbox.user_id, created.user.id),
+        });
+        expect(link?.provider_account_id).toBe(email);
+        expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
+        expect(fetch).not.toHaveBeenCalled();
+        expect(mockUtsEmailExists).toHaveBeenCalledTimes(1);
+        expect(mockUtsEmailExists).toHaveBeenCalledWith(email);
+      } finally {
+        await clearUtsCopyFixtures([created.user.id]);
+      }
+    });
+
+    it.each([
+      [true, 'EMAIL-ALREADY-USED', 'off', 'on'],
+      [null, 'SIGNUP-UNAVAILABLE', 'on', 'off'],
+      [null, 'SIGNUP-UNAVAILABLE', 'off', 'on'],
+    ] as const)('does not create an account when the issuer email lookup returns %p (%s, copy %s, browser %s)', async (exists, error, copy, browser) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env, UTS_WEB_ACCOUNT_COPY: copy, UTS_BROWSER_SESSIONS: browser,
+      });
+      mockUtsEmailExists.mockResolvedValue(exists);
+      const email = `copy-conflict-${exists}@example.test`;
+      const result = await createOrUpdateUser({
+        google_user_email: email.toUpperCase(),
+        google_user_name: 'Copy Fixture',
+        google_user_image_url: '',
+        hosted_domain: null,
+        provider: 'email',
+        provider_account_id: email,
+      }, undefined, true, new Headers({ 'x-forwarded-for': '203.0.113.91' }));
+      expect(result).toEqual({ success: false, error });
+      expect(mockUtsEmailExists).toHaveBeenCalledWith(email);
+      expect(createStripeCustomer).not.toHaveBeenCalled();
+      expect(await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.normalized_email, email) }))
+        .toBeUndefined();
+    });
+
+    it('does not ask UTS about signup when both copy flags are off', async () => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env, UTS_WEB_ACCOUNT_COPY: 'off', UTS_BROWSER_SESSIONS: 'off',
+      });
+      mockUtsEmailExists.mockResolvedValue(null);
+      const email = 'copy-lookup-off@example.test';
+      const result = await createOrUpdateUser({
+        google_user_email: email,
+        google_user_name: 'Copy Fixture',
+        google_user_image_url: '',
+        hosted_domain: null,
+        provider: 'email',
+        provider_account_id: email,
+      }, undefined, true, new Headers({ 'x-forwarded-for': '203.0.113.91' }));
+      expect(result).toMatchObject({ success: true, isNew: true });
+      expect(mockUtsEmailExists).not.toHaveBeenCalled();
     });
 
     it('refuses a native signup without verified admission before creating a Stripe customer or user', async () => {
@@ -2035,100 +2133,6 @@ describe('User', () => {
       });
     });
 
-    it('lets a same-account WorkOS relink settle before guided reservation locks the account', async () => {
-      const user = await insertTestUser({ web_session_pepper: randomUUID() });
-      const subject = randomUUID();
-      const registration = 'workos-guide-test-client';
-      await db.insert(user_auth_provider).values({
-        kilo_user_id: user.id,
-        provider: 'workos',
-        provider_account_id: randomUUID(),
-        email: user.google_user_email,
-        avatar_url: '',
-      });
-      await db.execute(sql`CREATE FUNCTION public.test_pause_workos_relink() RETURNS trigger
-        LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(901051, 243); RETURN NEW; END; $$`);
-      await db.execute(sql`CREATE TRIGGER test_pause_workos_relink
-        AFTER INSERT ON public.user_auth_provider FOR EACH ROW WHEN (NEW.provider = 'workos')
-        EXECUTE FUNCTION public.test_pause_workos_relink()`);
-      jest.replaceProperty(process, 'env', { ...process.env, WORKOS_CLIENT_ID: registration });
-      const pending: Promise<unknown>[] = [];
-      try {
-        const { relink, reservation } = await db.transaction(async gate => {
-          const waiter = async (blocker: number) => {
-            for (let i = 0; i < 200; i++) {
-              const { rows } = await gate.execute<{ pid: number }>(sql`SELECT pid FROM pg_locks
-                WHERE locktype = 'advisory' AND NOT granted AND ${blocker} = ANY(pg_blocking_pids(pid))`);
-              const row = rows[0];
-              if (row) return row.pid;
-            }
-            throw new Error('Expected a transaction waiting on the subject lock');
-          };
-          const { rows } = await gate.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-          const backend = rows[0];
-          if (!backend) throw new Error('Missing gate backend');
-          await gate.execute(sql`SELECT pg_advisory_xact_lock(901051, 243)`);
-          const relink = createOrUpdateUser(
-            {
-              google_user_email: user.google_user_email,
-              google_user_name: user.google_user_name,
-              google_user_image_url: '',
-              hosted_domain: null,
-              provider: 'workos',
-              provider_account_id: subject,
-            },
-            undefined,
-            true
-          );
-          pending.push(relink);
-          const relinkPid = await waiter(backend.pid);
-          const reservation = reserveGuidedSubjects(
-            user.id,
-            randomUUID(),
-            [
-              {
-                provider: 'workos',
-                issuer: 'https://api.workos.com',
-                registration,
-                subject,
-              },
-            ],
-            user.web_session_pepper,
-            async () => ({ ok: true })
-          );
-          pending.push(reservation);
-          await waiter(relinkPid);
-          await gate
-            .select({ id: kilocode_users.id })
-            .from(kilocode_users)
-            .where(eq(kilocode_users.id, user.id))
-            .for('no key update', { noWait: true });
-          return { relink, reservation };
-        });
-        await expect(relink).resolves.toMatchObject({
-          success: true,
-          user: { id: user.id },
-        });
-        await expect(reservation).resolves.toBe('stale');
-        expect(
-          await db.query.user_auth_provider.findMany({
-            where: eq(user_auth_provider.kilo_user_id, user.id),
-            columns: { provider_account_id: true },
-          })
-        ).toEqual([{ provider_account_id: subject }]);
-        expect(
-          await db.query.uts_guided_subject_reservations.findFirst({
-            where: eq(uts_guided_subject_reservations.kilo_user_id, user.id),
-          })
-        ).toBeUndefined();
-      } finally {
-        await Promise.allSettled(pending);
-        jest.restoreAllMocks();
-        await db.execute(sql`DROP TRIGGER test_pause_workos_relink ON public.user_auth_provider`);
-        await db.execute(sql`DROP FUNCTION public.test_pause_workos_relink()`);
-      }
-    });
-
     it('names the sign-in methods an SSO link replaced', async () => {
       const existingUser = await insertTestUser({ google_user_email: 'sso-replace@example.com' });
       const providerRow = (provider: AuthProviderId, providerAccountId: string) => ({
@@ -2606,7 +2610,7 @@ describe('User', () => {
       return rows.map(row => row.provider).sort();
     }
 
-    function magicLinkSignIn(email: string) {
+    function magicLinkSignIn(email: string, newAccountOnly = false) {
       return createOrUpdateUser(
         {
           google_user_email: email,
@@ -2617,7 +2621,13 @@ describe('User', () => {
           provider_account_id: email,
         },
         undefined,
-        true
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        newAccountOnly ? { newAccountOnly: true } : undefined
       );
     }
 
@@ -2632,6 +2642,16 @@ describe('User', () => {
       if (!result.success) return;
       expect(result.user.id).toBe(existing.id);
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['email', 'google']);
+    });
+
+    it('never attaches a verified mailbox proof to an existing account during signup', async () => {
+      const email = 'signup-existing-mailbox@example.com';
+      const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);
+      await expect(magicLinkSignIn(email, true)).resolves.toEqual({
+        success: false,
+        error: 'EMAIL-ALREADY-USED',
+      });
+      await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
     });
 
     it('refuses auto-link when the verified method holds a different address', async () => {
@@ -5904,13 +5924,17 @@ describe('User', () => {
 
     describe('UTS import erasure', () => {
       const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+      const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
       beforeEach(() => {
         process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+        process.env.UTS_BROWSER_SESSIONS = 'off';
       });
       afterEach(() => {
         if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
         else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
+        if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+        else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
       it('does not read the import relation when scrubbing is unset', async () => {
@@ -9451,6 +9475,48 @@ describe('User', () => {
       ]);
       return user;
     }
+
+    test('captures linking and unlinking by the exact persisted provider subject', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedUserWithOpenAiProvider();
+      try {
+        const subject = `github-${user.id}`;
+        await expect(
+          linkAuthProviderToUser({
+            kilo_user_id: user.id,
+            provider: 'github',
+            provider_account_id: subject,
+            email: user.google_user_email,
+            avatar_url: '',
+            display_name: null,
+            hosted_domain: null,
+          })
+        ).resolves.toMatchObject({ success: true });
+        const marker = () =>
+          db.query.uts_account_import_outbox.findFirst({
+            where: eq(uts_account_import_outbox.user_id, user.id),
+          });
+        const linked = await marker();
+        expect(linked?.source_version).toBeGreaterThan(0);
+        await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
+          success: true,
+        });
+        expect((await marker())?.source_version).toBeGreaterThan(linked?.source_version ?? 0);
+        const queued = await db.query.uts_web_authority_outbox.findFirst({
+          where: eq(uts_web_authority_outbox.subject, user.id),
+        });
+        expect(queued).toMatchObject({
+          kind: 'credential-removal',
+          body: { credential: { kind: 'identity', provider: 'github', provider_subject: subject } },
+        });
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
 
     test('re-linking the identical account id succeeds and keeps one row', async () => {
       const user = await seedUserWithOpenAiProvider();

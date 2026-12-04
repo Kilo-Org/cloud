@@ -4,11 +4,13 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { TestDatabase, insertAccount, insertBrowserSession, sqlStateOf } from './harness';
 import {
   UTS_ENDPOINTS,
+  UTS_EXCHANGE_POLICY,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
 } from '@kilocode/uts-contracts';
+import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
-import { workSources } from '../../src/workflow-grants/work-source-store';
+import { revokeGitForgeGrant, workSources } from '../../src/workflow-grants/work-source-store';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -22,7 +24,16 @@ beforeAll(async () => {
 afterAll(() => db.drop());
 
 const environment = 'development';
-const review = {
+const review: {
+  actor: string;
+  kind: 'installation' | 'run' | 'sandbox' | 'root';
+  audience: string;
+  purpose: string;
+  scope: string;
+  target: string;
+  principal: 'session' | 'security_actor' | 'webhook_bot';
+  org: string | null;
+} = {
   actor: 'kilo-code-review-worker',
   kind: 'installation',
   audience: 'code-review',
@@ -30,7 +41,7 @@ const review = {
   scope: 'cloud-agent-next:review-session.start',
   target: 'installation/example',
   principal: 'session',
-  org: null as string | null,
+  org: null,
 };
 
 async function browserAuthority(account: string) {
@@ -54,32 +65,26 @@ async function membership(account: string, org: string, role: string) {
 }
 
 async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = randomBytes(32)) {
-  const { rows } = await app.query<{ outcome: string; grant_id: string | null }>(
-    `SELECT * FROM uts.create_work_source($1, $2, $3, $4, now() + interval '5 minutes',
-      $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [
-      environment,
-      hash,
-      jkt,
-      jti,
-      source.purpose,
-      source.actor,
-      [source.scope],
-      source.org,
-      source.kind,
-      source.audience,
-      source.target,
-      source.principal,
-    ]
-  );
-  return rows[0];
+  return workSources(db.url('uts_app_a'), { waitUntil: () => undefined }).create({
+    environment,
+    handleHash: hash,
+    assertion: { jti, jkt, expiresAt: new Date(Date.now() + 300_000) },
+    purpose: source.purpose,
+    requestingWorkload: source.actor,
+    scopes: [source.scope],
+    orgId: source.org,
+    source: source.kind,
+    subjectAudience: source.audience,
+    target: source.target,
+    principal: source.principal,
+  });
 }
 
 async function enrolled(hash: Buffer, source = review) {
   const row = await enroll(hash, source);
-  expect(row?.outcome).toBe('created');
-  if (!row?.grant_id) throw new Error('Missing enrolled grant ID');
-  return row.grant_id;
+  expect(row.outcome).toBe('created');
+  if (row.outcome !== 'created') throw new Error('Missing enrolled grant ID');
+  return row.grantId;
 }
 
 async function exchange(
@@ -112,14 +117,126 @@ it('enrolls only with live browser authority and single-use client assertion', a
   const { hash, session } = await browserAuthority(account);
   const jti = randomUUID();
   const jkt = randomBytes(32);
-  expect(await enroll(randomBytes(32))).toEqual({ outcome: 'invalid_session', grant_id: null });
+  expect(await enroll(randomBytes(32))).toEqual({ outcome: 'invalid_session' });
   expect(await enroll(hash, review, jti, jkt)).toMatchObject({ outcome: 'created' });
   expect(await enroll(hash, review, jti, jkt)).toEqual({
     outcome: 'assertion_replay',
-    grant_id: null,
   });
   await owner.query('DELETE FROM uts.browser_sessions WHERE id = $1', [session]);
-  expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
+  expect(await enroll(hash)).toEqual({ outcome: 'invalid_session' });
+});
+
+it('retires only the personal GitHub workflow grant and keeps its revocation on retry', async () => {
+  const { hash } = await browserAuthority(await insertAccount(owner));
+  const scope = 'git-token-service:github-user-authorizations.read';
+  const { rows } = await app.query<{ grant_id: string }>(
+    `SELECT * FROM uts.create_workflow_grant($1, $2, $3, $4, now() + interval '2 minutes',
+      'git-forge', 'web', ARRAY[$5]::text[], NULL)`,
+    [environment, hash, randomBytes(32), randomUUID(), scope]
+  );
+  const grant = rows[0]?.grant_id;
+  if (!grant) throw new Error('test grant not created');
+  const separateGrant = await enrolled(hash);
+  const revoke = (id: string) =>
+    app.query('SELECT * FROM uts.revoke_git_forge_grant($1, $2, $3)', [environment, id, scope]);
+  expect((await revoke(separateGrant)).rows).toEqual([{ outcome: 'not_found', feed_entries: [] }]);
+  const context = { waitUntil: () => undefined };
+  const target = `github-user-authorization:${randomUUID()}`;
+  const published: string[] = [];
+  const retire = (enabled: boolean, pending: boolean, workload = 'web') =>
+    handleWorkSourceRevoke(
+      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({ grant_id: grant, target }),
+      }),
+      {
+        config: {
+          environment,
+          endpoints: UTS_ENDPOINTS.development,
+          jurisdiction: 'none',
+          relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+          extensionReleaseClient: false,
+          managerBaseUrl: null,
+          loginRotation: { status: 'off' },
+        },
+        callers: async () => ({ status: 'verified', workload }),
+        store: workSources(db.url('uts_app_a'), context),
+        validateWebRevocation: async input =>
+          pending && input.grant_id === grant && input.target === target ? 'valid' : 'not_found',
+        publish: async entries => {
+          published.push(...entries.map(entry => entry.id));
+          return 'published';
+        },
+        ...(enabled && {
+          revokeGitForgeGrant: (id, grantScope) =>
+            revokeGitForgeGrant(db.url('uts_app_a'), context, environment, id, grantScope),
+        }),
+      }
+    );
+  expect((await retire(false, true)).status).toBe(404);
+  expect((await retire(true, true, 'security-auto-analysis')).status).toBe(404);
+  expect((await retire(true, false)).status).toBe(404);
+  expect(published).toEqual([]);
+  expect((await retire(true, true)).status).toBe(204);
+  expect((await retire(true, true)).status).toBe(204);
+  expect(published).toEqual([grant, grant]);
+  const mint = await app.query(
+    `SELECT outcome FROM uts.mint_workflow_token($1, 'web', $2, $3, ARRAY['git-forge']::text[], 300)`,
+    [environment, grant, scope]
+  );
+  expect(mint.rows).toEqual([{ outcome: 'grant_inactive' }]);
+});
+
+it('refuses the retired GitLab credential target and scope', async () => {
+  const { hash } = await browserAuthority(await insertAccount(owner));
+  const gitlabScope = 'git-token-service:gitlab.credentials.read';
+  const { rows } = await app.query<{ grant_id: string }>(
+    `SELECT * FROM uts.create_workflow_grant($1, $2, $3, $4, now() + interval '2 minutes',
+      'git-forge', 'web', ARRAY[$5]::text[], NULL)`,
+    [environment, hash, randomBytes(32), randomUUID(), gitlabScope]
+  );
+  const grant = rows[0]?.grant_id;
+  if (!grant) throw new Error('test grant not created');
+  expect(
+    (
+      await app.query('SELECT * FROM uts.revoke_git_forge_grant($1, $2, $3)', [
+        environment,
+        grant,
+        gitlabScope,
+      ])
+    ).rows
+  ).toEqual([{ outcome: 'not_found', feed_entries: [] }]);
+  const target = `gitlab-credential:${randomUUID()}`;
+  const response = await handleWorkSourceRevoke(
+    new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ grant_id: grant, target }),
+    }),
+    {
+      config: {
+        environment,
+        endpoints: UTS_ENDPOINTS.development,
+        jurisdiction: 'none',
+        relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+        extensionReleaseClient: false,
+        managerBaseUrl: null,
+        loginRotation: { status: 'off' },
+      },
+      callers: async () => ({ status: 'verified', workload: 'web' }),
+      store: workSources(db.url('uts_app_a'), { waitUntil: () => undefined }),
+      validateWebRevocation: async () => 'valid',
+      publish: async () => 'published',
+      revokeGitForgeGrant: (id, scope) =>
+        revokeGitForgeGrant(
+          db.url('uts_app_a'),
+          { waitUntil: () => undefined },
+          environment,
+          id,
+          scope
+        ),
+    }
+  );
+  expect(response.status).toBe(404);
 });
 
 it('refuses exchange of parentless review sources and disallows direct table writes', async () => {
@@ -134,7 +251,7 @@ it('refuses exchange of parentless review sources and disallows direct table wri
     { scope: 'cloud-agent-next:review-session.resume' },
     { target: 'installation/other' },
     { principal: 'security_actor' },
-  ]) {
+  ] satisfies Partial<typeof review>[]) {
     expect(await exchange(grant, { ...review, ...mismatch })).toMatchObject({
       outcome: 'invalid_grant',
       token_id: null,
@@ -146,8 +263,6 @@ it('refuses exchange of parentless review sources and disallows direct table wri
   );
   expect(rows).toMatchObject([{ outcome: 'grant_inactive', token_id: null }]);
   for (const statement of [
-    `INSERT INTO uts.work_sources (grant_id, kind, audience, target, principal)
-     VALUES ($1, 'run', 'code-review', 'other', 'session')`,
     "UPDATE uts.work_sources SET target = 'other' WHERE grant_id = $1",
     'DELETE FROM uts.work_sources WHERE grant_id = $1',
   ]) {
@@ -162,7 +277,7 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   const org = randomUUID();
   const otherOrg = randomUUID();
   const bot = `bot-webhook-${org}`;
-  const source = {
+  const source: typeof review = {
     ...review,
     actor: 'cloudflare-webhook-agent-ingest',
     audience: 'webhook-agent-ingest',
@@ -205,7 +320,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
   const authorizer = await insertAccount(owner);
   const { hash } = await browserAuthority(authorizer);
   const org = randomUUID();
-  const source = {
+  const source: typeof review = {
     ...review,
     actor: 'security-auto-analysis',
     kind: 'run',
@@ -271,15 +386,20 @@ it('requires Web resolution of a Security organization principal and rechecks me
 it('allows only the enrolled producer and target to revoke, replaying the same feed entry', async () => {
   const { hash } = await browserAuthority(await insertAccount(owner));
   const grant = await enrolled(hash);
-  async function revoke(actor: string, target: string) {
-    const { rows } = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
-      environment,
-      actor,
-      grant,
-      target,
-    ]);
-    return rows[0];
+  const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
+  const revoke = (actor: string, target: string) =>
+    store.revoke({ environment, actor, grantId: grant, target });
+  async function legacyRevoke(actor: string, target: string) {
+    const { rows } = await app.query<{ outcome: string; feed_entries: unknown }>(
+      'SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)',
+      [environment, actor, grant, target]
+    );
+    return {
+      outcome: rows[0].outcome,
+      feed_entries: StatementFeedEntriesSchema.parse(rows[0].feed_entries),
+    };
   }
+  expect(await revoke('web', review.target)).toEqual(await legacyRevoke('web', review.target));
   expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
   expect(await revoke(review.actor, 'installation/other')).toEqual({
     outcome: 'not_found',
@@ -288,27 +408,58 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   const first = await revoke(review.actor, review.target);
   expect(first).toMatchObject({
     outcome: 'revoked',
-    feed_entries: [{ kind: 'workflow_grant', id: grant }],
+    feed_entries: [{ kind: 'workflow_grant', id: grant, revokedBefore: null }],
   });
+  expect(first).toEqual(await legacyRevoke(review.actor, review.target));
+  const { rows } = await owner.query(
+    `SELECT feed_expires_at - revoked_at = interval '20 minutes' AS lifetime
+    FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1`,
+    [grant]
+  );
+  expect(rows).toEqual([{ lifetime: true }]);
   expect(await revoke(review.actor, review.target)).toEqual(first);
   expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
 });
 
 it('derives an exact idempotent child from an active root, never from another child', async () => {
   const { hash } = await browserAuthority(await insertAccount(owner));
-  const installation = {
+  const installation: typeof review = {
     ...review,
     kind: 'root',
     target: `review-installation:${randomUUID()}`,
   };
   const run = { ...review, target: `review-attempt:${randomUUID()}` };
   const root = await enrolled(hash, installation);
-  async function derive(grant: string, source = run, env = environment) {
-    const { rows } = await app.query<{ grant_id: string | null }>(
-      'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
-      [env, grant, source.actor, source.purpose, source.scope, source.kind, source.target]
-    );
-    return rows[0]?.grant_id;
+  expect(
+    await sqlStateOf(() =>
+      app.query(
+        `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`,
+        [root]
+      )
+    )
+  ).toBe('23514');
+  expect(
+    (await owner.query('SELECT kind FROM uts.revocations WHERE subject_id = $1', [root])).rows
+  ).toEqual([]);
+  const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
+  const candidate = UTS_EXCHANGE_POLICY[review.actor]?.find(
+    rule => rule.source !== 'access_token' && rule.targetScope === review.scope
+  );
+  if (candidate === undefined || candidate.source === 'access_token')
+    throw new Error('Missing review exchange rule');
+  const rule = candidate;
+  async function derive(
+    grant: string,
+    source = run,
+    env: 'development' | 'production' = environment
+  ) {
+    return store.derive({
+      environment: env,
+      grantId: grant,
+      actor: source.actor,
+      rule: { ...rule, targetScope: source.scope },
+      target: source.target,
+    });
   }
 
   expect(await derive(root, { ...run, actor: 'web' })).toBeNull();
@@ -320,9 +471,64 @@ it('derives an exact idempotent child from an active root, never from another ch
   const child = await derive(root);
   if (!child) throw new Error('Expected a derived grant');
   expect(await derive(root)).toBe(child);
+  for (const legacyFirst of [true, false]) {
+    const competing = { ...run, target: `review-attempt:${randomUUID()}` };
+    const legacy = async () => {
+      const {
+        rows: [row],
+      } = await app.query<{ grant_id: string | null }>(
+        'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
+        [
+          environment,
+          root,
+          review.actor,
+          rule.purpose,
+          rule.targetScope,
+          rule.source,
+          competing.target,
+        ]
+      );
+      return row.grant_id;
+    };
+    const modern = () => derive(root, competing);
+    const calls = legacyFirst ? [legacy(), modern()] : [modern(), legacy()];
+    const [first, retry] = await Promise.all(calls);
+    expect(first).not.toBeNull();
+    expect(first).toBe(retry);
+    const { rows } = await owner.query(
+      `SELECT source.parent_grant_id, grant_row.allowed_scopes, count(audit.id)::int AS audit_count
+       FROM uts.work_sources AS source JOIN uts.workflow_grants AS grant_row ON grant_row.id = source.grant_id
+       JOIN uts.audit_events AS audit ON audit.event #>> '{data,attributes,grantId}' = grant_row.id::text
+       WHERE source.target = $1 GROUP BY source.parent_grant_id, grant_row.allowed_scopes`,
+      [competing.target]
+    );
+    expect(rows).toEqual([
+      { parent_grant_id: root, allowed_scopes: [rule.targetScope], audit_count: 1 },
+    ]);
+  }
   expect(await derive(child)).toBeNull();
   expect(await exchange(child, run)).toMatchObject({
     outcome: 'validate_link',
+    parent_grant_id: root,
+  });
+  const lookup: Omit<Parameters<typeof store.exchange>[0], 'linkValidated'> = {
+    environment,
+    grantId: child,
+    actor: review.actor,
+    rule,
+    target: run.target,
+    resolvedSubject: null,
+  };
+  expect(await store.findRoot({ ...lookup, grantId: root })).toEqual({
+    target: installation.target,
+    org_id: null,
+  });
+  expect(await store.exchange({ ...lookup, linkValidated: false })).toMatchObject({
+    outcome: 'validate_link',
+    parent_grant_id: root,
+  });
+  expect(await store.exchange({ ...lookup, linkValidated: true })).toMatchObject({
+    outcome: 'issued',
     parent_grant_id: root,
   });
   expect(await exchange(child, run, null, true)).toMatchObject({
@@ -398,6 +604,14 @@ it('derives an exact idempotent child from an active root, never from another ch
   expect(await exchange(otherChild, newerRun, null, true)).toMatchObject({
     outcome: 'invalid_grant',
   });
+  expect(
+    await store.exchange({
+      ...lookup,
+      grantId: otherChild,
+      target: newerRun.target,
+      linkValidated: true,
+    })
+  ).toEqual({ outcome: 'invalid_grant' });
 });
 
 it('binds bot exchange and revocation to each consenting member and the exact installation', async () => {
@@ -406,7 +620,7 @@ it('binds bot exchange and revocation to each consenting member and the exact in
   const organizationId = randomUUID();
   await membership(ownerId, organizationId, 'owner');
   await membership(memberId, organizationId, 'member');
-  const installation = {
+  const installation: typeof review = {
     actor: 'web',
     kind: 'installation',
     audience: 'kilo-api',

@@ -68,10 +68,9 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   incomplete bundle without env fallback; `sts_secret_read_failed` reports the failure reason.
 - `src/instrumentation.ts` also installs the shared Bouncer auth
   (`installBouncerAuth('kilocode-ai-gateway')`, `packages/web-shared/src/lib/bouncer/sts-auth.ts`):
-  every Bouncer call names this app in `x-kilo-caller`, and `BOUNCER_CLIENT_AUTH` on the
-  `kilocode-ai-gateway` project picks the credentials (`ENVIRONMENT.md`): unset or `legacy` sends
-  `x-internal-api-key` alone, `dual` adds an STS token for `bouncer:decide` or
-  `bouncer:usage.write`, `sts` sends the token alone. The scopes come from `BOUNCER_APP_SCOPES`,
+  every Bouncer call names this app in `x-kilo-caller` and authenticates with an STS token for
+  `bouncer:decide` or `bouncer:usage.write` alone (`ENVIRONMENT.md`); no Bouncer call sends
+  `x-internal-api-key`. The scopes come from `BOUNCER_APP_SCOPES`,
   which a test keeps equal to the production grant of `services/sts/policy/ai-gateway.yaml`. Only a
   Vercel production deployment calls Bouncer at all.
 

@@ -1,0 +1,231 @@
+import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { auditClientId } from '../../audit/write';
+import type { UtsDb } from '../../db/client';
+import { accounts, browserSessions, deviceCodes, gatePasses, stepUps } from '../../db/schema';
+import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
+import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
+import { clientNetwork, countUserCodeFailure, userCodeEntriesLeft } from '../rate-store';
+import type {
+  DeviceCodeCreated,
+  DeviceCodeInput,
+  DeviceCodeRead,
+  DeviceDecision,
+  DeviceDecisionInput,
+  UserCodeEntry,
+} from '../store';
+import { writeSignInAudit, writeSignInNotice } from '../store-effects';
+
+const now = sql<string>`now()`;
+const c = deviceCodes;
+
+export async function createDeviceCode(
+  tx: UtsDb,
+  input: DeviceCodeInput
+): Promise<DeviceCodeCreated> {
+  const { userAgent, clientIp, asn, country, city } = input.network;
+  if (
+    clientIp !== null &&
+    (await tx.$count(
+      c,
+      and(
+        eq(c.anonymousWriter, clientNetwork(clientIp, 32)),
+        eq(c.status, 'pending'),
+        gt(c.expiresAt, now)
+      )
+    )) >= 5
+  )
+    return { outcome: 'too_many_pending' };
+  const {
+    rows: [created],
+  } = await tx.execute<{ expires_at: string; poll_interval_seconds: number }>(sql`
+    insert into ${c} (${col(c.deviceCodeHash)}, ${col(c.userCodeHash)}, ${col(c.clientId)}, ${col(c.scopes)},
+      ${col(c.expiresAt)}, ${col(c.userAgent)}, ${col(c.clientIp)}, ${col(c.asn)}, ${col(c.country)}, ${col(c.city)})
+    values (${bytes(input.deviceCodeHash)}, ${bytes(input.userCodeHash)}, ${input.clientId}, ${sql.param(input.scopes)}::uts.scope_set,
+      now() + interval '10 minutes', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
+    on conflict on constraint device_codes_user_code_hash_key do nothing
+    returning ${c.expiresAt}, ${c.pollIntervalSeconds}
+  `);
+  if (!created) return { outcome: 'user_code_taken' };
+  return {
+    outcome: 'created',
+    expiresAt: new Date(created.expires_at),
+    interval: created.poll_interval_seconds,
+  };
+}
+
+function pendingUserCode(hash: Uint8Array) {
+  return and(eq(c.userCodeHash, bytes(hash)), eq(c.status, 'pending'), gt(c.expiresAt, now));
+}
+
+export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
+  const live = await liveBrowserSession(tx, entry.sessionTokenHash);
+  if (!live) return { outcome: 'no_session' };
+  if (!(await userCodeEntriesLeft(tx, live.accountId, entry.clientIp)))
+    return { outcome: 'too_many_attempts' };
+  const [code] = await tx
+    .select({
+      clientId: c.clientId,
+      scopes: c.scopes,
+      createdAt: c.createdAt,
+      expiresAt: c.expiresAt,
+      userAgent: c.userAgent,
+      country: c.country,
+      city: c.city,
+      accountEmail: accounts.primaryEmail,
+    })
+    .from(c)
+    .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
+    .where(pendingUserCode(entry.userCodeHash));
+  if (!code) {
+    await countUserCodeFailure(tx, live.accountId, entry.clientIp);
+    return { outcome: 'unknown_code' };
+  }
+  if (code.accountEmail === null) throw new Error('pending device code has no account email');
+  return {
+    outcome: 'pending',
+    ...code,
+    accountEmail: code.accountEmail,
+    createdAt: new Date(code.createdAt),
+    expiresAt: new Date(code.expiresAt),
+  };
+}
+
+export async function decideDeviceCode(
+  tx: UtsDb,
+  input: DeviceDecisionInput
+): Promise<DeviceDecision> {
+  const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
+  requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
+  const initial = await liveBrowserSession(tx, sessionTokenHash);
+  if (!initial) return 'no_session';
+  await lockAccount(tx, initial.accountId);
+  const b = browserSessions;
+  const [locked] = await tx
+    .select({ reason: b.revokeReason })
+    .from(b)
+    .where(eq(b.id, initial.id))
+    .for('no key update');
+  const live = await liveBrowserSession(tx, sessionTokenHash);
+  if (!live || live.id !== initial.id || live.accountId !== initial.accountId) {
+    if (
+      approve &&
+      locked?.reason === 'scim_mailbox_move' &&
+      initial.amr.some(m => m === 'email_code' || m === 'email_link')
+    ) {
+      await tx
+        .update(c)
+        .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
+        .where(pendingUserCode(userCodeHash));
+    }
+    return 'no_session';
+  }
+  if (!(await userCodeEntriesLeft(tx, live.accountId, clientIp))) return 'too_many_attempts';
+  const [code] = await tx
+    .select({ id: c.id, clientId: c.clientId, scopes: c.scopes, country: c.country, city: c.city })
+    .from(c)
+    .where(pendingUserCode(userCodeHash))
+    .for('update');
+  if (!code) {
+    await countUserCodeFailure(tx, live.accountId, clientIp);
+    return 'unknown_code';
+  }
+  const accountId = live.accountId;
+  const clientId = await auditClientId(code.clientId);
+  const attributes = { clientId, deviceCodeId: code.id, sessionId: live.id };
+  if (!approve) {
+    await tx.update(c).set({ status: 'denied', accountId, deniedAt: now }).where(eq(c.id, code.id));
+    await writeSignInAudit(
+      tx,
+      environment,
+      'ai.kilo.uts.device_code.denied',
+      3002,
+      99,
+      'success',
+      null,
+      accountId,
+      attributes
+    );
+    return 'denied';
+  }
+  const s = stepUps;
+  const [step] = await tx
+    .select({ time: s.completedAt })
+    .from(s)
+    .where(
+      and(
+        eq(s.accountId, accountId),
+        eq(s.browserSessionId, live.id),
+        eq(s.purpose, 'gate'),
+        gt(s.completedAt, sql`now() - interval '10 minutes'`),
+        gt(s.expiresAt, now)
+      )
+    )
+    .orderBy(desc(s.completedAt))
+    .limit(1);
+  const checks = [];
+  if (source === 'typed' && live.recent) checks.push('recent_sign_in');
+  if (step) checks.push('passkey');
+  if (checks.length === 0) {
+    await auditSessionGateRefusal(
+      tx,
+      environment,
+      live,
+      'device_approve',
+      source === 'typed'
+        ? 'sign-in or passkey check required'
+        : 'passkey check required for a linked code'
+    );
+    return 'gate_required';
+  }
+  const g = gatePasses;
+  const {
+    rows: [pass],
+  } = await tx.execute<{ id: string }>(sql`
+    insert into ${g} (${col(g.accountId)}, ${col(g.browserSessionId)}, ${col(g.tier)}, ${col(g.action)},
+      ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.status)}, ${col(g.consumedAt)})
+    values (${accountId}, ${live.id}, 'b', 'device_approve', ${sql.param(checks)}::uts.gate_check[],
+      now() + interval '10 minutes', 'consumed', now()) returning ${g.id}
+  `);
+  const amr = [...live.amr, ...(step ? ['passkey'] : []), 'device_grant'];
+  await tx
+    .update(c)
+    .set({
+      status: 'approved',
+      accountId,
+      gatePassId: pass.id,
+      approvedAt: now,
+      approvalSource: source,
+      authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
+      amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
+    })
+    .where(eq(c.id, code.id));
+  const auditId = await writeSignInAudit(
+    tx,
+    environment,
+    'ai.kilo.uts.device_code.approved',
+    3002,
+    99,
+    'success',
+    null,
+    accountId,
+    {
+      ...attributes,
+      gatePassId: pass.id,
+      gateChecks: checks,
+      scopes: code.scopes,
+      deviceCountry: code.country,
+    }
+  );
+  await writeSignInNotice(
+    tx,
+    accountId,
+    'device_sign_in_approved',
+    {
+      clientId,
+      ...(code.country === null ? {} : { country: code.country }),
+      ...(code.city === null ? {} : { city: code.city }),
+    },
+    auditId
+  );
+  return 'approved';
+}

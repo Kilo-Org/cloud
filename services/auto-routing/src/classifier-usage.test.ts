@@ -418,6 +418,52 @@ describe('classifier usage delivery', () => {
     ]);
   });
 
+  it('mints the classifier token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'recorded',
+        result: { usageId: usage.core.id, createdAt, newMicrodollarsUsed: 13 },
+      })
+    );
+    const secret = vi.fn(async () => 'unused');
+    const minted: unknown[] = [];
+    const outcome = await writeClassifierUsage(
+      {
+        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+        STS_ENVIRONMENT: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
+        STS: {
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-classifier-token',
+                jti: 'jti-classifier',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      },
+      usage
+    );
+    expect(outcome.kind).toBe('recorded');
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer sts-classifier-token',
+    });
+    expect(secret).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }] },
+    ]);
+  });
+
   it('returns unavailable without a request when sts has no STS binding', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);

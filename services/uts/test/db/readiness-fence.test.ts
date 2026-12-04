@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { IdentityStore } from '../../src/db/client';
+import { freshReadiness, renewReadiness } from '../../src/subjects/readiness-store';
 import { TestDatabase } from './harness';
 
 let database: TestDatabase;
@@ -123,4 +125,70 @@ it('rejects an environment outside the readiness contract', async () => {
       1,
     ])
   ).rejects.toThrow(/renew_web_authority_readiness/);
+});
+
+it('keeps the committed cutoff and generation across fresh, exact, stale and late renewals', async () => {
+  const fresh = await cutoff(12_000);
+  const expired = await cutoff(-1_000);
+  const tooFar = await cutoff(30_000);
+  const cases = [
+    { accept_by: expired, generation: 1 },
+    { accept_by: fresh, generation: 10 },
+    { accept_by: fresh, generation: 10 },
+    { accept_by: fresh - 1, generation: 10 },
+    { accept_by: fresh, generation: 9 },
+    { accept_by: tooFar, generation: 11 },
+    { accept_by: fresh - 1, generation: 12 },
+  ];
+  async function capture(arm: 'old' | 'new') {
+    const clone = await TestDatabase.create();
+    try {
+      const login = await clone.connect('uts_app_a');
+      const reader = await clone.connect('uts_app_b');
+      const snapshot = await clone.connectAsOwner();
+      const results = [];
+      for (const heartbeat of cases) {
+        let accepted: boolean;
+        if (arm === 'old') {
+          const renewal = await login.query<{ ready: boolean }>(
+            `SELECT ready FROM uts.renew_web_authority_readiness('development', $1, $2)`,
+            [heartbeat.accept_by, heartbeat.generation]
+          );
+          const state = await reader.query<{ fresh: boolean }>(
+            `SELECT fresh FROM uts.web_authority_readiness_state('development', $1)`,
+            [heartbeat.generation]
+          );
+          accepted = renewal.rows[0].ready && state.rows[0]?.fresh === true;
+        } else {
+          const written = await renewReadiness(new IdentityStore(login), 'development', heartbeat);
+          accepted =
+            written &&
+            (await new IdentityStore(reader).drizzle(
+              async db =>
+                (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
+            ));
+        }
+        const { rows } = await snapshot.query(
+          `SELECT environment, generation, fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'development'`
+        );
+        expect(rows).toHaveLength(1);
+        results.push({ accepted, row: rows[0] });
+      }
+      return results;
+    } finally {
+      await clone.drop();
+    }
+  }
+  const base = await capture('old');
+  expect(base.map(caseResult => caseResult.accepted)).toEqual([
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    true,
+  ]);
+  expect(await capture('old')).toEqual(base);
+  expect(await capture('new')).toEqual(base);
 });

@@ -28,7 +28,8 @@
     // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
-    "WEB_INTERNAL_AUTH": "sts",
+    // Production pins the balance-alert sender to STS; WEB_INTERNAL_AUTH governs a
+    // non-production deployment only (a development deployment keeps the shared secret).
     "CONTAINER_BILLING_SERVICES": "cloud-agent-next",
     "CONTAINER_BILLING_USER_IDS": "",
     "CONTAINER_BILLING_ORG_IDS": "",

@@ -8,8 +8,7 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
  * module stays light, so the session read can ask whether the deployment serves UTS browser
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
- * `UTS_BROWSER_SESSIONS=on` selects the UTS browser sign-in (issuance, the unscoped transition
- * read and guided account migration), and only in the three deployments UTS registers a
+ * `UTS_BROWSER_SESSIONS=on` selects UTS browser sign-in, and only in the deployments UTS registers a
  * `kilo-web` callback for: Vercel production, the `staging` custom environment, and a process
  * outside Vercel (local development and tests: `VERCEL` unset, and `VERCEL_ENV` and
  * `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked `apps/web/.env.test`

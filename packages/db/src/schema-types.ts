@@ -956,6 +956,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.sign_in_methods_policy.set',
   'internal_bot_user.create',
   'internal_bot_user.ensure_ci_bot',
+  'internal_bot_user.ensure_internal_bot',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',

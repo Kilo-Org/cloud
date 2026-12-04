@@ -22,6 +22,8 @@ import {
   storeBrowserSessionRetirement,
   type BrowserSessionRetirement,
 } from './web-browser-retirement';
+import { webAccountCopyEnabled } from './account-import-config';
+import { enqueueUserAuthority, withWebAuthorityWriter } from './web-authority-outbox';
 
 const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const PROOF_LIFETIME_SECONDS = 120;
@@ -391,7 +393,8 @@ export async function endInitialBrowserSession(
   pepper: string | null,
   revokeAll: boolean
 ): Promise<boolean> {
-  return db.transaction(async tx => {
+  const copy = revokeAll && webAccountCopyEnabled();
+  const end = async (tx: DrizzleTransaction) => {
     // Publication takes the account lock before the authority lock. Recheck both
     // snapshots under those locks before rotating the account pepper.
     const [user] = await tx
@@ -425,9 +428,18 @@ export async function endInitialBrowserSession(
         .returning({ generation: web_browser_authorities.generation });
       if (cleared === undefined) return false;
     }
-    if (revokeAll) await revokeWebSessions(userId, tx);
+    if (revokeAll) {
+      await revokeWebSessions(userId, tx);
+      if (copy) {
+        await enqueueUserAuthority(tx, userId, {
+          kind: 'end-browser-sessions',
+          body: { actor: `user:${userId}`, reason: 'sign_out' },
+        });
+      }
+    }
     return true;
-  });
+  };
+  return copy ? withWebAuthorityWriter(end) : db.transaction(end);
 }
 
 export async function storeBrowserContinuation(
@@ -569,90 +581,6 @@ async function lockContinuationAuthority(
     )
     .for('no key update');
   return matched !== undefined;
-}
-
-/**
- * A guided account move proved the previous sign-in in the middle of this browser's own Web
- * authorization. UTS names the exact authorization it will resume (`state`) from its guided
- * continuation. Bind only that pending start, on this binding, to the proved account and move it
- * to the binding's current generation, so the resumed sign-in can finish only as that account.
- * Every other pending start keeps its generation and stays stale.
- *
- * The proved account is vouched for in one of two ways: an email or provider proof published the
- * account's own legacy session on this binding (`session`), or a passkey proof left a signed proof
- * bound to this exact binding and generation (`proof`), which the caller has verified.
- */
-export async function carryGuidedWebSignIn(
-  cookieHeader: string | null,
-  secure: boolean,
-  state: string,
-  owner: {
-    userId: string;
-    proof?: { binding: string; generation: string };
-  }
-): Promise<'carried' | 'none' | 'unavailable'> {
-  const selected = await readBrowserAuthority(cookieHeader, secure);
-  if (selected.kind === 'unavailable') return 'unavailable';
-  if (selected.kind !== 'initial' && selected.kind !== 'current' && selected.kind !== 'ended') {
-    return 'none';
-  }
-  const { authority } = selected;
-  const vouched = owner.proof
-    ? authority.binding_hash === owner.proof.binding &&
-      authority.generation === owner.proof.generation
-    : selected.kind === 'current' &&
-      authority.family === 'nextauth' &&
-      authority.user_id === owner.userId;
-  if (!vouched) return 'none';
-  const facts = { expected_subject: owner.userId };
-  return db.transaction(async tx => {
-    if (!(await lockContinuationAuthority(tx, authority))) return 'none';
-    const carried = await tx
-      .update(web_browser_continuations)
-      .set({ generation: authority.generation, facts })
-      .where(
-        and(
-          eq(web_browser_continuations.proof_hash, hash(state)),
-          eq(web_browser_continuations.binding_hash, authority.binding_hash),
-          eq(web_browser_continuations.kind, 'uts_start'),
-          isNull(web_browser_continuations.user_id),
-          // A repeated resume of the same move finds the start it already bound.
-          or(
-            isNull(web_browser_continuations.facts),
-            sql`${web_browser_continuations.facts} = ${JSON.stringify(facts)}::jsonb`
-          ),
-          gt(web_browser_continuations.expires_at, sql`now()`)
-        )
-      )
-      .returning({ proof: web_browser_continuations.proof_hash });
-    return carried.length === 1 ? 'carried' : 'none';
-  });
-}
-
-export async function attachBrowserEnrollment(
-  tx: DrizzleTransaction,
-  proof: BrowserContinuation,
-  userId: string,
-  facts: BrowserContinuation['facts']
-): Promise<void> {
-  if (!(await lockContinuationAuthority(tx, proof))) {
-    throw new Error('Enrollment browser changed before account creation');
-  }
-  const [saved] = await tx
-    .update(web_browser_continuations)
-    .set({ user_id: userId, facts })
-    .where(
-      and(
-        eq(web_browser_continuations.proof_hash, proof.proof_hash),
-        eq(web_browser_continuations.binding_hash, proof.binding_hash),
-        eq(web_browser_continuations.generation, proof.generation),
-        eq(web_browser_continuations.kind, 'legacy_sign_in'),
-        isNull(web_browser_continuations.user_id),
-        gt(web_browser_continuations.expires_at, sql`now()`)
-      )
-    )
-    .returning({ id: web_browser_continuations.proof_hash });
-  if (!saved) throw new Error('Enrollment proof expired before account creation');
 }
 
 export async function replaceOAuthStartWithVerification(

@@ -1,3 +1,5 @@
+import { CODE_REVIEWER_SUBJECT_PREFIX } from '@kilocode/uts-contracts';
+
 export type BotType =
   | 'code-review'
   | 'security-scan'
@@ -11,7 +13,7 @@ export type BotType =
  */
 const BOT_USER_PATTERNS = {
   'code-review': {
-    idPrefix: 'bot-code-review',
+    idPrefix: CODE_REVIEWER_SUBJECT_PREFIX,
     emailSuffix: 'code-review-bot',
     displayName: 'Code Review Bot',
   },

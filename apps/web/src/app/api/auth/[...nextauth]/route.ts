@@ -7,8 +7,7 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
-import { legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
-import { guidedLegacyIntent } from '@/lib/auth/guided-migration-config';
+import { isBrowserSignupReturn, legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionResponse,
@@ -226,7 +225,8 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     nextauth.length === 1 &&
     (action === 'providers' || action === 'csrf')
   ) {
-    return nextAuthHttpHandler(request, context);
+    if (action === 'providers') return nextAuthHttpHandler(request, context);
+    return withLegacyBrowserAttempt(request, nextauth, () => nextAuthHttpHandler(request, context));
   }
   const scoped =
     hasScopedBrowserAuthority(cookie) ||
@@ -253,7 +253,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       }`,
     });
   }
-  let migration = false;
+  let signup = false;
   if (
     request.method === 'POST' &&
     (action === 'signin' || (action === 'callback' && provider === 'email'))
@@ -265,13 +265,13 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     const [callbackUrl, duplicate] = form?.getAll('callbackUrl') ?? [];
     if (typeof callbackUrl === 'string' && duplicate === undefined) {
       const location = legacyBrowserReturnPath(callbackUrl, new URL(NEXTAUTH_URL).origin);
-      migration = guidedLegacyIntent(location) !== null;
+      signup = isBrowserSignupReturn(location);
     }
   }
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && !migration && action === 'callback') {
+  if (!scoped && !link && !signup && action === 'callback') {
     return browserSessionResponse({
       status: 400,
       text: 'The sign-in moved. Start the sign-in again.',
@@ -289,7 +289,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link && !migration) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link && !signup) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -303,7 +303,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        migration ? 'migration' : link ? 'link' : 'reauth'
+        signup ? 'signup' : link ? 'link' : 'reauth'
       );
       const environment = utsBrowserSessionEnvironment();
       return environment === null ||

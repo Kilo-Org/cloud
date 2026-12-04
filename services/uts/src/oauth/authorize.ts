@@ -1,5 +1,6 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   type OAuthErrorCode,
@@ -242,7 +243,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     // The Web sign-in is served only with its cutover (`UTS_BROWSER_SESSIONS=on`): otherwise an
     // unknown identity could create a UTS-only account Web cannot admit.
-    if (deps.config.guidedMigration === undefined) return webClientUnavailable();
+    if (!deps.config.webBrowserSignIn) return webClientUnavailable();
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready') return webClientUnavailable();
     webKeys = keySet.keys;
@@ -361,6 +362,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse(
       'invalid_request',
       'organization authorization requires the extension Cloud Agent scopes'
+    );
+  }
+  if (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (client.kind !== 'third_party' || scopes.length !== 1 || orgHint === null)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'request organization pending interactions separately for one organization'
     );
   }
   if (

@@ -9,6 +9,7 @@ import { TestDatabase } from './harness';
 let db: TestDatabase;
 let owner: pg.Client;
 let subjects: SubjectStore;
+let importer: SubjectStore;
 const caller = { environment: 'development', workload: 'web' } as const;
 const actor = 'system:scim';
 
@@ -16,6 +17,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db.drop());
 
@@ -39,7 +41,7 @@ function snapshot(): AccountImportRequest {
   };
 }
 const receive = (request: AccountImportRequest) =>
-  subjects.importAccount({ ...caller, request, rpId: 'localhost' });
+  importer.importAccount({ ...caller, request, rpId: 'localhost' });
 
 async function signIn(email: string, provider: 'google' | 'email', methodSubject: string) {
   const result = await owner.query<{ outcome: string; session_account: string | null }>(
@@ -141,6 +143,39 @@ it('reserves an unconfirmed moved address for the same account without enrolling
     linked_at: '2025-01-02T03:04:05Z',
   });
   expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const login = await db.connect('uts_app_a');
+  await expect(
+    login.query(
+      'INSERT INTO uts.pending_mailbox_moves (subject, primary_email, source_version) VALUES ($1, $2, 5)',
+      [subject, email]
+    )
+  ).rejects.toMatchObject({ constraint: 'pending_mailbox_moves_guard_result' });
+  await expect(
+    login.query("DELETE FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'email'", [
+      subject,
+    ])
+  ).rejects.toMatchObject({ code: '23514' });
+  await expect(
+    login.query('UPDATE uts.accounts SET primary_email = $2, email_version = 5 WHERE id = $1', [
+      subject,
+      email,
+    ])
+  ).rejects.toMatchObject({ code: '23514' });
+  const emailCode = randomBytes(32);
+  const oauthCode = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id, redirect_uri,
+       scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at)
+     VALUES
+       ($1, 'kilo-cli', 'first_party', $3, 'http://127.0.0.1:4100/callback', '{gateway:models.read}',
+        $4, $5, now(), '{email_code}', now() + interval '1 minute'),
+       ($2, 'kilo-cli', 'first_party', $3, 'http://127.0.0.1:4100/callback', '{gateway:models.read}',
+        $4, $5, now(), '{oauth}', now() + interval '1 minute')`,
+    [emailCode, oauthCode, subject, randomBytes(32).toString('base64url'), randomBytes(32)]
+  );
+  await expect(
+    login.query('DELETE FROM uts.authorization_codes WHERE code_hash = $1', [emailCode])
+  ).rejects.toMatchObject({ code: '23514' });
   const move = {
     ...caller,
     actor,
@@ -156,11 +191,36 @@ it('reserves an unconfirmed moved address for the same account without enrolling
     mailboxMove: 'unconfirmed',
     mailboxAction: 'confirm_with_existing_method',
   });
+  expect(
+    (
+      await owner.query('SELECT amr::text[] FROM uts.authorization_codes WHERE account_id = $1', [
+        subject,
+      ])
+    ).rows
+  ).toEqual([{ amr: ['oauth'] }]);
+  for (const version of [4, 5]) {
+    await expect(
+      login.query(
+        'UPDATE uts.pending_mailbox_moves SET primary_email = $2, source_version = $3 WHERE subject = $1',
+        [subject, `${randomUUID()}@example.test`, version]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+  }
+  await expect(
+    login.query(
+      'UPDATE uts.pending_mailbox_moves SET primary_email = $2, source_version = 6 WHERE subject = $1',
+      [subject, `${randomUUID()}@example.test`]
+    )
+  ).rejects.toMatchObject({ constraint: 'pending_mailbox_moves_guard_result' });
   expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toMatchObject({
     outcome: 'already_applied',
     mailboxMove: 'unconfirmed',
     mailboxAction: 'confirm_with_existing_method',
   });
+  expect(
+    (await login.query('DELETE FROM uts.pending_mailbox_moves WHERE subject = $1', [subject]))
+      .rowCount
+  ).toBe(0);
   expect(await signIn(email, 'email', email)).toEqual({
     outcome: 'link_required',
     session_account: null,
@@ -190,6 +250,19 @@ it('reserves an unconfirmed moved address for the same account without enrolling
       )
     ).rowCount
   ).toBe(0);
+
+  const replacement = `${randomUUID()}@example.test`;
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      operationId: randomUUID(),
+      subject,
+      sourceVersion: 6,
+      primaryEmail: replacement,
+    })
+  ).toMatchObject({ outcome: 'applied' });
+  expect(await receive({ ...snapshot(), primary_email: email })).toEqual({ outcome: 'imported' });
 });
 
 it.each([true, false])(

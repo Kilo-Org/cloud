@@ -1,5 +1,6 @@
-import { z } from 'zod';
+import { and, eq } from 'drizzle-orm';
 import type { IdentityStore } from '../db/client';
+import { accounts, orgMemberships, ssoConnections } from '../db/schema';
 
 /**
  * The authority check behind the legacy bridge's SSO provenance and the browser replies'
@@ -23,20 +24,25 @@ export type SsoAuthorityCheck = (input: {
   workosOrganizationId: string;
 }) => Promise<SsoAuthorityResult>;
 
-const RowSchema = z.object({ org_id: z.uuid().nullable() });
-
-/** The check as one statement on one identity-store connection (`uts.sso_app_organization`). */
 export function identityStoreSsoAuthority(store: IdentityStore): SsoAuthorityCheck {
   return async input => {
-    const row = await store.maybeOne(
-      {
-        text: 'SELECT uts.sso_app_organization($1, $2, $3) AS org_id',
-        values: [input.subject, input.workosConnectionId, input.workosOrganizationId],
-      },
-      RowSchema
+    const [row] = await store.drizzle(db =>
+      db
+        .select({ orgId: ssoConnections.orgId })
+        .from(ssoConnections)
+        .innerJoin(orgMemberships, eq(orgMemberships.orgId, ssoConnections.orgId))
+        .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
+        .where(
+          and(
+            eq(orgMemberships.accountId, input.subject),
+            eq(ssoConnections.workosConnectionId, input.workosConnectionId),
+            eq(ssoConnections.workosOrganizationId, input.workosOrganizationId),
+            eq(ssoConnections.status, 'active'),
+            eq(orgMemberships.status, 'active'),
+            eq(accounts.status, 'active')
+          )
+        )
     );
-    return row === null || row.org_id === null
-      ? { status: 'unverified' }
-      : { status: 'verified', appOrganizationId: row.org_id };
+    return row ? { status: 'verified', appOrganizationId: row.orgId } : { status: 'unverified' };
   };
 }

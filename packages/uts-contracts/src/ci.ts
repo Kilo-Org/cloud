@@ -53,13 +53,20 @@ export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClie
   return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
 }
 
-export const RELEASE_SMOKE_WORKLOAD = 'ci-kilocode-release-smoke';
+/** The bench workloads bill a dedicated payer organization, separate from the other CI jobs. */
+export const BENCH_CI_BOT_WORKLOAD_PREFIX = 'ci-kilo-bench-';
 
 export const GATEWAY_CI_BOT_WORKLOADS = [
   'ci-kilocode-docs-sync',
   'ci-kilocode-v2-port-tracker',
   'ci-kilocode-landing-review-bot',
-  RELEASE_SMOKE_WORKLOAD,
+  'ci-kilocode-publish-version',
+  'ci-kilo-bench-eval',
+  'ci-kilo-bench-deepswe',
+  'ci-kilo-bench-frontier',
+  'ci-kilo-bench-smoke',
+  'ci-handbook-weekly-digest',
+  'ci-handbook-kilo-review',
 ] as const;
 
 export function isGatewayCiBotWorkload(value: string): boolean {
@@ -67,8 +74,10 @@ export function isGatewayCiBotWorkload(value: string): boolean {
 }
 
 export function gatewayCiBotMaxLifetimeSeconds(workload: string): number {
-  // Harbor may build the sandbox before its first inference request.
-  return workload === RELEASE_SMOKE_WORKLOAD ? 1800 : GATEWAY_CI_INFERENCE.lifetimeSeconds;
+  // Bench jobs may spend the CI token's full hour; every other CI job keeps the Gateway's ten minutes.
+  return workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)
+    ? UTS_CI_TOKEN_MAX_LIFETIME_SECONDS
+    : GATEWAY_CI_INFERENCE.lifetimeSeconds;
 }
 
 export function gatewayCiBotAccountId(organizationId: string): string {

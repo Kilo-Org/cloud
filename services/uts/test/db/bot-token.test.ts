@@ -10,6 +10,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
+import { ensureCiBotAccount } from '../../src/bot-token/ci-account';
 import {
   type BotTokenInput,
   type BotTokenStore,
@@ -17,7 +18,7 @@ import {
 } from '../../src/bot-token/store';
 import { IdentityStore } from '../../src/db/client';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
 
 /**
  * The bot-token mint's statement (migration 0026, `uts.mint_bot_token`) through the Worker's own
@@ -85,14 +86,8 @@ describe('uts.mint_bot_token', () => {
   it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
     const org = randomUUID();
     const id = `bot-ci-${org}`;
-    const app = await db.connect('uts_app_a');
-    const ensure = async () => {
-      const result = await app.query<{ ensured: boolean }>(
-        'SELECT uts.ensure_ci_bot_account($1) AS ensured',
-        [org]
-      );
-      return result.rows[0]?.ensured;
-    };
+    const ensure = () =>
+      ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org);
     expect(await ensure()).toBe(true);
     expect(await ensure()).toBe(true);
     const ciInput = input(id, {
@@ -119,19 +114,45 @@ describe('uts.mint_bot_token', () => {
     expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
   });
 
-  it('does not create an account that has a deletion tombstone', async () => {
+  it('matches legacy provisioning when deletion commits under the subject lock', async () => {
     const org = randomUUID();
     const id = `bot-ci-${org}`;
-    await owner.query(
-      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
-       VALUES ($1, 'revoke', 'account_deleted', 1, $2)`,
-      [id, randomUUID()]
-    );
-    const app = await db.connect('uts_app_a');
-    expect(
-      (await app.query('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org])).rows
-    ).toEqual([{ ensured: false }]);
-    expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual([]);
+    const observer = await db.connectAsOwner();
+    const legacy = await db.connect('uts_app_b');
+    await owner.query('BEGIN');
+    try {
+      const {
+        rows: [{ pid }],
+      } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await owner.query('SELECT uts.lock_subject($1)', [id]);
+      await owner.query(
+        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+         VALUES ($1, 'revoke', 'account_deleted', 1, $2)`,
+        [id, randomUUID()]
+      );
+      const results = Promise.all([
+        ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org),
+        legacy.query<{ ensured: boolean }>('SELECT uts.ensure_ci_bot_account($1) AS ensured', [
+          org,
+        ]),
+      ]);
+      const settled = Promise.allSettled([results]);
+      try {
+        await waitForLockWaiters(observer, pid, 2);
+        await owner.query('COMMIT');
+      } finally {
+        await owner.query('ROLLBACK');
+        await settled;
+      }
+      const [current, old] = await results;
+      expect(old.rows).toEqual([{ ensured: false }]);
+      expect(current).toBe(false);
+      expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual(
+        []
+      );
+    } finally {
+      await owner.query('ROLLBACK');
+    }
   });
 
   it('issues for an active owner or member and writes bot_token.issued with the workload as actor', async () => {

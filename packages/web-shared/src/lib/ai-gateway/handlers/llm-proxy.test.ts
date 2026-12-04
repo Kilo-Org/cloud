@@ -1030,7 +1030,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       { act: { sub: 'another-workload' } },
       { act: { sub: 'cloud-agent-next' }, scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
       { act: { sub: 'cloud-agent-next' }, req: 'cloud-agent-next' },
-      { client_id: 'kilo-web' },
+      { client_id: 'fixture-disallowed-client' },
       { org: '9d278969-5453-4ae3-a51f-a8d2274a7b56' },
     ])('refuses inference with disallowed claims %j', async claims => {
       await runWithDualMode(async () => {

@@ -4,6 +4,7 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   createUtsFixture,
@@ -966,6 +967,11 @@ describe('UTS resource metadata', () => {
       ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.delete-sole-session'],
     ],
     [
+      { UTS_WORKTREE_CHAT_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.chat.create'],
+    ],
+    [{ UTS_WORKTREE_CHAT_ACCEPT: 'false' }, ['cloud-agent-next:sessions.read']],
+    [
       {
         UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
         UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true',
@@ -1594,5 +1600,205 @@ describe('scoped preview options over the real Worker HTTP route', () => {
       await env({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: undefined })
     );
     expect(res.status).toBe(401);
+  });
+
+  it('refuses a null live pepper on the worktree-chat route before any session write', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    const createSessionForCloudAgent = vi.fn();
+    const now = Math.floor(Date.now() / 1000);
+    const token = await (
+      await fixture
+    ).mint({
+      aud: 'cloud-agent-next',
+      scope: WORKTREE_CHAT_SCOPE,
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+      iat: now,
+      exp: now + 240,
+    });
+    const res = await (
+      await app()
+    ).fetch(
+      new Request('https://worker.test/trpc/createWorktreeChat', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      await env({
+        UTS_WORKTREE_CHAT_ACCEPT: 'true',
+        SESSION_INGEST: {
+          createSessionForCloudAgent,
+        } as unknown as Env['SESSION_INGEST'],
+      })
+    );
+    expect(res.status).toBe(401);
+    expect(createSessionForCloudAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS worktree-chat browser admission', () => {
+  const fixture = utsFixture;
+  const organization = '11111111-1111-4111-8111-111111111111';
+  const otherOrganization = '22222222-2222-4222-8222-222222222222';
+  const claims = {
+    aud: 'cloud-agent-next',
+    scope: WORKTREE_CHAT_SCOPE,
+    sub: 'worktree-owner',
+    client_id: 'kilo-web',
+  };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) => {
+    // The registry caps this scope at 300 s; the fixture's default 600 s lifetime would be refused.
+    const iat = Math.floor(Date.now() / 1000);
+    return (await fixture).mint({ ...claims, iat, exp: iat + 240, ...overrides });
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({
+      pepper: 'worktree-pepper',
+      blocked: false,
+    });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/createWorktreeChat',
+      method = 'POST',
+      headers = {},
+      overrides = {},
+    }: {
+      path?: string;
+      method?: string;
+      headers?: Record<string, string>;
+      overrides?: Partial<Env>;
+    } = {}
+  ) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c => {
+      const admission = c.get('worktreeChatAdmission');
+      return c.json({
+        userId: c.get('userId'),
+        token: c.get('authToken'),
+        admission:
+          admission === undefined
+            ? undefined
+            : { userId: admission.userId, organizationId: admission.organizationId },
+      });
+    });
+    const pending: Promise<unknown>[] = [];
+    const env = {
+      NEXTAUTH_SECRET: 'synthetic-legacy-secret',
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_WORKTREE_CHAT_ACCEPT: 'true',
+      ...overrides,
+    } as Env;
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
+      env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return { response, body: (await response.json()) as Record<string, unknown> };
+  }
+
+  it('passes the personal identity through without minting any bearer', async () => {
+    const token = await mint();
+    const { response, body } = await request(token);
+    expect(response.status).toBe(200);
+    expect(body.userId).toBe(claims.sub);
+    expect(body.admission).toEqual({ userId: claims.sub, organizationId: null });
+    // The reported defect: a captured Worker-internal bearer would have authorized other
+    // procedures. The admission is not a credential and no such bearer exists.
+    expect(body.token).toBeUndefined();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('binds the named organization on the admission', async () => {
+    const token = await mint({ org: organization });
+    const { response, body } = await request(token, {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(body.admission).toEqual({ userId: claims.sub, organizationId: organization });
+    expect(body.token).toBeUndefined();
+  });
+
+  it('refuses wrong, missing and extra organizations and a different scope', async () => {
+    const personal = await mint();
+    const bound = await mint({ org: organization });
+    const read = await mint({ scope: 'cloud-agent-next:sessions.read' });
+    const revoked = await mint({ sid: FIXTURE_REVOKED_SESSION });
+    const blocked = await mint({ sub: FIXTURE_BLOCKED_SUBJECT });
+    const longLived = await mint({ exp: Math.floor(Date.now() / 1000) + 600 });
+    for (const [token, headers, status] of [
+      [personal, { 'x-kilocode-organizationid': organization }, 403],
+      [bound, {}, 403],
+      [bound, { 'x-kilocode-organizationid': otherOrganization }, 403],
+      [read, {}, 403],
+      [revoked, {}, 401],
+      [blocked, {}, 401],
+      [longLived, {}, 401],
+    ] as const) {
+      const { response, body } = await request(token, { headers });
+      expect(response.status).toBe(status);
+      expect(body.admission).toBeUndefined();
+      expect(findKiloUserPepper).not.toHaveBeenCalled();
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token past its expiry even inside the verifier clock skew', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await mint({ iat: now - 240, exp: now - 30 });
+    const { response, body } = await request(token);
+    expect(response.status).toBe(401);
+    expect(body.admission).toBeUndefined();
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('refuses a null live pepper before creating an admission', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    const { response, body } = await request(await mint());
+    expect(response.status).toBe(401);
+    expect(body.admission).toBeUndefined();
+    expect(body.userId).toBeUndefined();
+  });
+
+  it('admits only the exact unbatched POST procedure while the flag is on', async () => {
+    const token = await mint();
+    for (const [path, method] of [
+      ['/trpc/sendMessageV2', 'POST'],
+      ['/trpc/createWorktreeChat?batch=1', 'POST'],
+      ['/trpc/createWorktreeChat', 'GET'],
+    ] as const) {
+      const { response, body } = await request(token, { path, method });
+      expect(response.status, `${method} ${path}`).toBe(401);
+      expect(body.admission).toBeUndefined();
+    }
+    // A UTS credential is never retried through the legacy verifier once this deployment
+    // accepts UTS; it is refused as an unadmitted route.
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy path when the Worker flag is off', async () => {
+    const token = await mint();
+    const { response, body } = await request(token, {
+      overrides: { UTS_WORKTREE_CHAT_ACCEPT: undefined },
+    });
+    expect(response.status).toBe(401);
+    expect(body.admission).toBeUndefined();
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 });

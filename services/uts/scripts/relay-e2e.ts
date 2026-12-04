@@ -415,7 +415,7 @@ async function main(): Promise<void> {
     }
 
     await admin.query(
-      'REVOKE EXECUTE ON FUNCTION uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint) FROM uts_app'
+      'REVOKE UPDATE (last_seq, last_txid, last_id) ON uts.audit_relay_watermarks FROM uts_app'
     );
     const before = await watermarks(admin);
     await insert(app, 600);
@@ -427,7 +427,7 @@ async function main(): Promise<void> {
       'watermarks unchanged while the app login cannot move them'
     );
     await admin.query(
-      'GRANT EXECUTE ON FUNCTION uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint) TO uts_app'
+      'GRANT UPDATE (last_seq, last_txid, last_id) ON uts.audit_relay_watermarks TO uts_app'
     );
     log('crash', 'watermark writes allowed again');
     await insert(app, 6000);

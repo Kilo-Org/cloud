@@ -80,6 +80,7 @@ export type KiloApiUtsRoute = {
    * The organization the route acts in, read by route code from its own path or query. It is the
    * only organization context of a UTS request: without it the route is personal, and neither a
    * signed `org` claim nor the organization header selects one.
+   * A Kilo MCP call instead acts in its signed org, checked by `acceptsOrganization`.
    */
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
@@ -87,11 +88,19 @@ export type KiloApiUtsRoute = {
   /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
   benchmarkBotOnly?: true;
   /**
+   * The one procedure path a target-bound MCP call token must name. Present only for the
+   * exchange-only call scope; the resolver refuses a token whose signed `target` differs.
+   */
+  target?: string;
+  /** Whether the verified MCP call token matches the procedure's actual tenant selection. */
+  acceptsOrganization?: (signedOrganizationId: string | null) => boolean | Promise<boolean>;
+  /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  orgPendingInteractions?: true;
   /**
    * The one workload whose delegated runtime token this route admits, and only that token: a
    * route that names it refuses a user's own token, and every other route refuses any actor.

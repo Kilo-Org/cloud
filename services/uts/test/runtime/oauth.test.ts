@@ -6,6 +6,7 @@ import {
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   IntrospectionResponseSchema,
   TokenResponseSchema,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   UtsAccessTokenClaimsSchema,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_SCOPE_REGISTRY,
@@ -1149,7 +1150,7 @@ describe('authorization endpoint', () => {
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
     // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
     const deps = oauthDeps(grants.access, {
-      config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+      config: { ...config, webBrowserSignIn: true },
       handoff: inOrg,
     });
     deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
@@ -1346,6 +1347,9 @@ describe('authorization endpoint', () => {
     ['a first-party-only service scope', THIRD_PARTY, 'event-service:events.subscribe'],
     ['an exchange-only scope for a third-party client', THIRD_PARTY, 'kilo-api:mcp.read'],
     ['an exchange-only scope for the CLI', 'kilo-cli', 'kilo-api:mcp.read'],
+    ['the exchange-only call scope for a third-party client', THIRD_PARTY, 'kilo-api:mcp.call'],
+    ['the exchange-only call scope for the CLI', 'kilo-cli', 'kilo-api:mcp.call'],
+    ['invoke consent for the CLI loopback', 'kilo-cli', KILO_MCP_CATALOG_INVOKE_SCOPE],
   ])('refuses %s before the hand-off and stores nothing', async (_name, clientId, scope) => {
     const grants = fakeGrants({
       issueCode: async () => ({ outcome: 'issued', orgRole: null }),

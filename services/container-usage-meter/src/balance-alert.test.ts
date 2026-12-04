@@ -99,37 +99,32 @@ function stubFetch() {
 }
 
 describe('balance alert in production', () => {
-  it('sends the bundle value as the legacy header and marks the source once', async () => {
-    const f = fixture();
+  it('mints the balance-alert token whatever WEB_INTERNAL_AUTH says', async () => {
+    const f = fixture({ WEB_INTERNAL_AUTH: 'legacy' });
     const fetchMock = stubFetch();
 
     await notify(f);
-    // A second alert from the same module (isolate) reuses the bundle and logs no second marker.
+    // A second alert from the same module (isolate) reuses the held token.
     await notify(f, 'org-2');
     await f.settle();
 
-    // Checked here, not inside the mock: the alert's catch would swallow a failed assertion there.
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
-      expect(new Headers(init?.headers).get('X-Internal-Secret')).toBe(BUNDLE);
-      expect(new Headers(init?.headers).has('authorization')).toBe(false);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
+      expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
     }
     expect(f.store).not.toHaveBeenCalled();
-    expect(f.getBundle).toHaveBeenCalledOnce();
-    expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
+    expect(f.getBundle).not.toHaveBeenCalled();
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
-    expect(JSON.stringify(log.mock.calls)).not.toContain(BUNDLE);
   });
 
-  it('sends nothing and never reads the legacy binding when the bundle refuses the secret', async () => {
+  it('sends nothing and reads neither source when the mint is unavailable', async () => {
     const f = fixture();
-    f.getBundle.mockResolvedValue({
-      ...okBundle(BUNDLE),
-      secrets: {},
-      missing: ['INTERNAL_API_SECRET'],
+    vi.spyOn(f.env.STS!, 'mintTokens').mockResolvedValue({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
     });
-    // Stubbed so a regression that sends anyway never reaches the real URL.
     const fetchMock = stubFetch();
 
     await notify(f);
@@ -137,7 +132,7 @@ describe('balance alert in production', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(f.store).not.toHaveBeenCalled();
-    expect(markerLines(log)).toEqual([]);
+    expect(f.getBundle).not.toHaveBeenCalled();
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
       { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
     ]);

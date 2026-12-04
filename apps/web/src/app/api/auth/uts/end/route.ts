@@ -2,13 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   isWebSessionCurrent,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  advanceUserAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -62,7 +67,8 @@ async function revokeCurrentWebSessions(
   pepper: string | null,
   scoped?: { authority: BrowserAuthority; receipt: string }
 ): Promise<boolean> {
-  return db.transaction(async tx => {
+  const copy = webAccountCopyEnabled();
+  const rotate = async (tx: DrizzleTransaction) => {
     const [user] = await tx
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
@@ -72,8 +78,10 @@ async function revokeCurrentWebSessions(
     if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx)))
       return false;
     await revokeWebSessions(userId, tx);
+    if (copy) await advanceUserAuthorityVersion(tx, userId, { invalidates: true });
     return true;
-  });
+  };
+  return copy ? withWebAuthorityWriter(rotate) : db.transaction(rotate);
 }
 
 export async function POST(request: Request): Promise<Response> {

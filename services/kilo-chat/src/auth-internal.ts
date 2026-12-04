@@ -105,7 +105,10 @@ function resourceMetadataUrl(origin: string): string {
   return `${origin}${POST_AS_USER_RESOURCE_METADATA_PATH}`;
 }
 
-/** The Worker's own configuration the route reads; neither is set in wrangler.jsonc yet. */
+/**
+ * The Worker's own configuration the route reads. `STS_ENVIRONMENT` is set in `wrangler.jsonc`;
+ * the selector stays unset in production, so `postAsUserAcceptance`'s production pin applies.
+ */
 export type PostAsUserCredentialEnv = {
   INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim) accepted. */

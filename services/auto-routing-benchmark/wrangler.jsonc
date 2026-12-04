@@ -29,14 +29,15 @@
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
     // that call apps/web internal endpoints use app.kilo.ai.
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    "WEB_INTERNAL_AUTH": "sts",
+    // Production pins `WEB_INTERNAL_AUTH=sts` on every web /api/internal/* call; the switch
+    // governs local development only and is declared in dev/local/auth/worker.ts.
     // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
     // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
     // auto-routing read grants and corresponding UTS receivers. Restore Web minting before
     // rolling either selector back; see the README for activation order.
-    // BENCHMARK_BOT_MINT_SENDER_AUTH defaults to legacy and applies only to the Web mint.
-    // Its `sts` mode uses the existing binding and never reads BOT_TOKEN_MINT_SECRET. Switch only
-    // after Web admits the dedicated scope and every approved benchmark identity; unset to roll back.
+    // The Web mint sends an STS proof for its dedicated scope and never reads
+    // BOT_TOKEN_MINT_SECRET; unset this switch to roll back to the shared secret.
+    "BENCHMARK_BOT_MINT_SENDER_AUTH": "sts",
     // Gateway base URL injected into the benchmark container as the kilo
     // CLI's KILO_API_URL. Local dev overrides both vars via .dev.vars (see
     // .dev.vars.example) so the decider benchmark runs fully locally.

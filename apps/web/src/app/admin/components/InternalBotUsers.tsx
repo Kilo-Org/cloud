@@ -18,8 +18,15 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { INTERNAL_BOT_USER_ID_PREFIX } from '@/lib/bot-users/types';
+import { useStepUpActive } from '@/components/admin/step-up/StepUpProvider';
 
-export function InternalBotUsers() {
+const ensurableBotNames = {
+  'bouncer-watch': 'Bouncer Watch',
+  benchmark: 'Auto-routing benchmark',
+} as const;
+
+export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) {
+  const stepUpActive = useStepUpActive();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const listOptions = trpc.admin.internalBotUsers.list.queryOptions();
@@ -39,6 +46,17 @@ export function InternalBotUsers() {
       },
       onError: error => {
         toast.error(error.message || 'Failed to create internal bot user');
+      },
+    })
+  );
+
+  const ensureMutation = useMutation(
+    trpc.admin.internalBotUsers.ensureInternalBot.mutationOptions({
+      onSuccess: ({ bot }) => {
+        toast.success(`${ensurableBotNames[bot]} UTS membership verified`);
+      },
+      onError: error => {
+        toast.error(error.message);
       },
     })
   );
@@ -103,6 +121,30 @@ export function InternalBotUsers() {
           </form>
         </CardContent>
       </Card>
+
+      {ensureEnabled && stepUpActive && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Ensure a UTS bot account</CardTitle>
+            <CardDescription>
+              Verify an existing Cloud bot and ensure its direct member role in UTS. This does not
+              enable token minting.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {(['bouncer-watch', 'benchmark'] as const).map(bot => (
+              <Button
+                key={bot}
+                variant="outline"
+                disabled={ensureMutation.isPending}
+                onClick={() => ensureMutation.mutate({ bot })}
+              >
+                Ensure {ensurableBotNames[bot]}
+              </Button>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

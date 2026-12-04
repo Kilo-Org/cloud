@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -10,7 +10,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +39,108 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+
+test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
+  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+  const fixture = mkdtempSync(join(tmpdir(), 'uts-deploy-gate-'));
+  try {
+    writeFileSync(
+      join(fixture, 'gh'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == api && "$GH_TOKEN" == fixture ]]
+case " $* " in
+  *" repos/fixture/repo/actions/workflows/ci.yml/runs "*)
+    [[ " $* " == *" branch=main "* && " $* " == *" event=push "* &&
+       " $* " == *" status=success "* && " $* " == *" head_sha=$FIXTURE_SHA "* ]]
+    response=$RUNS
+    ;;
+  *" repos/fixture/repo/actions/runs/12/attempts/2/jobs?per_page=100 "*)
+    response=$JOBS
+    ;;
+  *) exit 99 ;;
+esac
+while [[ "$1" != --jq ]]; do shift; done
+jq -r "$2" <<< "$response"
+`,
+      { mode: 0o700 }
+    );
+    const run = {
+      id: 12,
+      run_attempt: 2,
+      head_sha: sha,
+      head_branch: 'main',
+      event: 'push',
+      conclusion: 'success',
+    };
+    const migration = { name: 'uts-migrations / migrate', conclusion: 'success', head_sha: sha };
+
+    for (const [jobName, worker] of [
+      ['deploy-manual', 'services/./uts/'],
+      ['deploy-manual-sts', 'services/uts-feed'],
+    ]) {
+      const { steps, permissions } = workers.jobs[jobName];
+      assert.equal(permissions.actions, 'read');
+      const step = steps.find(
+        item => item.name === 'Require UTS migrations for the checked-out SHA'
+      );
+      assert.ok(step);
+      assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
+      const dispatch = (runs, jobs, selectedWorker = worker) =>
+        spawnSync('bash', ['-e', '-c', step.run], {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${fixture}:${process.env.PATH}`,
+            GH_TOKEN: 'fixture',
+            GITHUB_REPOSITORY: 'fixture/repo',
+            GITHUB_WORKSPACE: cwd,
+            WORKER: selectedWorker,
+            FIXTURE_SHA: sha,
+            RUNS: JSON.stringify({ workflow_runs: runs }),
+            JOBS: JSON.stringify({ jobs }),
+          },
+        });
+
+      for (const [runs, jobs] of [
+        [[], [migration]],
+        [[{ ...run, event: 'workflow_dispatch' }], [migration]],
+        [[{ ...run, head_branch: 'other' }], [migration]],
+        [[{ ...run, conclusion: 'failure' }], [migration]],
+        [[{ ...run, head_sha: '0'.repeat(40) }], [migration]],
+        [[run], []],
+        [[run], [{ ...migration, conclusion: 'skipped' }]],
+        [[run], [{ ...migration, head_sha: '0'.repeat(40) }]],
+        [[run], [{ ...migration, name: 'other / migrate' }]],
+      ]) {
+        const denied = dispatch(runs, jobs);
+        assert.equal(denied.status, 1, denied.stderr);
+        assert.match(denied.stderr, /requires a successful uts-migrations/);
+      }
+
+      const allowed = dispatch([run], [migration]);
+      assert.equal(allowed.status, 0, allowed.stderr);
+      assert.match(allowed.stdout, /Verified UTS migrations/);
+      for (const descendant of [
+        'services/uts/src/../package.json',
+        join(cwd, 'services/uts-feed/src/child'),
+      ]) {
+        const denied = dispatch([], [], descendant);
+        assert.equal(denied.status, 1, denied.stderr);
+        assert.match(denied.stderr, /requires a successful uts-migrations/);
+        const allowed = dispatch([run], [migration], descendant);
+        assert.equal(allowed.status, 0, allowed.stderr);
+        assert.match(allowed.stdout, /Verified UTS migrations/);
+      }
+      assert.equal(dispatch([], [], 'services/uts-feed-other/src').status, 0);
+      assert.equal(dispatch([], [], 'services/session-ingest').status, 0);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
 
 test('workflows use Blacksmith and only reference valid local actions', () => {
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
@@ -972,22 +1073,11 @@ test('successful main CI selects the tested deployment SHA', () => {
     assert.ok([production.jobs[job].needs].flat().includes('decide-apps'), job);
     assert.match(production.jobs[job].if, /should_deploy == 'true'/);
   }
-  for (const job of [
-    'db-gate-selector',
-    'db-gate-legacy',
-    'db-gate-proxy',
-    'deploy-app',
-    'deploy-ai-gateway',
-    'deploy-workers',
-  ]) {
+  for (const job of ['db-gate', 'deploy-app', 'deploy-ai-gateway', 'deploy-workers']) {
     assert.match(staging.jobs[job].if, /should_deploy == 'true'/);
     assert.ok([staging.jobs[job].needs].flat().includes('check-changes'));
   }
-  // The downstream gate joins all three staging paths; it has no deploy guard of its own.
-  assert.deepEqual(
-    [...staging.jobs['db-gate'].needs].sort(),
-    ['db-gate-legacy', 'db-gate-proxy', 'db-gate-selector'].sort()
-  );
+  assert.equal(staging.jobs['db-gate'].needs, 'check-changes');
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
@@ -1727,7 +1817,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
   }
 });
 
-test('one database gate per deployment: production is direct, staging selects exactly one path', () => {
+test('one direct database gate per deployment: production and staging hold the credential only', () => {
   const dbGateInstall =
     "pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo";
   // The deploy gate narrows its install to the workspace set the CI drizzle
@@ -1778,74 +1868,37 @@ test('one database gate per deployment: production is direct, staging selects ex
     'production has no proxy path'
   );
 
-  // The selector holds no secret and no token; its shell comparison is case-sensitive.
-  const selector = staging.jobs['db-gate-selector'];
-  assert.ok(selector, 'staging carries a credential-free selector');
-  assert.equal(selector.environment, undefined);
-  assert.equal(selector.permissions, undefined);
-  assert.doesNotMatch(JSON.stringify(selector), /secrets\./);
-  assert.deepEqual(selector.outputs, { gate: '${{ steps.select.outputs.gate }}' });
-  const select = selector.steps.find(step => step.id === 'select');
-  assert.equal(select.env.SWITCH, '${{ vars.STAGING_MIGRATION_PROXY_SWITCH }}');
-  assert.match(select.run, /\[ "\$SWITCH" = 'proxy' \]/);
-  assert.match(select.run, /gate=proxy/);
-  assert.match(select.run, /gate=legacy/);
-
-  // The legacy job is the default path: direct credential, no OIDC, legacy steps.
-  const legacy = staging.jobs['db-gate-legacy'];
-  assert.ok(legacy, 'staging carries the direct legacy gate');
-  assert.equal(legacy.environment, 'staging');
-  assert.equal(legacy.permissions, undefined, 'the legacy gate mints nothing');
-  assert.equal(legacy.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
-  assert.equal(legacy.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
-  assert.match(legacy.if, /needs\.db-gate-selector\.outputs\.gate != 'proxy'/);
-  const legacySteps = legacy.steps;
-  assert.equal(legacySteps.filter(step => step.uses === blacksmithCheckout).length, 1);
-  assert.equal(legacySteps.filter(step => step.run === dbGateInstall).length, 1);
-  const legacyCheckout = legacySteps.find(step => step.uses === blacksmithCheckout);
-  assert.equal(legacyCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
-  assert.equal(legacyCheckout.with.lfs, undefined, 'staging legacy checkout skips LFS');
-  assert.equal(legacyCheckout.with['persist-credentials'], false, 'staging legacy keeps no token');
-  assert.equal(legacySteps.find(step => step.name === 'Run Drizzle migrations').if, undefined);
-
-  // The proxy job holds the staging token but no direct database secret.
-  const proxy = staging.jobs['db-gate-proxy'];
-  assert.ok(proxy, 'staging carries the opt-in proxy gate');
-  assert.equal(proxy.environment, 'staging');
-  assert.deepEqual(proxy.permissions, { contents: 'read', 'id-token': 'write' });
-  assert.match(proxy.if, /needs\.db-gate-selector\.outputs\.gate == 'proxy'/);
-  assert.doesNotMatch(JSON.stringify(proxy), /secrets\.(?:POSTGRES_URL|DATABASE_CA)\b/);
+  // Staging keeps the same direct gate with the staging credential and no OIDC token.
+  const stagingGate = staging.jobs['db-gate'];
+  assert.equal(stagingGate.needs, 'check-changes');
+  assert.equal(stagingGate.environment, 'staging');
+  assert.equal(stagingGate['timeout-minutes'], 15);
+  assert.equal(stagingGate.permissions, undefined, 'the staging gate mints nothing');
+  assert.equal(stagingGate.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.equal(stagingGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(staging.jobs['db-gate-selector'], undefined, 'staging has no selector');
+  assert.equal(staging.jobs['db-gate-proxy'], undefined, 'staging has no proxy path');
+  const stagingSteps = stagingGate.steps;
+  assert.equal(stagingSteps.filter(step => step.uses === blacksmithCheckout).length, 1);
+  assert.equal(stagingSteps.filter(step => step.run === dbGateInstall).length, 1);
+  const stagingCheckout = stagingSteps.find(step => step.uses === blacksmithCheckout);
+  assert.equal(stagingCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.equal(stagingCheckout.with.lfs, undefined, 'the staging gate checkout skips LFS');
   assert.equal(
-    proxy.steps.filter(step => step.uses === blacksmithCheckout).length,
-    1,
-    'the proxy gate has one helper checkout'
+    stagingCheckout.with['persist-credentials'],
+    false,
+    'the staging gate keeps no token'
   );
-  const run = proxy.steps.find(
-    step => step.name === 'Apply migrations through the staging migration proxy'
+  const stagingStartup = stagingSteps.findIndex(
+    step => step.name === 'Check staging DB startup path'
   );
-  assert.equal(run.run, 'bash scripts/migration-proxy-run.sh');
-  assert.deepEqual(run.env, {
-    MIGRATION_PROXY_URL: 'https://migration-proxy-staging.kiloapps.io',
-    MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
-    MIGRATION_PROXY_ENVIRONMENT: 'staging',
-    TARGET_SHA: '${{ needs.check-changes.outputs.target_sha }}',
-    MIGRATION_PROXY_BUDGET_SECONDS: '780',
-  });
-
-  // One downstream gate joins both paths; it holds no secret and no token.
-  const joined = staging.jobs['db-gate'];
-  assert.deepEqual(
-    [...joined.needs].sort(),
-    ['db-gate-legacy', 'db-gate-proxy', 'db-gate-selector'].sort(),
-    'the downstream gate needs both paths and the selector'
-  );
-  assert.equal(joined.permissions, undefined);
-  assert.doesNotMatch(JSON.stringify(joined), /secrets\./);
-  const check = joined.steps.find(step => step.name === 'Check the selected database gate');
-  assert.equal(check.env.SELECTOR, '${{ needs.db-gate-selector.result }}');
-  assert.equal(check.env.GATE, '${{ needs.db-gate-selector.outputs.gate }}');
-  assert.equal(check.env.LEGACY, '${{ needs.db-gate-legacy.result }}');
-  assert.equal(check.env.PROXY, '${{ needs.db-gate-proxy.result }}');
+  const stagingMigrate = stagingSteps.findIndex(step => step.name === 'Run Drizzle migrations');
+  const stagingInstall = stagingSteps.findIndex(step => step.run === dbGateInstall);
+  assert.ok(stagingInstall < stagingStartup && stagingStartup < stagingMigrate);
+  assert.match(stagingSteps[stagingStartup].run, /scripts\/check-production-db-startup\.ts/);
+  assert.equal(stagingSteps[stagingMigrate].run, 'NODE_ENV=production pnpm run drizzle migrate');
+  assert.equal(stagingSteps[stagingMigrate].if, undefined);
+  assert.doesNotMatch(JSON.stringify(stagingGate), /migration proxy/i);
 
   // Counterweight to the skipped LFS above: the web build itself keeps its
   // objects, because next.config.mjs fails on the kilo-anim pointer file.
@@ -1875,8 +1928,8 @@ test('one database gate per deployment: production is direct, staging selects ex
     );
   }
   assert.deepEqual(staging.jobs['vercel-cli'].needs, 'check-changes');
-  // Both deployments name every needed result, so a skipped arm of the split gate cannot skip
-  // the Worker deploy or the release record through the join (actions/runner#2205).
+  // Both deployments name every needed result, so a skipped gate cannot skip the Worker deploy or
+  // the release record through the join (actions/runner#2205).
   for (const [name, deployment] of [
     ['production', production],
     ['staging', staging],
@@ -1902,35 +1955,6 @@ test('one database gate per deployment: production is direct, staging selects ex
     'staging Worker deploy names the matrix result'
   );
   assert.match(production.jobs['deploy-workers'].if, /needs\.detect-workers\.result == 'success'/);
-});
-
-test('the staging database-gate selector matches only an exact lowercase proxy', () => {
-  const select = staging.jobs['db-gate-selector'].steps.find(step => step.id === 'select');
-  const dir = mkdtempSync(join(tmpdir(), 'db-gate-selector-'));
-  try {
-    for (const [value, expected] of [
-      [undefined, 'legacy'],
-      ['', 'legacy'],
-      ['Proxy', 'legacy'],
-      ['PROXY', 'legacy'],
-      ['proxy', 'proxy'],
-    ]) {
-      const output = join(dir, 'output');
-      writeFileSync(output, '');
-      const env = { ...process.env, GITHUB_OUTPUT: output };
-      if (value === undefined) delete env.SWITCH;
-      else env.SWITCH = value;
-      const result = spawnSync('bash', ['-e', '-c', select.run], { env, encoding: 'utf8' });
-      assert.equal(result.status, 0, `${JSON.stringify(value)}: ${result.stderr}`);
-      assert.equal(
-        readFileSync(output, 'utf8'),
-        `gate=${expected}\n`,
-        `switch ${JSON.stringify(value)}`
-      );
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test('every Worker deploy job retries a failed dependency install at most three times', () => {
@@ -3414,10 +3438,6 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
             ]
           : []),
         ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
-        // Staging's database gate holds id-token so the opt-in proxy step can mint; its
-        // switch is unset by default, so the token is never requested on the legacy path.
-        // Production keeps the direct credential path and mints nothing.
-        ...(name === 'staging' ? [['db-gate-proxy', 'write']] : []),
       ].sort(),
       `${name} jobs with id-token`
     );
@@ -4705,952 +4725,6 @@ test('the gate and the upload receive one definition of the deploy arguments', (
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-// The db-gate script against a mocked proxy and a mocked runner token endpoint. Every token is a
-// sentinel, and every mocked body carries fields outside RunView and the status bodies; none of
-// them may reach the output.
-const MIGRATION_SCRIPT = fileURLToPath(new URL('./migration-proxy-run.sh', import.meta.url));
-const OIDC_SENTINEL = 'OIDC-TOKEN-SENTINEL';
-const REQUEST_SENTINEL = 'RUNNER-REQUEST-TOKEN-SENTINEL';
-const LEAK = 'LEAK-NOT-A-RUNVIEW-FIELD';
-const PROXY_AUDIENCE = 'https://migration-proxy-staging.kiloapps.io';
-const TARGET = '0123456789abcdef0123456789abcdef01234567';
-const RUN_A = '11111111-1111-4111-8111-111111111111';
-const RUN_B = '22222222-2222-4222-9222-222222222222';
-const RUN_C = '33333333-3333-4333-a333-333333333333';
-
-function runView(id, state, extra = {}) {
-  const final = state === 'succeeded' || state === 'failed';
-  return {
-    id,
-    environment: 'staging',
-    state,
-    phase: final ? 'done' : state === 'running' ? 'migrating' : 'fetching',
-    sha: TARGET,
-    attestedSha: TARGET,
-    github: { runId: '123', runAttempt: '1', eventName: 'workflow_run' },
-    createdAt: '2026-11-27T10:00:00.000Z',
-    startedAt: state === 'pending' ? null : '2026-11-27T10:00:20.000Z',
-    finishedAt: final ? '2026-11-27T10:01:00.000Z' : null,
-    heartbeatAt: null,
-    pending: state === 'succeeded' ? [] : ['0390_new_table'],
-    applied:
-      state === 'succeeded'
-        ? [{ tag: '0390_new_table', hash: 'a'.repeat(64), createdAt: 1769695991111 }]
-        : [],
-    failure: null,
-    pollAfterSeconds: 20,
-    message: LEAK,
-    ...extra,
-  };
-}
-
-function failedView(id, failure) {
-  return runView(id, 'failed', {
-    failure: { sqlstate: null, migrationTag: null, message: LEAK, detail: LEAK, ...failure },
-  });
-}
-
-const FIXTURE_WATCHDOG_MS = 30_000;
-
-async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter = Infinity }) {
-  const issued = [];
-  const requests = [];
-  const problems = [];
-  const server = createServer((request, response) => {
-    const url = new URL(request.url, 'http://127.0.0.1');
-    let body = '';
-    request.on('data', chunk => (body += chunk));
-    request.on('end', () => {
-      const reply = (status, payload) => {
-        response.writeHead(status, { 'Content-Type': 'application/json' });
-        response.end(typeof payload === 'string' ? payload : JSON.stringify(payload));
-      };
-      if (url.pathname === '/oidc') {
-        if (request.headers.authorization !== `bearer ${REQUEST_SENTINEL}`) {
-          problems.push('runner token request without the request token');
-        }
-        if (url.searchParams.get('audience') !== PROXY_AUDIENCE) {
-          problems.push(`audience ${url.searchParams.get('audience')}`);
-        }
-        // A token endpoint that stops answering: the script's capped wait must end the job at its
-        // budget, never with another proxy request.
-        if (issued.length >= oidcHangsAfter) return;
-        const token = `${OIDC_SENTINEL}-${issued.length}`;
-        issued.push(token);
-        return reply(200, { count: issued.length, value: token });
-      }
-      // A fresh token for every proxy request: the newest issued one, used once.
-      const expected = `Bearer ${issued.at(-1)}`;
-      if (request.headers.authorization !== expected || issued.length !== requests.length + 1) {
-        problems.push(`${request.method} ${url.pathname} without a fresh token`);
-      }
-      requests.push({ method: request.method, path: url.pathname, body });
-      const queue = request.method === 'POST' ? posts : gets[url.pathname.split('/').at(-1)];
-      const next = queue?.shift();
-      if (next === undefined) {
-        problems.push(`unexpected ${request.method} ${url.pathname}`);
-        return reply(599, {});
-      }
-      // The proxy keeps the connection open: the script's capped wait must end the job at its
-      // budget, without a retry.
-      if (next.hang) return;
-      return reply(next.status, next.body);
-    });
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'migration-proxy-run-'));
-  // A fixture that never answers must not hang the suite: the watchdog kills the child's whole
-  // process group and closes its sockets, so no curl, bash or server outlives the test.
-  let child;
-  let watchdog;
-  const killTree = () => {
-    if (child === undefined || child.exitCode !== null) return;
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      child.kill('SIGKILL');
-    }
-  };
-  try {
-    // A sleep that records its argument and returns at once.
-    const bin = join(dir, 'bin');
-    mkdirSync(bin);
-    const sleepLog = join(dir, 'sleeps');
-    writeFileSync(sleepLog, '');
-    writeFileSync(join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> '${sleepLog}'\n`, { mode: 0o755 });
-    child = spawn('bash', [MIGRATION_SCRIPT], {
-      env: {
-        PATH: `${bin}:${process.env.PATH}`,
-        HOME: dir,
-        MIGRATION_PROXY_URL: base,
-        MIGRATION_PROXY_AUDIENCE: PROXY_AUDIENCE,
-        MIGRATION_PROXY_ENVIRONMENT: 'staging',
-        TARGET_SHA: TARGET,
-        MIGRATION_PROXY_BUDGET_SECONDS: '3600',
-        ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/oidc?api-version=2.0`,
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN: REQUEST_SENTINEL,
-        ...env,
-      },
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    child.stdout.on('data', chunk => (output += chunk));
-    child.stderr.on('data', chunk => (output += chunk));
-    watchdog = setTimeout(() => {
-      problems.push(`the fixture watchdog expired after ${FIXTURE_WATCHDOG_MS} ms`);
-      killTree();
-      server.closeAllConnections();
-      server.close();
-    }, FIXTURE_WATCHDOG_MS);
-    const code = await new Promise(resolve => child.on('close', resolve));
-    const sleeps = readFileSync(sleepLog, 'utf8').split('\n').filter(Boolean);
-
-    assert.deepEqual(problems, [], output);
-    for (const secret of [OIDC_SENTINEL, REQUEST_SENTINEL, LEAK]) {
-      assert.ok(!output.includes(secret), `the output must not carry ${secret}:\n${output}`);
-    }
-    assert.doesNotMatch(output, /authorization|bearer/i);
-    assert.doesNotMatch(output, /^::(?!error::)/m, 'no workflow command but ::error');
-    for (const post of requests.filter(request => request.method === 'POST')) {
-      assert.equal(post.body, JSON.stringify({ sha: TARGET }));
-    }
-    return { code, output, requests, sleeps };
-  } finally {
-    clearTimeout(watchdog);
-    killTree();
-    server.closeAllConnections();
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-const accepted = view => ({ status: 202, body: { status: 'accepted', run: view } });
-const postCount = requests => requests.filter(request => request.method === 'POST').length;
-
-test('the db-gate script polls an accepted run to success and prints only RunView fields', async () => {
-  const { code, output, requests, sleeps } = await runMigrationScript({
-    posts: [accepted(runView(RUN_A, 'pending'))],
-    gets: {
-      [RUN_A]: [
-        { status: 200, body: runView(RUN_A, 'running') },
-        { status: 200, body: runView(RUN_A, 'succeeded') },
-      ],
-    },
-  });
-  assert.equal(code, 0, output);
-  assert.equal(postCount(requests), 1);
-  assert.deepEqual(
-    requests.filter(request => request.method === 'GET').map(request => request.path),
-    [`/v1/runs/${RUN_A}`, `/v1/runs/${RUN_A}`]
-  );
-  assert.deepEqual(sleeps, ['20', '20']);
-  assert.match(output, /running\/migrating/);
-  assert.match(output, new RegExp(`applied 0390_new_table ${'a'.repeat(64)} 1769695991111`));
-});
-
-test('the db-gate script re-POSTs once after a retryable failure, never twice', async () => {
-  const retryable = id =>
-    failedView(id, { code: 'probe_failed', reason: 'connect_timeout', retryable: true });
-
-  const recovered = await runMigrationScript({
-    posts: [accepted(runView(RUN_A, 'pending')), accepted(runView(RUN_B, 'pending'))],
-    gets: {
-      [RUN_A]: [{ status: 200, body: retryable(RUN_A) }],
-      [RUN_B]: [{ status: 200, body: runView(RUN_B, 'succeeded') }],
-    },
-  });
-  assert.equal(recovered.code, 0, recovered.output);
-  assert.equal(postCount(recovered.requests), 2);
-  assert.match(recovered.output, /code=probe_failed retryable=true reason=connect_timeout/);
-
-  const exhausted = await runMigrationScript({
-    posts: [accepted(runView(RUN_A, 'pending')), accepted(runView(RUN_B, 'pending'))],
-    gets: {
-      [RUN_A]: [{ status: 200, body: retryable(RUN_A) }],
-      [RUN_B]: [{ status: 200, body: retryable(RUN_B) }],
-    },
-  });
-  assert.equal(exhausted.code, 1, exhausted.output);
-  assert.equal(postCount(exhausted.requests), 2);
-  assert.match(exhausted.output, /::error::migration run failed: probe_failed/);
-});
-
-test('the db-gate script fails at once on a non-retryable failure and prints its fields', async () => {
-  const migrationFailed = await runMigrationScript({
-    posts: [accepted(runView(RUN_A, 'pending'))],
-    gets: {
-      [RUN_A]: [
-        {
-          status: 200,
-          body: failedView(RUN_A, {
-            code: 'migration_failed',
-            retryable: false,
-            sqlstate: '42P01',
-            // A hostile value cannot start its own log line or workflow command.
-            migrationTag: '0390_new_table\n::add-mask::x',
-          }),
-        },
-      ],
-    },
-  });
-  assert.equal(migrationFailed.code, 1, migrationFailed.output);
-  assert.equal(postCount(migrationFailed.requests), 1);
-  assert.match(
-    migrationFailed.output,
-    /failure code=migration_failed retryable=false sqlstate=42P01 migrationTag=0390_new_table\?::add-mask::x/
-  );
-
-  const existing = await runMigrationScript({
-    posts: [
-      {
-        status: 200,
-        body: {
-          status: 'existing',
-          run: failedView(RUN_A, {
-            code: 'invalid_index_present',
-            retryable: false,
-            indexes: ['idx_broken'],
-          }),
-        },
-      },
-    ],
-  });
-  assert.equal(existing.code, 1, existing.output);
-  assert.equal(existing.requests.length, 1);
-  assert.match(existing.output, /invalid index idx_broken/);
-
-  const unapproved = await runMigrationScript({
-    posts: [
-      {
-        status: 200,
-        body: {
-          status: 'existing',
-          run: failedView(RUN_A, {
-            code: 'migration_not_approved',
-            retryable: false,
-            files: [
-              {
-                path: 'packages/db/src/migrations/0390_new_table.sql',
-                reason: 'author_only',
-                pr: 42,
-              },
-            ],
-          }),
-        },
-      },
-    ],
-  });
-  assert.equal(unapproved.code, 1, unapproved.output);
-  assert.match(
-    unapproved.output,
-    /file packages\/db\/src\/migrations\/0390_new_table\.sql reason=author_only pr=42/
-  );
-});
-
-test('the db-gate script waits out busy, limited and unavailable answers without a new run', async () => {
-  const { code, output, requests, sleeps } = await runMigrationScript({
-    posts: [
-      {
-        status: 409,
-        body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 5, detail: LEAK },
-      },
-      { status: 429, body: { status: 'limited', reason: 'rate_limited', retryAfterSeconds: 120 } },
-      {
-        status: 503,
-        body: { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 15 },
-      },
-      { status: 200, body: { status: 'already_applied', run: runView(RUN_A, 'succeeded') } },
-    ],
-    gets: { [RUN_C]: [{ status: 200, body: runView(RUN_C, 'running') }] },
-  });
-  assert.equal(code, 0, output);
-  assert.equal(postCount(requests), 4);
-  // busy waits at least 30 s, then shows the active run before the next POST.
-  assert.deepEqual(sleeps, ['30', '120', '15']);
-  assert.deepEqual(
-    requests.map(request => `${request.method} ${request.path}`),
-    ['POST /v1/runs', `GET /v1/runs/${RUN_C}`, 'POST /v1/runs', 'POST /v1/runs', 'POST /v1/runs']
-  );
-  assert.match(output, new RegExp(`run ${RUN_C} staging: running/migrating`));
-  assert.match(output, /migration proxy: already_applied/);
-});
-
-test('the db-gate script fails at once on a refusal and prints only its documented fields', async () => {
-  const attempted = 'f'.repeat(40);
-  for (const [status, body, expected] of [
-    [
-      403,
-      { status: 'denied', reason: 'sha_behind_attempted', attemptedSha: attempted, detail: LEAK },
-      new RegExp(`HTTP 403 status=denied reason=sha_behind_attempted attemptedSha=${attempted}`),
-    ],
-    [
-      403,
-      { status: 'denied', reason: 'sha_diverged', attemptedSha: attempted },
-      /Never deploy the older commit by hand/,
-    ],
-    [
-      401,
-      { status: 'denied', reason: 'identity_rejected' },
-      /HTTP 401 status=denied reason=identity_rejected/,
-    ],
-    [400, { status: 'invalid_request' }, /HTTP 400 status=invalid_request/],
-    [500, { status: 'config_invalid' }, /HTTP 500 status=config_invalid/],
-    [502, `<html>${LEAK}</html>`, /undocumented POST \/v1\/runs: HTTP 502; the job does not retry/],
-    [
-      429,
-      { status: 'limited', reason: 'too_many_attempts', retryAfterSeconds: 3600 },
-      /HTTP 429 status=limited reason=too_many_attempts\n.*re-run the job: a new attempt gets a fresh cap/,
-    ],
-  ]) {
-    const run = await runMigrationScript({ posts: [{ status, body }] });
-    assert.equal(run.code, 1, run.output);
-    assert.equal(run.requests.length, 1, `${status} must not be re-POSTed`);
-    assert.deepEqual(run.sleeps, [], `${status} must not wait`);
-    assert.match(run.output, expected);
-  }
-
-  const invalid = await runMigrationScript({ posts: [], env: { TARGET_SHA: 'main' } });
-  assert.equal(invalid.code, 1);
-  assert.equal(invalid.requests.length, 0);
-  assert.match(invalid.output, /TARGET_SHA must be 40 lowercase hex characters/);
-
-  for (const budget of ['0', 'soon', '1e3']) {
-    const refused = await runMigrationScript({
-      posts: [],
-      env: { MIGRATION_PROXY_BUDGET_SECONDS: budget },
-    });
-    assert.equal(refused.code, 1, budget);
-    assert.equal(refused.requests.length, 0);
-    assert.match(refused.output, /MIGRATION_PROXY_BUDGET_SECONDS must be a positive number/);
-  }
-});
-
-test('the db-gate script stops before a wait that would pass the job budget', async () => {
-  // Each wait is checked before it starts; the run, if any, continues on the proxy.
-  for (const [name, budget, posts, gets, posted] of [
-    [
-      'rate_limited',
-      '60',
-      [
-        {
-          status: 429,
-          body: { status: 'limited', reason: 'rate_limited', retryAfterSeconds: 120 },
-        },
-      ],
-      {},
-      1,
-    ],
-    [
-      'unavailable',
-      '10',
-      [
-        {
-          status: 503,
-          body: { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 15 },
-        },
-      ],
-      {},
-      1,
-    ],
-    [
-      'busy, at its 30 s floor',
-      '25',
-      [{ status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 5 } }],
-      {},
-      1,
-    ],
-    ['poll', '10', [accepted(runView(RUN_A, 'pending'))], {}, 1],
-    [
-      '503 while polling',
-      '30',
-      [accepted(runView(RUN_A, 'pending'))],
-      {
-        [RUN_A]: [
-          {
-            status: 503,
-            body: { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 60 },
-          },
-        ],
-      },
-      1,
-    ],
-  ]) {
-    const run = await runMigrationScript({
-      posts,
-      gets,
-      env: { MIGRATION_PROXY_BUDGET_SECONDS: budget },
-    });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), posted, name);
-    assert.ok(
-      run.sleeps.every(seconds => Number(seconds) <= Number(budget)),
-      `${name} must not start a wait past the budget: ${run.sleeps}`
-    );
-    assert.match(
-      run.output,
-      /::error::the job's wait budget ends before .*; re-run the job at or after \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ, or let the next deploy pick it up/,
-      name
-    );
-  }
-});
-
-test('the db-gate script ends at the budget instead of starting a request after it', async () => {
-  // A retryable failure wants one more POST; the OIDC call for it hangs. That call's max-time is
-  // the budget left, so the job stops at the budget with the exhaustion error and sends no POST.
-  // A fixed 30 s token timeout would instead wait 30 s and report a token failure.
-  const startedAt = Date.now();
-  const retry = await runMigrationScript({
-    posts: [accepted(runView(RUN_A, 'pending', { pollAfterSeconds: 1 }))],
-    gets: {
-      [RUN_A]: [
-        {
-          status: 200,
-          body: failedView(RUN_A, {
-            code: 'probe_failed',
-            reason: 'connect_timeout',
-            retryable: true,
-          }),
-        },
-      ],
-    },
-    oidcHangsAfter: 2,
-    env: { MIGRATION_PROXY_BUDGET_SECONDS: '5' },
-  });
-  const elapsed = Date.now() - startedAt;
-  assert.equal(retry.code, 1, retry.output);
-  assert.equal(postCount(retry.requests), 1, 'the exhausted budget must not allow another POST');
-  assert.match(retry.output, /::error::the job's wait budget is exhausted/);
-  assert.doesNotMatch(retry.output, /could not get a GitHub OIDC token/);
-  assert.ok(elapsed < 10_000, `the token wait must stop at the budget, not 30 s: ${elapsed} ms`);
-
-  // The same cap covers the first token: no proxy request is attempted once the budget is spent.
-  const firstToken = await runMigrationScript({
-    posts: [],
-    oidcHangsAfter: 0,
-    env: { MIGRATION_PROXY_BUDGET_SECONDS: '2' },
-  });
-  assert.equal(firstToken.code, 1, firstToken.output);
-  assert.equal(postCount(firstToken.requests), 0);
-  assert.match(firstToken.output, /::error::the job's wait budget is exhausted/);
-});
-
-test('the db-gate script ends at the budget when the proxy never answers', async () => {
-  // The proxy takes the POST and never answers. The request's max-time is the budget left, so the
-  // job stops at the budget with the exhaustion error and sends no retry.
-  const startedAt = Date.now();
-  const run = await runMigrationScript({
-    posts: [{ hang: true }],
-    env: { MIGRATION_PROXY_BUDGET_SECONDS: '2' },
-  });
-  const elapsed = Date.now() - startedAt;
-  assert.equal(run.code, 1, run.output);
-  assert.equal(postCount(run.requests), 1, 'the hung POST must not be retried');
-  assert.doesNotMatch(run.output, /starting one more run/);
-  assert.match(
-    run.output,
-    /^::error::the job's wait budget is exhausted while waiting for the POST \/v1\/runs response; re-run the job, or let the next deploy pick it up$/m
-  );
-  assert.doesNotMatch(run.output, /migration proxy request failed/);
-  assert.ok(elapsed < 10_000, `the POST wait must stop at the budget, not 60 s: ${elapsed} ms`);
-});
-
-test('the db-gate script reads again after a 503 while polling, without another poll interval', async () => {
-  const { code, output, sleeps } = await runMigrationScript({
-    posts: [accepted(runView(RUN_A, 'pending'))],
-    gets: {
-      [RUN_A]: [
-        {
-          status: 503,
-          body: { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 7 },
-        },
-        { status: 200, body: runView(RUN_A, 'succeeded') },
-      ],
-    },
-  });
-  assert.equal(code, 0, output);
-  assert.deepEqual(sleeps, ['20', '7']);
-});
-
-test('the db-gate script asks for a new run when the busy run is gone', async () => {
-  const { code, output, requests } = await runMigrationScript({
-    posts: [
-      { status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 30 } },
-      { status: 200, body: { status: 'already_applied', run: runView(RUN_A, 'succeeded') } },
-    ],
-    gets: { [RUN_C]: [{ status: 404, body: { status: 'not_found' } }] },
-  });
-  assert.equal(code, 0, output);
-  assert.equal(postCount(requests), 2);
-  assert.match(output, new RegExp(`the proxy no longer knows run ${RUN_C}`));
-});
-
-test('the db-gate script rejects a success answer whose run view is not valid', async () => {
-  const shape = /invalid run view for (accepted|existing|already_applied)/;
-  for (const [name, status, body, expected] of [
-    [
-      'without an id',
-      202,
-      { status: 'accepted', run: { ...runView(RUN_A, 'pending'), id: '' } },
-      shape,
-    ],
-    [
-      'with an unknown state',
-      202,
-      { status: 'accepted', run: runView(RUN_A, 'pending', { state: 'queued' }) },
-      shape,
-    ],
-    [
-      'for another target',
-      202,
-      { status: 'accepted', run: runView(RUN_A, 'pending', { sha: 'b'.repeat(40) }) },
-      shape,
-    ],
-    [
-      'without an attestedSha',
-      202,
-      { status: 'accepted', run: { ...runView(RUN_A, 'pending'), attestedSha: null } },
-      shape,
-    ],
-    [
-      'without a failure object',
-      200,
-      { status: 'existing', run: { ...runView(RUN_A, 'failed'), failure: null } },
-      shape,
-    ],
-    [
-      'already_applied that did not succeed',
-      200,
-      { status: 'already_applied', run: runView(RUN_A, 'running') },
-      /already_applied for a run that is not a success/,
-    ],
-    [
-      'accepted with a final state',
-      202,
-      { status: 'accepted', run: runView(RUN_A, 'succeeded') },
-      /accepted with a run that is already final/,
-    ],
-    [
-      'an undocumented status on 202',
-      202,
-      { status: 'queued', run: runView(RUN_A, 'pending') },
-      /undocumented POST \/v1\/runs: HTTP 202 status=queued/,
-    ],
-  ]) {
-    const run = await runMigrationScript({ posts: [{ status, body }] });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
-    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
-    assert.deepEqual(
-      run.requests.filter(request => request.method === 'GET'),
-      [],
-      `${name} must not poll`
-    );
-    assert.match(run.output, expected, name);
-  }
-});
-
-test('the db-gate script never reads another run or another sha as its own', async () => {
-  for (const [name, read] of [
-    ['another run id', runView(RUN_B, 'running')],
-    ['another sha', runView(RUN_A, 'running', { sha: 'b'.repeat(40) })],
-  ]) {
-    const run = await runMigrationScript({
-      posts: [accepted(runView(RUN_A, 'pending'))],
-      gets: { [RUN_A]: [{ status: 200, body: read }] },
-    });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), 1, `${name} must not replay`);
-    assert.match(run.output, new RegExp(`invalid run view for GET /v1/runs/${RUN_A}`), name);
-  }
-});
-
-test('the db-gate script accepts an applied target at a newer sha and an existing success', async () => {
-  const newer = runView(RUN_A, 'succeeded', {
-    sha: 'c'.repeat(40),
-    attestedSha: 'c'.repeat(40),
-  });
-  const applied = await runMigrationScript({
-    posts: [{ status: 200, body: { status: 'already_applied', run: newer } }],
-  });
-  assert.equal(applied.code, 0, applied.output);
-  assert.equal(applied.requests.length, 1);
-  assert.deepEqual(applied.sleeps, []);
-
-  const existing = await runMigrationScript({
-    posts: [{ status: 200, body: { status: 'existing', run: runView(RUN_B, 'succeeded') } }],
-  });
-  assert.equal(existing.code, 0, existing.output);
-  assert.equal(existing.requests.length, 1);
-  assert.match(existing.output, new RegExp(`run ${RUN_B} succeeded`));
-});
-
-test('the db-gate script does not replay an existing run that already failed', async () => {
-  const run = await runMigrationScript({
-    posts: [
-      {
-        status: 200,
-        body: {
-          status: 'existing',
-          run: failedView(RUN_A, {
-            code: 'probe_failed',
-            reason: 'connect_timeout',
-            retryable: true,
-          }),
-        },
-      },
-    ],
-  });
-  assert.equal(run.code, 1, run.output);
-  assert.equal(postCount(run.requests), 1);
-  assert.deepEqual(run.sleeps, []);
-  assert.match(run.output, /::error::migration run failed: probe_failed/);
-});
-
-test('the db-gate script never replays a POST answer the contract does not document', async () => {
-  for (const [name, status, body, expected] of [
-    [
-      'a 503 with an unknown reason',
-      503,
-      { status: 'unavailable', reason: 'maintenance', retryAfterSeconds: 15 },
-      /undocumented POST \/v1\/runs: HTTP 503 status=unavailable reason=maintenance/,
-    ],
-    [
-      'a 503 without a delay',
-      503,
-      { status: 'unavailable', reason: 'sts_unavailable' },
-      /undocumented POST \/v1\/runs: HTTP 503 status=unavailable reason=sts_unavailable/,
-    ],
-    [
-      'a 503 with a fractional delay',
-      503,
-      { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 1.5 },
-      /undocumented POST \/v1\/runs: HTTP 503 status=unavailable reason=sts_unavailable/,
-    ],
-    [
-      'a busy answer without an id',
-      409,
-      { status: 'busy', activeRunId: 'not-a-run', retryAfterSeconds: 30 },
-      /undocumented POST \/v1\/runs: HTTP 409 status=busy/,
-    ],
-    [
-      'a busy answer with a zero delay',
-      409,
-      { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 0 },
-      /undocumented POST \/v1\/runs: HTTP 409 status=busy/,
-    ],
-    [
-      'a limited answer with an unknown reason',
-      429,
-      { status: 'limited', reason: 'slow_down', retryAfterSeconds: 30 },
-      /undocumented POST \/v1\/runs: HTTP 429 status=limited reason=slow_down/,
-    ],
-    [
-      'a limited answer without a delay',
-      429,
-      { status: 'limited', reason: 'rate_limited' },
-      /undocumented POST \/v1\/runs: HTTP 429 status=limited reason=rate_limited/,
-    ],
-    [
-      'a 200 that carries an accepted status',
-      200,
-      { status: 'accepted', run: runView(RUN_A, 'pending') },
-      /undocumented POST \/v1\/runs: HTTP 200 status=accepted/,
-    ],
-  ]) {
-    const run = await runMigrationScript({ posts: [{ status, body }] });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
-    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
-    assert.deepEqual(
-      run.requests.filter(request => request.method === 'GET'),
-      [],
-      `${name} must not read a run`
-    );
-    assert.match(run.output, expected, name);
-  }
-});
-
-test('the db-gate script never sleeps on a malformed read retry delay', async () => {
-  // A 503 whose delay is missing, not a whole number, or names an unknown reason cannot be waited
-  // out: the read stops there instead of sleeping a default and asking again.
-  for (const body of [
-    { status: 'unavailable', reason: 'sts_unavailable' },
-    { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 'soon' },
-    { status: 'unavailable', reason: 'migration', retryAfterSeconds: 5 },
-  ]) {
-    const run = await runMigrationScript({
-      posts: [accepted(runView(RUN_A, 'pending'))],
-      gets: { [RUN_A]: [{ status: 503, body }] },
-    });
-    assert.equal(run.code, 1, run.output);
-    assert.deepEqual(run.sleeps, ['20'], 'only the poll interval may be waited');
-    assert.equal(
-      run.requests.filter(request => request.method === 'GET').length,
-      1,
-      'a malformed delay must not lead to a second read'
-    );
-    assert.match(run.output, /refused GET \/v1\/runs\//);
-  }
-});
-
-test('the db-gate script sanitizes an unknown answer instead of printing it raw', async () => {
-  const run = await runMigrationScript({
-    posts: [
-      {
-        status: 503,
-        body: {
-          status: 'unavailable',
-          reason: 'migration\n::add-mask::x',
-          retryAfterSeconds: 15,
-        },
-      },
-    ],
-  });
-  assert.equal(run.code, 1, run.output);
-  assert.equal(postCount(run.requests), 1);
-  assert.deepEqual(run.sleeps, []);
-  // The hostile reason is cleaned into one line: no newline, no workflow command of its own.
-  assert.match(run.output, /reason=migration\?::add-mask::x/);
-  assert.doesNotMatch(run.output, /^::add-mask::/m);
-});
-
-test('the db-gate script never replays an answer that is not exactly one JSON object', async () => {
-  // A body that parses anywhere but as one complete object cannot be a documented answer: no
-  // field is read from it, so a broken but inviting 503 is an unknown outcome and never retried.
-  const unavailable = '{"status":"unavailable","reason":"sts_unavailable","retryAfterSeconds":15}';
-  for (const [name, body] of [
-    ['trailing bytes', `${unavailable}garbage`],
-    ['a second document', `${unavailable}{"status":"accepted","run":{}}`],
-    ['a bare array', `[${unavailable}]`],
-    ['a truncated object', '{"status":"unavailable","reason":"sts_unavail'],
-  ]) {
-    const run = await runMigrationScript({ posts: [{ status: 503, body }] });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
-    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
-    assert.match(run.output, /undocumented POST \/v1\/runs: HTTP 503/, name);
-  }
-});
-
-test('the db-gate script never reads a control character as a documented answer', async () => {
-  // A shell substitution strips a trailing LF and cannot carry a NUL, so such a value must never
-  // normalize into a documented status, reason or id: it authorizes no replay, no read and no
-  // success.
-  for (const [name, status, body] of [
-    [
-      'a 503 status with a trailing newline',
-      503,
-      { status: 'unavailable\n', reason: 'sts_unavailable', retryAfterSeconds: 15 },
-    ],
-    [
-      'a 503 reason with a trailing newline',
-      503,
-      { status: 'unavailable', reason: 'sts_unavailable\n', retryAfterSeconds: 15 },
-    ],
-    [
-      'a 503 status with a NUL',
-      503,
-      { status: 'unavailable\u0000', reason: 'sts_unavailable', retryAfterSeconds: 15 },
-    ],
-    [
-      'a 429 reason with a trailing newline',
-      429,
-      { status: 'limited', reason: 'rate_limited\n', retryAfterSeconds: 30 },
-    ],
-    [
-      'a busy id with a trailing newline',
-      409,
-      { status: 'busy', activeRunId: `${RUN_C}\n`, retryAfterSeconds: 30 },
-    ],
-    [
-      'an already_applied status with a trailing newline',
-      200,
-      { status: 'already_applied\n', run: runView(RUN_A, 'succeeded') },
-    ],
-  ]) {
-    const run = await runMigrationScript({ posts: [{ status, body }] });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
-    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
-    assert.deepEqual(
-      run.requests.filter(request => request.method === 'GET'),
-      [],
-      `${name} must not read a run`
-    );
-    assert.match(run.output, /undocumented POST \/v1\/runs: HTTP \d+/, name);
-  }
-});
-
-test('the db-gate script rejects a view that contradicts its own fields', async () => {
-  const shape = /invalid run view for accepted/;
-  const without = (view, key) => {
-    const copy = { ...view };
-    delete copy[key];
-    return copy;
-  };
-  for (const [name, body] of [
-    [
-      'succeeded with a failure',
-      {
-        status: 'accepted',
-        run: runView(RUN_A, 'succeeded', { failure: { code: 'probe_failed', retryable: true } }),
-      },
-    ],
-    [
-      'succeeded without a finish time',
-      { status: 'accepted', run: runView(RUN_A, 'succeeded', { finishedAt: null }) },
-    ],
-    [
-      'succeeded with an active phase',
-      { status: 'accepted', run: runView(RUN_A, 'succeeded', { phase: 'migrating' }) },
-    ],
-    [
-      'running with a finish time',
-      {
-        status: 'accepted',
-        run: runView(RUN_A, 'running', { finishedAt: '2026-11-27T10:01:00.000Z' }),
-      },
-    ],
-    [
-      'failed without a failure object',
-      { status: 'accepted', run: { ...runView(RUN_A, 'failed'), failure: null } },
-    ],
-    [
-      'an unknown phase',
-      { status: 'accepted', run: runView(RUN_A, 'pending', { phase: 'sleeping' }) },
-    ],
-    [
-      'another environment',
-      { status: 'accepted', run: runView(RUN_A, 'pending', { environment: 'production' }) },
-    ],
-    ['no github block', { status: 'accepted', run: without(runView(RUN_A, 'pending'), 'github') }],
-    ['no applied list', { status: 'accepted', run: without(runView(RUN_A, 'pending'), 'applied') }],
-    ['no failure key', { status: 'accepted', run: without(runView(RUN_A, 'pending'), 'failure') }],
-    [
-      'a run id with a trailing newline',
-      { status: 'accepted', run: runView(`${RUN_A}\n`, 'pending') },
-    ],
-    [
-      'a run id with an extra character',
-      { status: 'accepted', run: runView(`${RUN_A}0`, 'pending') },
-    ],
-  ]) {
-    const run = await runMigrationScript({ posts: [{ status: 202, body }] });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
-    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
-    assert.deepEqual(
-      run.requests.filter(request => request.method === 'GET'),
-      [],
-      `${name} must not poll`
-    );
-    assert.match(run.output, shape, name);
-  }
-});
-
-test('the db-gate script refuses an unknown proxy environment before any request', async () => {
-  for (const [name, value] of [
-    ['a host name', 'migration-proxy-staging.kiloapps.io'],
-    ['a neighbouring environment', 'staging-eu'],
-  ]) {
-    const run = await runMigrationScript({
-      posts: [],
-      env: { MIGRATION_PROXY_ENVIRONMENT: value },
-    });
-    assert.equal(run.code, 1, `${name}: ${run.output}`);
-    assert.equal(run.requests.length, 0, `${name} must not send a request`);
-    assert.match(run.output, /::error::MIGRATION_PROXY_ENVIRONMENT must be/, name);
-  }
-
-  // The same entry check refuses an unset value, like the other required variables.
-  const missing = await runMigrationScript({
-    posts: [],
-    env: { MIGRATION_PROXY_ENVIRONMENT: '' },
-  });
-  assert.equal(missing.code, 1, missing.output);
-  assert.equal(missing.requests.length, 0);
-  assert.match(missing.output, /MIGRATION_PROXY_ENVIRONMENT is required/);
-});
-
-test('the db-gate script reads the busy run again after a 503 and stops on a refusal', async () => {
-  const retried = await runMigrationScript({
-    posts: [
-      { status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 5 } },
-      { status: 200, body: { status: 'already_applied', run: runView(RUN_A, 'succeeded') } },
-    ],
-    gets: {
-      [RUN_C]: [
-        {
-          status: 503,
-          body: { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 7 },
-        },
-        { status: 200, body: runView(RUN_C, 'running') },
-      ],
-    },
-  });
-  assert.equal(retried.code, 0, retried.output);
-  assert.deepEqual(retried.sleeps, ['30', '7']);
-  assert.deepEqual(
-    retried.requests.map(request => `${request.method} ${request.path}`),
-    ['POST /v1/runs', `GET /v1/runs/${RUN_C}`, `GET /v1/runs/${RUN_C}`, 'POST /v1/runs']
-  );
-
-  const refused = await runMigrationScript({
-    posts: [{ status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 5 } }],
-    gets: {
-      [RUN_C]: [{ status: 403, body: { status: 'denied', reason: 'identity_rejected' } }],
-    },
-  });
-  assert.equal(refused.code, 1, refused.output);
-  assert.equal(postCount(refused.requests), 1, 'a refused read must not lead to another POST');
-  assert.match(
-    refused.output,
-    new RegExp(`refused GET /v1/runs/${RUN_C}: HTTP 403 status=denied reason=identity_rejected`)
-  );
 });
 
 test('Session Sync ordering follows the selected matrix, including broad detection', () => {

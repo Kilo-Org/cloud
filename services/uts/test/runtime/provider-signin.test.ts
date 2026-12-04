@@ -6,7 +6,7 @@ import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
-import { type SignInMethods, finishFlow, flowCookieName } from '../../src/signin/flows';
+import { type SignInMethods, finishFlow, flowCookieName, lazyImportRefusal } from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -28,6 +28,23 @@ import { config, env } from './test-env';
 
 const ISSUER = config.endpoints.issuer;
 const HASH_KEY = 'A'.repeat(43);
+
+it('opens Web signup only after a known-new mailbox and masks a collision', async () => {
+  const destination = `/authorize?${new URLSearchParams({
+    client_id: 'kilo-web',
+    redirect_uri: 'http://localhost:3201/api/auth/uts/callback',
+  }).toString()}`;
+  const email = 'matched-user@example.test';
+  const signup = lazyImportRefusal(config, 'missing', destination, email);
+  expect(signup.status).toBe(303);
+  expect(signup.headers.get('Location')).toBe('http://localhost:3201/users/sign_in?signup=true');
+  const collision = lazyImportRefusal(config, 'email_in_use', destination, email);
+  expect(collision.status).toBe(409);
+  const html = await collision.text();
+  expect(html).toContain('an email link to m…@example.test');
+  expect(html).not.toContain(email);
+  expect(lazyImportRefusal(config, 'missing', destination).headers.get('Location')).toBe(signup.headers.get('Location'));
+});
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
 
@@ -56,9 +73,16 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
+    readFlow:
+      implementation.readFlow ??
+      (async () => { throw new Error('unexpected readFlow call'); }),
     completeFlow: record('completeFlow', implementation.completeFlow),
+    localSignInOwner:
+      implementation.localSignInOwner ??
+      (async () => { throw new Error('unexpected localSignInOwner call'); }),
     startEmail: record('startEmail', implementation.startEmail),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
+    finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
   };
@@ -260,6 +284,66 @@ describe('provider routes', () => {
     );
     expect(response?.status).toBe(401);
     expect(calls).toEqual([]);
+  });
+
+  it.each(['google', 'workos'] as const)('leaves unknown %s subjects to Web even with browser cutover off', async provider => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const email = 'matched-user@example.test';
+    const connection = provider === 'workos' ? 'conn_test' : null;
+    const organization = provider === 'workos' ? 'org_test' : null;
+    const appOrganizationId = provider === 'workos' ? crypto.randomUUID() : null;
+    const { methods, calls } = methodsWith({
+      readFlow: async () => ({ intent: 'sign_in', returnTo: webReturnTo(), connection, organization, appOrganizationId }),
+      localSignInOwner: async () => undefined,
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'email_in_use' as const }));
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/${provider}/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      { ...methods, config: { ...methods.config, webBrowserSignIn: undefined }, resolve },
+      provider,
+      state,
+      async () => ({ status: 'ok', identity: { subject: 'unknown-subject', email,
+        emailProven: true, workosConnectionId: connection, workosOrganizationId: organization } })
+    );
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('an email link to m…@example.test');
+    expect(html).not.toContain(email);
+    expect(calls).toEqual([]);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(provider === 'workos'
+      ? { provider, subject: 'unknown-subject', connection, organization, domain: 'example.test', email,
+          appOrganizationId, clientId: 'client_workos', clientIp: undefined }
+      : { provider, subject: 'unknown-subject', emailHint: email });
+  });
+
+  it('settles a redeemed email code to the same account copied by Web, not a local account', async () => {
+    const email = 'matched-user@example.test';
+    const id = 'web-account-id';
+    const returnTo = '/signin/done';
+    const { methods } = methodsWith({
+      verifyEmailCode: async input => {
+        expect(input.redeemOnly).toBe(true);
+        return { outcome: 'redeemed_email', returnTo, email };
+      },
+      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => {
+        expect(input.expectedAccount).toBe(id);
+        return { outcome: 'signed_in', returnTo, signedIn: {
+          sessionId: crypto.randomUUID(), accountId: id, accountCreated: false, methodLinked: false,
+        } };
+      },
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: id }));
+    const response = await handleEmailRequest(new Request(`${ISSUER}/signin/email/code`, {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
+      body: new URLSearchParams({ email, code: '123456' }),
+    }), '/signin/email/code', { ...methods, resolve });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith({ provider: 'email', subject: email });
+    expect(response?.headers.get('Location')).toBe(returnTo);
+    expect(response?.headers.get('Set-Cookie')).toBeTruthy();
   });
 
   it('turns a stored query-form device return path into a continuation at the callback', async () => {

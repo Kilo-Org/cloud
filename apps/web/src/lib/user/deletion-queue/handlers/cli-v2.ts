@@ -43,12 +43,13 @@ const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 
 /**
  * `SESSION_SYNC_SENDER_AUTH` (`service-sender-auth.ts`), the credential of Session Sync's
- * `POST /internal/users/:userID/erase`: `legacy` sends the internal API secret in
- * `X-Internal-Secret`, as before (also when unset); explicit `sts` sends only a
- * `session-sync:internal.call` STS token, never following a redirect.
+ * `POST /internal/users/:userID/erase`: Vercel production always sends only a
+ * `session-sync:internal.call` STS token, never following a redirect. The switch governs the other
+ * deployments only: `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also
+ * when unset), and explicit `sts` sends the token.
  */
 const sessionSyncSender = resolveServiceSenderAuth({
-  auth: SESSION_SYNC_SENDER_AUTH,
+  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : SESSION_SYNC_SENDER_AUTH,
   url: SESSION_SYNC_WORKER_URL,
   productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
   runtime: process.env,

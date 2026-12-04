@@ -1,4 +1,5 @@
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
+import type { WorktreeChatAdmission } from './worktree-chat-admission.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
 import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
@@ -525,6 +526,7 @@ export type Env = {
   UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
   UTS_SESSION_HISTORY_HYDRATE_ACCEPT?: string;
+  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
@@ -533,6 +535,7 @@ export type Env = {
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
   UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
+  UTS_DISCORD_RUN_STREAM_ACCEPT?: string;
   /**
    * `on`: a session whose runtime lease recorded a Session Ingest parent
    * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
@@ -543,6 +546,8 @@ export type Env = {
   UTS_SESSION_DELETE_ACCEPT?: string;
   UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
+  /** Opts only `POST /trpc/createWorktreeChat` into the exact browser worktree-chat scope. */
+  UTS_WORKTREE_CHAT_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
   UTS_ENTRY_TICKET_ACCEPT?: string;
@@ -598,7 +603,6 @@ export type Env = {
   /** Service binding for the session ingest worker */
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
-  WEBHOOK_AGENT_INGEST?: Fetcher;
   SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
@@ -612,9 +616,10 @@ export type Env = {
   /**
    * Outbound credential switches (`@kilocode/worker-utils/sts-sender`, ENVIRONMENT.md): unset,
    * empty or `legacy` sends the shared credential, `sts` only an STS token for the receiver.
-   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes, `PR_REFRESH_SENDER_AUTH` the
-   * hosted-workspace pull request refresh, and each `CALLBACK_SENDER_AUTH_*` one callback receiver
-   * (callbacks/callback-auth.ts).
+   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes and `PR_REFRESH_SENDER_AUTH` the
+   * hosted-workspace pull request refresh; production always sends STS for both
+   * (web-internal-auth.ts), so their values apply only outside production. Each
+   * `CALLBACK_SENDER_AUTH_*` switches one callback receiver (callbacks/callback-auth.ts).
    */
   BYOC_LOOKUP_SENDER_AUTH?: string;
   PR_REFRESH_SENDER_AUTH?: string;
@@ -769,6 +774,7 @@ export type TRPCContext = {
   utsSessionReaderUserId?: string;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;
+  utsOrgPendingInteractionsOrganizationId?: string;
   /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
   utsWriteBearer?: string;
   /** The verified write grant that prepared a session whose runtime custody is being established. */
@@ -781,6 +787,8 @@ export type TRPCContext = {
   /** The organization that scope names; `null` never reaches this procedure. */
   utsAllocationOffersOrganizationId?: string;
   utsSoleWorktreeDeleteUserId?: string;
+  /** The in-process browser admission of one worktree chat create; it carries no credential. */
+  worktreeChatAdmission?: WorktreeChatAdmission;
   personalRuntimeControl?: PersonalRuntimeControlAuthority;
   utsSessionDeleteUserId?: string;
   utsHostedWorkspaceDeleteUserId?: string;

@@ -77,10 +77,6 @@ import type {
   AdminNetworkRefusal,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
-import {
-  guidedWorkosBinding,
-  type GuidedWorkosBinding,
-} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
 import {
   isWebSessionCurrent,
@@ -110,6 +106,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   type UtsEnvironment,
@@ -141,6 +138,11 @@ import {
   prewarmsFeedToken,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  orgPendingInteractionsGrant,
+  utsScopeEntry,
+  type OrgPendingInteractionsGrant,
+} from '@kilocode/uts-contracts';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
 // and its debug payloads contain sensitive data (tokens, secrets, provider config).
@@ -385,8 +387,13 @@ async function resolveUtsBrowserSession(
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
     const sso = await bff.browserSessionSsoDecision(user, session);
     if (sso.decision === 'refuse') {
+      const auth = authError(403, `Access denied (${sso.reason})`, '?', {
+        authorizationRefused: true,
+      });
       return refused(
-        authError(403, `Access denied (${sso.reason})`, '?', { authorizationRefused: true })
+        sso.reason === 'sso_required' || sso.reason === 'sso_organization_mismatch'
+          ? { ...auth, browserSessionSsoRequired: true }
+          : auth
       );
     }
     const auth = await validateUserAuthorization({
@@ -424,7 +431,13 @@ async function resolveUtsBrowserSession(
       return ended('pending');
     }
     return {
-      auth: { ...auth, browserSessionFamily: 'uts' },
+      auth: {
+        ...auth,
+        browserSessionFamily: 'uts',
+        ...(session.sso_organization === undefined
+          ? {}
+          : { browserSessionSsoOrganization: session.sso_organization }),
+      },
       expires: new Date(session.expires_at * 1000).toISOString(),
       handle,
       ended: null,
@@ -509,8 +522,6 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
-  guidedMethodKey?: string;
-  guidedWorkos?: GuidedWorkosBinding;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -520,12 +531,15 @@ const ScopedLegacyClaims = z.strictObject({
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
   authProvider: z.string(),
-  guidedMethodKey: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
-  guidedWorkos: guidedWorkosBinding.optional(),
   ssoSourceOrganizationId: z.string().optional(),
+  // Previously issued cookies may carry these claims; they no longer grant any authority.
+  guidedMethodKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  guidedWorkos: z
+    .strictObject({
+      appOrganizationId: z.uuid(),
+      workosOrganizationId: z.string().min(1).max(255),
+    })
+    .optional(),
   iat: z.int(),
   exp: z.int(),
   jti: z.string(),
@@ -617,8 +631,6 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
-    guidedMethodKey: token.data.guidedMethodKey,
-    guidedWorkos: token.data.guidedWorkos,
   };
 }
 
@@ -842,6 +854,8 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      browserSessionSsoOrganization?: undefined;
+      browserSessionSsoRequired?: true;
       scopedUtsBrowserSession?: undefined;
       utsBrowserSession?: undefined;
       /**
@@ -862,6 +876,7 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       utsGrant?: undefined;
     }
@@ -900,6 +915,9 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** The WorkOS organization attested by the live UTS session, independent of email domain. */
+      browserSessionSsoOrganization?: string;
+      browserSessionSsoRequired?: undefined;
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;
       /**
@@ -912,6 +930,7 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
       /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
@@ -1099,26 +1118,6 @@ export async function getUserFromSessionForCredentialIssuance(options?: {
   includeVerifiedExpiry: true;
 }): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
-}
-
-/** The login time and method come from the same live legacy browser credential. */
-export async function readLegacyMigrationSession() {
-  const requestHeaders = await headers();
-  if (authViaTokenFromHeaders(requestHeaders)) return null;
-  const scoped = await resolveScopedBrowserSession(
-    { adminOnly: false },
-    db,
-    requestHeaders.get('cookie')
-  );
-  if (scoped === null) return null;
-  throwIfSessionCheckUnavailable(scoped.auth);
-  if (scoped.family !== 'nextauth' || !scoped.auth.user) return null;
-  return {
-    auth: scoped.auth,
-    provider: scoped.authProvider,
-    methodKey: scoped.guidedMethodKey,
-    workos: scoped.guidedWorkos,
-  };
 }
 
 /**
@@ -1555,7 +1554,7 @@ type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
  * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
  * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
  * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use. Only the delegated Kilo MCP read scope admits an actor, and only
+ * verifier, loaded on first use. Only the delegated Kilo MCP scopes admit an actor, and only
  * Kilo MCP through the broker exchange. A UTS request's only organization is the one the route
  * names, except that a Kilo MCP read carries its signed organization, whose membership is
  * rechecked on the primary: a personal route refuses a token bound to another organization and
@@ -1611,7 +1610,7 @@ async function resolveKiloApiBearer(
   // spelling. The shared verifier compares the signed `org` with it exactly and UTS signs the
   // canonical spelling (a Postgres `uuid`), so a path naming the same organization in another
   // case is not refused.
-  const routeOrganizationId =
+  let routeOrganizationId =
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
@@ -1630,7 +1629,6 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
   if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
@@ -1642,43 +1640,75 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org, actor, sessionId } = verified.caller;
+  const { subject, org, sessionId, clientId, actor } = verified.caller;
+  const { claims } = verified;
+  const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
+  const mcpDelegation = mcpCall || mcpRead;
   const actorAllowed =
     uts.runtimeActor !== undefined
       ? actor?.sub === uts.runtimeActor &&
         actor.act === undefined &&
-        verified.caller.clientId === uts.runtimeActor &&
-        verified.claims.req === uts.runtimeActor &&
-        verified.claims.workflow_grant === true &&
-        verified.claims.workflow_root !== undefined
-      : mcpRead
+        clientId === uts.runtimeActor &&
+        claims.req === uts.runtimeActor &&
+        claims.workflow_grant === true &&
+        claims.workflow_root !== undefined
+      : mcpDelegation
         ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
           actor.client_id === undefined &&
           actor.act === undefined &&
-          verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+          claims.req === UTS_TOKEN_EXCHANGE_ACTOR
         : actor === null;
-  if (!actorAllowed) {
+  let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
+  if (uts.orgPendingInteractions === true) {
+    const grant = orgPendingInteractionsGrant(verified.claims);
+    const scope = utsScopeEntry(uts.scope);
+    if (
+      grant === null ||
+      scope === null ||
+      verified.claims.exp - verified.claims.iat > scope.maxLifetimeSeconds
+    ) {
+      return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
+    }
+    routeOrganizationId = grant.organizationId;
+    pendingGrant = { ...grant, environment: verified.claims.env };
+  } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  // A call token names exactly the one procedure the policy resolved from this request; any other
+  // token names none. A runtime route's workflow grant always carries its own signed target and
+  // keeps that route's admission unchanged. The issuer signs the target, so a batch, another path
+  // or a raw actor value can never substitute one.
+  if (
+    mcpCall
+      ? typeof claims.target !== 'string' ||
+        uts.target === undefined ||
+        claims.target !== uts.target
+      : uts.runtimeActor === undefined && claims.target !== undefined
+  ) {
+    return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
-    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
+    (claims.req !== undefined || claims.bot_user !== undefined);
+  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
-  // A signed `org` must equal the request's organization, so an org-bound token never reaches a
-  // personal route, and an organization header may only repeat it, so a header never upgrades a
-  // personal route. A Kilo MCP read takes its organization from the signed tenant. Refused before
-  // any database read.
+  // MCP delegates from the signed tenant and checks membership below. For all other scopes the
+  // route selects the tenant. A signed `org` must equal the request's organization, so an
+  // org-bound token never reaches a personal route, and an organization header may only repeat
+  // it, so a header never upgrades a personal route. Refused before any database read.
   const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
-  const organizationId = mcpRead ? signedOrganizationId : routeOrganizationId;
+  const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
+  if (mcpCall && (await uts.acceptsOrganization?.(signedOrganizationId)) !== true) {
+    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
+  }
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
     signedOrganizationId !== organizationId ||
@@ -1690,7 +1720,7 @@ async function resolveKiloApiBearer(
 
   // Default to checking membership on the replica. A route may instead authorize with its
   // own primary snapshot after this gate has verified the signed organization binding. The
-  // global Kilo MCP reads do not recheck organization access, so their membership is read from
+  // global MCP resolvers do not recheck organization access, so their membership is read from
   // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
   try {
@@ -1704,8 +1734,10 @@ async function resolveKiloApiBearer(
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId:
-        mcpRead || organizationMembership === 'replica' ? (organizationId ?? undefined) : undefined,
-      fromDb: mcpRead && organizationId !== null ? db : readDb,
+        mcpDelegation || organizationMembership === 'replica'
+          ? (organizationId ?? undefined)
+          : undefined,
+      fromDb: mcpDelegation && organizationId !== null ? db : readDb,
       anonymousTelemetry: true,
     });
   } catch (error) {
@@ -1748,13 +1780,10 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
-    ...(typeof verified.claims.sid === 'string' && {
-      utsGrant: {
-        sid: verified.claims.sid,
-        issuedAt: verified.claims.iat,
-        expiresAt: verified.claims.exp,
-      },
+    ...(typeof claims.sid === 'string' && {
+      utsGrant: { sid: claims.sid, issuedAt: claims.iat, expiresAt: claims.exp },
     }),
   };
 }

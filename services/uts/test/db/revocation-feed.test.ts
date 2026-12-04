@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import { FEED_MAX_ENTRIES } from '../../src/revocation/entries';
-import { readFeedEntries } from '../../src/revocation/store';
+import { FEED_MAX_ENTRIES, StoredFeedEntrySchema } from '../../src/revocation/entries';
+import { type FeedEntriesRead, readFeedEntries } from '../../src/revocation/store';
 import { TestDatabase, sqlStateOf } from './harness';
 
 /**
@@ -21,6 +21,34 @@ beforeAll(async () => {
   store = new IdentityStore(await db.connect('uts_app_a'));
 });
 afterAll(() => db.drop());
+
+async function expectSameProjection(store: IdentityStore, read: FeedEntriesRead) {
+  const base = `SELECT kind, subject_id AS id,
+    floor(extract(epoch FROM revoked_before) * 1000)::float8 AS revoked_before,
+    floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
+    floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at
+    FROM uts.revocations`;
+  const limit = FEED_MAX_ENTRIES + 1;
+  const old = await store.rows(
+    read.kind === 'recent'
+      ? {
+          text: `${base} WHERE revoked_at >= $1 AND feed_expires_at > now() LIMIT $2`,
+          values: [read.since, limit],
+        }
+      : { text: `${base} WHERE feed_expires_at > now() LIMIT $1`, values: [limit] },
+    StoredFeedEntrySchema
+  );
+  const result = await readFeedEntries(store, read);
+  if (old.length > FEED_MAX_ENTRIES) {
+    expect(result).toEqual({ status: 'too_many', limit: FEED_MAX_ENTRIES });
+    return;
+  }
+  if (result.status !== 'read') throw new Error(result.status);
+  const key = ({ kind, id }: { kind: string; id: string }) => `${kind}:${id}`;
+  expect(result.entries.sort((a, b) => key(a).localeCompare(key(b)))).toEqual(
+    old.sort((a, b) => key(a).localeCompare(key(b)))
+  );
+}
 
 const MINUTE = 60_000;
 
@@ -128,6 +156,15 @@ describe('backfill reads', () => {
     expect(found).not.toContain(ids.expired);
   });
 
+  it('matches the legacy projection for full, recent and empty windows', async () => {
+    await expectSameProjection(store, { kind: 'all' });
+    await expectSameProjection(store, {
+      kind: 'recent',
+      since: new Date(Date.now() - 20 * MINUTE),
+    });
+    await expectSameProjection(store, { kind: 'recent', since: new Date('2100-01-01T00:00:00Z') });
+  });
+
   it('refuses a PAT entry kept other than 15 minutes, as the table always has', async () => {
     expect(
       await sqlStateOf(() => insertEntry('pat', randomUUID(), '0 minutes', '20 minutes'))
@@ -157,6 +194,7 @@ describe('a feed past its size limit', () => {
           since: new Date(Date.now() - 20 * MINUTE),
         })
       ).toEqual({ status: 'too_many', limit: FEED_MAX_ENTRIES });
+      await expectSameProjection(crowdedStore, { kind: 'all' });
     } finally {
       await crowded.drop();
     }

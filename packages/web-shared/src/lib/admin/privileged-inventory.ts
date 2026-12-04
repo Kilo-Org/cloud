@@ -807,6 +807,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
+    id: 'internal.botUsers.ensureInternalBot',
+    file: 'apps/web/src/routers/admin/internal-bot-users-router.ts',
+    actionClass: 'sensitive_write',
+    surface: 'trpc',
+    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+  },
+  {
     id: 'internal.admin.actionAudit',
     file: 'packages/web-shared/src/lib/admin/admin-action-audit.ts',
     actionClass: 'platform_read',
@@ -1490,6 +1497,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.utsAccount.importAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.ensureCiBot': 'organizationId',
+  'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
@@ -1523,6 +1531,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
+  bot: 'none',
 };
 
 /**

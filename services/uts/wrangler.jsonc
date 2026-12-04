@@ -59,15 +59,14 @@
     // src/http.ts). Exact STS scopes and allowed reasons still bind every call. Enable only after
     // the D206 readiness arm is live and reports fresh; absent is off in staging and development.
     "UTS_WEB_AUTHORITY_CALLERS": "on",
-    // The Web browser sign-in cutover: serves the kilo-web authorization with guided account
-    // migration on the Web origin below. Any other value leaves the authorization unavailable, and
-    // a missing origin fails closed (src/env.ts). Web reads the same switch name.
-    "UTS_BROWSER_SESSIONS": "on",
-    "UTS_GUIDED_WEB_ORIGIN": "https://app.kilo.ai",
-    // Benchmark keeps its pinned catalog and inference access. Release smoke may only mint
-    // inference for its separate, capped fixture organization.
-    "RELEASE_SMOKE_PAYER_ORGANIZATION_ID": "94947e28-8963-4217-9d15-da7c0531023a",
-    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-release-smoke\",\"account\":\"bot-ci-94947e28-8963-4217-9d15-da7c0531023a\",\"org\":\"94947e28-8963-4217-9d15-da7c0531023a\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":1800}]",
+    // Serves the kilo-web authorization. Web reads the same switch name.
+    "UTS_BROWSER_SESSIONS": "off",
+    // The bot-token mint (src/bot-token/policy.ts) admits two callers, each for its pinned bot
+    // account and organization. The benchmark Worker gets the four destination scopes its split
+    // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own
+    // organization's model catalog, the two operations the Watch receivers admit. Removing the
+    // Watch entry stops new Watch tokens only.
+    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"bouncer-watch\",\"account\":\"bot-internal-bouncer-watch\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:bouncer-watch-catalog.read\"],\"lifetimeSeconds\":600}]",
     // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
     // values sit in production's /workloads/uts bundle, the only source of runtime secrets; a
     // rollback removes a provider's client id (README, "Production sign-in providers").
@@ -145,13 +144,12 @@
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and
   // sign-in rows, end long transactions, sweep notices, and check relay lag (src/scheduled.ts).
   "triggers": { "crons": ["* * * * *"] },
-  // The identity store's three Hyperdrive configs (README "Deploys"): the primary (logins
-  // uts_app_a/b), the PAT lookup config (uts_pat_a/b) and the read replica (uts_reader_a/b).
-  // Bindings are not inherited, so the staging block lists its own.
+  // Import uses a separate primary login. Bindings are not inherited by staging.
   "hyperdrive": [
     { "binding": "IDENTITY_STORE", "id": "314ea5eee7314e09b59728ff5453e9d9" },
     { "binding": "IDENTITY_STORE_PAT", "id": "f041609cd77043d7b81bdd9265f46cec" },
     { "binding": "IDENTITY_STORE_REPLICA", "id": "4194e3ece2b442e381ec6d82f9bc0dcf" },
+    { "binding": "IDENTITY_STORE_IMPORT", "id": "REPLACE_WITH_UTS_IMPORT_HYPERDRIVE_PRODUCTION_ID" },
   ],
   "env": {
     "staging": {
@@ -211,6 +209,7 @@
         { "binding": "IDENTITY_STORE", "id": "5dd523ea0fa447ebaf442a0300d8f848" },
         { "binding": "IDENTITY_STORE_PAT", "id": "48227f1c669742618bb7bc6adf9a416c" },
         { "binding": "IDENTITY_STORE_REPLICA", "id": "5fa4d303a52e4274a9750b20e2f507f0" },
+        { "binding": "IDENTITY_STORE_IMPORT", "id": "REPLACE_WITH_UTS_IMPORT_HYPERDRIVE_STAGING_ID" },
       ],
     },
   },

@@ -5,6 +5,7 @@ import {
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { FeedEntriesSchema } from '../revocation/entries';
 import * as enums from './enums';
 
 /**
@@ -108,6 +109,8 @@ export const SignInMethodRowSchema = z.strictObject({
   gate_pass_id: uuid.nullable(),
   gate_pass_action: z.enum(enums.GATED_ACTIONS),
   legacy_credential_ref: sha256.nullable(),
+  provider_flow_hash: sha256.nullable(),
+  email_code_id: uuid.nullable(),
 });
 
 export const PasskeyCredentialRowSchema = z.strictObject({
@@ -129,6 +132,8 @@ export const PasskeyCredentialRowSchema = z.strictObject({
   gate_pass_action: z.enum(enums.GATED_ACTIONS),
   denied_audited_at: timestamp.nullable(),
   imported_at: timestamp.nullable(),
+  last_challenge_hash: sha256.nullable(),
+  registration_challenge_hash: sha256.nullable(),
 });
 
 export const BrowserSessionRowSchema = z.strictObject({
@@ -188,6 +193,7 @@ export const GatePassRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.GATE_PASS_STATUSES),
   consumed_at: timestamp.nullable(),
+  email_proof_id: uuid.nullable(),
 });
 
 export const StepUpRowSchema = z.strictObject({
@@ -201,6 +207,7 @@ export const StepUpRowSchema = z.strictObject({
   expires_at: timestamp,
   sso_auth_time: timestamp.nullable(),
   client_ip: z.string().nullable(),
+  challenge_hash: sha256.nullable(),
 });
 
 export const RefreshGrantRowSchema = z.strictObject({
@@ -254,6 +261,7 @@ export const ThirdPartyConsentRowSchema = z.strictObject({
   granted_at: timestamp,
   status: z.enum(enums.CREDENTIAL_STATUSES),
   revoked_at: timestamp.nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
@@ -271,6 +279,9 @@ export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
   revoked_at: timestamp.nullable(),
   revoke_reason: z.enum(enums.REVOKE_REASONS).nullable(),
   denied_audited_at: timestamp.nullable(),
+  selected_sso_browser_session_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
 });
 
 export const ThirdPartyRefreshTokenRowSchema = z.strictObject({
@@ -335,6 +346,7 @@ export const DeviceCodeRowSchema = z.strictObject({
   grant_id: uuid.nullable(),
   dpop_jkt: sha256.nullable(),
   anonymous_writer: z.string().nullable(),
+  approval_source: z.string().nullable(),
 });
 
 export const EmailCodeRowSchema = z.strictObject({
@@ -411,6 +423,7 @@ export const SignInFlowRowSchema = z.strictObject({
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
   selected_sso_activation: uuid.nullable(),
+  method_proof_hash: sha256.nullable(),
 });
 
 const GuidedProviderAttemptRowSchema = z.strictObject({
@@ -573,6 +586,7 @@ export const WorkflowGrantRowSchema = z.strictObject({
   created_at: timestamp,
   status: z.enum(enums.GRANT_STATUSES),
   revoked_at: timestamp.nullable(),
+  source_bound: z.boolean(),
 });
 
 export const RevocationRowSchema = z.strictObject({
@@ -734,6 +748,7 @@ export const AppAttestKeyRowSchema = z.strictObject({
   sign_count: z.bigint(),
   created_at: timestamp,
   last_used_at: timestamp,
+  last_code_hash: sha256.nullable(),
 });
 
 export const CodeAttestationRowSchema = z.strictObject({
@@ -749,6 +764,12 @@ export const CodeAttestationRowSchema = z.strictObject({
 /** Each row schema by its table name in the `uts` schema. */
 export const IDENTITY_STORE_TABLES = {
   accounts: AccountRowSchema,
+  account_import_receipts: z.strictObject({
+    account_id: z.string(),
+    provider: z.enum(enums.SIGN_IN_PROVIDERS),
+    provider_subject: z.string(),
+    xid: z.bigint(),
+  }),
   sso_connections: SsoConnectionRowSchema,
   sso_domains: SsoDomainRowSchema,
   org_sso_policies: OrgSsoPolicyRowSchema,
@@ -782,6 +803,20 @@ export const IDENTITY_STORE_TABLES = {
     environment: z.enum(['production', 'development']),
     id: uuid,
     expires_at: timestamp,
+  }),
+  discord_run_streams: z.strictObject({
+    run_id: uuid,
+    reference: uuid,
+    kilo_session_id: z.string(),
+    payer_id: z.string(),
+    payer_org: uuid.nullable(),
+  }),
+  discord_run_stream_tickets: z.strictObject({
+    ticket_hash: sha256,
+    run_id: uuid,
+    expires_at: timestamp,
+    consumed_at: timestamp.nullable(),
+    superseded_at: timestamp.nullable(),
   }),
   runtime_delegations: z.strictObject({
     id: uuid,
@@ -913,6 +948,18 @@ export const IDENTITY_STORE_TABLES = {
     operation_id: uuid,
     subject: z.string(),
     effect_digest: sha256,
+  }),
+  web_account_mirrors: z.strictObject({
+    subject: z.string(),
+    source_version: z.bigint(),
+    snapshot_hash: bytes,
+    deleted: z.boolean(),
+    feed_entries: FeedEntriesSchema,
+  }),
+  web_invalidation_floors: z.strictObject({
+    subject: z.string(),
+    source_version: z.bigint(),
+    operation_id: uuid,
   }),
   web_authority_readiness: z.strictObject({
     environment: z.enum(['development', 'staging', 'production']),

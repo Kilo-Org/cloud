@@ -24,7 +24,6 @@
  *   UTS_E2E_APP_URL     app login to the same database, for the Worker's Hyperdrive binding
  *   UTS_E2E_PORT        first of the run's ports (default 9000): Worker, inspector, then the
  *                       three stand-in providers at +3, +4 and +5
- *   UTS_E2E_GUIDED=on  run only the guided migration and exact-subject intake arm
  *
  * The Worker's PAT and replica bindings take their local URLs from the environment, as for any
  * `wrangler dev -c wrangler.dev.jsonc` (README, "Local development").
@@ -35,32 +34,23 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  GuidedClaimAnswerSchema,
-  GuidedStartAnswerSchema,
-  GuidedResumePrepareAnswerSchema,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  TokenExchangeResponseSchema,
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_REFRESH_TOKEN_TYPE_URN,
   TokenResponseSchema,
   UtsAccessTokenClaimsSchema,
-  UTS_ACCOUNT_IMPORT_PATH,
-  UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ENDPOINTS,
-  UTS_GUIDED_CLAIM_PATH,
-  UTS_GUIDED_CLAIM_SCOPE,
-  UTS_GUIDED_START_PATH,
-  UTS_GUIDED_START_SCOPE,
-  UTS_GUIDED_PREVIOUS_PATH,
-  UTS_GUIDED_RESUME_PATH,
-  UTS_GUIDED_RESUME_PREPARE_PATH,
-  UTS_GUIDED_RESUME_SCOPE,
-  UTS_GUIDED_WEB_PATH,
-  UTS_GUIDED_WEB_RETURN_PATH,
-  type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import {
   SignJWT,
@@ -92,13 +82,11 @@ const issuer = UTS_ENDPOINTS.development.issuer;
 const OIDC = `http://127.0.0.1:${PORT + 3}`;
 const GITHUB = `http://127.0.0.1:${PORT + 4}`;
 const WORKOS = `http://127.0.0.1:${PORT + 5}`;
-const WEB = `http://localhost:${PORT + 2}`;
-const GUIDED = process.env.UTS_E2E_GUIDED === 'on';
 const MOBILE_MODE = process.env.UTS_E2E_MOBILE_SELECTED;
 const MOBILE_SELECTED = MOBILE_MODE === 'on' || MOBILE_MODE === 'off';
+const MCP_SELECTED = process.env.UTS_E2E_MCP_SELECTED === 'on';
 const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
 const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
-const EXTENSION_REDIRECT = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
 /** Scopes the registry gives the CLI. */
 const SCOPES = 'session-sync:grants.exchange event-service:events.subscribe';
 const SSO_DOMAIN = `e2e-${randomBytes(3).toString('hex')}.example.org`;
@@ -269,6 +257,8 @@ async function main() {
   const idp = await generateKeyPair('RS256', { extractable: true });
   const idpJwk = { ...(await exportJWK(idp.publicKey)), kid: 'e2e-idp', alg: 'RS256', use: 'sig' };
   const apple = await generateKeyPair('ES256', { extractable: true });
+  const sts = MCP_SELECTED ? await generateKeyPair('EdDSA', { extractable: true }) : null;
+  const stsJwk = sts && { ...(await exportJWK(sts.publicKey)), kid: 'e2e-sts', alg: 'EdDSA' };
   const settings = {
     googleSecret: keep(randomBytes(24).toString('base64url')),
     githubSecret: keep(randomBytes(24).toString('base64url')),
@@ -347,6 +337,9 @@ async function main() {
 
   const workosServer = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', WORKOS);
+    if (url.pathname === '/sts-jwks' && stsJwk !== null) {
+      return json(response, 200, { keys: [stsJwk] });
+    }
     if (url.pathname === '/sso/authorize') {
       if (url.searchParams.get('connection') !== SSO_CONNECTION) {
         return json(response, 400, { error: 'unknown connection' });
@@ -390,13 +383,10 @@ async function main() {
           HOME_WIDGET_GRANT_ENABLED: 'true',
         }
       : {}),
-    ...(GUIDED
+    ...(MCP_SELECTED
       ? {
-          SIGNIN_LINKEDIN_CLIENT_ID: 'e2e-linkedin',
-          UTS_BROWSER_SESSIONS: 'on',
-          UTS_GUIDED_WEB_ORIGIN: WEB,
-          UTS_EXTENSION_REDIRECT_URIS: EXTENSION_REDIRECT,
-          UTS_AUTHORITY_SYNC_MODE: 'on',
+          UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
+          DEV_STS_JWKS_URL: `${WORKOS}/sts-jwks`,
         }
       : {}),
     SIGNIN_APPLE_ENABLED: 'true',
@@ -408,7 +398,6 @@ async function main() {
     // The runtime secrets, as the local bundle a development run reads in place of STS.
     UTS_LOCAL_SECRETS: JSON.stringify({
       SIGNIN_GOOGLE_CLIENT_SECRET: settings.googleSecret,
-      ...(GUIDED ? { SIGNIN_LINKEDIN_CLIENT_SECRET: settings.googleSecret } : {}),
       SIGNIN_APPLE_PRIVATE_KEY: await exportPKCS8(apple.privateKey),
       SIGNIN_GITHUB_CLIENT_SECRET: settings.githubSecret,
       SIGNIN_WORKOS_API_KEY: settings.workosKey,
@@ -416,7 +405,7 @@ async function main() {
     }),
     SIGNIN_DEV_ENDPOINTS: JSON.stringify({
       oidc: Object.fromEntries(
-        (GUIDED ? ['google', 'apple', 'linkedin'] : ['google', 'apple']).map(provider => [
+        ['google', 'apple'].map(provider => [
           provider,
           {
             issuers: [OIDC],
@@ -464,23 +453,24 @@ async function main() {
       stdio: ['ignore', 'ignore', 'pipe'],
     }
   );
-  const feed = MOBILE_SELECTED
-    ? spawn(
-        './node_modules/.bin/wrangler',
-        [
-          'dev',
-          '--env',
-          'local',
-          '--port',
-          String(PORT + 6),
-          '--inspector-port',
-          String(PORT + 7),
-          '--persist-to',
-          `/tmp/uts-signin-e2e-${PORT}`,
-        ],
-        { cwd: '../uts-feed', stdio: 'ignore' }
-      )
-    : null;
+  const feed =
+    MOBILE_SELECTED || MCP_SELECTED
+      ? spawn(
+          './node_modules/.bin/wrangler',
+          [
+            'dev',
+            '--env',
+            'local',
+            '--port',
+            String(PORT + 6),
+            '--inspector-port',
+            String(PORT + 7),
+            '--persist-to',
+            `/tmp/uts-signin-e2e-${PORT}`,
+          ],
+          { cwd: '../uts-feed', stdio: 'ignore' }
+        )
+      : null;
   const admin = new pg.Client({ connectionString: adminUrl });
   try {
     for (let attempt = 0; ; attempt += 1) {
@@ -491,8 +481,24 @@ async function main() {
     }
     await admin.connect();
     await admin.query('SET ROLE uts_owner');
-    if (MOBILE_SELECTED) await runMobileSelected(admin);
-    else if (GUIDED) await runGuided(admin);
+    if (sts !== null) {
+      await runMcpSelected(admin, async workload =>
+        new SignJWT({
+          client_id: workload,
+          req: workload,
+          scope: UTS_TOKEN_EXCHANGE_STS_SCOPE,
+          env: 'staging',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'e2e-sts', typ: 'at+jwt' })
+          .setIssuer('http://localhost:8825')
+          .setSubject(`service:${workload}`)
+          .setAudience('uts')
+          .setJti(randomUUID())
+          .setIssuedAt()
+          .setExpirationTime('4m')
+          .sign(sts.privateKey)
+      );
+    } else if (MOBILE_SELECTED) await runMobileSelected(admin);
     else await run(admin);
   } finally {
     worker.kill('SIGTERM');
@@ -630,407 +636,11 @@ async function sessionOf(accountEmail: string) {
 let adminClient: pg.Client;
 let beforeWorkosResponse: (() => Promise<void>) | undefined;
 
-async function runGuided(admin: pg.Client) {
-  const legacyEmail = keep(`legacy-${randomUUID()}@example.test`);
-  const providerEmail = keep(`new-provider-${randomUUID()}@example.test`);
-  const subject = keep(`new-linkedin-${randomUUID()}`);
-  const appUserId = randomUUID();
-  const intent = randomUUID();
-  const identity = { subject, email: providerEmail, verified: true };
-  const internal = (path: string, scope: string, body: unknown, workload = 'web') =>
-    fetch(`${base}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer uts-dev-sts:${workload}:${scope}`,
-      },
-      body: JSON.stringify(body),
-    });
-  const completionTokenOf = async (response: Response, expectedFlow?: string) => {
-    const html = await response.text();
-    check(
-      response.status === 200 &&
-        response.headers.get('Referrer-Policy') === 'strict-origin' &&
-        response.headers.get('Location') === null &&
-        html.includes(`action="${WEB}${UTS_GUIDED_WEB_RETURN_PATH}"`) &&
-        !html.includes(subject) &&
-        !html.includes(providerEmail),
-      'callback submits a form to the fixed Web origin without profile data'
-    );
-    check(
-      expectedFlow === undefined
-        ? !html.includes('name="flow_id"')
-        : html.includes(`name="flow_id" value="${expectedFlow}"`),
-      'callback selects only the exact flow that launched it'
-    );
-    const token = /name="completion_token" value="([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
-    if (token === undefined) throw new Error('no browser completion token');
-    return keep(token);
-  };
-
-  async function flowIdOf(response: Response) {
-    check(response.status === 409, `guided intake status ${response.status}`);
-    const href = /href="([^"]+)"[^>]*>Use previous sign-in<\/a>/.exec(await response.text())?.[1];
-    if (href === undefined) throw new Error('guidance has no Web link');
-    const target = new URL(href);
-    check(
-      target.origin === WEB &&
-        target.pathname === UTS_GUIDED_WEB_PATH &&
-        target.searchParams.size === 1,
-      'unknown sign-in gets fixed Web guidance and only a flow selector'
-    );
-    return z.uuid().parse(target.searchParams.get('flow'));
-  }
-  const cli = await cliAuthorization();
-  const other = new URL((await cliAuthorization()).url);
-  other.searchParams.set('client_id', 'kilo-extension');
-  other.searchParams.set('redirect_uri', EXTENSION_REDIRECT);
-  other.searchParams.set('resource', 'http://localhost:3000');
-  other.searchParams.set('scope', 'kilo-api:profile.read');
-  const otherUrl = other.toString();
-  queued.push({ ...identity, email: legacyEmail });
-  const flowId = await flowIdOf(await providerSignIn(await providerLink(cli.url, 'linkedin')));
-  queued.push({ ...identity, email: legacyEmail });
-  const otherFlow = await flowIdOf(await providerSignIn(await providerLink(otherUrl, 'linkedin')));
-  check(
-    flowId !== otherFlow && !jar.has('__Host-uts_session'),
-    'same browser has two distinct sign-in flows and no session'
-  );
-  const early = await browse(`${UTS_GUIDED_RESUME_PATH}?flow=${flowId}`, {
-    headers: { 'Sec-Fetch-Site': 'cross-site' },
-  });
-  check(
-    early.status === 405 && early.headers.get('Set-Cookie') === null,
-    'cross-site GET cannot spend a pending browser continuation'
-  );
-
-  const startBody = {
-    intent_id: intent,
-    flow_id: flowId,
-    provider: 'linkedin',
-    expires_at: new Date(Date.now() + 60_000).toISOString(),
-  };
-  check(
-    (await internal(UTS_GUIDED_START_PATH, UTS_GUIDED_START_SCOPE, startBody, 'other')).status ===
-      403,
-    'non-Web start refused'
-  );
-  check(
-    (await internal(UTS_GUIDED_START_PATH, UTS_GUIDED_CLAIM_SCOPE, startBody)).status === 403,
-    'claim scope cannot start'
-  );
-  const started = await internal(UTS_GUIDED_START_PATH, UTS_GUIDED_START_SCOPE, startBody);
-  check(started.status === 200, `guided start status ${started.status}`);
-  const launch = GuidedStartAnswerSchema.parse(await started.json());
-  keep(launch.launch_token);
-  check(
-    launch.registration === 'e2e-linkedin' && new URL(launch.launch_url).search === '',
-    'launch binds exact registration without query data'
-  );
-  const launchForm = { launch_token: launch.launch_token, flow_id: flowId };
-  check(
-    (await fetch(toWorker(launch.launch_url), formPost(launchForm, WEB))).status === 400,
-    'a copied launch form in another browser cannot advance the original flow'
-  );
-  check(
-    (await browse(launch.launch_url, formPost(launchForm, 'http://localhost:1'))).status === 403,
-    'foreign Origin cannot launch'
-  );
-  const sent = await browse(launch.launch_url, formPost(launchForm, WEB));
-  check(sent.status === 200, `launch form status ${sent.status}`);
-  const providerUrl = await continueTarget(sent);
-  check(
-    !providerUrl.includes(launch.launch_token),
-    'provider never receives the launch credential'
-  );
-  check(
-    (await browse(launch.launch_url, formPost(launchForm, WEB))).status === 400,
-    'launch is one use'
-  );
-
-  queued.push(identity);
-  const authorization = await browse(providerUrl);
-  const callback = authorization.headers.get('Location');
-  if (callback === null) throw new Error('stand-in provided no callback');
-  const calls = tokenCalls.length;
-  const foreign = await fetch(toWorker(callback), { redirect: 'manual' });
-  check(
-    foreign.status === 400 && tokenCalls.length === calls,
-    'other browser callback refused before token exchange'
-  );
-  const result = await browse(callback);
-  const completionToken = await completionTokenOf(result, flowId);
-  check(!jar.has('__Host-uts_session'), 'reconnect minted no UTS session');
-  const missing = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
-    intent_id: intent,
-  });
-  check(missing.status === 400, 'the bare intent cannot claim a completed round trip');
-  const wrong = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
-    intent_id: intent,
-    completion_token: b64(randomBytes(32)),
-  });
-  check(
-    GuidedClaimAnswerSchema.parse(await wrong.json()).status === 'invalid_receipt',
-    'another browser receipt is refused'
-  );
-  const claimed = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
-    intent_id: intent,
-    completion_token: completionToken,
-  });
-  check(claimed.status === 200, `guided claim status ${claimed.status}`);
-  const observation = GuidedClaimAnswerSchema.parse(await claimed.json());
-  if (observation.status !== 'verified') throw new Error('no verified guided observation');
-  check(
-    observation.subject === subject &&
-      observation.verified_email === providerEmail &&
-      observation.registration === launch.registration,
-    'exact new registration observation'
-  );
-  const replay = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
-    intent_id: intent,
-    completion_token: completionToken,
-  });
-  check(
-    JSON.stringify(GuidedClaimAnswerSchema.parse(await replay.json())) ===
-      JSON.stringify(observation),
-    'trusted Web safely retries an interrupted observation read with the exact receipt'
-  );
-  check((await browse(callback)).status === 400, 'callback replay refused');
-
-  const accounts = () =>
-    admin.query<{ id: string }>('SELECT id FROM uts.accounts WHERE primary_email IN ($1, $2)', [
-      legacyEmail,
-      providerEmail,
-    ]);
-  check(
-    (await accounts()).rowCount === 0,
-    'neither unknown intake nor guided proof created an account'
-  );
-  const snapshot: AccountImportRequest = {
-    app_user_id: appUserId,
-    primary_email: legacyEmail,
-    status: 'active',
-    verified_identities: [
-      {
-        provider: 'email',
-        provider_subject: legacyEmail,
-        verified_email: legacyEmail,
-        linked_at: observation.observed_at,
-        workos_connection_id: null,
-      },
-      {
-        provider: 'linkedin',
-        provider_subject: observation.subject,
-        verified_email: observation.verified_email,
-        linked_at: observation.observed_at,
-        workos_connection_id: null,
-      },
-    ],
-    passkeys: [],
-    source_version: 1,
-    sso_authority: null,
-  };
-  const firstResume = { flow_id: flowId, intent_id: intent, resume_token: b64(randomBytes(32)) };
-  const secondResume = {
-    flow_id: otherFlow,
-    intent_id: randomUUID(),
-    resume_token: b64(randomBytes(32)),
-  };
-  const prepare = async (form: typeof firstResume, kind: 'provider' | 'mailbox') => {
-    const result = await internal(UTS_GUIDED_RESUME_PREPARE_PATH, UTS_GUIDED_RESUME_SCOPE, {
-      ...form,
-      kind,
-      app_user_id: appUserId,
-    });
-    return GuidedResumePrepareAnswerSchema.parse(await result.json()).status;
-  };
-  check(
-    (await prepare(firstResume, 'provider')) === 'denied',
-    'provider receipt cannot resume until exact import exists'
-  );
-  check(
-    (await prepare(secondResume, 'mailbox')) === 'denied',
-    'mailbox migration cannot resume until exact import exists'
-  );
-  const imported = await internal(UTS_ACCOUNT_IMPORT_PATH, UTS_ACCOUNT_IMPORT_SCOPE, snapshot);
-  check(imported.status === 200, `import status ${imported.status}`);
-  check(
-    (await prepare(firstResume, 'provider')) === 'prepared',
-    'exact provider import authorizes matching browser continuation'
-  );
-  check(
-    (await prepare(firstResume, 'provider')) === 'prepared',
-    'preparing exact receipt twice is idempotent'
-  );
-  check(
-    (await prepare(secondResume, 'mailbox')) === 'prepared',
-    'explicit mailbox-only completion prepares independently'
-  );
-  const crossPost = await browse(
-    UTS_GUIDED_RESUME_PATH,
-    formPost(firstResume, 'http://localhost:1')
-  );
-  check(crossPost.status === 403, 'foreign POST cannot spend valid Web completion');
-  const crossGet = await browse(`${UTS_GUIDED_RESUME_PATH}?flow=${flowId}`, {
-    headers: { 'Sec-Fetch-Site': 'cross-site' },
-  });
-  check(
-    crossGet.status === 405 && crossGet.headers.get('Set-Cookie') === null,
-    'cross-site GET cannot spend a completed flow'
-  );
-  const swapped = await browse(
-    UTS_GUIDED_RESUME_PATH,
-    formPost({ ...secondResume, flow_id: flowId }, WEB)
-  );
-  check(swapped.status === 400, 'two valid tabs cannot swap resume capabilities');
-  const resumed = await browse(UTS_GUIDED_RESUME_PATH, formPost(firstResume, WEB));
-  const clientUrl = new URL(cli.url);
-  check(
-    resumed.status === 303 &&
-      resumed.headers.get('Location') === `${clientUrl.pathname}${clientUrl.search}`,
-    'the original browser resumes the exact client request'
-  );
-  const noRepeat = await browse(UTS_GUIDED_RESUME_PATH, formPost(firstResume, WEB));
-  check(noRepeat.status === 400, 'the continuation is one use');
-  queued.push(identity);
-  const known = await providerSignIn(await providerLink(cli.url, 'linkedin'));
-  check(known.status === 303, 'known exact imported subject signs in');
-  const clientCode = await codeOf(cli.url);
-  check(clientCode !== '', 'known migrated sign-in completed the initiating client request');
-  const resumedOther = await browse(UTS_GUIDED_RESUME_PATH, formPost(secondResume, WEB));
-  check(
-    resumedOther.status === 303 &&
-      resumedOther.headers.get('Location') === `${other.pathname}${other.search}`,
-    'the other valid tab resumes only its original extension request'
-  );
-  queued.push(identity);
-  check(
-    (await providerSignIn(await providerLink(otherUrl, 'linkedin'))).status === 303,
-    'known migrated subject signs in for the extension'
-  );
-  check(
-    (await codeOf(otherUrl, EXTENSION_REDIRECT)) !== '',
-    'second client completed its independent authorization'
-  );
-  const rows = await accounts();
-  check(
-    rows.rowCount === 1 && rows.rows[0]?.id === appUserId,
-    'only the original Web account is present'
-  );
-  const signed = await admin.query<{ account_id: string }>(
-    'SELECT account_id FROM uts.browser_sessions WHERE account_id = $1',
-    [appUserId]
-  );
-  check(
-    signed.rowCount === 2 && signed.rows.every(row => row.account_id === appUserId),
-    'session belongs to exactly the original Web account'
-  );
-
-  const org = randomUUID();
-  const companySubject = keep(`profile_${randomUUID()}`);
-  const companyEmail = keep(`member@${SSO_DOMAIN}`);
-  await admin.query(
-    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-    VALUES ($1, $2, 'org_e2e')`,
-    [org, SSO_CONNECTION]
-  );
-  await admin.query(
-    `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
-    VALUES ($1, $2, 'verified', $3, now())`,
-    [org, SSO_DOMAIN, randomBytes(32)]
-  );
-  await admin.query(
-    `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-    VALUES ($1, 'required', 1)`,
-    [org]
-  );
-  for (const compatible of [false, true]) {
-    jar.clear();
-    const companyIntent = randomUUID();
-    const requested = await internal(UTS_GUIDED_START_PATH, UTS_GUIDED_START_SCOPE, {
-      ...startBody,
-      flow_id: undefined,
-      provider: 'workos',
-      intent_id: companyIntent,
-      sso_authority: { app_organization_id: org, workos_organization_id: 'org_e2e' },
-    });
-    check(requested.status === 200, `company start status ${requested.status}`);
-    const companyLaunch = GuidedStartAnswerSchema.parse(await requested.json());
-    check(
-      companyLaunch.workos_connection_id === SSO_CONNECTION,
-      'only the synced active connection selected'
-    );
-    const page = await browse(
-      companyLaunch.launch_url,
-      formPost({ launch_token: companyLaunch.launch_token }, WEB)
-    );
-    const target = await continueTarget(page);
-    queued.push({
-      subject: companySubject,
-      email: compatible ? companyEmail : legacyEmail,
-      verified: true,
-    });
-    const callback = await providerSignIn(target);
-    const completionToken = await completionTokenOf(callback);
-    const claimedCompany = await internal(UTS_GUIDED_CLAIM_PATH, UTS_GUIDED_CLAIM_SCOPE, {
-      intent_id: companyIntent,
-      completion_token: completionToken,
-    });
-    const company = GuidedClaimAnswerSchema.parse(await claimedCompany.json());
-    if (!compatible) {
-      check(company.status === 'denied', 'unverified WorkOS domain refused');
-      continue;
-    }
-    check(
-      company.status === 'verified' &&
-        company.subject === companySubject &&
-        company.workos_connection_id === SSO_CONNECTION &&
-        company.workos_organization_id === 'org_e2e' &&
-        company.verified_email === null,
-      'exact WorkOS profile is proved, not independent mailbox control'
-    );
-  }
-  const device = await browse(UTS_GUIDED_PREVIOUS_PATH, formPost({ return_to: '/device' }));
-  const deviceResume = {
-    flow_id: await flowIdOf(device),
-    intent_id: randomUUID(),
-    resume_token: b64(randomBytes(32)),
-  };
-  check(
-    (await prepare(deviceResume, 'mailbox')) === 'prepared',
-    'device flow has explicit completion'
-  );
-  const resumeDevice = await browse(UTS_GUIDED_RESUME_PATH, formPost(deviceResume, WEB));
-  check(
-    resumeDevice.headers.get('Location') === '/device',
-    'device approval resumes on its own entry point'
-  );
-  pinnedAddress = '203.0.113.250';
-  let limited: Response | null = null;
-  for (let index = 0; index <= 10; index += 1) {
-    const response = await browse(
-      launch.launch_url,
-      formPost({ launch_token: b64(randomBytes(32)) }, WEB)
-    );
-    if (response.status === 429) {
-      limited = response;
-      break;
-    }
-  }
-  check(
-    limited?.headers.has('Retry-After') === true,
-    'well-shaped anonymous launch attempts meet a write budget'
-  );
-  pinnedAddress = null;
-  console.log('guided provider HTTP proof: all checks passed');
-}
-
-async function runMobileSelected(admin: pg.Client) {
+async function createSelectedOrganizationSession(admin: pg.Client) {
   adminClient = admin;
   const organizationId = randomUUID();
   const otherOrganizationId = randomUUID();
   const email = `member@${SSO_DOMAIN}`;
-  const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
   await admin.query(
     `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
       VALUES ($1, $2, 'org_e2e'), ($3, $4, 'org_e2e_other')`,
@@ -1059,6 +669,13 @@ async function runMobileSelected(admin: pg.Client) {
     `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $3, 'member', 1), ($2, $3, 'member', 1)`,
     [organizationId, otherOrganizationId, subject]
   );
+  return { organizationId, otherOrganizationId, subject, browserSessionId, email, signInWithSso };
+}
+
+async function runMobileSelected(admin: pg.Client) {
+  const { organizationId, otherOrganizationId, subject, browserSessionId, email, signInWithSso } =
+    await createSelectedOrganizationSession(admin);
+  const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
 
   async function mobileAuthorization(requested: string, org?: string) {
     const client = await cliAuthorization();
@@ -1481,6 +1098,225 @@ async function runMobileSelected(admin: pg.Client) {
   );
   console.log(
     'Live lookup, wrong organization/account, revoked connection and grant, and widget isolation passed'
+  );
+}
+
+async function runMcpSelected(
+  admin: pg.Client,
+  callerToken: (workload: string) => Promise<string>
+) {
+  const { organizationId, otherOrganizationId, subject, browserSessionId, email, signInWithSso } =
+    await createSelectedOrganizationSession(admin);
+  const clientId = 'https://mcp-client.example.com/oauth/client.json';
+  const redirectUri = 'https://mcp-client.example.com/oauth/callback';
+  const consent = KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+  const scope = KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+  await admin.query(
+    `INSERT INTO uts.third_party_clients
+      (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+     VALUES ($1, 'MCP fixture', ARRAY[$2], $3, now(), now() + interval '20 minutes')`,
+    [
+      clientId,
+      redirectUri,
+      { client_id: clientId, client_name: 'MCP fixture', redirect_uris: [redirectUri] },
+    ]
+  );
+
+  const authorize = (requestedScope: string, org: string) => {
+    const verifier = keep(randomBytes(32).toString('base64url'));
+    const query = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      code_challenge: b64(sha256(verifier)),
+      code_challenge_method: 'S256',
+      scope: requestedScope,
+      org,
+      dev_handoff: 'signin',
+    });
+    return { url: `${base}/authorize?${query.toString()}`, verifier };
+  };
+  const token = (fields: Record<string, string>, authorization?: string) =>
+    fetch(`${base}/token`, {
+      method: 'POST',
+      headers: authorization === undefined ? {} : { Authorization: `Bearer ${authorization}` },
+      body: new URLSearchParams(fields),
+    });
+  const readConsent = async (url: string, selected: boolean) => {
+    const response = await browse(url);
+    const html = await response.text();
+    check(
+      response.status === 200 && html.includes('id="consent-form"'),
+      'explicit consent required'
+    );
+    const confirmation = /name="confirmation" value="([A-Za-z0-9_-]+)"/.exec(html)?.[1];
+    check((confirmation !== undefined) === selected, 'selected organization consent is bound');
+    const fields: Record<string, string> = {};
+    if (confirmation !== undefined) fields.confirmation = confirmation;
+    return fields;
+  };
+  const refuseConsent = async (url: string, consentFields: Record<string, string>) => {
+    const response = await browse(url, formPost({ decision: 'allow', consent, ...consentFields }));
+    const location = new URL(response.headers.get('Location') ?? 'about:blank');
+    check(
+      response.status === 302 &&
+        location.searchParams.get('error') === 'access_denied' &&
+        !location.searchParams.has('code'),
+      'unbound or stale consent form cannot approve the request'
+    );
+    await readConsent(url, true);
+  };
+  const authorizeAndRedeem = async (requestedScope: string) => {
+    const { url, verifier } = authorize(requestedScope, organizationId);
+    const consentFields = await readConsent(url, requestedScope === consent);
+    const approved = await browse(
+      url,
+      formPost({ decision: 'allow', consent: requestedScope, ...consentFields })
+    );
+    const location = new URL(approved.headers.get('Location') ?? 'about:blank');
+    const code = location.searchParams.get('code');
+    if (approved.status !== 302 || code === null) {
+      throw new Error(`MCP consent did not return a code (${approved.status})`);
+    }
+    const minted = await token({
+      grant_type: UTS_GRANT_TYPES.authorizationCode,
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code: keep(code),
+      code_verifier: verifier,
+    });
+    check(minted.ok, `consent redemption ${minted.status}`);
+    return TokenResponseSchema.parse(await minted.json());
+  };
+  const olderGrant = await authorizeAndRedeem(KILO_MCP_CATALOG_INVOKE_SCOPE);
+  const wrongOrg = await browse(authorize(consent, otherOrganizationId).url);
+  check((await wrongOrg.text()).includes('Sign in with SSO'), 'wrong target organization refused');
+  const mixed = await browse(
+    authorize(`${consent} ${KILO_MCP_CATALOG_INVOKE_SCOPE}`, organizationId).url
+  );
+  check(mixed.status === 400, 'dedicated and ordinary consents cannot be combined');
+  const firstRequest = authorize(consent, organizationId);
+  const firstForm = await readConsent(firstRequest.url, true);
+  await refuseConsent(firstRequest.url, {});
+  await refuseConsent(authorize(consent, organizationId).url, firstForm);
+  await signInWithSso(firstRequest.url);
+  check(
+    (await sessionOf(email)).session_id !== browserSessionId,
+    'SSO replaced the browser session'
+  );
+  await refuseConsent(firstRequest.url, firstForm);
+  const lateRequest = authorize(consent, organizationId);
+  const lateForm = await readConsent(lateRequest.url, true);
+  const grant = await authorizeAndRedeem(consent);
+
+  const exchange = async (accessToken: string, workload = 'kilo-mcp') =>
+    token(
+      {
+        grant_type: UTS_GRANT_TYPES.tokenExchange,
+        subject_token: accessToken,
+        subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        resource: 'http://localhost:3000',
+        scope,
+      },
+      keep(await callerToken(workload))
+    );
+  const subjectToken = keep(grant.issued_tokens[0].access_token);
+  check(
+    (await exchange(keep(olderGrant.issued_tokens[0].access_token))).status === 400,
+    'ordinary consent cannot authorize this scope'
+  );
+  const webExchange = await exchange(subjectToken, 'web');
+  check(
+    webExchange.status === 400 &&
+      z.object({ error: z.string() }).parse(await webExchange.json()).error === 'invalid_scope',
+    'only the MCP broker can exchange'
+  );
+  const delegated = await exchange(subjectToken);
+  check(delegated.ok, `broker exchange ${delegated.status}`);
+  const packet = TokenExchangeResponseSchema.parse(await delegated.json());
+  const keys = createRemoteJWKSet(new URL(`http://127.0.0.1:${PORT + 6}/.well-known/jwks.json`));
+  const { payload } = await jwtVerify(keep(packet.access_token), keys, {
+    issuer,
+    audience: 'kilo-api',
+  });
+  const claims = UtsAccessTokenClaimsSchema.parse(payload);
+  check(
+    claims.sub === subject &&
+      claims.client_id === clientId &&
+      claims.org === organizationId &&
+      claims.sid === decodeJwt(subjectToken).sid &&
+      claims.scope === scope &&
+      claims.act?.sub === 'kilo-mcp' &&
+      claims.req === 'kilo-mcp',
+    'exact delegated actor, client, subject, scope, session and organization'
+  );
+
+  const lookup = (workload: string, org: string, grantId = claims.sid) =>
+    fetch(base + UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer uts-dev-sts:${workload}:${UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE}`,
+      },
+      body: JSON.stringify({ subject, grantId, clientId, organizationId: org, scope }),
+    });
+  const current = async (org: string, grantId = claims.sid) => {
+    const response = await lookup('web', org, grantId);
+    check(response.ok, `Web lookup ${response.status}`);
+    return z.strictObject({ current: z.boolean() }).parse(await response.json()).current;
+  };
+  check(await current(organizationId), 'signed organization grant is current');
+  check(!(await current(otherOrganizationId)), 'wrong organization grant is refused');
+  check((await lookup('kilo-mcp', organizationId)).status === 403, 'issuer lookup is Web-only');
+
+  await admin.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+    organizationId,
+  ]);
+  check(!(await current(organizationId)), 'inactive WorkOS connection invalidates active grant');
+  check(
+    (await exchange(subjectToken)).status === 400,
+    'inactive connection blocks broker exchange'
+  );
+  await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
+    organizationId,
+  ]);
+  check(!(await current(organizationId)), 'reactivation does not revive the previous grant');
+  await signInWithSso(lateRequest.url);
+  await refuseConsent(lateRequest.url, lateForm);
+  console.log(
+    'Selected MCP consent refuses missing, changed-request, replaced-session and stale-activation forms'
+  );
+  const freshGrant = await authorizeAndRedeem(consent);
+  const freshSubjectToken = keep(freshGrant.issued_tokens[0].access_token);
+  const freshDelegated = await exchange(freshSubjectToken);
+  check(freshDelegated.ok, 'fresh explicit consent authorizes a new exchange');
+  const freshPacket = TokenExchangeResponseSchema.parse(await freshDelegated.json());
+  const freshClaims = UtsAccessTokenClaimsSchema.parse(
+    (await jwtVerify(keep(freshPacket.access_token), keys, { issuer, audience: 'kilo-api' }))
+      .payload
+  );
+  check(
+    freshClaims.sid !== claims.sid && (await current(organizationId, freshClaims.sid)),
+    'only freshly consented grant is current'
+  );
+  const revoked = await fetch(`${base}/revoke`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      client_id: clientId,
+      token: keep(z.string().parse(freshGrant.refresh_token)),
+      token_type_hint: UTS_GRANT_TYPES.refreshToken,
+    }),
+  });
+  check(
+    revoked.ok && !(await current(organizationId, freshClaims.sid)),
+    'revocation invalidates the current Web lookup'
+  );
+  check(
+    (await exchange(freshSubjectToken)).status === 400,
+    'revocation invalidates broker exchange'
+  );
+  console.log(
+    'WorkOS consent, exact RFC 8693 exchange, Web liveness checks and stale SSO/revocation denials passed'
   );
 }
 

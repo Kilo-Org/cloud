@@ -1,5 +1,6 @@
 const mockHeaders = jest.fn<Promise<Headers>, []>();
 const mockNextAuthHttpHandler = jest.fn<Promise<Response>, [NextRequest, unknown]>();
+const mockBeforeOrganizationSsoRead = jest.fn<Promise<void>, [string]>();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
@@ -9,6 +10,21 @@ jest.mock('next/headers', () => ({
 jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<typeof organizationSsoPolicy>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    async resolveEffectiveOrganizationSsoPolicy(
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicy>
+    ) {
+      await mockBeforeOrganizationSsoRead(args[0]);
+      return actual.resolveEffectiveOrganizationSsoPolicy(...args);
+    },
+  };
+});
 
 // The local STS mint behind `/internal/*` calls; the fake UTS checks only that a bearer arrives.
 jest.mock('@/lib/auth/uts-internal-connection', () => ({
@@ -37,8 +53,16 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 
 import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { kilocode_users, web_browser_authorities } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_audit_logs,
+  organization_memberships,
+  organizations,
+  web_browser_authorities,
+} from '@kilocode/db/schema';
+import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as organizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cookies } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -51,8 +75,6 @@ import {
   createBrowserBinding,
   publishBrowserAuthority,
   readBrowserAuthority,
-  carryGuidedWebSignIn,
-  readBrowserContinuation,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
@@ -66,6 +88,7 @@ import {
   createFakeUts,
   generateKiloWebTestKey,
   type FakeUts,
+  type FakeSignIn,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as UtsContracts from '@kilocode/uts-contracts';
@@ -81,6 +104,7 @@ import { GET as session } from './session/route';
 import { POST as end } from './end/route';
 import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
+import { POST as mintOrganizationToken } from '../../organizations/[id]/user-tokens/route';
 
 const APP = 'http://localhost:3000';
 const publishBrowserAuthorityActual = jest.requireActual<{
@@ -154,7 +178,7 @@ async function startWithBinding() {
 }
 
 /** The start route, a fake UTS sign-in, and the callback; the browser's cookies afterwards. */
-async function signIn(userId: string, ...priorCookies: string[]) {
+async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies: string[]) {
   const { started, binding } = await startWithBinding();
   const transaction = firstPair(started.headers.getSetCookie()[0]);
   const { verifier } = JSON.parse(
@@ -164,7 +188,8 @@ async function signIn(userId: string, ...priorCookies: string[]) {
   const code = uts.issueCode(
     userId,
     REDIRECT_URI,
-    createHash('sha256').update(verifier).digest('base64url')
+    createHash('sha256').update(verifier).digest('base64url'),
+    signInMethod
   );
   const query = new URLSearchParams({
     code,
@@ -1171,6 +1196,7 @@ describe('UTS browser session routes', () => {
     const legacy = ['next-auth.session-token', 'next-auth.session-token.0'];
     const { completed, transaction, authority, binding } = await signIn(
       user.id,
+      undefined,
       ...legacy.map(name => `${name}=fixture`),
       'unrelated-cookie=keep'
     );
@@ -1194,250 +1220,6 @@ describe('UTS browser session routes', () => {
     );
     expect(forged.status).toBe(400);
     expect(forged.headers.getSetCookie()).toEqual([]);
-  });
-
-  describe('a guided previous-method proof in the middle of Web sign-ins', () => {
-    const START = `${APP}/api/auth/uts/start?callbackPath=/profile`;
-    type PendingSignIn = { transaction: string; state: string; challenge: string };
-    /** One pending Web sign-in started on `binding`: its transaction cookie, state and challenge. */
-    function pending(started: Response): PendingSignIn {
-      const transaction = firstPair(started.headers.getSetCookie()[0]);
-      const { verifier } = JSON.parse(
-        Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-      ) as { verifier: string };
-      return {
-        transaction,
-        state: new URL(started.headers.get('Location') ?? '').searchParams.get('state') ?? '',
-        challenge: createHash('sha256').update(verifier).digest('base64url'),
-      };
-    }
-    /**
-     * Two pending Web sign-ins on one binding (the one the guided move interrupted and an
-     * unrelated one), then the previous-method proof's legacy session for `owner`.
-     */
-    async function proofDuringSignIns(owner: string) {
-      const { started, binding } = await startWithBinding();
-      const interrupted = pending(started);
-      const unrelated = pending(await start(navigation(START, { cookie: binding })));
-      const initial = await readBrowserAuthority(binding, false);
-      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
-      const operation = `guided-proof-${randomUUID()}`;
-      const { binding_hash, generation } = initial.authority;
-      if (!(await reserveBrowserAuthority(binding_hash, generation, operation, 'issue'))) {
-        throw new Error('Could not reserve the initial browser binding');
-      }
-      const [user] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, owner));
-      const proved = await publishLegacyBrowserSignIn(
-        navigation(`${APP}/api/auth/uts/legacy-complete`, { cookie: binding }),
-        initial.authority,
-        operation,
-        { user, method: 'email', isNewUser: false },
-        false
-      );
-      const sessionCookie = proved.headers.getSetCookie()[0];
-      if (proved.status !== 200 || !sessionCookie) throw new Error('Expected a guided session');
-      const browser = `${binding}; ${firstPair(sessionCookie)}`;
-      const complete = (signIn: PendingSignIn, subject: string) => {
-        const cookie = `${browser}; ${signIn.transaction}`;
-        const query = new URLSearchParams({
-          code: uts.issueCode(subject, REDIRECT_URI, signIn.challenge),
-          state: signIn.state,
-          iss: uts.issuer,
-        });
-        browserSends(cookie);
-        return callback(
-          new NextRequest(`${REDIRECT_URI}?${query}`, {
-            headers: { cookie, 'sec-fetch-site': 'cross-site' },
-          })
-        );
-      };
-      const carry = (state: string, ownerId = owner) =>
-        carryGuidedWebSignIn(browser, false, state, { userId: ownerId });
-      return { interrupted, unrelated, complete, carry, browser, oldGeneration: generation };
-    }
-    const issuedAuthority = (response: Response) =>
-      response.headers
-        .getSetCookie()
-        .map(firstPair)
-        .filter(pair => pair.startsWith('kilo-web-authority-') && !pair.endsWith('='));
-
-    test('only the linked sign-in moves, then finishes once as the proved account', async () => {
-      const owner = await insertTestUser();
-      const { interrupted, unrelated, complete, carry, oldGeneration } = await proofDuringSignIns(
-        owner.id
-      );
-      expect(await carry(interrupted.state)).toBe('carried');
-      expect(await carry(interrupted.state)).toBe('carried');
-      expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
-        generation: oldGeneration,
-        facts: null,
-      });
-      const finished = await complete(interrupted, owner.id);
-      expect(finished.status).toBe(303);
-      expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
-      expect(issuedAuthority(finished)).toHaveLength(1);
-      expect(await readBrowserContinuation(interrupted.state, 'uts_start')).toBeUndefined();
-      const replay = await complete(interrupted, owner.id);
-      expect(replay.status).toBe(400);
-      expect(issuedAuthority(replay)).toEqual([]);
-      expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
-        generation: oldGeneration,
-        facts: null,
-      });
-    });
-
-    test('the moved sign-in refuses a different account', async () => {
-      const owner = await insertTestUser();
-      const other = await insertTestUser();
-      const { interrupted, complete, carry } = await proofDuringSignIns(owner.id);
-      expect(await carry(interrupted.state)).toBe('carried');
-      const refused = await complete(interrupted, other.id);
-      expect(refused.status).not.toBe(303);
-      expect(issuedAuthority(refused)).toEqual([]);
-    });
-
-    test('without the exact link every pending sign-in stays stale', async () => {
-      const owner = await insertTestUser();
-      const other = await insertTestUser();
-      const { interrupted, unrelated, complete, carry, browser, oldGeneration } =
-        await proofDuringSignIns(owner.id);
-      expect(await carry(interrupted.state, other.id)).toBe('none');
-      expect(await carry('x'.repeat(43))).toBe('none');
-      expect(
-        await carryGuidedWebSignIn(browser, false, interrupted.state, {
-          userId: owner.id,
-          proof: { binding: 'other-binding', generation: oldGeneration },
-        })
-      ).toBe('none');
-      for (const signIn of [interrupted, unrelated]) {
-        const stale = await complete(signIn, owner.id);
-        expect(stale.status).toBe(400);
-        expect(issuedAuthority(stale)).toEqual([]);
-        expect(await readBrowserContinuation(signIn.state, 'uts_start')).toMatchObject({
-          generation: oldGeneration,
-        });
-      }
-    });
-
-    test('a passkey proof binds the linked start on its own binding and generation', async () => {
-      const owner = await insertTestUser();
-      const other = await insertTestUser();
-      const { started, binding } = await startWithBinding();
-      const interrupted = pending(started);
-      const unrelated = pending(await start(navigation(START, { cookie: binding })));
-      const initial = await readBrowserAuthority(binding, false);
-      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
-      const { binding_hash, generation } = initial.authority;
-      const carry = (state: string, proof = { binding: binding_hash, generation }) =>
-        carryGuidedWebSignIn(binding, false, state, { userId: owner.id, proof });
-      expect(
-        await carry(interrupted.state, { binding: binding_hash, generation: randomUUID() })
-      ).toBe('none');
-      expect(
-        await carryGuidedWebSignIn(binding, false, interrupted.state, { userId: owner.id })
-      ).toBe('none');
-      expect(await carry(interrupted.state)).toBe('carried');
-      expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
-        generation,
-        facts: null,
-      });
-      const complete = (signIn: PendingSignIn, subject: string) => {
-        const cookie = `${binding}; ${signIn.transaction}`;
-        const query = new URLSearchParams({
-          code: uts.issueCode(subject, REDIRECT_URI, signIn.challenge),
-          state: signIn.state,
-          iss: uts.issuer,
-        });
-        browserSends(cookie);
-        return callback(
-          new NextRequest(`${REDIRECT_URI}?${query}`, {
-            headers: { cookie, 'sec-fetch-site': 'cross-site' },
-          })
-        );
-      };
-      const refused = await complete(interrupted, other.id);
-      expect(refused.status).not.toBe(303);
-      expect(issuedAuthority(refused)).toEqual([]);
-      expect([...uts.sessions.values()].find(value => value.subject === other.id)?.ended).toBe(
-        true
-      );
-      expect(await readBrowserAuthority(binding, false)).toMatchObject({ kind: 'initial' });
-    });
-
-    test('a passkey-bound start finishes once as the proved account', async () => {
-      const owner = await insertTestUser();
-      const { started, binding } = await startWithBinding();
-      const interrupted = pending(started);
-      const initial = await readBrowserAuthority(binding, false);
-      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
-      const { binding_hash, generation } = initial.authority;
-      expect(
-        await carryGuidedWebSignIn(binding, false, interrupted.state, {
-          userId: owner.id,
-          proof: { binding: binding_hash, generation },
-        })
-      ).toBe('carried');
-      const cookie = `${binding}; ${interrupted.transaction}`;
-      const finish = () => {
-        const query = new URLSearchParams({
-          code: uts.issueCode(owner.id, REDIRECT_URI, interrupted.challenge),
-          state: interrupted.state,
-          iss: uts.issuer,
-        });
-        browserSends(cookie);
-        return callback(
-          new NextRequest(`${REDIRECT_URI}?${query}`, {
-            headers: { cookie, 'sec-fetch-site': 'cross-site' },
-          })
-        );
-      };
-      const finished = await finish();
-      expect(finished.status).toBe(303);
-      expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
-      expect(issuedAuthority(finished)).toHaveLength(1);
-      expect((await finish()).status).toBe(400);
-    });
-
-    test('a browser that signed out normally finishes a passkey-bound start as the proved account', async () => {
-      const owner = await insertTestUser();
-      const earlier = await insertTestUser();
-      const used = await signIn(earlier.id);
-      const ended = await commitEnd(used.cookie, await prepareEnd(used.cookie, false));
-      expect(ended.status).toBe(200);
-      // The browser keeps every cookie the sign-out did not expire.
-      const expired = new Set(
-        ended.headers.getSetCookie().map(value => pairName(firstPair(value)))
-      );
-      const browser = used.cookie
-        .split('; ')
-        .filter(pair => !expired.has(pairName(pair)))
-        .join('; ');
-      const signedOut = await readBrowserAuthority(browser, false);
-      if (signedOut.kind !== 'ended') throw new Error('Expected a signed-out browser binding');
-      const interrupted = pending(await start(navigation(START, { cookie: browser })));
-      const { binding_hash, generation } = signedOut.authority;
-      expect(
-        await carryGuidedWebSignIn(browser, false, interrupted.state, {
-          userId: owner.id,
-          proof: { binding: binding_hash, generation },
-        })
-      ).toBe('carried');
-      const cookie = `${browser}; ${interrupted.transaction}`;
-      const query = new URLSearchParams({
-        code: uts.issueCode(owner.id, REDIRECT_URI, interrupted.challenge),
-        state: interrupted.state,
-        iss: uts.issuer,
-      });
-      browserSends(cookie);
-      const finished = await callback(
-        new NextRequest(`${REDIRECT_URI}?${query}`, {
-          headers: { cookie, 'sec-fetch-site': 'cross-site' },
-        })
-      );
-      expect(finished.status).toBe(303);
-      expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
-      expect(issuedAuthority(finished)).toHaveLength(1);
-    });
   });
 
   test('recovery of an expired session starts a fresh UTS sign-in', async () => {
@@ -2204,5 +1986,265 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
     expect(response.headers.get('location')).toBeNull();
     expect(response.headers.getSetCookie()).toEqual([]);
     expect(jest.mocked(globalThis.fetch).mock.calls).toHaveLength(calls);
+  });
+});
+
+describe('organization resource mint with inherited membership', () => {
+  const scope = 'kilo-api:organizations.write';
+  const originalIssuer = process.env.ORG_RESOURCE_TOKEN_ISSUER;
+
+  beforeEach(() => {
+    process.env.ORG_RESOURCE_TOKEN_ISSUER = 'uts';
+  });
+  afterEach(() => {
+    if (originalIssuer === undefined) delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
+    else process.env.ORG_RESOURCE_TOKEN_ISSUER = originalIssuer;
+  });
+
+  async function fixture(
+    options: {
+      signIn?: 'matching' | 'different' | 'missing' | 'email';
+      accountDomainMatchesParent?: boolean;
+    } = {}
+  ) {
+    const domain = `org-${crypto.randomUUID()}.example.test`;
+    const user = await insertTestUser(
+      options.accountDomainMatchesParent ? { google_user_email: `account@${domain}` } : {}
+    );
+    const workosOrganizationId = `org_${crypto.randomUUID()}`;
+    const signInMethod = options.signIn ?? 'matching';
+    const { cookie } = await signIn(user.id, {
+      amr: [signInMethod === 'email' ? 'email' : 'sso'],
+      ...(signInMethod === 'matching' || signInMethod === 'different'
+        ? { sso_organization: signInMethod === 'matching' ? workosOrganizationId : 'org_other' }
+        : {}),
+    });
+    const [parent] = await db
+      .insert(organizations)
+      .values({
+        name: 'Parent',
+        sso_domain: domain,
+        external_org_id: workosOrganizationId,
+        require_seats: false,
+      })
+      .returning();
+    const [child] = await db
+      .insert(organizations)
+      .values({
+        name: 'Child',
+        parent_organization_id: parent.id,
+        require_seats: false,
+      })
+      .returning();
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: user.id,
+      role: 'owner',
+    });
+    const post = (
+      authorization?: string,
+      childId = child.id,
+      body: BodyInit = JSON.stringify({ scope })
+    ) => {
+      const headers = new Headers({ origin: APP, cookie });
+      if (authorization !== undefined) headers.set('authorization', authorization);
+      mockHeaders.mockResolvedValue(headers);
+      return mintOrganizationToken(
+        new NextRequest(`${APP}/api/organizations/${childId}/user-tokens`, {
+          method: 'POST',
+          headers,
+          body,
+          duplex: 'half',
+        }),
+        { params: Promise.resolve({ id: childId }) }
+      );
+    };
+    const audit = () =>
+      db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, child.id));
+    const enableMint = () => {
+      const [live] = uts.sessions.values();
+      const now = Math.floor(Date.now() / 1000);
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const claims = {
+        iss: uts.issuer,
+        sub: user.id,
+        sid: live.session_id,
+        jti: crypto.randomUUID(),
+        aud: 'kilo-api',
+        env: 'development',
+        client_id: 'kilo-web',
+        scope,
+        org: child.id,
+        iat: now,
+        exp: now + 600,
+      };
+      const token = `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode(claims)}.fixture`;
+      uts.failNext(UTS_BROWSER_SESSION_TOKEN_PATH, 200, {
+        access_token: token,
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope,
+        session_deadline: live.idle_expires_at,
+      });
+      return token;
+    };
+    const mintCalls = () =>
+      jest
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => url === `${uts.issuer}${UTS_BROWSER_SESSION_TOKEN_PATH}`);
+    return { user, child, parent, post, audit, enableMint, mintCalls };
+  }
+
+  test('mints for the child after SSO and refuses the next request after parent removal', async () => {
+    const { child, parent, post, enableMint, mintCalls, audit } = await fixture();
+    const token = enableMint();
+    const issued = await post();
+    expect(issued.status).toBe(200);
+    const { token: returned, ...body } = await issued.json();
+    expect(body).toMatchObject({ scope, organizationId: child.id });
+    expect(returned === token).toBe(true);
+    const [[, init]] = mintCalls();
+    expect(init?.body).toBeInstanceOf(URLSearchParams);
+    if (!(init?.body instanceof URLSearchParams)) throw new Error('expected a form body');
+    expect(init.body.get('org')).toBe(child.id);
+    expect(JSON.parse(init.body.get('inherited_membership') ?? 'null')).toEqual({
+      source: 'inherited',
+      role: 'owner',
+    });
+
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, parent.id));
+    const denied = await post();
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).not.toHaveProperty('token');
+    expect(mintCalls()).toHaveLength(1);
+    expect(await audit()).toHaveLength(1);
+  });
+
+  test('refuses when parent membership is removed before the request body completes', async () => {
+    const { parent, post, enableMint, mintCalls, audit } = await fixture();
+    const reading = Promise.withResolvers<void>();
+    const complete = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          reading.resolve();
+          await complete.promise;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ scope })));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    enableMint();
+    const pending = post(undefined, undefined, body);
+    try {
+      await reading.promise;
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, parent.id));
+    } finally {
+      complete.resolve();
+    }
+
+    const denied = await pending;
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).not.toHaveProperty('token');
+    expect(mintCalls()).toEqual([]);
+    expect(await audit()).toEqual([]);
+  });
+
+  test.each([false, true])(
+    'refuses a non-SSO session under the parent policy (matching account domain: %s)',
+    async accountDomainMatchesParent => {
+      const { post, mintCalls, audit } = await fixture({
+        signIn: 'email',
+        accountDomainMatchesParent,
+      });
+      const denied = await post();
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: 'sso_required' });
+      expect(mintCalls()).toEqual([]);
+      expect(await audit()).toEqual([]);
+    }
+  );
+
+  test.each(['different', 'missing'] as const)(
+    'refuses SSO with %s organization provenance under the parent policy',
+    async signIn => {
+      const { post, mintCalls, audit } = await fixture({ signIn });
+      const denied = await post();
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: 'sso_required' });
+      expect(mintCalls()).toEqual([]);
+      expect(await audit()).toEqual([]);
+    }
+  );
+
+  test('does not pair membership from the old parent with the new parent’s SSO policy', async () => {
+    const { child, post, mintCalls } = await fixture({ signIn: 'email' });
+    const [newParent] = await db.insert(organizations).values({ name: 'New parent' }).returning();
+    mockBeforeOrganizationSsoRead.mockImplementationOnce(async () => {
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: newParent.id })
+        .where(eq(organizations.id, child.id));
+    });
+    const before = await post();
+    expect(await before.json()).toEqual({ error: 'sso_required' });
+    expect((await post()).status).toBe(404);
+    expect(mintCalls()).toEqual([]);
+  });
+
+  test.each([
+    ['admin', { source: 'inherited', role: 'owner' }],
+    ['owner', null],
+  ] as const)(
+    'uses the parent owner role, preferring the direct row on a tie (%s)',
+    async (role, assertion) => {
+      const { child, user, post, enableMint, mintCalls } = await fixture();
+      await db.insert(organization_memberships).values({
+        organization_id: child.id,
+        kilo_user_id: user.id,
+        role,
+      });
+      enableMint();
+      expect((await post(undefined, child.id.toUpperCase())).status).toBe(200);
+      const [[, init]] = mintCalls();
+      if (!(init?.body instanceof URLSearchParams)) throw new Error('expected a form body');
+      expect(JSON.parse(init.body.get('inherited_membership') ?? 'null')).toEqual(assertion);
+    }
+  );
+
+  test('refuses a browser session whose account pepper rotated before the mint', async () => {
+    const { user, post, mintCalls, audit } = await fixture();
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: crypto.randomUUID() })
+      .where(eq(kilocode_users.id, user.id));
+    const denied = await post();
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: 'uts_session_stale' });
+    expect(mintCalls()).toEqual([]);
+    expect(await audit()).toEqual([]);
+  });
+
+  test('a PAT cannot enter the browser mint even beside an eligible SSO session', async () => {
+    const { child, post, enableMint, mintCalls, audit } = await fixture();
+    const denied = await post(`Bearer kilo_pat_${'A'.repeat(49)}`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'bearer_not_supported' });
+    expect(mintCalls()).toEqual([]);
+    expect(await audit()).toEqual([]);
+
+    const token = enableMint();
+    const allowed = await post();
+    const { token: returned, ...body } = await allowed.json();
+    expect(body).toMatchObject({ organizationId: child.id });
+    expect(returned === token).toBe(true);
   });
 });

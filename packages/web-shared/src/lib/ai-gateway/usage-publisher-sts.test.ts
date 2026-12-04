@@ -225,8 +225,24 @@ describe('usagePublisherAuth', () => {
     ['STS', null],
     [' sts', null],
     ['legacy,sts', null],
-  ])('reads %j as %j', (value, expected) => {
-    expect(load().credential.usagePublisherAuth(value)).toBe(expected);
+  ])('reads %j as %j outside production', (value, expected) => {
+    expect(load().credential.usagePublisherAuth(value, LOCAL)).toBe(expected);
+  });
+
+  test.each([undefined, '', 'legacy', 'sts', 'dual', 'STS'])(
+    'pins %j to sts in Vercel production',
+    value => {
+      expect(load().credential.usagePublisherAuth(value, PRODUCTION)).toBe('sts');
+    }
+  );
+
+  test.each([
+    ['a preview', PREVIEW],
+    ['a staging deployment', STAGING],
+    ['production targeting staging', { ...PRODUCTION, VERCEL_TARGET_ENV: 'staging' }],
+  ])('does not pin %s', (_label, runtime) => {
+    expect(load().credential.usagePublisherAuth('legacy', runtime)).toBe('legacy');
+    expect(load().credential.usagePublisherAuth('dual', runtime)).toBeNull();
   });
 });
 
@@ -265,6 +281,11 @@ describe('stsPublishTarget', () => {
 });
 
 describe('USAGE_PUBLISHER_AUTH legacy', () => {
+  beforeEach(() => {
+    // Production is pinned to `sts`, so the legacy switch governs local/other deployments.
+    setEnv(LOCAL);
+  });
+
   test.each([undefined, 'legacy'])(
     'with %j sends the secret to the configured URL and does no STS work',
     async mode => {
@@ -449,8 +470,8 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test.each([
-    ['an unknown switch value', { USAGE_PUBLISHER_AUTH: 'dual' }, PRODUCTION_URL],
-    ['an empty switch value', { USAGE_PUBLISHER_AUTH: '' }, PRODUCTION_URL],
+    ['an unknown switch value', { ...LOCAL, USAGE_PUBLISHER_AUTH: 'dual' }, PRODUCTION_URL],
+    ['an empty switch value', { ...LOCAL, USAGE_PUBLISHER_AUTH: '' }, PRODUCTION_URL],
     ['production configured with the staging URL', {}, STAGING_URL],
     ['staging configured with the production URL', STAGING, PRODUCTION_URL],
     ['a preview', PREVIEW, PRODUCTION_URL],

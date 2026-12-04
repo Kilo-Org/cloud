@@ -507,9 +507,9 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
  * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
  * `sendOrganizationLowBalanceAlert` in
  * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
- * minimum balance. At cutover the receiver must accept it for kind `low_balance` only; today the
- * route checks only `X-Internal-Secret`. The web app's own low-balance dispatches stay under
- * `notifications:internal.call`.
+ * minimum balance. The receiver admits it on its own STS-only contract, for kind `low_balance`
+ * only, with exactly the `ai-gateway` workload. The web app's own low-balance dispatches stay
+ * under `notifications:internal.call`.
  */
 export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
   audience: 'notifications',
@@ -759,6 +759,11 @@ export const STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ = {
   scope: 'cloud-agent-next:widget-approval-key.read',
 } as const;
 
+export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:org-pending-interactions.forward',
+} as const;
+
 /**
  * A GitHub Actions job asks the web app to mint the one-hour catalog API token
  * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
@@ -825,19 +830,11 @@ export const STS_UTS_GRANTS_LIVE_READ = {
   scope: 'uts:grants.live.read',
 } as const;
 
-export const STS_UTS_ACCOUNTS_GUIDED_START = {
+/** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
-  scope: 'uts:accounts.guided.start',
-} as const;
-
-export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.claim',
-} as const;
-
-export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.resume',
+  scope: 'uts:selected-organization-grants.current',
 } as const;
 
 /**
@@ -936,6 +933,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'web:work-grant-link.validate',
       'web:cloud-agent-automation.authorize',
       'web:bot-link.validate',
+      'web:uts-sign-in.resolve',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
@@ -963,11 +961,11 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:work-grant.revoke',
       'uts:work-grant.derive',
       'uts:work-grant.runtime',
+      'uts:discord-stream.register',
+      'uts:discord-stream.issue',
+      'uts:discord-stream.redeem',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
-      STS_UTS_ACCOUNTS_GUIDED_START.scope,
-      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
-      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
       STS_UTS_GRANTS_LIVE_READ.scope,
       STS_UTS_SANDBOX_GRANT_ISSUE.scope,
       STS_UTS_SANDBOX_TOKEN_MINT.scope,
@@ -975,6 +973,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
       STS_UTS_PREVIEW_SESSION_ISSUE.scope,
       STS_UTS_PREVIEW_SESSION_VERIFY.scope,
+      STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
@@ -1088,6 +1088,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
+      STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
   },
   'community-contributions-dashboard': {

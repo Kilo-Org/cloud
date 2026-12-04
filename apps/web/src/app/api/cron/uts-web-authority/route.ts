@@ -8,16 +8,13 @@ import {
 import { drainWebOrganizationAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { webAuthorityEnvironment } from '@kilocode/web-shared/lib/uts-bff/web-authority-transport';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { softDeleteUser } from '@/lib/user';
 
 export async function GET(request: Request) {
-  if (
-    !webAuthorityEnabled() ||
-    process.env.VERCEL_ENV !== 'production' ||
-    process.env.VERCEL_TARGET_ENV !== 'production'
-  ) {
+  if (!webAuthorityEnabled() || webAuthorityEnvironment() === null) {
     return NextResponse.json({ enabled: false });
   }
   const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');

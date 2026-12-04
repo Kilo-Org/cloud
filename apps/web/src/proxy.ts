@@ -8,8 +8,6 @@ import {
   getContentSecurityPolicyHeaderName,
   getContentSecurityPolicyMode,
 } from '@/lib/security-headers';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { guidedMigrationEnvironment, MOVE_ACCOUNT_PATH } from '@/lib/auth/guided-migration-config';
 import {
   mintSignInBucket,
   readSignInBucket,
@@ -69,18 +67,12 @@ function baseProxy(request: NextRequestWithAuth) {
   }
 
   const cspHeaderName = getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
-  const guided =
-    request.nextUrl.pathname === MOVE_ACCOUNT_PATH ||
-    (request.method === 'POST' && request.nextUrl.pathname === '/api/auth/guided-migration')
-      ? guidedMigrationEnvironment()
-      : null;
   if (cspHeaderName) {
     response.headers.set(
       cspHeaderName,
       buildContentSecurityPolicy({
         isDevelopment: process.env.NODE_ENV === 'development',
         connectSrcUrls: getConfiguredConnectSrcOrigins(),
-        guidedFormOrigin: guided === null ? undefined : UTS_ENDPOINTS[guided].issuer,
       })
     );
   }

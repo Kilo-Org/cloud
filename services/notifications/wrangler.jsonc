@@ -32,9 +32,12 @@
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    "GLANCEABLE_SNAPSHOT_SENDER_AUTH": "sts",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
-    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // The AI Gateway's low-balance push is its own STS-only contract on
+    // `/internal/v1/dispatch`: the Gateway holds no shared secret for this
+    // route, its registered scope admits `kind: low_balance` only, and the
+    // contract is enabled only by this exact value.
+    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "sts-only",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the

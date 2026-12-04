@@ -31,10 +31,12 @@ import {
  *   `GOVERNED_ROUTES`;
  * - `WEB_ROUTING_TABLES_SENDER_AUTH`: the benchmark routing-table reads,
  *   `auto-routing-benchmark:routing-tables.read`.
- * `legacy` (also when unset) sends the internal secret as before; explicit `sts` sends only an STS
- * token of the route's scope, for Vercel production and local development only (neither Worker
- * has a staging deployment), and only to the receiver's own origin: `https://auto-routing.kiloapps.io`
- * or `https://auto-routing-benchmark.kiloapps.io` in production, the local Worker on loopback in
+ * Production pins `sts` whatever the switch says: both receivers accept only the scoped STS token
+ * there, so the switches govern the other deployments. Outside production `legacy` (also when
+ * unset) sends the internal secret as before, and explicit `sts` sends only an STS token of the
+ * route's scope in local development (neither Worker has a staging deployment), and only to the
+ * receiver's own origin: `https://auto-routing.kiloapps.io` or
+ * `https://auto-routing-benchmark.kiloapps.io` in production, the local Worker on loopback in
  * development. Any other value or destination sends nothing. The web app sends no `POST /decide`,
  * so that route keeps the secret.
  */
@@ -81,8 +83,12 @@ function refusedOnce(variable: WebVariable, reason: string, message: string) {
 export function createWebAutoRoutingSender(
   runtime: VercelRuntime = process.env
 ): AutoRoutingSender {
+  // Production pins STS; a preview or custom environment keeps its switch (and `sts` is refused
+  // there by `resolveServiceSenderAuth`).
+  const production =
+    runtime.VERCEL_ENV === 'production' && runtime.VERCEL_TARGET_ENV === 'production';
   const resolve = (auth: string | undefined, url: string) =>
-    resolveServiceSenderAuth({ auth, url, runtime });
+    resolveServiceSenderAuth({ auth: production ? 'sts' : auth, url, runtime });
   const senders: Record<WebVariable, ServiceSenderAuth> = {
     AUTO_ROUTING_ADMIN_SENDER_AUTH: resolve(
       AUTO_ROUTING_ADMIN_SENDER_AUTH,

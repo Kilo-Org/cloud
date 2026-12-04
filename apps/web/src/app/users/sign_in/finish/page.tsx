@@ -56,11 +56,10 @@ export default function FinishLegacySignInPage() {
           : null;
       const signedIn =
         result?.outcome === 'browser_session_signed_in' || result?.status === 'current';
-      // A new account from the guided move continues to the issuer; it holds no session yet.
-      const enrolled = response.ok && result?.outcome === 'guided_enrollment_completed';
+      const accountCreated = response.status === 201 && result?.outcome === 'account_created';
       if (
         destination?.origin === window.location.origin &&
-        (signedIn || enrolled || result?.status === 'refused')
+        (signedIn || accountCreated || result?.status === 'refused')
       ) {
         if (response.ok && signedIn && result?.offerChatGptConnection === true) {
           setState({ phase: 'chatgpt_signed_in', returnUrl: destination.href });

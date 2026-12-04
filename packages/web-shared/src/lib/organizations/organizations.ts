@@ -4,6 +4,7 @@ import type {
   OrganizationInvitation,
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueSsoAuthority,
   enqueueUserAuthorities,
@@ -527,7 +528,7 @@ export async function lockOrganizationMembershipMutation(
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
-  options?: { isNewUser?: boolean; invitationToken?: string }
+  options?: { isNewUser?: boolean; invitationToken?: string; tx?: DrizzleTransaction }
 ): Promise<boolean> {
   const canJoin = async (tx: DrizzleTransaction) => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
@@ -621,6 +622,7 @@ export async function addSsoUserToOrganization(
     return added;
   };
 
+  if (options?.tx) return join(options.tx);
   if (!webAuthorityEnabled()) return db.transaction(join);
   // Avoid waiting on the authority fence for no-op sign-ins. Recheck under the
   // membership lock after admission because membership or eligibility can change.
@@ -647,7 +649,11 @@ export async function updateUserRoleInOrganization(
   success: boolean;
   updated: 'membership' | 'invitation' | 'none';
 }> {
-  const effect = membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role');
+  const effect = {
+    ...membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role'),
+    // Roles have different billing and administration rights, not just a single rank.
+    ...(webAccountCopyEnabled() ? { invalidates: true } : {}),
+  };
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)

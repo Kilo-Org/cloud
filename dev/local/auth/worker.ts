@@ -58,6 +58,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
       CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
+      // Production sends an STS proof for the Web mint; local rewrites the mint URL to
+      // loopback, which that sender refuses, so the dropped switch falls back to the
+      // shared secret.
+      BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
     },
   },
   'code-review-infra': {
@@ -112,6 +116,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
+      // The shared receiver reads its STS settings as staging here and is given no canonical
+      // resource origin, so the strict production value would answer every web-route request
+      // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
+      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
       SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
       SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
@@ -392,9 +400,10 @@ async function main() {
             ['IDENTITY_STORE', 'app'],
             ['IDENTITY_STORE_PAT', 'pat'],
             ['IDENTITY_STORE_REPLICA', 'reader'],
+            ['IDENTITY_STORE_IMPORT', 'import'],
           ].map(([binding, role]) => [
             `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`,
-            `postgres://uts_${role}_a:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`,
+            `postgres://uts_${role}${role === 'import' ? '' : '_a'}:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`,
           ])
         )
       : {}),

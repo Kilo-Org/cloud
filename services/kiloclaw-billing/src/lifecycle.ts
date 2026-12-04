@@ -132,9 +132,7 @@ type TemplateName =
   | 'clawCreditRenewalFailed'
   | 'clawComplementaryInferenceEnded';
 
-type SendResult =
-  | { sent: true }
-  | { sent: false; reason: 'neverbounce_rejected' | 'provider_not_configured' };
+type SendResult = { sent: true } | { sent: false; reason: 'provider_not_configured' };
 
 type BillingSummary = {
   credit_renewals: number;

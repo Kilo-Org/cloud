@@ -221,7 +221,24 @@ beforeEach(async () => {
     INTERNAL_API_SECRET_PROD: {
       get: async () => SECRET,
     },
-    STS: stsBinding({ INTERNAL_API_SECRET: SECRET }),
+    // The production sender pins STS on the worker's web routes, so the receipts read mints
+    // rather than falling back to the shared key this fixture also grants.
+    STS: {
+      ...stsBinding({ INTERNAL_API_SECRET: SECRET }),
+      async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+        return {
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued' as const,
+            audience,
+            scope,
+            token: 'sts-receipts-token',
+            jti: `jti-${scope}`,
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        };
+      },
+    },
   } as unknown as Bindings;
   seedRun();
 });

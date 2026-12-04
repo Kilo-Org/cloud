@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
   browserSessionSetup,
   clearedCookie,
   completeBrowserSignIn,
-  nextAuthSessionCookieWrite,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   readBrowserSignInStage,
@@ -17,7 +17,6 @@ import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
-  browserReservationIsLive,
   consumeBrowserContinuation,
   deleteBrowserContinuation,
   ownsBrowserReservation,
@@ -26,7 +25,6 @@ import {
   readBrowserContinuation,
   releaseBrowserAuthority,
   type BrowserAuthority,
-  type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   prepareBrowserSessionRetirement,
@@ -35,29 +33,10 @@ import {
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const ROUTE = '/api/auth/uts/callback';
-
-function callbackOperation(
-  continuation: BrowserContinuation,
-  ordinary: string,
-  bound: { subject: string; operation: string } | null
-) {
-  if (continuation.user_id != null) return null;
-  const facts = continuation.facts;
-  if (typeof facts !== 'object' || facts === null || !('expected_subject' in facts)) {
-    return ordinary;
-  }
-  return bound !== null && facts.expected_subject === bound.subject ? bound.operation : null;
-}
-
-function expectedSubjectOf(continuation: BrowserContinuation): string | null {
-  const facts = continuation.facts;
-  return typeof facts === 'object' &&
-    facts !== null &&
-    'expected_subject' in facts &&
-    typeof facts.expected_subject === 'string'
-    ? facts.expected_subject
-    : null;
-}
+const conversionFacts = z.object({
+  expected_subject: z.string(),
+  nextauth_web_session_id: z.string(),
+});
 
 /**
  * The `kilo-web` redirect URI (`KILO_WEB_CALLBACK_PATH`): checks the transaction's `state` and
@@ -70,148 +49,85 @@ export async function GET(request: NextRequest): Promise<Response> {
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
   let conversionProof: string | null = null;
-  const attempt: {
-    reservation?: { operation: string; authority: BrowserAuthority };
-    /** Only the consumed start named the account: a reload cannot claim this sign-in again. */
-    boundByStart?: true;
-  } = {};
+  let reservation: { operation: string; authority: BrowserAuthority } | undefined;
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
     if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
+    const reauthSubject =
+      reauth && selected.kind === 'current' && authority.family === 'uts'
+        ? authority.user_id
+        : null;
+    if (reauth && reauthSubject === null) return { kind: 'stale' as const };
     const ordinaryOperation = createHash('sha256')
       .update(state)
       .update('\0')
       .update(code)
       .update(reauth ? '\0reauth' : '')
       .digest('hex');
-    // The issue claim keeps the verified subject after the continuation.
-    const forSubject = (subject: string | null) =>
-      subject === null ? null : { subject, operation: `${ordinaryOperation}\0cohort\0${subject}` };
-    // A conversion was started for a signed-in NextAuth account with a concrete session id. Every
-    // attempt, including a retry of a bound reservation, must still resolve that same cookie
-    // session server-side; a signed-out or revoked session refuses before any exchange.
+    // A kept conversion proof also fences retries: the same NextAuth session must still be live.
     const conversion = reauth ? undefined : await readBrowserContinuation(state, 'conversion');
-    let conversionSubject: string | null = null;
+    let expectedSubject: string | undefined;
+    let expectedSessionId: string | undefined;
+    let operation = ordinaryOperation;
     if (conversion !== undefined) {
-      const facts = conversion.facts;
-      const fact = (name: string): string | null => {
-        if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
-        const value = (facts as Record<string, unknown>)[name];
-        return typeof value === 'string' ? value : null;
-      };
-      const expected = expectedSubjectOf(conversion);
-      const webSessionId = fact('nextauth_web_session_id');
-      const refuse = async () => {
-        // A definitive refusal frees the reservation this flow claimed, so the browser can start
-        // over immediately. A backend that could not answer is retried instead, unreserved.
-        if (expected !== null) {
-          const owned = forSubject(expected);
-          if (owned !== null) {
-            await releaseBrowserAuthority(authority, owned.operation).catch(() => undefined);
-          }
-        }
+      const proof = conversionFacts.safeParse(conversion.facts);
+      if (
+        !proof.success ||
+        conversion.generation !== authority.generation ||
+        conversion.binding_hash !== authority.binding_hash
+      ) {
         return { kind: 'stale' as const };
-      };
-      if (expected === null || webSessionId === null) return refuse();
+      }
+      expectedSubject = proof.data.expected_subject;
+      expectedSessionId = proof.data.nextauth_web_session_id;
+      operation = `${ordinaryOperation}\0conversion\0${expectedSubject}`;
       const auth = await getUserFromSessionForCredentialIssuance();
       if (auth.authFailedResponse?.status === 503) return { kind: 'retry' as const };
-      if (auth.user === null || auth.user.id !== expected || auth.webSessionId !== webSessionId) {
-        return refuse();
+      if (auth.user?.id !== expectedSubject || auth.webSessionId !== expectedSessionId) {
+        await releaseBrowserAuthority(authority, operation).catch(() => undefined);
+        return { kind: 'stale' as const };
       }
-      conversionSubject = expected;
       conversionProof = state;
     }
-    const continuationKind = conversion === undefined ? 'uts_start' : 'conversion';
-    const reauthSubject =
-      reauth && selected.kind === 'current' && authority.family === 'uts'
-        ? authority.user_id
-        : null;
-    if (reauth && reauthSubject === null) return { kind: 'stale' as const };
-    let bound = !reauth && selected.kind === 'current' ? forSubject(authority.user_id) : null;
-    // A conversion's subject is the continuation's, so an initial (null-family) binding claims
-    // and retries it exactly like a current authority's ordinary flow.
-    if (conversionSubject !== null) bound = forSubject(conversionSubject);
-    const ordinaryOwned = ownsBrowserReservation(authority, ordinaryOperation, 'issue');
-    const initial = !reauth && selected.kind === 'initial';
-    const mayBeBoundRetry =
-      initial &&
-      !ordinaryOwned &&
-      browserReservationIsLive(authority) &&
-      (cookieValues(cookieHeader, setup.cookies.session).length > 0 ||
-        cookieHeader?.split(';').some(pair => nextAuthSessionCookieWrite(pair) === 'issue'));
-    const readInitialSubject = async () => {
-      const auth = await getUserFromSessionForCredentialIssuance();
-      if (auth.authFailedResponse?.status === 503) throw new Error('Cannot verify prior session');
-      return forSubject(auth.user?.id ?? null);
-    };
-    if (mayBeBoundRetry) bound = await readInitialSubject();
 
-    let operation = ordinaryOperation;
-    if (bound !== null && ownsBrowserReservation(authority, bound.operation, 'issue')) {
-      operation = bound.operation;
-    } else if (!ordinaryOwned) {
-      const onClaim = (row: BrowserContinuation) =>
-        callbackOperation(row, ordinaryOperation, bound);
-      const consume = () =>
-        consumeBrowserContinuation(
-          state,
-          authority,
-          continuationKind,
-          'issue',
-          reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim },
-          undefined,
-          conversion !== undefined
+    const kind = conversion === undefined ? 'uts_start' : 'conversion';
+    if (!ownsBrowserReservation(authority, operation, 'issue')) {
+      const scopeMatches = (row: NonNullable<typeof conversion>) => {
+        if (conversion === undefined) return row.facts === null && row.user_id === reauthSubject;
+        const facts = conversionFacts.safeParse(row.facts);
+        return (
+          row.user_id === null &&
+          facts.success &&
+          facts.data.expected_subject === expectedSubject &&
+          facts.data.nextauth_web_session_id === expectedSessionId
         );
-      let consumed = await consume();
-      if (!consumed) {
-        const pending = await readBrowserContinuation(state, continuationKind);
-        if (
-          pending?.generation !== authority.generation ||
-          (!reauth && pending.binding_hash !== authority.binding_hash)
-        ) {
-          return { kind: 'stale' as const };
-        }
-        // A signed-out binding, never used (initial) or signed out normally (ended), holds no
-        // session: a guided start on either resolves its subject the same way. A pre-authority
-        // session can authenticate beside an initial binding. Verify that credential only for a
-        // bound claim, then use the same atomic claim and scope checks. With no such session, a
-        // guided move's verified passkey proof bound this start to the proved account; the
-        // exchanged session must then be that account.
-        const signedOut = initial || selected.kind === 'ended';
-        if (signedOut && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
-          const prior = await readInitialSubject();
-          bound = prior ?? forSubject(expectedSubjectOf(pending));
-          if (onClaim(pending) !== null) {
-            consumed = await consume();
-            if (consumed && prior === null) attempt.boundByStart = true;
-          }
-        }
-        if (!consumed) {
-          return reauth || onClaim(pending) !== null
-            ? { kind: 'retry' as const }
-            : { kind: 'stale' as const };
-        }
-      }
-      if (reauth) {
-        if ((consumed.user_id ?? null) !== reauthSubject) {
-          await releaseBrowserAuthority(authority, ordinaryOperation);
-          return { kind: 'stale' as const };
-        }
-      } else {
-        const claimedOperation = onClaim(consumed);
-        if (claimedOperation === null) return { kind: 'stale' as const };
-        operation = claimedOperation;
+      };
+      const consumed = await consumeBrowserContinuation(
+        state,
+        authority,
+        kind,
+        'issue',
+        { pending: operation, onClaim: row => (scopeMatches(row) ? operation : null) },
+        undefined,
+        conversion !== undefined
+      );
+      if (consumed === undefined) {
+        const pending = await readBrowserContinuation(state, kind);
+        return pending?.generation === authority.generation &&
+          pending.binding_hash === authority.binding_hash &&
+          scopeMatches(pending)
+          ? { kind: 'retry' as const }
+          : { kind: 'stale' as const };
       }
     }
-    attempt.reservation = { operation, authority };
-    const expectedSubject = bound !== null && operation === bound.operation ? bound.subject : null;
+    reservation = { operation, authority };
     return {
       kind: 'ready' as const,
       ...(reauthSubject === null ? {} : { reauthSubject }),
-      ...(expectedSubject === null ? {} : { expectedSubject }),
+      ...(expectedSubject === undefined ? {} : { expectedSubject }),
       scoped: selected.kind === 'current' && authority.family === 'uts',
       priorCookieHeader:
         selected.kind === 'current'
@@ -250,7 +166,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     setCookies: [],
     reason: 'browser_authority_unavailable',
   }));
-  const claim = attempt.reservation;
+  const claim = reservation;
   const audit = { route: ROUTE, ip: null };
 
   switch (outcome.kind) {
@@ -281,7 +197,7 @@ export async function GET(request: NextRequest): Promise<Response> {
           );
         }
       } catch {
-        // The publication and its retirement receipt commit together, or the original claim can retry.
+        // The retirement receipt and the new authority either both commit or neither does.
       }
       if (setCookies === null) {
         // Publication failed after the exchange consumed the reservation: release it before
@@ -339,23 +255,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     case 'retry':
-      if (claim !== undefined && attempt.boundByStart) {
-        // The claim consumed the only record of the account this start was bound to, so a reload
-        // would find nothing to claim. Free the browser for a new sign-in and say so.
-        try {
-          await releaseBrowserAuthority(claim.authority, claim.operation);
-        } catch {
-          return browserSessionResponse({
-            status: 503,
-            text: 'This browser could not confirm its sign-in.',
-          });
-        }
-        return browserSessionResponse({
-          status: 503,
-          text: 'The sign-in could not finish. Start the sign-in again.',
-          setCookies: [...outcome.setCookies],
-        });
-      }
       return browserSessionResponse({
         status: 503,
         text: 'The sign-in could not finish yet. Reload this page to try again.',

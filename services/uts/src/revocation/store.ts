@@ -1,4 +1,6 @@
-import type { IdentityStore } from '../db/client';
+import { and, eq, gt, gte, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import type { IdentityStore, UtsDb } from '../db/client';
+import { revocations } from '../db/schema';
 import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entries';
 
 /**
@@ -17,27 +19,65 @@ export type FeedEntriesResult =
   | { status: 'read'; entries: FeedEntry[] }
   | { status: 'too_many'; limit: number };
 
-const COLUMNS = `kind, subject_id AS id,
-  floor(extract(epoch FROM revoked_before) * 1000)::float8 AS revoked_before,
-  floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
-  floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at`;
+function epochMillis(column: SQLWrapper) {
+  return sql`floor(extract(epoch FROM ${column}) * 1000)::float8`;
+}
 
-export const RECENT_FEED_ENTRIES = `SELECT ${COLUMNS} FROM uts.revocations
-  WHERE revoked_at >= $1 AND feed_expires_at > now() LIMIT $2`;
+function selectEntries(db: UtsDb) {
+  return db
+    .select({
+      kind: revocations.kind,
+      id: revocations.subjectId,
+      revoked_before: epochMillis(revocations.revokedBefore),
+      revoked_at: epochMillis(revocations.revokedAt),
+      expires_at: epochMillis(revocations.feedExpiresAt),
+    })
+    .from(revocations);
+}
 
-export const ALL_FEED_ENTRIES = `SELECT ${COLUMNS} FROM uts.revocations
-  WHERE feed_expires_at > now() LIMIT $1`;
+async function orderedEntries(tx: UtsDb, where: SQL | undefined): Promise<FeedEntry[]> {
+  const rows = await selectEntries(tx).where(where).orderBy(revocations.id);
+  return rows.map(row => StoredFeedEntrySchema.parse(row));
+}
+
+/** Call after the revoking write, before committing that same transaction. */
+export function feedEntriesOfTransaction(tx: UtsDb): Promise<FeedEntry[]> {
+  return orderedEntries(tx, eq(revocations.revokedAt, sql`now()`));
+}
+
+/** Republishes a previously revoked credential while its feed entry is still live. */
+export function liveFeedEntries(
+  tx: UtsDb,
+  kind: FeedEntry['kind'],
+  idOrIds: string | readonly string[]
+): Promise<FeedEntry[]> {
+  return orderedEntries(
+    tx,
+    and(
+      eq(revocations.kind, kind),
+      typeof idOrIds === 'string'
+        ? eq(revocations.subjectId, idOrIds)
+        : inArray(revocations.subjectId, idOrIds),
+      gt(revocations.feedExpiresAt, sql`now()`)
+    )
+  );
+}
 
 export async function readFeedEntries(
   store: IdentityStore,
   read: FeedEntriesRead
 ): Promise<FeedEntriesResult> {
   const limit = FEED_MAX_ENTRIES + 1;
-  const statement =
-    read.kind === 'recent'
-      ? { text: RECENT_FEED_ENTRIES, values: [read.since, limit] }
-      : { text: ALL_FEED_ENTRIES, values: [limit] };
-  const entries = await store.rows(statement, StoredFeedEntrySchema);
-  if (entries.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
-  return { status: 'read', entries };
+  const rows = await store.drizzle(db =>
+    selectEntries(db)
+      .where(
+        and(
+          gt(revocations.feedExpiresAt, sql`now()`),
+          read.kind === 'recent' ? gte(revocations.revokedAt, read.since.toISOString()) : undefined
+        )
+      )
+      .limit(limit)
+  );
+  if (rows.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
+  return { status: 'read', entries: rows.map(row => StoredFeedEntrySchema.parse(row)) };
 }

@@ -77,7 +77,13 @@ import { getSandboxProviderBinding } from '../../persistence/session-metadata.js
 import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
-import type { BotGrantBinding, BotReservation } from '../../bot-work-grant.js';
+import {
+  botGrantDenied,
+  registerDiscordRunStream,
+  sameBotGrant,
+  type BotGrantBinding,
+  type BotReservation,
+} from '../../bot-work-grant.js';
 import {
   BOT_LAUNCH_CONSUMED_KEY,
   createBotSessionRuntime,
@@ -1646,6 +1652,46 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async hasBotReservation(): Promise<boolean> {
     await this.initialized;
     return this.enqueue(() => this.botRuntime.hasReservation());
+  }
+
+  async admitDiscordRunStream(initialMessageId: string, binding: BotGrantBinding): Promise<string> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      const bot = await this.botRuntime.read();
+      if (
+        !this.metadata?.auth.botRuntime ||
+        !bot ||
+        bot.lease.state !== 'active' ||
+        !('purpose' in bot.reservation.binding) ||
+        bot.reservation.binding.purpose !== 'discord-bot' ||
+        !sameBotGrant(bot.reservation.binding, binding) ||
+        bot.reservation.initialMessageId !== initialMessageId ||
+        this.metadata.initialMessage?.id !== initialMessageId ||
+        bot.reservation.kiloSessionId !== this.metadata.auth.kiloSessionId ||
+        bot.reservation.deadline <= Date.now() / 1000
+      )
+        throw botGrantDenied();
+      return registerDiscordRunStream(this.env, bot.reservation);
+    });
+  }
+
+  async isDiscordRunStreamLive(
+    kiloSessionId: string,
+    organizationId: string | null
+  ): Promise<boolean> {
+    await this.initialized;
+    const bot = await this.botRuntime.read();
+    return (
+      !!this.metadata?.auth.botRuntime &&
+      bot !== null &&
+      bot.lease.state === 'active' &&
+      'purpose' in bot.reservation.binding &&
+      bot.reservation.binding.purpose === 'discord-bot' &&
+      bot.reservation.kiloSessionId === kiloSessionId &&
+      this.metadata.auth.kiloSessionId === kiloSessionId &&
+      bot.reservation.binding.organizationId === organizationId &&
+      bot.reservation.deadline > Date.now() / 1000
+    );
   }
 
   async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {

@@ -73,6 +73,7 @@ function utsStartPath(
  * `internal` only `?uts=1` opts in, and the entry carries `entry=internal` so the start route
  * admits the internal tester. An arrival from another site gets an app-origin Continue action. A
  * UTS error is shown with a retry.
+ * Explicit signup uses the Web account creation form, not a fallback for signing in.
  */
 export default async function SignInPage({
   searchParams,
@@ -80,6 +81,7 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
+  if (params.signup === 'true') return NextAuthSignInPage({ searchParams });
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
   const entry = await utsSignInEntry(

@@ -84,6 +84,17 @@ test('a successful ChatGPT confirmation offers a separate settings visit without
   });
 });
 
+test('a newly created account continues to normal sign-in without claiming a session', async () => {
+  const signIn = '/users/sign_in?callbackPath=%2Fprofile';
+  await mount(
+    Response.json({ outcome: 'account_created', location: signIn }, { status: 201 }),
+    (container, assign) => {
+      expect(assign).toHaveBeenCalledWith(new URL(`${origin}${signIn}`));
+      expect(container.textContent).not.toContain('Signed in');
+    }
+  );
+});
+
 test.each([
   {
     name: 'another provider',
@@ -113,23 +124,4 @@ test.each([
     if (destination) expect(assign).toHaveBeenCalledWith(new URL(destination));
     else expect(assign).not.toHaveBeenCalled();
   });
-});
-
-test('a new guided account continues to its issuer resume without announcing a session', async () => {
-  const destination = '/users/move-account/signup/resume?attempt=fixture&flow=fixture';
-  await mount(
-    Response.json({ outcome: 'guided_enrollment_completed', location: destination }),
-    (container, assign) => {
-      expect(assign).toHaveBeenCalledTimes(1);
-      expect(assign).toHaveBeenCalledWith(new URL(`${origin}${destination}`));
-      expect(container.textContent).not.toContain('Signed in');
-    }
-  );
-});
-
-test('a guided account result on an unsuccessful response is not followed', async () => {
-  await mount(
-    Response.json({ outcome: 'guided_enrollment_completed', location }, { status: 409 }),
-    (_container, assign) => expect(assign).not.toHaveBeenCalled()
-  );
 });

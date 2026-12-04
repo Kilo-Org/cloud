@@ -22,6 +22,7 @@ import {
   ownsBrowserReservation,
   consumeBrowserContinuation,
   hasBrowserBinding,
+  isUtsRolloutRefusal,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
@@ -55,7 +56,7 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 export async function POST(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   const issuance = browserSessionSetup();
-  const reauth = issuance === null;
+  const requireReauth = issuance === null;
   const setup =
     issuance ??
     (hasBrowserBinding(cookieHeader)
@@ -82,7 +83,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return unavailable();
-    if (reauth && selected.kind !== 'ended') return refused(409, 'fresh_sign_in_required');
+    if (requireReauth && selected.kind !== 'ended') return refused(409, 'fresh_sign_in_required');
     if (
       selected.kind === 'unbound' ||
       selected.kind === 'missing_credential' ||
@@ -107,8 +108,14 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     }
     const facts = legacyBrowserFactsSchema.safeParse(proof.facts);
-    if (!facts.success || (facts.data.scopedReauth === true) !== reauth)
+    if (!facts.success) return refused(409, 'fresh_sign_in_required');
+    const reauth = facts.data.scopedReauth === true;
+    if (
+      (requireReauth && !reauth) ||
+      (reauth && (selected.kind !== 'ended' || (!requireReauth && !isUtsRolloutRefusal(authority))))
+    ) {
       return refused(409, 'fresh_sign_in_required');
+    }
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;

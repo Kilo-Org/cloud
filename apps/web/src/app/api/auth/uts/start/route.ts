@@ -127,6 +127,14 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
       });
 }
 
+function legacyEntry(setup: BrowserSessionSetup, params: URLSearchParams): Response | null {
+  if (single(params, 'entry') !== 'legacy') return null;
+  const query = new URLSearchParams({ entry: 'legacy' });
+  const path = safeReturnPath(single(params, 'callbackPath') ?? '');
+  if (path !== null) query.set('callbackPath', path);
+  return browserSessionResponse({ status: 303, location: `${setup.appOrigin}/users/sign_in?${query}` });
+}
+
 /**
  * The ramp's admission (design §4.1): a start is minted only for a browser the ramp serves, or
  * one that already holds an established UTS session (a reauth of a live session). A binding or a
@@ -176,6 +184,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
   if (isSpeculative(request)) return browserSessionResponse({ status: 204 });
+  const legacy = legacyEntry(setup, request.nextUrl.searchParams);
+  if (legacy !== null) return legacy;
   if (!isSameOriginNavigation(request)) {
     // A reauth or recovery credential is never echoed through a cross-site page: fail closed.
     if (reauth.length > 0) {
@@ -197,6 +207,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!isAppOriginSubmission(setup, request)) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
+  const legacy = legacyEntry(setup, request.nextUrl.searchParams);
+  if (legacy !== null) return legacy;
   const stage = await readBrowserSignInStage();
   const refused = await admissionRefusal(request, stage);
   if (refused !== null) return refused;

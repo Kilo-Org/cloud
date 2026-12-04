@@ -614,6 +614,14 @@ describe('UTS browser session routes', () => {
     const fallback = new URL(refused.headers.get('location') ?? '');
     expect(fallback.pathname).toBe('/users/sign_in');
     expect(fallback.searchParams.get('callbackPath')).toBe(returnTo);
+    expect(fallback.searchParams.get('entry')).toBe('legacy');
+    expect(await readBrowserAuthority(binding, false)).toMatchObject({ kind: 'ended' });
+    const callsBefore = uts.calls.length;
+    const legacy = await start(navigation(`${APP}/api/auth/uts/start?${fallback.searchParams}`, { cookie: binding }));
+    expect(legacy.status).toBe(303);
+    expect(legacy.headers.get('location')).toBe(fallback.href);
+    expect(legacy.headers.getSetCookie()).toEqual([]);
+    expect(uts.calls).toHaveLength(callsBefore);
     expect(uts.sessions.get(sessionHandle)?.ended).toBe(false);
   });
 
@@ -772,7 +780,7 @@ describe('UTS browser session routes', () => {
     ).toBe(true);
   });
 
-  test('account deletion removes a conversion owned by a bare legacy session on an initial binding', async () => {
+  test('account deletion releases a claimed bare conversion so a fresh start can proceed', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
     retired.mockResolvedValue(false);
     const owner = await insertTestUser({ google_user_email: `tester-${randomUUID()}@kilocode.ai` });
@@ -783,17 +791,44 @@ describe('UTS browser session routes', () => {
     const binding = firstPair(bootstrap.headers.getSetCookie()[0]);
     const cookie = `${binding}; ${bare}`;
     browserSends(cookie);
-    expect((await start(navigation(url, { cookie }))).status).toBe(303);
+    const pending = await start(navigation(url, { cookie }));
+    expect(pending.status).toBe(303);
+    const transaction = firstPair(pending.headers.getSetCookie()[0]);
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.split('=')[1], 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const state = new URL(pending.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retry = await callback(new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+      headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+    }));
+    expect(retry.status).toBe(503);
     const selected = await readBrowserAuthority(cookie, false);
     if (selected.kind !== 'initial') throw new Error('Expected initial authority');
+    expect(selected.authority.reservation_action).toBe('issue');
+    expect(selected.authority.reservation_hash).not.toBeNull();
     const proofs = () =>
       db
         .select()
         .from(web_browser_continuations)
         .where(eq(web_browser_continuations.binding_hash, selected.authority.binding_hash));
-    expect(await proofs()).toMatchObject([{ kind: 'conversion', user_id: owner.id }]);
-    await db.transaction(tx => deleteUserBrowserAuthorities(tx, owner.id));
+    expect(await proofs()).toMatchObject([{
+      kind: 'conversion', user_id: owner.id, facts: { claim_hash: selected.authority.reservation_hash },
+    }]);
+    await db.transaction(async tx => {
+      await tx.select({ id: kilocode_users.id }).from(kilocode_users).where(eq(kilocode_users.id, owner.id)).for('update');
+      await deleteUserBrowserAuthorities(tx, owner.id);
+    });
     expect(await proofs()).toEqual([]);
+    browserSends(binding);
+    const fresh = await start(navigation(url, { cookie: binding }));
+    expect(fresh.status).toBe(303);
+    expect(new URL(fresh.headers.get('location') ?? '').origin).toBe(uts.issuer);
   });
 
   test('a bare NextAuth conversion is refused after a sign-out', async () => {

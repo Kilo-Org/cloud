@@ -92,3 +92,13 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 });
+
+test('a rollout refusal explicitly shows the legacy form instead of starting UTS again', async () => {
+  mockEntry.mockResolvedValue(boundHint);
+  const html = renderToStaticMarkup(await SignInPage({
+    searchParams: Promise.resolve({ entry: 'legacy', callbackPath: '/organizations/new' }),
+  }));
+  expect(html).toContain('<h1>Welcome.</h1>');
+  expect(mockRedirect).not.toHaveBeenCalled();
+  expect(mockEntry).not.toHaveBeenCalled();
+});

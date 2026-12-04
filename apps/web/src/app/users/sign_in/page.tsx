@@ -81,7 +81,9 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
-  if (params.signup === 'true') return NextAuthSignInPage({ searchParams });
+  if (params.signup === 'true' || params.entry === 'legacy') {
+    return NextAuthSignInPage({ searchParams });
+  }
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
   const entry = await utsSignInEntry(

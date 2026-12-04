@@ -44,6 +44,7 @@ const MAX_BINDING_CANDIDATES = 8;
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
 const BROWSER_START_RECOVERY = 'browser-start-recovery';
 const UTS_BROWSER_START_RECOVERY = 'uts-browser-start-recovery';
+const UTS_ROLLOUT_REFUSED = 'uts-rollout-refused';
 
 export type BrowserAuthority = typeof web_browser_authorities.$inferSelect;
 export type BrowserContinuation = typeof web_browser_continuations.$inferSelect;
@@ -713,6 +714,10 @@ const idleReservation = {
   reservation_expires_at: null,
 };
 
+export function isUtsRolloutRefusal(authority: BrowserAuthority): boolean {
+  return authority.state === 'ended' && authority.last_end_hash === UTS_ROLLOUT_REFUSED;
+}
+
 export function isBrowserStartRecovery(authority: BrowserAuthority, family?: 'uts'): boolean {
   return (
     authority.state === 'ended' &&
@@ -931,12 +936,14 @@ export async function consumeBrowserContinuation(
     | string
     | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
   replaceOperation?: string,
-  keep = false
+  conversionOwner?: string
 ): Promise<BrowserContinuation | undefined> {
-  // Match deletion's authority → continuation lock order; an absent proof rolls back the claim.
+  // Match deletion's user → authority → continuation lock order for owned conversions.
   const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
+  const keep = conversionOwner !== undefined;
   return db
     .transaction(async tx => {
+      if (keep && !(await continuationSubjectsAvailable(tx, conversionOwner))) return undefined;
       if (
         !(await reserveBrowserAuthority(
           expected.binding_hash,
@@ -955,6 +962,7 @@ export async function consumeBrowserContinuation(
         eq(web_browser_continuations.generation, expected.generation),
         eq(web_browser_continuations.kind, kind),
         gt(web_browser_continuations.expires_at, sql`now()`),
+        conversionOwner === undefined ? undefined : eq(web_browser_continuations.user_id, conversionOwner),
         ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
           ? [eq(web_browser_continuations.user_id, expected.user_id)]
           : [])
@@ -1165,7 +1173,8 @@ export async function publishBrowserAuthority(
         state: 'live',
         expires_at: new Date(authorityExpiry).toISOString(),
         ...(firstPublication ? { binding_expires_at: bindingExpiry.toISOString() } : {}),
-        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED || isBrowserStartRecovery(expected)
+        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED ||
+        isBrowserStartRecovery(expected) || isUtsRolloutRefusal(expected)
           ? { last_end_hash: null }
           : {}),
         ...idleReservation,
@@ -1267,7 +1276,7 @@ export async function retireBrowserAuthority(
   operation: string,
   secure: boolean,
   cookieHeader: string | null,
-  settlement: 'issuer_expiry' | 'confirmed'
+  settlement: 'issuer_expiry' | 'confirmed' | 'rollout_refusal'
 ): Promise<readonly string[] | null> {
   const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
   if (!parsed?.bindings.has(expected.binding_hash)) return null;
@@ -1283,7 +1292,7 @@ export async function retireBrowserAuthority(
       credential_hash: null,
       expires_at: deadline(COOKIE_LIFETIME_SECONDS),
       ...idleReservation,
-      last_end_hash: hash(operation),
+      last_end_hash: settlement === 'rollout_refusal' ? UTS_ROLLOUT_REFUSED : hash(operation),
     })
     .where(
       and(
@@ -1291,10 +1300,16 @@ export async function retireBrowserAuthority(
         settlement === 'issuer_expiry'
           ? lte(web_browser_authorities.expires_at, sql`now()`)
           : undefined,
-        or(
-          eq(web_browser_authorities.reservation_action, 'end'),
-          eq(web_browser_authorities.reservation_action, 'end_all')
-        )
+        settlement === 'rollout_refusal'
+          ? and(
+              eq(web_browser_authorities.family, 'uts'),
+              eq(web_browser_authorities.reservation_action, 'issue'),
+              gt(web_browser_authorities.reservation_expires_at, sql`now()`)
+            )
+          : or(
+              eq(web_browser_authorities.reservation_action, 'end'),
+              eq(web_browser_authorities.reservation_action, 'end_all')
+            )
       )
     )
     .returning({ generation: web_browser_authorities.generation });
@@ -1346,6 +1361,21 @@ export async function deleteUserBrowserAuthorities(
     })
     .where(eq(web_browser_authorities.user_id, userId))
     .returning({ binding: web_browser_authorities.binding_hash });
+  await connection
+    .update(web_browser_authorities)
+    .set(idleReservation)
+    .where(and(
+      eq(web_browser_authorities.reservation_action, 'issue'),
+      eq(web_browser_authorities.reservation_rotated, false),
+      sql`exists (
+        select 1 from ${web_browser_continuations}
+        where ${web_browser_continuations.user_id} = ${userId}
+          and ${web_browser_continuations.kind} = 'conversion'
+          and ${web_browser_continuations.binding_hash} = ${web_browser_authorities.binding_hash}
+          and ${web_browser_continuations.generation} = ${web_browser_authorities.generation}
+          and ${web_browser_continuations.facts}->>'claim_hash' = ${web_browser_authorities.reservation_hash}
+      )`
+    ));
   await connection.delete(web_browser_continuations).where(
     or(
       eq(web_browser_continuations.user_id, userId),

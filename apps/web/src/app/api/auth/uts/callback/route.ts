@@ -24,6 +24,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  retireBrowserAuthority,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -111,7 +112,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         'issue',
         { pending: operation, onClaim: row => (scopeMatches(row) ? operation : null) },
         undefined,
-        conversion !== undefined
+        expectedSubject
       );
       if (consumed === undefined) {
         const pending = await readBrowserContinuation(state, kind);
@@ -227,8 +228,27 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     case 'stage_refused': {
+      let legacyCookies: readonly string[] = [];
       if (claim !== undefined) {
-        await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+        const owner = claim.authority.family === 'uts' ? claim.authority.user_id : null;
+        const stillEligible =
+          owner === null ||
+          (owner !== outcome.userId &&
+            (await utsBrowserSessionServesAccount(stage, (await findUserById(owner)) ?? null)));
+        if (stillEligible === null) {
+          return browserSessionResponse({ status: 503, text: 'Could not check your sign-in.' });
+        }
+        if (stillEligible) {
+          await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+        } else {
+          const retired = await retireBrowserAuthority(
+            claim.authority, claim.operation, secure, cookieHeader, 'rollout_refusal'
+          ).catch(() => null);
+          if (retired === null) {
+            return browserSessionResponse({ status: 503, text: 'Could not check your sign-in.' });
+          }
+          legacyCookies = retired;
+        }
       }
       await recordAuthEvent(audit, {
         action: 'auth.sign_in',
@@ -238,8 +258,14 @@ export async function GET(request: NextRequest): Promise<Response> {
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: 303,
-        location: `${setup.appOrigin}/users/sign_in?${new URLSearchParams({ callbackPath: outcome.returnTo })}`,
-        setCookies: [...outcome.setCookies],
+        location: `${setup.appOrigin}/users/sign_in?${new URLSearchParams({ entry: 'legacy', callbackPath: outcome.returnTo })}`,
+        setCookies: [
+          ...outcome.setCookies,
+          ...legacyCookies,
+          ...(cookieValues(cookieHeader, setup.cookies.session).length === 0
+            ? []
+            : [clearedCookie(setup, setup.cookies.session)]),
+        ],
       });
     }
     case 'retry':

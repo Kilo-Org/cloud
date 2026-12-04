@@ -148,20 +148,24 @@ async function verifiedScopedUtsBrowser(cookieHeader: string | null): Promise<bo
   }
 }
 
-/** The verified answer: a bare UTS session cookie, or a scoped authority of the UTS family. */
+/**
+ * Whether the browser is bound to the UTS family: a bare UTS session cookie, or a scoped authority
+ * whose verified family is `uts` (live, ended, expired or missing credential). The scoped cookie
+ * name is shared with legacy NextAuth publications, so only the read family can decide.
+ */
 export async function hasVerifiedUtsBrowser(cookieHeader: string | null): Promise<boolean> {
   return hasUtsSessionCookie(cookieHeader) || (await verifiedScopedUtsBrowser(cookieHeader));
 }
 
 /**
- * Whether a new UTS start may be minted (design §4.1): the ramp decision, or an established UTS
- * browser. The scoped authority's verified family counts (a scoped UTS reauth), a legacy NextAuth
- * scoped marker does not; at `off` a marker alone starts nothing.
+ * Whether a new UTS start may be minted: the ramp decision, or a browser already bound to the UTS
+ * family (live, ended, expired or missing credential). A legacy NextAuth scoped marker is not
+ * bound. Binding a dead handle is harmless: the exchange replaces it, and refusals still happen
+ * before the exchange.
  */
 export async function startIsAdmitted(
   stage: BrowserSignInStage,
-  input: StageInput,
-  explicitReauth: boolean
+  input: StageInput
 ): Promise<boolean> {
   // Only the UTS-browser precedence is suppressed; the bucket is still this browser's.
   const bucket = readSignInBucket(input.cookieHeader, input.bucketHeader ?? null);
@@ -174,10 +178,7 @@ export async function startIsAdmitted(
     },
     false
   );
-  if (decision.kind === 'in') return true;
-  if (!(await hasVerifiedUtsBrowser(input.cookieHeader))) return false;
-  // At off/invalid the browser is already signed in; only an explicit reauth starts a new flow.
-  return stage.kind === 'off' || stage.kind === 'invalid' ? explicitReauth : true;
+  return decision.kind === 'in' || (await hasVerifiedUtsBrowser(input.cookieHeader));
 }
 
 /** Which page this browser gets. Undecided and refused both keep the NextAuth sign-in. */
@@ -281,19 +282,17 @@ export async function utsBrowserSessionServesAccount(
 }
 
 /**
- * Whether the callback may publish a new UTS session for this account. `off` and an invalid stage
- * publish a reauth only (a rollback must not sign a live UTS browser out); any other sign-in
- * publishes nothing there. `internal` requires the internal tester even for a reauth, because a
- * browser scoped before the cohort shrank must not re-publish a session the read backstop would
- * immediately end. The percentage stages and `complete` publish for the account UTS authenticated.
+ * Whether the callback may publish a new UTS session for this account. Every callback that reaches
+ * publication was started for a browser the ramp or its UTS binding admitted, so a rollback never
+ * discards a valid flow; `internal` still requires the internal tester. The legacy NextAuth family
+ * never reaches here.
  */
 export async function utsCallbackMayPublish(
   stage: BrowserSignInStage,
-  user: Pick<User, 'id' | 'google_user_email'> | null,
-  reauth: boolean
+  user: Pick<User, 'id' | 'google_user_email'> | null
 ): Promise<boolean> {
-  if (stage.kind === 'off' || stage.kind === 'invalid') return reauth;
-  return utsPublicationAdmitsAccount(stage, user);
+  if (stage.kind !== 'internal') return true;
+  return internalAccountEligible(user);
 }
 
 /**

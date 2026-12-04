@@ -80,12 +80,6 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
-  // The reset route clears a stale UTS cookie and returns here. Force the NextAuth form: the
-  // browser's UTS session was ended or refused, so another UTS entry would only rotate a dead
-  // handle.
-  if (params.uts_reset === '1')
-    return NextAuthSignInPage({ searchParams: Promise.resolve(params) });
-
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
   const entry = await utsSignInEntry(
@@ -95,15 +89,13 @@ export default async function SignInPage({
   );
   if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
 
-  // The family hint is not a session. Only the actual UTS read may redirect a signed-in browser
-  // into the app; a dead handle goes to the reset route, which clears the cookie and shows the
-  // sign-in form. An explicit reauth or the stage-0 opt-in skips this branch.
+  // The family binding chooses the UTS surface; only the live read may redirect a signed-in
+  // browser into the app. A bound but dead handle renders the UTS entry below: the next sign-in
+  // rotates it, and the previous handle is retired by the authority publication on success. No
+  // GET clears a cookie. An explicit reauth or the stage-0 opt-in skips the redirect.
   if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
-    if (state.status === 'ended' || state.status === 'signed_out' || state.status === 'refused') {
-      redirect('/api/auth/uts/reset');
-    }
   }
 
   const hint = signInRoutingHintFromSearch(params);

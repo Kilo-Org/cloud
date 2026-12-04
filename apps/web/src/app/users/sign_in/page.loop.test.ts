@@ -43,43 +43,33 @@ beforeEach(() => {
   mockRedirect.mockClear();
 });
 
-const signedInHint = { surface: 'uts', internal: false, alreadySignedIn: true } as const;
+const boundHint = { surface: 'uts', internal: false, alreadySignedIn: true } as const;
 
-describe('a stale UTS handle cannot loop', () => {
+async function expectUtsEntry(): Promise<void> {
+  await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+    /^redirect:\/api\/auth\/uts\/start\?/
+  );
+  expect(mockRedirect).not.toHaveBeenCalledWith('/users/after-sign-in');
+}
+
+describe('a bound but dead UTS handle stays on the UTS entry', () => {
   it.each(['off', 'internal', '10', '100'])(
-    'sends an ended handle at stage %s to the reset route, never the app',
+    'renders the UTS entry at stage %s without redirecting to the app',
     async () => {
-      mockEntry.mockResolvedValue(signedInHint);
+      mockEntry.mockResolvedValue(boundHint);
       mockBrowserState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
-      await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
-        'redirect:/api/auth/uts/reset'
-      );
+      await expectUtsEntry();
     }
   );
 
-  it.each(['signed_out', 'refused'] as const)(
-    'sends a %s session to the reset route',
-    async status => {
-      mockEntry.mockResolvedValue(signedInHint);
-      mockBrowserState.mockResolvedValue({ status });
-      await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
-        'redirect:/api/auth/uts/reset'
-      );
-    }
-  );
-
-  it('renders the NextAuth form on the reset landing without another redirect', async () => {
-    mockEntry.mockResolvedValue(signedInHint);
-    mockBrowserState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({ uts_reset: '1' }) })
-    );
-    expect(html).toContain('<h1>Welcome.</h1>');
-    expect(mockRedirect).not.toHaveBeenCalled();
+  it.each(['signed_out', 'refused'] as const)('renders the UTS entry for a %s read', async status => {
+    mockEntry.mockResolvedValue(boundHint);
+    mockBrowserState.mockResolvedValue({ status });
+    await expectUtsEntry();
   });
 
-  it('redirects a live UTS session into the app', async () => {
-    mockEntry.mockResolvedValue(signedInHint);
+  it('redirects only a live UTS session into the app', async () => {
+    mockEntry.mockResolvedValue(boundHint);
     mockBrowserState.mockResolvedValue({
       status: 'signed_in',
       family: 'uts',
@@ -89,5 +79,15 @@ describe('a stale UTS handle cannot loop', () => {
     await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
       'redirect:/users/after-sign-in'
     );
+  });
+
+  it('renders the NextAuth form for an unbound browser at off', async () => {
+    mockEntry.mockResolvedValue({ surface: 'nextauth' });
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({}) })
+    );
+    expect(html).toContain('<h1>Welcome.</h1>');
+    expect(mockBrowserState).not.toHaveBeenCalled();
+    expect(mockRedirect).not.toHaveBeenCalled();
   });
 });

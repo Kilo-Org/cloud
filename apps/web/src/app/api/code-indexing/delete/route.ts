@@ -13,11 +13,13 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import * as z from 'zod';
 import { INVALID_JSON, readJsonBody } from '@/lib/invalid-json-body';
 import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import {
   CodebaseIndexingDeleteRequestSchema,
   deleteCodeIndexFiles,
@@ -49,12 +51,28 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    // Only the organization is read before the gates, to bind a UTS token; the file list is
+    // validated after them, where the tRPC adapter validated it.
+    const bodyOrganizationId = z
+      .uuid()
+      .nullable()
+      .optional()
+      .safeParse(
+        typeof body === 'object' && body !== null && 'organizationId' in body
+          ? body.organizationId
+          : undefined
+      );
+    const uts = codeIndexingUtsRoute(
+      'delete',
+      bodyOrganizationId.success ? bodyOrganizationId.data : null
+    );
     const auth = await readContextAuth({
       headersList: request.headers,
       requestPathname: request.nextUrl.pathname,
+      ...(uts && { uts }),
     });
     // Keep the selected session's refusal; tRPC error mapping loses its response headers.
-    if (auth.utsBrowserRefusal === true && auth.authFailedResponse) {
+    if ((auth.utsBrowserRefusal === true || auth.utsRefusal) && auth.authFailedResponse) {
       return auth.authFailedResponse;
     }
     const refusal = contextAuthRefusal(auth, request.headers);

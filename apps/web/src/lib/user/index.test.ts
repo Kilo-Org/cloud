@@ -342,9 +342,19 @@ const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+  // Both apps install the Bouncer auth in `instrumentation.ts`; tests do the same, so a signup
+  // call carries its route's token instead of failing locally with `sts_token_unavailable`.
+  globalThis.__kilocodeBouncerAuth = {
+    headers: async ({ scope }) => ({
+      'x-kilo-caller': 'kilocode-app',
+      authorization: `Bearer token-for-${scope}`,
+    }),
+    refused: () => undefined,
+  };
 });
 
 afterEach(() => {
+  globalThis.__kilocodeBouncerAuth = undefined;
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
 });

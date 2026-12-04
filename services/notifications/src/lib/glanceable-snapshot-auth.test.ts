@@ -88,6 +88,32 @@ describe('glanceableSnapshotAuth', () => {
     ['unset', undefined],
     ['empty', ''],
     ['legacy', 'legacy'],
+    ['unknown', 'secrets-store'],
+  ] as const)(
+    'sends STS in production whatever the switch is: %s',
+    async (_label, GLANCEABLE_SNAPSHOT_SENDER_AUTH) => {
+      const STS = mintBinding(issue);
+      const internal = storeSecret(SECRET);
+      const env = authEnv({
+        WORKER_ENV: 'production',
+        GLANCEABLE_SNAPSHOT_SENDER_AUTH,
+        STS,
+        INTERNAL_API_SECRET: internal,
+      });
+
+      expect(await glanceableSnapshotAuth(env, WEB_PRODUCTION_ORIGIN, lifetime())).toEqual({
+        kind: 'headers',
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [GLANCEABLE_SNAPSHOT_READ] });
+      expect(internal.get).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+    ['legacy', 'legacy'],
   ])(
     'sends the internal secret and never mints when the switch is %s',
     async (_label, GLANCEABLE_SNAPSHOT_SENDER_AUTH) => {

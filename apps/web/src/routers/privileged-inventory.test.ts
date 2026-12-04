@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { ZodEnum } from 'zod';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -1121,9 +1122,12 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         continue;
       }
       for (const schema of schemas) {
-        const parsed = schema.safeParse(sample);
-        if (!parsed.success || parsed.data !== sample)
-          problems.push(`${route}: ${field} transforms its value`);
+        for (const candidate of schema instanceof ZodEnum ? schema.options : [sample]) {
+          const parsed = schema.safeParse(candidate);
+          if (!parsed.success || parsed.data !== candidate) {
+            problems.push(`${route}: ${field} transforms its value`);
+          }
+        }
       }
     }
 

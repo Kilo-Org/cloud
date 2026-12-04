@@ -55,8 +55,8 @@ export type BouncerTokenRead = (
  * now takes one STS call and no Vercel exchange (readiness never exchanges or writes anything), and
  * `skipJitter`, a one-shot request that the next first-mint jitter decision consumes (it skips that
  * jitter, or ends one already running), however long the exchange before it takes: a call that
- * waits for its token in `sts` has no legacy fallback, so its mint must not sit out a 0 to 2 s
- * jitter. The request also clears when that mint settles.
+ * waits for its token has no fallback (a call without it is refused), so its mint must not sit
+ * out a 0 to 2 s jitter. The request also clears when that mint settles.
  */
 export type BouncerTransport = {
   read: BouncerTokenRead;

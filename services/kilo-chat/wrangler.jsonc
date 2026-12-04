@@ -13,7 +13,6 @@
   "dev": { "port": 8808 },
   "vars": {
     "WORKER_ENV": "production",
-    "INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "R2_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "R2_BUCKET_NAME": "kilo-chat-media",

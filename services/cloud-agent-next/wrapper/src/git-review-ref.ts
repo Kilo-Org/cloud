@@ -66,6 +66,28 @@ function longGitOptions(
   };
 }
 
+/**
+ * A review checkout materializes the working tree of a blobless clone. Git
+ * downloads the missing blobs through a promisor fetch that prints transfer
+ * progress only when attached to a terminal, so under the wrapper's pipe the
+ * command stays silent for the whole download: silence is not a health signal
+ * here. Only the wall-clock bound applies, and it stays below the shared
+ * clone/checkout budget so a stuck checkout reports its own subtype.
+ */
+function reviewCheckoutOptions(
+  workspacePath: string,
+  signal: AbortSignal | undefined,
+  onProgress: ((message: string) => void) | undefined,
+  prefix: string
+): ProcessOptions {
+  return {
+    cwd: workspacePath,
+    hardTimeoutMs: LONG_GIT_COMMAND_HARD_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
+    onOutput: gitProgressReporter(onProgress, prefix),
+  };
+}
+
 function isMissingRemoteRef(result: ExecResult): boolean {
   return MISSING_REMOTE_REF_PATTERN.test(result.stderr);
 }
@@ -99,7 +121,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
 
   const checkoutResult = await options.runGit(
     ['checkout', '--progress', '-B', options.branchName, 'FETCH_HEAD'],
-    longGitOptions(
+    reviewCheckoutOptions(
       options.workspacePath,
       options.signal,
       options.onProgress,

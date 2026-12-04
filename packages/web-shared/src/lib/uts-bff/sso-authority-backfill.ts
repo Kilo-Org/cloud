@@ -100,7 +100,10 @@ export async function backfillSsoAuthority({
           .select({ subject: versions.subject })
           .from(versions)
           .where(
-            and(eq(versions.stream, 'organization'), eq(versions.subject, candidate.id.toLowerCase()))
+            and(
+              eq(versions.stream, 'organization'),
+              eq(versions.subject, candidate.id.toLowerCase())
+            )
           );
         if (synced) return false;
         await enqueueSsoAuthority(tx, candidate.id, {

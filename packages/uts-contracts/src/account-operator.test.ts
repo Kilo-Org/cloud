@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { createUtsAccountOperator } from './account-operator';
 import type { AccountImportRequest } from './subjects';
 
@@ -116,4 +117,49 @@ it('fails the signup lookup closed at two seconds even while minting the service
   } finally {
     deadline.mockRestore();
   }
+});
+
+describe('account retirement', () => {
+  const subject = 'uts_abcdefghijklmnopqrstuvwxyz';
+
+  function retiring(answer: (operationId: string) => Response) {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = z.object({ operation_id: z.string() }).parse(JSON.parse(String(init?.body)));
+      return answer(body.operation_id);
+    });
+    const mint = vi.fn().mockResolvedValue('synthetic-token');
+    return { ...createUtsAccountOperator({ issuer, mint, fetchImpl }), fetchImpl, mint };
+  }
+
+  it('sends the account deletion with the revoke scope and confirms its own operation', async () => {
+    const account = retiring(id => Response.json({ outcome: 'applied', operation_id: id }));
+    expect(await account.retireAccount(subject, 'admin:operator')).toEqual({ outcome: 'applied' });
+    expect(account.mint).toHaveBeenCalledWith({ audience: 'uts', scope: 'uts:subjects.revoke' });
+    const [url, init] = account.fetchImpl.mock.calls[0];
+    expect(url).toHaveProperty('href', 'http://127.0.0.1:5151/internal/subjects/revoke');
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      subject,
+      reason: 'account_deleted',
+      actor: 'admin:operator',
+      source_version: 0,
+    });
+  });
+
+  it('never confirms another operation, and passes a refusal through', async () => {
+    const other = retiring(() =>
+      Response.json({ outcome: 'applied', operation_id: '00000000-0000-4000-8000-000000000000' })
+    );
+    expect(await other.retireAccount(subject, 'admin:operator')).toEqual({
+      outcome: 'unavailable',
+    });
+    const refused = retiring(() =>
+      Response.json({ outcome: 'refused', error: 'reason_not_allowed' }, { status: 409 })
+    );
+    expect(await refused.retireAccount(subject, 'admin:operator')).toEqual({
+      outcome: 'refused',
+      error: 'reason_not_allowed',
+    });
+    const down = retiring(() => new Response(null, { status: 503 }));
+    expect(await down.retireAccount(subject, 'admin:operator')).toEqual({ outcome: 'unavailable' });
+  });
 });

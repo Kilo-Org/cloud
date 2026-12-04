@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { UTS_CREATED_ACCOUNT_ID } from '@kilocode/uts-contracts';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { setAdminAuditTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -94,5 +95,36 @@ export const adminUtsAccountRouter = createTRPCRouter({
         });
       }
       return result;
+    }),
+  retireUtsOnlyAccount: canaryProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.retire' } })
+    .input(accountInput)
+    .mutation(async ({ ctx, input }) => {
+      // Only an account a UTS sign-in created: no Web user id has this form, so a Web account
+      // can never be deleted here.
+      if (!UTS_CREATED_ACCOUNT_ID.test(input.userId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only an account that UTS created (uts_ followed by 26 characters) can be retired.',
+        });
+      }
+      setAdminAuditTarget({ type: 'user', id: input.userId });
+      const result = await utsAccountOperator.retireAccount(input.userId, `admin:${ctx.user.id}`);
+      switch (result.outcome) {
+        case 'applied':
+        case 'already_applied':
+        case 'no_subject':
+          return { outcome: result.outcome };
+        case 'refused':
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: `UTS refused the retirement: ${result.error}.`,
+          });
+        case 'unavailable':
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'UTS did not confirm the retirement. Retrying is safe.',
+          });
+      }
     }),
 });

@@ -4,6 +4,7 @@ import {
   CloudflareDeployTokenRevokeResultSchema,
   type CloudflareDeployTokenResult,
 } from '@kilocode/sts-contracts';
+import { decodeJwt } from 'jose';
 import {
   afterAll,
   afterEach,
@@ -214,7 +215,7 @@ type FakeCloudflare = {
   setExpirySkewMs: (ms: number) => void;
   /** The next answers to a create leave out `expires_on`. */
   setOmitExpiry: (on: boolean) => void;
-  manager: { reads: URL[]; removeCredential: () => void };
+  manager: { reads: URL[]; loginBodies: unknown[]; removeCredential: () => void };
 };
 
 /**
@@ -228,6 +229,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   const scripts: FakeScript[] = [];
   const routes = new Map<string, FakeRoute[]>();
   const reads: URL[] = [];
+  const loginBodies: unknown[] = [];
   let createStatus = 200;
   let deleteStatus = 200;
   let listStatus = 200;
@@ -247,6 +249,8 @@ function installFakes(github: TestProvider): FakeCloudflare {
     );
     if (url.origin === 'https://manager.sts-test.invalid') {
       if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        const raw = init?.body;
+        loginBodies.push(typeof raw === 'string' ? JSON.parse(raw) : null);
         return Response.json({ accessToken: 'manager-access-token', expiresIn: 600 });
       }
       if (url.pathname === '/api/v4/secrets') {
@@ -425,6 +429,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
     },
     manager: {
       reads,
+      loginBodies,
       removeCredential: () => {
         credentialPresent = false;
       },
@@ -740,6 +745,19 @@ describe('mint', () => {
     expect(cloudflare.manager.reads).toHaveLength(1);
     expect(cloudflare.manager.reads[0].searchParams.get('secretPath')).toBe(MINTING_FOLDER);
     expect(cloudflare.manager.reads[0].searchParams.get('recursive')).toBe('false');
+
+    // That read logs in as the dedicated minting identity, not the refresher.
+    expect(cloudflare.manager.loginBodies).toHaveLength(1);
+    const login = cloudflare.manager.loginBodies[0];
+    if (typeof login !== 'object' || login === null || !('jwt' in login)) {
+      throw new Error('login body did not carry a JWT');
+    }
+    expect(login).toMatchObject({ identityId: 'test-minting-identity-id' });
+    expect(decodeJwt(String(login.jwt))).toMatchObject({
+      iss: `${config.issuer}/manager-auth`,
+      aud: 'https://manager.sts-test.invalid/identities/test-minting-identity-id',
+      sub: 'sts:staging:minting',
+    });
 
     const events = await tokenEvents();
     expect(events.map(event => event.type)).toEqual(['ai.kilo.sts.deploy_token.minted']);

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle.signer/migrations';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/signer-schema';
-import { readConfig, type Env, type ManagerLoginClaims } from '../env';
+import { readConfig, type Env, type ManagerLoginClaims, type ManagerPrincipal } from '../env';
 
 type SignerDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -44,8 +44,11 @@ const MAX_ASSERTION_CLOCK_DRIFT_SECONDS = 5;
 const ManagerAssertionIdentitySchema = z.strictObject({
   jti: z.uuid(),
   issuedAt: z.int().nonnegative(),
+  /** The identity whose login claims the JWT carries; absent means the refresher's. */
+  principal: z.enum(['refresher', 'minting']).default('refresher'),
 });
-type ManagerAssertionIdentity = z.infer<typeof ManagerAssertionIdentitySchema>;
+/** Callers may omit `principal`; the schema supplies the refresher's. */
+type ManagerAssertionIdentity = z.input<typeof ManagerAssertionIdentitySchema>;
 
 type SigningState = { key: CryptoKey; kid: string; jwks: ManagerJwks };
 
@@ -61,16 +64,21 @@ const StoredSigningKeySchema = z.strictObject({
 /**
  * Holds the ECDSA P-256 key STS logs in to the manager with (design 4.2, 4.4). The key is generated
  * here and its private half never leaves this object; only the public half is served, at a key-set
- * URL of its own. Only the signing and JWKS RPCs are public; no caller reaches the signing key.
+ * URL of its own. It signs the login JWT of both manager identities: the refresher's, and the
+ * deploy-token object's `minting` one (README "Cloudflare deploy tokens"). Only the signing and
+ * JWKS RPCs are public; no caller reaches the signing key.
  */
 export class SignerDO extends DurableObject<Env> {
-  readonly #login: ManagerLoginClaims;
+  readonly #logins: Record<ManagerPrincipal, ManagerLoginClaims>;
   readonly #db: SignerDatabase;
   #signing: SigningState | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.#login = readConfig(env).manager.login;
+    const config = readConfig(env);
+    // Both logins from the first deploy that sets MINTING_MANAGER_IDENTITY_ID, before any deploy
+    // switches the deploy-token read to it (README "Cloudflare deploy tokens").
+    this.#logins = { refresher: config.manager.login, minting: config.minting.login };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
@@ -78,10 +86,10 @@ export class SignerDO extends DurableObject<Env> {
     });
   }
 
-  /** A login JWT with the exact issuer, audience and subject this environment's identity trusts. */
+  /** A login JWT for the refresher identity, with the exact claims it trusts. */
   async signManagerToken(): Promise<string> {
     const signing = this.#requireSigning();
-    return await this.#managerJwt(signing)
+    return await this.#managerJwt(signing, this.#logins.refresher)
       .setJti(crypto.randomUUID())
       .setIssuedAt()
       .setExpirationTime(`${LOGIN_JWT_LIFETIME_SECONDS}s`)
@@ -90,13 +98,13 @@ export class SignerDO extends DurableObject<Env> {
 
   /** Identical claims on retries, even if the first result was signed and then lost. */
   async signManagerAssertion(identity: ManagerAssertionIdentity): Promise<string> {
-    const { jti, issuedAt } = ManagerAssertionIdentitySchema.parse(identity);
+    const { jti, issuedAt, principal } = ManagerAssertionIdentitySchema.parse(identity);
     const now = Math.floor(Date.now() / 1000);
     if (Math.abs(now - issuedAt) > MAX_ASSERTION_CLOCK_DRIFT_SECONDS) {
       throw new RangeError('manager assertion issuedAt is outside the signing window');
     }
     const signing = this.#requireSigning();
-    return await this.#managerJwt(signing)
+    return await this.#managerJwt(signing, this.#logins[principal])
       .setJti(jti)
       .setIssuedAt(issuedAt)
       .setExpirationTime(issuedAt + LOGIN_JWT_LIFETIME_SECONDS)
@@ -107,12 +115,12 @@ export class SignerDO extends DurableObject<Env> {
     return this.#requireSigning().jwks;
   }
 
-  #managerJwt(signing: SigningState): SignJWT {
+  #managerJwt(signing: SigningState, login: ManagerLoginClaims): SignJWT {
     return new SignJWT({})
       .setProtectedHeader({ alg: ALGORITHM, kid: signing.kid, typ: 'JWT' })
-      .setIssuer(this.#login.issuer)
-      .setAudience(this.#login.audience)
-      .setSubject(this.#login.subject);
+      .setIssuer(login.issuer)
+      .setAudience(login.audience)
+      .setSubject(login.subject);
   }
 
   #requireSigning(): SigningState {

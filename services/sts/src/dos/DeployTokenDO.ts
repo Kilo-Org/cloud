@@ -63,7 +63,13 @@ import {
   type CloudflareDeployPins,
 } from '../constants';
 import * as schema from '../db/deploy-token-schema';
-import { readConfig, type Env, type StsConfig } from '../env';
+import {
+  readConfig,
+  type Env,
+  type ManagerConfig,
+  type ManagerPrincipal,
+  type StsConfig,
+} from '../env';
 import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
@@ -71,6 +77,20 @@ import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../poli
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
+
+/**
+ * The login the `/ci/minting` read uses. Its own `minting` identity only while its mode is `on`;
+ * until then the refresher's, so staging the id and flipping the mode are separate deploys and
+ * either order of version skew keeps minting working (README "Cloudflare deploy tokens").
+ */
+export function mintingLogin(config: StsConfig): {
+  manager: ManagerConfig;
+  principal: ManagerPrincipal;
+} {
+  return config.mintingIdentityMode === 'on'
+    ? { manager: config.minting, principal: 'minting' }
+    : { manager: config.manager, principal: 'refresher' };
+}
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -278,7 +298,8 @@ class WindowCheckFailure extends Error {
 
 /**
  * One object per environment (design 6.1 job 3, 4.4): it mints Cloudflare account API tokens for
- * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, keeps one row per token
+ * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, read as its own `minting`
+ * manager identity (README "Cloudflare deploy tokens"), keeps one row per token
  * with its owner (never the token or the credential), enforces each workload's active and hourly
  * limits, deletes tokens on revoke and at expiry, and owns the `sts:<environment>:deploy-tokens`
  * audit stream. A token is returned only with its `deploy_token.minted` row committed; one STS
@@ -298,6 +319,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #db: DeployTokenDatabase;
   readonly #audit: AuditLog;
   readonly #stream: string;
+  /** The `/ci/minting` read's client: the minting identity only while its mode is `on`. */
   readonly #manager: InfisicalClient;
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
@@ -321,7 +343,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
-    this.#manager = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
+    const minting = mintingLogin(config);
+    this.#manager = new InfisicalClient(minting.manager, () =>
+      signManagerAssertion(env, config, minting.principal)
+    );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
       const hold = this.#db

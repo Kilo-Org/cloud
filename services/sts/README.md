@@ -427,6 +427,8 @@ at the start of each entry.
 | `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
 | `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
+| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token object reads `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the deploy-token object logs in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
 | `MIGRATION_PROXY_AUDIENCE` | The audience a GitHub job's token for the migration proxy carries, `https://migration-proxy.kiloapps.io` (staging `https://migration-proxy-staging.kiloapps.io`); only `attestGithubRun` verifies with it ([Migration run attestation](#migration-run-attestation)). Empty: this environment attests no run. Must differ from `STS_ISSUER`. |
@@ -1969,9 +1971,10 @@ object:
    its slot as a `pending` row, and the object sets its alarm to the row's budget end: if the
    object stops during the creation, the alarm ends the row as an `unknown` outcome (step 5).
 2. Reads the minting credential: `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of its own
-   environment, with `GET /api/v4/secrets` for that folder alone (`recursive=false`), as the STS
-   identity. It keeps the value in memory only, for 4 minutes (a rotation reaches it within 4
-   minutes) or until Cloudflare answers 401 or 403 to it.
+   environment, with `GET /api/v4/secrets` for that folder alone (`recursive=false`), as its own
+   `minting` identity (`MINTING_MANAGER_IDENTITY_ID`), not the refresher. It keeps the value in
+   memory only, for 4 minutes (a rotation reaches it within 4 minutes) or until Cloudflare answers
+   401 or 403 to it.
 3. Calls `POST /accounts/<CF_DEPLOY_ACCOUNT_ID>/tokens` with `name`
    `sts-<environment>-<workload>-<run id>-<row>`, the policies above, `not_before` now and
    `expires_on` now plus `ttlSeconds`, whole seconds
@@ -2091,17 +2094,20 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 The minting token's `Workers Scripts Write` covers the script list and its zone `Workers Routes
 Write` the route list.
 
-**Minting credential.** Only `DeployTokenDO` reads `/ci/minting`. The refresher drops every entry
-in `/ci/minting` and below from its `/ci` read before it stores or resolves anything, a bundle
-resolves only `/ci/<workload>` (a GitHub workload is named `ci-<job>`, so never `minting`) and
-`/shared`, and the loader refuses `CLOUDFLARE_MINTING_TOKEN` in any policy's `secrets`. The value
-is never written to storage, a log or an audit row: it lives in the object's memory and in the
-`Authorization` header of its Cloudflare calls. Error details carry status codes only, never a
-response body. Accepted: the refresher's recursive `/ci` read still receives the `/ci/minting`
-values over the wire (TLS to Infisical) and drops them in memory. An Infisical permission that
-keeps `/ci/minting` out of that read cannot coexist with the one STS identity that must also read
-`/ci/minting`, and a second identity only for the minting read would add a credential for no
-gain: both reads run in the same Worker.
+**Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
+`minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience
+`<MANAGER_BASE_URL>/identities/<that identity's id>`), never the refresher identity. The
+refresher's role carries a deny on `/ci/minting/**`, so its recursive `/ci` read no longer
+receives those values; it also drops every entry in `/ci/minting` and below from that read before
+it stores or resolves anything, a bundle resolves only `/ci/<workload>` (a GitHub workload is named
+`ci-<job>`, so never `minting`) and `/shared`, and the loader refuses `CLOUDFLARE_MINTING_TOKEN` in
+any policy's `secrets`. The value is never written to storage, a log or an audit row: it lives in
+the object's memory and in the `Authorization` header of its Cloudflare calls. Error details carry
+status codes only, never a response body. Both identities are served by the same `SignerDO` key
+set, and the minting identity's access token is cached in the deploy-token object alone. The login
+follows `MINTING_MANAGER_IDENTITY_MODE`: `SignerDO` prepares the minting login from the first deploy
+that sets `MINTING_MANAGER_IDENTITY_ID`, and the read keeps using the refresher's until a later
+deploy sets the mode to `on` ([cutover](#infisical-setup-per-environment)).
 
 **Audit.** On the `sts:<environment>:deploy-tokens` stream, with flat attributes and never a
 token value or the minting credential: `ai.kilo.sts.deploy_token.minted` (workload, identity,
@@ -2160,10 +2166,34 @@ first; the production deploy policy (step 5) follows the staging proof.
    once, never by name at runtime. While `CF_DEPLOY_ACCOUNT_ID` is set and the pins are empty, STS
    refuses every mint (`not_configured`); here both land in one change.
 4. **Infisical.** Store the minting token as `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of the
-   environment. The STS identity's `readValue` on `/ci/**` (the grant every GitHub policy needs,
-   [Infisical setup](#infisical-setup-per-environment)) covers it. No other identity, role or
-   person except the break-glass owner may read `/ci/minting`; the STS deploy job's identity reads
-   `/sts-deploy` only.
+   environment. The `minting` identity's `readValue` on `/ci/minting` covers it
+   ([Infisical setup](#infisical-setup-per-environment)); the refresher identity keeps the `/ci/**`
+   grant every GitHub policy needs with a deny on `/ci/minting/**`, so its recursive `/ci` read no
+   longer carries the value. No other identity, role or person except the break-glass owner may
+   read `/ci/minting`; the STS deploy job's identity reads `/sts-deploy` only. The deny lands only
+   after STS serves minting from `sts-minting-<environment>`, and is removed again before a
+   rollback to `MINTING_MANAGER_IDENTITY_MODE=off`: the zero-downtime order is below.
+
+   **Minting identity cutover.** No step may leave a login that the deployed `MINTING_*` pair does
+   not match, in either order of Worker versions:
+   1. Create `sts-minting-{staging,production}` with their roles, set
+      `MINTING_MANAGER_IDENTITY_ID` to the environment's id and keep
+      `MINTING_MANAGER_IDENTITY_MODE="off"`, then deploy. `SignerDO` now signs both logins; the
+      deploy-token object still logs in as the refresher, so a new or old `DeployTokenDO` works
+      against either `SignerDO` version and minting never stops.
+   2. Wait for step 1's deployment to converge on the live `SignerDO` instance (Cloudflare deferred
+      Durable Object updates can keep an active `SignerDO` on an older version or skip intermediate
+      deploys; verify in Cloudflare deployment status/logs that the step 1 version is serving
+      `SignerDO` before proceeding, and do not deploy step 2 while step 1 is still un-converged).
+   3. Only after `SignerDO` is confirmed on step 1's version, flip
+      `MINTING_MANAGER_IDENTITY_MODE="on"` and deploy. A new `DeployTokenDO` now logs in as
+      `sts-minting-<environment>` and reads `/ci/minting` with it; confirm a fresh mint succeeds
+      and the Infisical audit log shows `sts-minting-<environment>` reading `/ci/minting`, not the
+      refresher.
+   4. Only then apply the inverted `/ci/minting` deny to `sts-runtime-reader-<environment>`. To
+      roll back, restore that grant first, deploy `MINTING_MANAGER_IDENTITY_MODE="off"` and wait
+      for `DeployTokenDO` to converge before ever clearing `MINTING_MANAGER_IDENTITY_ID`: every
+      order of the two versions still has a working login.
 5. **STS.** `CF_DEPLOY_ACCOUNT_ID` and the pins went in with step 3, in one change with two
    throwaway proof policies. After the staging proof passed, the production deploy policy
    (`ci-deploy-bouncer`) lands in its own change and deploys. The proof policies were removed
@@ -2416,6 +2446,21 @@ https://infisical.com/docs/api-reference/endpoints/jwt-auth/login):
 | Subject | `sts:production:refresher` (staging: `sts:staging:refresher`) |
 | Access token TTL and max TTL | 600 seconds |
 
+The deploy-token object logs in as a second identity, `sts-minting-production` (staging:
+`sts-minting-staging`), and only for the `/ci/minting` read. It carries the same JWKS URL, issuer
+and token lifetimes; only its audience and subject differ:
+
+| Field | Value |
+|---|---|
+| Audience | `https://eu.infisical.com/identities/<the minting identity's id>` |
+| Subject | `sts:production:minting` (staging: `sts:staging:minting`) |
+
+Its project role grants `describeSecret` and `readValue` on `/ci/minting` of its own environment,
+and nothing else. The identity and `MINTING_MANAGER_IDENTITY_ID` deploy first with
+`MINTING_MANAGER_IDENTITY_MODE=off`; a second deploy flips the mode to `on` once the staging mint
+works, and the refresher's `/ci/minting` deny lands only after that
+([cutover](#infisical-setup-per-environment)).
+
 Every value is exact, with no `*`. STS signs the login JWT (2-minute lifetime, a fresh `jti`) with an
 ECDSA P-256 (`ES256`) key generated inside `SignerDO`; the private half never leaves that object.
 The key set is separate from any other STS signing material. To cut STS off at once, take the key
@@ -2432,10 +2477,12 @@ The identity's project role grants `describeSecret` and `readValue` on `/workloa
 `/shared/**` of its own environment in the `kilo` project, and no write. Infisical reads a value
 only with both: `readValue` requires `describeSecret` as well
 (https://infisical.com/docs/internals/permissions/project-permissions). Before the first GitHub
-policy reaches an environment, the role also grants both on `/ci/**` there. Without that grant the
+policy reaches an environment, the role also grants both on `/ci/**` there, and carries a deny on
+`/ci/minting/**` that keeps the minting credential out of its read. Without the `/ci/**` grant the
 `/ci` read fails: CI bundles in that environment stay empty or go stale, and every other bundle
-refreshes as usual. `/ci` holds only folders STS may read: the CI bundles (`/ci/ci-<job>`) and
-`/ci/minting`. The STS deploy job's own token lives outside it, under `/sts-deploy` (design 4.2).
+refreshes as usual. `/ci` holds the CI bundles (`/ci/ci-<job>`); `/ci/minting` belongs to the
+`sts-minting-<environment>` identity alone. The STS deploy job's own token lives outside it, under
+`/sts-deploy` (design 4.2).
 Before the first lease in an environment, the role also grants `dynamic-secrets` `lease` on
 `/dynamic/replica-read` there ([Database leases](#database-leases));
 the lease object uses the same identity and login subject as the refresher.

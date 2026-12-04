@@ -17,6 +17,19 @@ const BITBUCKET_REQUEST_TIMEOUT_MS = 30_000;
 const BITBUCKET_WEBHOOK_PAGE_LENGTH = 50;
 const BITBUCKET_MAX_WEBHOOK_PAGES = 10;
 const BITBUCKET_MAX_WEBHOOK_ITEMS = 200;
+const BITBUCKET_COMMENT_PAGE_LENGTH = 50;
+const BITBUCKET_MAX_COMMENT_PAGES = 50;
+const BITBUCKET_MAX_COMMENTS = 1_000;
+const BITBUCKET_COMMENT_PAGE_MAX_BYTES = 1_024 * 1_024;
+/**
+ * The Code Reviewer summary is the durable top-level comment the sandbox CLI
+ * writes as the workspace access token account. These are the same body and
+ * author checks the CLI applies to its own summary (bitbucket-review-cli.ts),
+ * so the read layer accepts exactly the comment the write layer owns.
+ */
+const BITBUCKET_SUMMARY_HEADING = '## Code Review Summary';
+const BITBUCKET_LEGACY_SUMMARY_MARKER = '<!-- kilo-review:bitbucket:pr:';
+const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
 
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:created',
@@ -179,6 +192,38 @@ const BitbucketWebhookPageSchema = z
   })
   .refine(page => page.values.length <= page.pagelen);
 
+/**
+ * One page of the pull-request comment collection. `values` is parsed
+ * leniently per entry because only a durable summary candidate needs its
+ * fields; every other comment, reply and inline finding is counted but
+ * otherwise ignored.
+ */
+const BitbucketCommentPageSchema = z
+  .object({
+    values: z.array(z.unknown()).max(BITBUCKET_COMMENT_PAGE_LENGTH),
+    next: z.string().min(1).max(4096).nullable().optional(),
+  })
+  .passthrough();
+
+const BitbucketCommentPayloadSchema = z
+  .object({
+    id: z.number().int().positive().optional(),
+    created_on: z.string().min(1).max(100).optional(),
+    updated_on: z.string().min(1).max(100).optional(),
+    deleted: z.boolean().optional(),
+    parent: z.unknown().nullable().optional(),
+    inline: z.unknown().nullable().optional(),
+    content: z
+      .object({ raw: z.string().max(BITBUCKET_COMMENT_PAGE_MAX_BYTES) })
+      .passthrough()
+      .optional(),
+    user: z
+      .object({ kind: z.string().min(1).max(100) })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
 export type BitbucketWorkspaceTarget = z.infer<typeof BitbucketWorkspaceTargetSchema>;
 export type BitbucketPullRequestRequest = z.infer<typeof BitbucketPullRequestRequestSchema>;
 export type BitbucketEnsureWebhookRequest = z.infer<typeof BitbucketEnsureWebhookRequestSchema>;
@@ -219,6 +264,20 @@ export type BitbucketCodeReviewFailureReason =
 
 export type BitbucketPullRequestResult =
   | { success: true; pullRequest: BitbucketPullRequestProjection }
+  | { success: false; reason: BitbucketCodeReviewFailureReason };
+
+/**
+ * The minimal evidence the web completion callback needs: which durable summary
+ * comment exists and when it was last updated. The body stays in this service,
+ * so no comment text leaves the broker.
+ */
+export type BitbucketCodeReviewSummary = {
+  commentId: number;
+  updatedAt: string;
+};
+
+export type BitbucketCodeReviewSummaryResult =
+  | { success: true; summary: BitbucketCodeReviewSummary | null }
   | { success: false; reason: BitbucketCodeReviewFailureReason };
 
 export type BitbucketWorkspaceWebhook = {
@@ -412,6 +471,73 @@ function validateWebhookNextLink(value: string, hooksEndpoint: string): string {
   return value;
 }
 
+/**
+ * A page link must stay on the exact comment collection it came from. The
+ * provider's opaque `next` value is accepted only when it names this origin,
+ * this path and the known page parameters, so a cursor cannot redirect the
+ * scan to another repository or workspace.
+ */
+function validateCommentNextLink(value: string, commentsEndpoint: string): string {
+  if (hasNonVisibleAscii(value)) {
+    throw new BitbucketCodeReviewProviderError('invalid_response');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+    decodeURIComponent(`${parsed.pathname}${parsed.search}`);
+  } catch {
+    throw new BitbucketCodeReviewProviderError('invalid_response');
+  }
+  if (
+    parsed.origin !== BITBUCKET_API_ORIGIN ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== '' ||
+    parsed.hash !== '' ||
+    parsed.pathname !== new URL(commentsEndpoint).pathname ||
+    parsed.href !== value
+  ) {
+    throw new BitbucketCodeReviewProviderError('invalid_response');
+  }
+  const page = parsed.searchParams.getAll('page');
+  const pageLengths = parsed.searchParams.getAll('pagelen');
+  if (
+    [...parsed.searchParams.keys()].some(name => name !== 'page' && name !== 'pagelen') ||
+    page.length > 1 ||
+    pageLengths.length > 1 ||
+    (page.length === 1 && !/^[1-9][0-9]*$/.test(page[0])) ||
+    (pageLengths.length === 1 &&
+      (!/^[1-9][0-9]*$/.test(pageLengths[0]) ||
+        Number(pageLengths[0]) > BITBUCKET_COMMENT_PAGE_LENGTH))
+  ) {
+    throw new BitbucketCodeReviewProviderError('invalid_response');
+  }
+  return value;
+}
+
+/**
+ * The durable summary is a non-deleted, top-level, non-inline comment authored
+ * by the workspace access token account whose body carries the summary heading
+ * or the legacy Bitbucket marker. This mirrors the CLI's own summary check, so
+ * another author's heading comment never counts as publication evidence.
+ */
+function isBitbucketReviewSummaryComment(
+  comment: z.infer<typeof BitbucketCommentPayloadSchema>
+): boolean {
+  if (comment.deleted === true) return false;
+  if (comment.parent !== undefined && comment.parent !== null) return false;
+  if (comment.inline !== undefined && comment.inline !== null) return false;
+  if (comment.user?.kind !== BITBUCKET_SUMMARY_AUTHOR_KIND) return false;
+  const body = comment.content?.raw;
+  if (typeof body !== 'string') return false;
+  const trimmed = body.trimStart();
+  return (
+    trimmed.startsWith(BITBUCKET_SUMMARY_HEADING) ||
+    trimmed.includes(BITBUCKET_LEGACY_SUMMARY_MARKER)
+  );
+}
+
 function mapAuthorizationFailure(
   authorization: Exclude<BitbucketWorkspaceAccessTokenAuthorizationResult, { status: 'available' }>
 ): { success: false; reason: BitbucketCodeReviewFailureReason } {
@@ -510,6 +636,107 @@ export class BitbucketCodeReviewService {
         destination: { ...destination, sha: resolvedDestinationSha },
         url: expectedUrl,
       },
+    };
+  }
+
+  /**
+   * Read the durable Code Reviewer summary for one pull request. The scan is
+   * complete or it fails: any unreadable page, malformed candidate timestamp or
+   * bound overflow answers `temporarily_unavailable`, so the caller records
+   * `unknown` instead of mistaking an incomplete read for a missing comment.
+   * Only the newest genuine summary candidate is returned, and its body never
+   * leaves this service.
+   */
+  async getCodeReviewSummary(
+    input: BitbucketPullRequestRequest
+  ): Promise<BitbucketCodeReviewSummaryResult> {
+    const parsed = BitbucketPullRequestRequestSchema.safeParse(input);
+    if (!parsed.success) return { success: false, reason: 'invalid_request' };
+    if (!this.repositoryMatchesWorkspace(parsed.data)) {
+      return { success: false, reason: 'repository_mismatch' };
+    }
+
+    const authorized = await this.authorizeWorkspace(parsed.data);
+    if (!authorized.success) return authorized;
+
+    const repositorySlug = parsed.data.repositoryFullName.slice(
+      parsed.data.workspaceSlug.length + 1
+    );
+    const commentsEndpoint = `${BITBUCKET_API_PREFIX}/repositories/${encodeURIComponent(parsed.data.workspaceSlug)}/${encodeURIComponent(repositorySlug)}/pullrequests/${parsed.data.pullRequestId}/comments`;
+    const visited = new Set<string>();
+    let endpoint: string | null = `${commentsEndpoint}?pagelen=${BITBUCKET_COMMENT_PAGE_LENGTH}`;
+    let commentCount = 0;
+    let newestSummary: { commentId: number; updatedAt: string; updatedAtMs: number } | null = null;
+
+    for (let page = 0; endpoint !== null; page += 1) {
+      if (page >= BITBUCKET_MAX_COMMENT_PAGES || visited.has(endpoint)) {
+        return { success: false, reason: 'temporarily_unavailable' };
+      }
+      visited.add(endpoint);
+
+      let payload: unknown;
+      try {
+        payload = await this.requestJson(
+          endpoint,
+          authorized.workspace.authorization.token,
+          {},
+          BITBUCKET_COMMENT_PAGE_MAX_BYTES
+        );
+      } catch (error) {
+        return this.mapProviderFailure(error, authorized.workspace.authorization);
+      }
+
+      const commentsPage = BitbucketCommentPageSchema.safeParse(payload);
+      if (!commentsPage.success) return { success: false, reason: 'temporarily_unavailable' };
+      if (commentCount + commentsPage.data.values.length > BITBUCKET_MAX_COMMENTS) {
+        return { success: false, reason: 'temporarily_unavailable' };
+      }
+      commentCount += commentsPage.data.values.length;
+
+      for (const value of commentsPage.data.values) {
+        const comment = BitbucketCommentPayloadSchema.safeParse(value);
+        if (!comment.success) return { success: false, reason: 'temporarily_unavailable' };
+        if (!isBitbucketReviewSummaryComment(comment.data)) continue;
+        if (comment.data.id === undefined || comment.data.updated_on === undefined) {
+          return { success: false, reason: 'temporarily_unavailable' };
+        }
+        const updatedAt = new Date(comment.data.updated_on);
+        const updatedAtMs = updatedAt.getTime();
+        if (!Number.isFinite(updatedAtMs)) {
+          return { success: false, reason: 'temporarily_unavailable' };
+        }
+        const candidate = {
+          commentId: comment.data.id,
+          updatedAt: updatedAt.toISOString(),
+          updatedAtMs,
+        };
+        if (
+          newestSummary === null ||
+          candidate.updatedAtMs > newestSummary.updatedAtMs ||
+          (candidate.updatedAtMs === newestSummary.updatedAtMs &&
+            candidate.commentId > newestSummary.commentId)
+        ) {
+          newestSummary = candidate;
+        }
+      }
+
+      if (commentsPage.data.next === null || commentsPage.data.next === undefined) {
+        endpoint = null;
+      } else {
+        try {
+          endpoint = validateCommentNextLink(commentsPage.data.next, commentsEndpoint);
+        } catch {
+          return { success: false, reason: 'temporarily_unavailable' };
+        }
+      }
+    }
+
+    return {
+      success: true,
+      summary:
+        newestSummary === null
+          ? null
+          : { commentId: newestSummary.commentId, updatedAt: newestSummary.updatedAt },
     };
   }
 
@@ -845,7 +1072,8 @@ export class BitbucketCodeReviewService {
   private async requestJson(
     endpoint: string,
     accessToken: string,
-    init: RequestInit = {}
+    init: RequestInit = {},
+    maxBytes: number = BITBUCKET_MAX_JSON_RESPONSE_BYTES
   ): Promise<unknown> {
     let url: URL;
     try {
@@ -930,12 +1158,12 @@ export class BitbucketCodeReviewService {
         await cancelResponseBody(response);
         throw new BitbucketCodeReviewProviderError('invalid_response');
       }
-      if (Number(contentLength) > BITBUCKET_MAX_JSON_RESPONSE_BYTES) {
+      if (Number(contentLength) > maxBytes) {
         await cancelResponseBody(response);
         throw new BitbucketCodeReviewProviderError('response_too_large');
       }
     }
-    return readBoundedJson(response, BITBUCKET_MAX_JSON_RESPONSE_BYTES);
+    return readBoundedJson(response, maxBytes);
   }
 
   private async mapProviderFailure(

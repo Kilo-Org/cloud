@@ -369,6 +369,7 @@ const USER_ACCESS_TOKEN_PATH = '/internal/github-user-authorizations/token';
 const BITBUCKET_REPOSITORIES_PATH = '/internal/bitbucket/repositories';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_CODE_REVIEW_PULL_REQUEST_PATH = '/internal/bitbucket/code-review/pull-request';
+const BITBUCKET_CODE_REVIEW_SUMMARY_PATH = '/internal/bitbucket/code-review/pull-request-summary';
 const BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_PATH = '/internal/bitbucket/code-review/webhooks/ensure';
 const BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_PATH = '/internal/bitbucket/code-review/webhooks/delete';
 const GITLAB_CREDENTIAL_BROKER_PATH = '/internal/gitlab/credentials';
@@ -1737,6 +1738,7 @@ export default {
         : undefined;
     const isBitbucketCodeReview =
       path === BITBUCKET_CODE_REVIEW_PULL_REQUEST_PATH ||
+      path === BITBUCKET_CODE_REVIEW_SUMMARY_PATH ||
       path === BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_PATH ||
       path === BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_PATH;
     if (request.method !== 'POST') {
@@ -1993,6 +1995,16 @@ export default {
             return (
               (await inactiveGrant(parsed.data, parsed.data)) ??
               Response.json(await service.getPullRequest({ owner, ...parsed.data }))
+            );
+          }
+          case BITBUCKET_CODE_REVIEW_SUMMARY_PATH: {
+            const parsed = BitbucketPullRequestHttpRequestSchema.safeParse(body);
+            if (!parsed.success) {
+              return Response.json({ success: false, reason: 'invalid_request' }, { status: 400 });
+            }
+            return (
+              (await inactiveGrant(parsed.data, parsed.data)) ??
+              Response.json(await service.getCodeReviewSummary({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_PATH: {

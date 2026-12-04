@@ -117,6 +117,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   modelTraffic: platform,
   ossSponsorship: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   preferredProviderOrder: platform,
+  byokOnlyProviders: platform,
   requestLoggingOptIns: platform,
   salesDemo: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   serviceFeeRollback: { read: 'platform_read', write: 'sensitive_write', target: 'none' },

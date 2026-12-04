@@ -33592,6 +33592,32 @@
     ],
     "searchBlob": "organizations.settings.getGatewaySettings Get an organization's AI gateway settings, including whether OpenRouter or the Vercel AI Gateway are disabled and which data region is configured. organizations settings getgatewaysettings organizationid organizationId"
   },
+  "organizations.settings.getKiloByokOnlyProviderRules": {
+    "path": "organizations.settings.getKiloByokOnlyProviderRules",
+    "kind": "query",
+    "summary": "List the model and provider rules that make a provider BYOK-only for an organization, meaning Kilo does not route those models to that provider with Kilo credits and only the organization's own key serves them.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "settings",
+      "getkilobyokonlyproviderrules",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.settings.getKiloByokOnlyProviderRules List the model and provider rules that make a provider BYOK-only for an organization, meaning Kilo does not route those models to that provider with Kilo credits and only the organization's own key serves them. organizations settings getkilobyokonlyproviderrules organizationid organizationId"
+  },
   "organizations.settings.getModelGatewayAvailability": {
     "path": "organizations.settings.getModelGatewayAvailability",
     "kind": "query",

@@ -30,7 +30,7 @@ async function capture(arm: 'old' | 'new') {
     const blockedOperations = await login.query('DELETE FROM uts.subject_operations');
     const blockedMailboxes = await login.query('DELETE FROM uts.unconfirmed_mailbox_receipts');
     const operations = await owner.query(
-      'SELECT operation_id, source_version FROM uts.subject_operations'
+      'SELECT operation_id, source_version::text FROM uts.subject_operations'
     );
     const mailboxes = await owner.query(
       'SELECT operation_id, outcome FROM uts.unconfirmed_mailbox_receipts'

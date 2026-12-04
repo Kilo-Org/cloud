@@ -788,18 +788,21 @@ describe('model and provider dimensions', () => {
   beforeEach(async () => {
     await usage({
       model: 'served/model',
+      requestedModel: 'requested/model',
       provider: 'gateway-provider',
       inferenceProvider: 'serving-provider',
     });
   });
 
-  test('model is the served model, provider the gateway provider and inferenceProvider the serving one', async () => {
-    await expect(breakdownOf('model')).resolves.toEqual({ 'served/model': 1 });
+  test('model is the requested model, provider the gateway provider and inferenceProvider the serving one', async () => {
+    await expect(breakdownOf('model')).resolves.toEqual({ 'requested/model': 1 });
     await expect(breakdownOf('provider')).resolves.toEqual({ 'gateway-provider': 1 });
     await expect(breakdownOf('inferenceProvider')).resolves.toEqual({ 'serving-provider': 1 });
   });
 
   test('filters read the matching column', async () => {
+    await expect(summaryRequests({ models: ['requested/model'] })).resolves.toBe(1);
+    await expect(summaryRequests({ models: ['served/model'] })).resolves.toBe(0);
     await expect(summaryRequests({ providers: ['gateway-provider'] })).resolves.toBe(1);
     await expect(summaryRequests({ providers: ['serving-provider'] })).resolves.toBe(0);
     await expect(summaryRequests({ inferenceProviders: ['serving-provider'] })).resolves.toBe(1);
@@ -822,6 +825,68 @@ describe('model and provider dimensions', () => {
       provider: 'gateway-provider',
       inferenceProvider: 'serving-provider',
     });
+  });
+});
+
+describe('model dimension', () => {
+  test('reports the model the gateway response reports', async () => {
+    await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
+    // Routed models report the model that served them, like the gateway response.
+    await usage({ requestedModel: 'openrouter/auto', model: 'acme/routed-a', requestCount: 2 });
+    await usage({ requestedModel: '~acme/latest', model: 'acme/routed-b', requestCount: 3 });
+    await usage({ requestedModel: 'nvidia/switchyard', model: 'acme/routed-c', requestCount: 4 });
+    await usage({ requestedModel: 'typesafe/jev-1.13', model: 'acme/routed-d', requestCount: 5 });
+    // Kilo Auto inference is recorded under its resolved model; only classifier
+    // overhead keeps the router id as its requested model.
+    await usage({ requestedModel: 'acme/resolved', model: 'acme/resolved', requestCount: 8 });
+    await usage({
+      requestedModel: 'kilo-auto/balanced',
+      model: 'auto-routing/classifier',
+      requestCount: 9,
+    });
+    // Rows missing one of the two fall back to the other.
+    await usage({ requestedModel: null, model: 'acme/served-only', requestCount: 6 });
+    await usage({ requestedModel: 'openrouter/auto', model: null, requestCount: 7 });
+
+    await expect(breakdownOf('model')).resolves.toEqual({
+      'kilo/alias': 1,
+      'acme/routed-a': 2,
+      'acme/routed-b': 3,
+      'acme/routed-c': 4,
+      'typesafe/jev-1.13': 5,
+      'acme/served-only': 6,
+      'openrouter/auto': 7,
+      'acme/resolved': 8,
+      'auto-routing/classifier': 9,
+    });
+  });
+
+  test('filters, splits and groups by the reported model', async () => {
+    await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
+    await usage({ requestedModel: 'openrouter/auto', model: 'acme/concrete', requestCount: 2 });
+
+    await expect(summaryRequests({ models: ['acme/concrete'] })).resolves.toBe(2);
+    await expect(summaryRequests({ models: ['kilo/alias'] })).resolves.toBe(1);
+    await expect(summaryRequests({ models: ['openrouter/auto'] })).resolves.toBe(0);
+    await expect(summaryRequests({ excludedModels: ['acme/concrete'] })).resolves.toBe(1);
+
+    const { timeseries } = await callerFor().getTimeseries({
+      ...baseInput,
+      metric: 'requests',
+      splitBy: 'model',
+    });
+    const { rows } = await callerFor().getTable({ ...baseInput, groupBy: ['model'] });
+
+    expect(timeseries.sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''))).toEqual([
+      { datetime: '2026-11-10', label: 'acme/concrete', value: 2 },
+      { datetime: '2026-11-10', label: 'kilo/alias', value: 1 },
+    ]);
+    expect(
+      rows.map(row => [row.dimensions.model, row.requestCount] as const).sort((a, b) => b[1] - a[1])
+    ).toEqual([
+      ['acme/concrete', 2],
+      ['kilo/alias', 1],
+    ]);
   });
 });
 

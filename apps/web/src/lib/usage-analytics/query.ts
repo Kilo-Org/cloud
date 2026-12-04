@@ -1,7 +1,12 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import {
+  MODEL_REWRITE_EXEMPT_MODELS,
+  MODEL_REWRITE_EXEMPT_PREFIXES,
+} from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
 import {
   RENAMED_FEATURES,
   rawFeatureNamesFor,
@@ -209,9 +214,10 @@ type LookupDimension = {
 };
 
 /**
- * How each API dimension maps onto `usage_hourly`. `model` is the served model
- * and `provider` the gateway provider, as in Snowflake. Placeholders keep the
- * values the Snowflake rollup coalesced missing values to.
+ * How each API dimension maps onto `usage_hourly`. `model` is the requested
+ * model, or the served one for routed models (see `responseModelIdSql`), and `provider` the
+ * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
+ * missing values to.
  */
 const DIMENSIONS = {
   feature: {
@@ -291,6 +297,39 @@ function rawValuesFor(dimension: BreakdownDimension, value: string): string[] {
   return dimension === 'feature' ? rawFeatureNamesFor(value) : [value];
 }
 
+/**
+ * The `usage_model` id of the reported model: the requested model, except for
+ * routed models, which report the model that served them. This follows how
+ * `rewriteResponseMetadata` names the model in gateway responses
+ * (`isModelRewriteExempt`). Kilo Auto requests are recorded with the model they
+ * resolved to, so a `kilo-auto/` requested model only remains on synthetic rows
+ * such as classifier overhead, which keep their served name too. Rows recorded
+ * without a requested model fall back to the served model, and vice versa.
+ */
+function responseModelIdSql(): SQL {
+  const servedPrefixes = [...MODEL_REWRITE_EXEMPT_PREFIXES, KILO_AUTO_MODEL_PREFIX];
+  const exempt = sql.join(
+    [
+      ...servedPrefixes.map(prefix => sql`starts_with(usage_model, ${prefix})`),
+      sql`usage_model = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[])`,
+    ],
+    sql` OR `
+  );
+  return sql`(CASE
+    WHEN u.requested_model_id IS NULL
+      OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE ${exempt})
+    THEN COALESCE(u.model_id, u.requested_model_id)
+    ELSE u.requested_model_id
+  END)`;
+}
+
+/** A dimension's id on a `usage_hourly` row. */
+function idSql(dimension: BreakdownDimension): SQL {
+  return dimension === 'model'
+    ? responseModelIdSql()
+    : sql.raw(`u.${DIMENSIONS[dimension].idColumn}`);
+}
+
 /** The alias of a dimension's id column in the grouped `agg` CTE. */
 function aggIdColumn(dimension: BreakdownDimension): SQL {
   return sql.raw(`d_${DIMENSIONS[dimension].idColumn}`);
@@ -327,7 +366,7 @@ function dimensionFilterSql(
   exclude: boolean
 ): SQL {
   const def = DIMENSIONS[dimension];
-  const column = sql.raw(`u.${def.idColumn}`);
+  const column = idSql(dimension);
   const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
   const matching = sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
   const matchesMissing = values.includes(def.placeholder);
@@ -486,9 +525,7 @@ export function groupedUsageSql({
     outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
   }
   for (const dimension of dimensions) {
-    innerColumns.push(
-      sql`u.${sql.raw(DIMENSIONS[dimension].idColumn)} AS ${aggIdColumn(dimension)}`
-    );
+    innerColumns.push(sql`${idSql(dimension)} AS ${aggIdColumn(dimension)}`);
     outerColumns.push(sql`${labelSql(dimension)} AS ${sql.identifier(`dim_${dimension}`)}`);
   }
   const groupPositions = (count: number) =>

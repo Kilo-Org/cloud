@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
+  ai_gateway_metadata_cache,
   kilo_pass_subscriptions,
   kilocode_users,
   organizations,
@@ -18,7 +19,7 @@ import {
   createDeletionInProgressBlockedReason,
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type Stripe from 'stripe';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -31,6 +32,9 @@ import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/a
 import { getAllUserProviders } from '@/lib/user';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
+import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {
   const rows = await db
@@ -905,6 +909,105 @@ describe('admin.syncProviders manual sync', () => {
     const caller = await createSessionCallerForUser(admin.id, { headers: allowedAddress });
 
     await expect(caller.admin.syncProviders.getManualSyncEnabled()).resolves.toBe(true);
+  });
+});
+
+describe('admin.syncProviders.getLastSync metadata cache sources', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const baseTime = Date.now();
+  const daysAgo = (days: number) => new Date(baseTime - days * DAY_MS).toISOString();
+
+  function providerEntry(name: string) {
+    return {
+      name,
+      displayName: name,
+      slug: name.toLowerCase(),
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    };
+  }
+
+  async function storeRows(rows: { url: string; data: unknown; updated_at: string }[]) {
+    await db.insert(ai_gateway_metadata_cache).values(rows);
+  }
+
+  beforeEach(async () => {
+    await db.delete(ai_gateway_metadata_cache).where(sql`true`);
+  });
+
+  afterEach(async () => {
+    await db.delete(ai_gateway_metadata_cache).where(sql`true`);
+  });
+
+  async function getLastSync() {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    return caller.admin.syncProviders.getLastSync();
+  }
+
+  test('reports no stale sources when every row is fresh', async () => {
+    await storeRows([
+      { url: modelsDevCatalogSource.url, data: {}, updated_at: daysAgo(0.001) },
+      { url: openRouterProvidersSource.url, data: { data: [] }, updated_at: daysAgo(0.002) },
+    ]);
+
+    const result = await getLastSync();
+
+    expect(result).toMatchObject({
+      metadata_cache_newest_updated_stale: false,
+      metadata_cache_stale_source_count: 0,
+      metadata_cache_stale_oldest_updated_at: null,
+      metadata_cache_stale_sources: [],
+    });
+  });
+
+  test('reports stale sources while the newest row is fresh', async () => {
+    const staleProviderUrl = openRouterProviderModelsSource('Provider 1').url;
+    await storeRows([
+      {
+        url: openRouterProvidersSource.url,
+        data: {
+          data: Array.from({ length: 10 }, (_, index) => providerEntry(`Provider ${index}`)),
+        },
+        updated_at: daysAgo(0.001),
+      },
+      { url: staleProviderUrl, data: { data: { models: [] } }, updated_at: daysAgo(4) },
+      { url: modelsDevCatalogSource.url, data: {}, updated_at: daysAgo(2) },
+      { url: 'https://example.com/removed-source', data: {}, updated_at: daysAgo(8) },
+    ]);
+
+    const result = await getLastSync();
+
+    expect(result.metadata_cache_newest_updated_stale).toBe(false);
+    expect(result.metadata_cache_stale_source_count).toBe(2);
+    expect(result.metadata_cache_stale_oldest_updated_at).toBe(daysAgo(4));
+    expect(result.metadata_cache_stale_sources).toEqual([
+      { url: staleProviderUrl, updated_at: daysAgo(4) },
+      { url: modelsDevCatalogSource.url, updated_at: daysAgo(2) },
+    ]);
+  });
+
+  test('lists at most 50 stale sources but counts all of them', async () => {
+    const names = Array.from({ length: 55 }, (_, index) => `Provider ${index}`);
+    await storeRows([
+      {
+        url: openRouterProvidersSource.url,
+        data: { data: names.map(providerEntry) },
+        updated_at: daysAgo(0.001),
+      },
+      ...names.map((name, index) => ({
+        url: openRouterProviderModelsSource(name).url,
+        data: { data: { models: [] } },
+        updated_at: daysAgo(2 + index / 100),
+      })),
+    ]);
+
+    const result = await getLastSync();
+
+    expect(result.metadata_cache_stale_source_count).toBe(55);
+    expect(result.metadata_cache_stale_sources).toHaveLength(50);
+    expect(result.metadata_cache_stale_sources[0]?.url).toBe(
+      openRouterProviderModelsSource('Provider 54').url
+    );
   });
 });
 

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import pLimit from 'p-limit';
-import { inArray, sql } from 'drizzle-orm';
+import { asc, inArray, lte, sql } from 'drizzle-orm';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -35,7 +35,7 @@ const PROVIDER_MODELS_CONCURRENCY = 3;
 const MODEL_ENDPOINTS_CONCURRENCY_PER_GATEWAY = 8;
 const REFRESH_BUDGET_MS = 180_000;
 const ESCAPED_NUL_PATTERN = /(?:^|[^\\])(?:\\\\)*\\u0000/;
-const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+export const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_LOGGED_STALE_ENTRIES = 10;
 
 const GATEWAY_MODEL_LISTS = [
@@ -188,6 +188,51 @@ function warnAboutStaleEntries(staleEntries: StaleMetadataEntry[]) {
   console.warn(
     `[refresh-metadata-cache] ${sources} failed to refresh and more than a day out of date: ${listed.join(', ')}${remaining > 0 ? `, and ${remaining} more` : ''}`
   );
+}
+
+export type StaleMetadataCacheSources = {
+  count: number;
+  oldestUpdatedAt: Date | null;
+  sources: { url: string; updatedAt: Date }[];
+};
+
+// Rows of sources the refresh no longer fetches, such as the endpoints of a removed model, are
+// never updated again, so staleness is only reported for sources the next refresh will fetch.
+async function currentSourceUrls(): Promise<Set<string>> {
+  const providers = (await readStoredMetadata(openRouterProvidersSource, db)) ?? [];
+  const groups = await readModelEndpointsGroups();
+  return new Set([
+    ...catalogSources().map(source => source.url),
+    ...providers.map(provider => openRouterProviderModelsSource(provider.name).url),
+    ...groups.flatMap(group => group.sources.map(source => source.url)),
+  ]);
+}
+
+export async function findStaleMetadataCacheSources(
+  now: Date,
+  limit: number
+): Promise<StaleMetadataCacheSources> {
+  const cutoff = new Date(now.getTime() - METADATA_CACHE_STALE_AFTER_MS);
+  const rows = await db
+    .select({
+      url: ai_gateway_metadata_cache.url,
+      updated_at: ai_gateway_metadata_cache.updated_at,
+    })
+    .from(ai_gateway_metadata_cache)
+    .where(lte(ai_gateway_metadata_cache.updated_at, cutoff.toISOString()))
+    .orderBy(asc(ai_gateway_metadata_cache.updated_at), asc(ai_gateway_metadata_cache.url));
+  if (rows.length === 0) return { count: 0, oldestUpdatedAt: null, sources: [] };
+
+  const current = await currentSourceUrls();
+  const stale = rows.flatMap(row => {
+    const updatedAt = parseIsoTimestamp(row.updated_at);
+    return updatedAt && current.has(row.url) ? [{ url: row.url, updatedAt }] : [];
+  });
+  return {
+    count: stale.length,
+    oldestUpdatedAt: stale[0]?.updatedAt ?? null,
+    sources: stale.slice(0, limit),
+  };
 }
 
 export async function refreshMetadataCache() {

@@ -18,7 +18,7 @@ IMAGE="${SUPABASE_PG_IMAGE:-supabase/postgres:15.8.1.135}"
 DB=mp-e2e-db
 HOST_IP="$(hostname -I | awk '{print $1}')"
 MIGRATIONS=packages/db/src/migrations
-CODEOWNERS='/packages/db/src/migrations/ @iscekic @eshurakov @intentionally-left-nil @chrarnoldus'
+CODEOWNERS='/packages/db/src/migrations/ @Kilo-Org/cloud-codeowners'
 
 psql_admin() { docker exec -i "$DB" psql -h 127.0.0.1 -U supabase_admin -d "${2:-postgres}" -v ON_ERROR_STOP=1 -Atc "$1"; }
 

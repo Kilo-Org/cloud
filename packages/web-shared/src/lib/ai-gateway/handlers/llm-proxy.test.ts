@@ -102,6 +102,9 @@ import {
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import {
   extractUsageContextInfo,
   logMicrodollarUsage,
@@ -304,6 +307,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-orde
     ],
   })),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, resolveByokOnlyProviders } = jest.requireActual<
+    typeof ByokOnlyProvidersModule
+  >('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers');
+  const getByokOnlyProvidersConfig = jest.fn(async () => DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG);
+  return {
+    getByokOnlyProvidersConfig,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(await getByokOnlyProvidersConfig(), modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -511,6 +525,7 @@ beforeEach(() => {
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+  jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue(DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG);
 });
 afterEach(() => {
   if (originalEnkryptApiKey === undefined) delete process.env.ENKRYPT_API_KEY;
@@ -2907,6 +2922,35 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(kiloIgnoredProviders).toEqual(['amazon-bedrock']);
       expect(upstreamProvider?.ignore).toEqual(['amazon-bedrock']);
       expect(mockedIsNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
+    });
+
+    it('ignores the providers of the configured rules', async () => {
+      jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue({
+        rules: [
+          {
+            includes: ['claude'],
+            providers: ['google-vertex', 'azure'],
+            includePaidEnterprise: true,
+          },
+          { includes: ['sonnet'], providers: ['amazon-bedrock'], includePaidEnterprise: false },
+        ],
+      });
+      setOrganizationAuth('enterprise');
+      mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
+
+      const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(CLAUDE_MODEL);
+
+      expect(kiloIgnoredProviders).toEqual(['google-vertex', 'azure']);
+      expect(upstreamProvider?.ignore).toEqual(['google-vertex', 'azure']);
+    });
+
+    it('ignores nothing when no rule is configured', async () => {
+      jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue({ rules: [] });
+
+      const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(OPENAI_MODEL);
+
+      expect(kiloIgnoredProviders).toEqual([]);
+      expect(upstreamProvider).toEqual({ order: ['openai'] });
     });
 
     it('ignores Amazon Bedrock for OpenAI models of non-trial enterprise organizations too', async () => {

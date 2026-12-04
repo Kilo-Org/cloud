@@ -128,6 +128,18 @@ test('store builds use public config and release tags use the scoped App key', (
     false,
     'bump-version pushes the branch; open-pr opens the PR'
   );
+  // cloud main requires signed commits on every PR head, so no step may push a
+  // locally created commit: GitHub signs the commit it creates through the API.
+  const bumpCommit = workflow.jobs['bump-version'].steps.find(step =>
+    /createCommitOnBranch/.test(step.run ?? '')
+  );
+  assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
+  assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
+  assert.match(bumpCommit.run, /git rev-parse HEAD/);
+  for (const step of workflow.jobs['bump-version'].steps) {
+    assert.doesNotMatch(step.run ?? '', /\bgit (?:push|commit)\b/, step.name);
+  }
   assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
   const build = workflow.jobs['build-artifacts'];
   assert.equal(build.env.VITE_POSTHOG_API_KEY, '${{ vars.VITE_POSTHOG_API_KEY }}');

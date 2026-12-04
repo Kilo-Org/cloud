@@ -406,15 +406,36 @@ jobs:
             --heading "## $OLD ($(date -u +%Y-%m-%d))" \
             --body-file "$RUNNER_TEMP/extension-notes.md"
 
-      - name: Push bump branch
+      # cloud main requires signed commits on every PR head, so the bump is a
+      # commit GitHub creates and signs. The version line and the section are in
+      # this worktree's main, so the API commit is a compare-and-swap on HEAD and
+      # creates the branch when it is missing.
+      - name: Commit the bump through the API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW: ${{ steps.bump.outputs.new }}
         run: |
-          NEW="${{ steps.bump.outputs.new }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "extension-version-bump-$NEW"
-          git add apps/extension/package.json apps/extension/CHANGELOG.md
-          git commit -m "chore(extension): bump version to $NEW"
-          git push -u origin "extension-version-bump-$NEW"
+          set -euo pipefail
+          BRANCH="extension-version-bump-$NEW"
+          query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+          input=$(jq -n \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg parent "$(git rev-parse HEAD)" \
+            --arg headline "chore(extension): bump version to $NEW" \
+            --arg package apps/extension/package.json \
+            --arg packageContent "$(base64 -w0 apps/extension/package.json)" \
+            --arg changelog apps/extension/CHANGELOG.md \
+            --arg changelogContent "$(base64 -w0 apps/extension/CHANGELOG.md)" \
+            '{branch: {repository: $repository, branchName: $branch},
+              expectedHeadOid: $parent,
+              fileChanges: {additions: [
+                {path: $package, contents: $packageContent},
+                {path: $changelog, contents: $changelogContent}]},
+              message: {headline: $headline}}')
+          jq -n --arg query "$query" --argjson input "$input" '{query: $query, variables: {input: $input}}' \
+            | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
+          jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
 
   # The pull-request create, and the only other job that holds the App key. It
   # runs no repository code: a pinned checkout of the workflow commit (for the

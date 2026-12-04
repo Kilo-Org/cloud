@@ -934,16 +934,32 @@ jobs:
           echo "new=$NEW" >> "$GITHUB_OUTPUT"
           echo "branch=kilo-app-version-bump-$NEW" >> "$GITHUB_OUTPUT"
 
-      - name: Push bump branch
+      # cloud main requires signed commits on every PR head, so the bump is a
+      # commit GitHub creates and signs, a compare-and-swap on this worktree's
+      # main. The API creates the branch when it is missing.
+      - name: Commit the bump through the API
         if: steps.pending.outputs.open == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW: ${{ steps.bump.outputs.new }}
         run: |
-          NEW="${{ steps.bump.outputs.new }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "kilo-app-version-bump-$NEW"
-          git add apps/mobile/app.config.ts
-          git commit -m "chore(kilo-app): bump version to $NEW"
-          git push -u origin "kilo-app-version-bump-$NEW"
+          set -euo pipefail
+          BRANCH="kilo-app-version-bump-$NEW"
+          query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+          input=$(jq -n \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg parent "$(git rev-parse HEAD)" \
+            --arg headline "chore(kilo-app): bump version to $NEW" \
+            --arg path apps/mobile/app.config.ts \
+            --arg content "$(base64 -w0 apps/mobile/app.config.ts)" \
+            '{branch: {repository: $repository, branchName: $branch},
+              expectedHeadOid: $parent,
+              fileChanges: {additions: [{path: $path, contents: $content}]},
+              message: {headline: $headline}}')
+          jq -n --arg query "$query" --argjson input "$input" '{query: $query, variables: {input: $input}}' \
+            | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
+          jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
 
   # The changelog section rides the version-bump branch, not main. Main is
   # protected by the `main-reviews` ruleset (pull_request, 1 approval,

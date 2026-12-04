@@ -608,6 +608,15 @@ function validate(workflow) {
     /branch=kilo-app-version-bump-\$NEW/,
     'the bump step must record the branch it created'
   );
+  // cloud main requires signed commits on every PR head: the branch commit is
+  // created through the API, never pushed as a local object.
+  const bumpCommit = bumpJob.steps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
+  assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
+  assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
+  for (const item of bumpJob.steps) {
+    assert.doesNotMatch(item.run ?? '', /\bgit (?:push|commit)\b/, item.name);
+  }
 
   const changelog = workflow.jobs.changelog;
   assert.ok(changelog, 'the changelog job is missing');
@@ -2048,6 +2057,14 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
     jobSteps.indexOf(mint) < jobSteps.indexOf(rewrite),
     'the history workflow must mint, then rewrite'
   );
+  // cloud main requires signed commits: the rewrite branch is a commit GitHub
+  // creates through the API, never a forced push of a local object.
+  const rewriteCommit = jobSteps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
+  assert.ok(rewriteCommit, 'the rewrite must create its commit through the GitHub API');
+  assert.equal(rewriteCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(rewriteCommit.run, /expectedHeadOid: \$parent/);
+  assert.match(rewriteCommit.run, /git\/refs\/heads\/\$BRANCH/, 'the branch is replaced at main');
+  assert.doesNotMatch(rewriteCommit.run, /\bgit (?:push|commit)\b/);
   const openJob = history.jobs['open-pr'];
   assert.ok(openJob, 'the history workflow needs an open-pr job');
   assert.deepEqual(openJob.needs, ['rewrite']);

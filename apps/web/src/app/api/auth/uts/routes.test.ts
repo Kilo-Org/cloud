@@ -601,7 +601,9 @@ describe('UTS browser session routes', () => {
     expect(started.status).toBe(303);
     if (committed) {
       const settled = await readBrowserAuthority(binding, false);
-      expect(settled.kind === 'ended' && isBrowserStartRecovery(settled.authority, 'uts')).toBe(true);
+      expect(settled.kind === 'ended' && isBrowserStartRecovery(settled.authority, 'uts')).toBe(
+        true
+      );
     }
     const transaction = firstPair(started.headers.getSetCookie()[0]);
     const { verifier } = JSON.parse(

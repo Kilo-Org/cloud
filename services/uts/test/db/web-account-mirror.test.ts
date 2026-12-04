@@ -203,6 +203,30 @@ it('orders block/unblock and does not restore an erased subject', async () => {
   expect((await owner.query('select id from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
 
+it('applies a blocked status and a changed mailbox from the same snapshot', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  const primary_email = `moved-${first.primary_email}`;
+  const changed: Snapshot = {
+    ...first,
+    source_version: 101,
+    status: 'blocked',
+    primary_email,
+    verified_identities: [
+      { ...first.verified_identities[0], verified_email: primary_email },
+      { ...first.verified_identities[1], provider_subject: primary_email, verified_email: primary_email },
+    ],
+  };
+
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  expect(await write(changed)).toMatchObject({ outcome: 'imported' });
+  const { rows } = await owner.query('select status, primary_email from uts.accounts where id=$1', [
+    subject,
+  ]);
+  expect(rows).toEqual([{ status: 'blocked', primary_email }]);
+  expect(await write(changed)).toMatchObject({ outcome: 'already_imported' });
+});
+
 it('publishes a fresh subject revocation when a previously blocked account is deleted', async () => {
   const first = account();
   const id = first.app_user_id;

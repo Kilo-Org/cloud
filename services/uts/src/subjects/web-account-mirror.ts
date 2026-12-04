@@ -340,6 +340,7 @@ export async function reconcileWebAccount(
     // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
     const result = await syncPrimaryEmail(tx, {
       ...operation,
+      operationId: randomUUID(),
       primaryEmail: email,
       revokeEmailAccess: true,
     });

@@ -40,7 +40,7 @@ const CASES: Case[] = [
     workload: 'ci-kilocode-publish-version',
     repository: 'Kilo-Org/kilocode',
     repositoryId: '946087422',
-    environment: 'release',
+    environment: 'release-draft',
     workflow: 'publish.yml',
     events: ['workflow_dispatch'],
     legacySubject: true,
@@ -294,6 +294,18 @@ describe('cross-policy resolution', () => {
       status: 'verified',
       workload: 'ci-kilocode-publish-version',
     });
+    // The shared `release` environment also holds `publish` and `oidc-check`, which carry
+    // `id-token: write`; STS sees the workflow file and environment, never the job, so a job in
+    // `release` must not receive the bot mint.
+    for (const sub of [
+      subject({ ...publish, environment: 'release' }, true),
+      subject({ ...publish, environment: 'release' }, false),
+    ]) {
+      const shared = { ...claims(publish), environment: 'release', sub };
+      const outcome = await verify(production, shared);
+      expect(outcome, sub).toMatchObject({ status: 'denied' });
+      expect(outcome).not.toMatchObject({ workload: 'ci-kilocode-publish-version' });
+    }
     const releaseKeys = {
       ...claims(publish),
       environment: 'release-keys',

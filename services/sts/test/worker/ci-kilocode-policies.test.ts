@@ -125,7 +125,7 @@ const EXPECTED: Expected[] = [
   },
   {
     workload: 'ci-kilocode-publish-version',
-    environment: 'release',
+    environment: 'release-draft',
     ref: MAIN,
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
@@ -426,10 +426,21 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('resolves publish.yml in the release environment to the version job alone', async () => {
+  it('resolves publish.yml only in the dedicated release-draft environment', async () => {
     const { verify } = await fixture('production');
     // The release jobs keep `release-keys`; the version job that creates the draft release runs
-    // in `release` and receives only the UTS bot-mint scope.
+    // in its own `release-draft` environment and receives only the UTS bot-mint scope.
+    for (const sub of [
+      `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release-draft`,
+      'repo:Kilo-Org/kilocode:environment:release-draft',
+    ]) {
+      expect(
+        await verify({ ...claims('release-draft', 'publish.yml', 'workflow_dispatch'), sub }),
+        sub
+      ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-publish-version' });
+    }
+    // `release` also holds `publish` and `oidc-check` with `id-token: write`; STS matches the
+    // workflow file and environment, never the job, so their tokens must not receive the mint.
     for (const sub of [
       `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release`,
       'repo:Kilo-Org/kilocode:environment:release',
@@ -438,11 +449,8 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         ...claims('release', 'publish.yml', 'workflow_dispatch'),
         sub,
       });
-      expect(outcome, sub).toMatchObject({
-        status: 'verified',
-        workload: 'ci-kilocode-publish-version',
-      });
-      expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-release' });
+      expect(outcome, sub).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
+      expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-publish-version' });
     }
     expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
       status: 'verified',

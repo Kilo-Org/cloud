@@ -64,9 +64,7 @@ const MAX_REPORTED_FLAGS = 100;
 type FlagValue = string | boolean | undefined;
 
 /** One read's answer: the variant value, or the flag's JSON payload (the two read kinds). */
-type FlagAnswer =
-  | { read: 'value'; value: FlagValue }
-  | { read: 'payload'; payload: unknown };
+type FlagAnswer = { read: 'value'; value: FlagValue } | { read: 'payload'; payload: unknown };
 
 /** One read attempt, settled: either the SDK's answer or the reason there is none. */
 type FlagReadResult = { ok: true; answer: FlagAnswer } | { ok: false; error: unknown };

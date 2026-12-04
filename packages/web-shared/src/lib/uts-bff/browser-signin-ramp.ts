@@ -38,9 +38,7 @@ export type BrowserSignInStage =
  * What a browser's sign-in entry asks for. One union, so a caller can never hold two contradictory
  * answers about the same browser.
  */
-export type SignInEntry =
-  | { surface: 'uts'; internal: boolean }
-  | { surface: 'nextauth' };
+export type SignInEntry = { surface: 'uts'; internal: boolean } | { surface: 'nextauth' };
 
 /** The cohort decision of §6, kept separate from the deployment stage so metrics can count it. */
 export type SignInCohortDecision =
@@ -84,10 +82,7 @@ export async function readBrowserSignInStage(): Promise<BrowserSignInStage> {
 }
 
 /** The §6 cohort decision for this browser. */
-export function signInCohort(
-  stage: BrowserSignInStage,
-  input: StageInput
-): SignInCohortDecision {
+export function signInCohort(stage: BrowserSignInStage, input: StageInput): SignInCohortDecision {
   // A UTS session cookie outranks the stage: a rollback never forces a UTS browser onto NextAuth.
   if (hasUtsSessionCookie(input.cookieHeader)) {
     return { kind: 'in', reason: 'uts-cookie' };
@@ -103,9 +98,7 @@ export function signInCohort(
         : { kind: 'out', reason: 'out-of-cohort' };
     }
     case 'internal':
-      return input.optIn
-        ? { kind: 'in', reason: 'internal' }
-        : { kind: 'out', reason: 'ramp-off' };
+      return input.optIn ? { kind: 'in', reason: 'internal' } : { kind: 'out', reason: 'ramp-off' };
     case 'invalid':
       return { kind: 'undecided', reason: 'ramp-invalid' };
     case 'off':
@@ -163,7 +156,12 @@ async function readInternalAllowUserIds(): Promise<ReadonlySet<string>> {
 function domainOfEmail(email: string): string | null {
   const at = email.lastIndexOf('@');
   if (at === -1 || at === email.length - 1) return null;
-  return email.slice(at + 1).trim().toLowerCase() || null;
+  return (
+    email
+      .slice(at + 1)
+      .trim()
+      .toLowerCase() || null
+  );
 }
 
 /**

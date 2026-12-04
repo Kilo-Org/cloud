@@ -1229,9 +1229,7 @@ export const userRouter = createTRPCRouter({
           // inherited) membership counts; a platform-admin or support grant never
           // stands in. The access denial must surface as-is, so it stays outside
           // the try.
-          const scopedOpenAi = await servesUtsBrowserSignIn(
-            ctx.headersList?.get('cookie') ?? null
-          );
+          const scopedOpenAi = await servesUtsBrowserSignIn(ctx.headersList?.get('cookie') ?? null);
           if (scopedOpenAi && input.openAiIntent && input.provider !== 'openai') {
             throw new TRPCError({
               code: 'BAD_REQUEST',

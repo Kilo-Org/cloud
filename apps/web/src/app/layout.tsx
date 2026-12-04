@@ -127,10 +127,7 @@ export default async function RootLayout({
       <head />
       <body>
         {isStagingEnvironment ? <StagingEnvironmentBanner /> : null}
-        <Providers
-          stepUpEnabled={isAdminStepUpEnabled()}
-          browserSessions={browserSessions}
-        >
+        <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
           <DataLayerProvider />
           <ImpactIdentify />
           <PostHogProvider>{children}</PostHogProvider>

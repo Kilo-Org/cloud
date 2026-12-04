@@ -20,10 +20,7 @@ export function UtsSignInButton({
   children: ReactNode;
 }) {
   return (
-    <Button
-      type="button"
-      onClick={() => startUtsBrowserSignIn(callbackPath, { internal, domain })}
-    >
+    <Button type="button" onClick={() => startUtsBrowserSignIn(callbackPath, { internal, domain })}>
       {children}
     </Button>
   );

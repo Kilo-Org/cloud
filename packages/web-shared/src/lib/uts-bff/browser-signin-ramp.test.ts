@@ -123,8 +123,9 @@ describe('signInCohort', () => {
   });
 
   test('a browser with no bucket is out, never in', () => {
-    expect(signInCohort({ kind: 'percent', percent: 50 }, { cookieHeader: null, optIn: false }))
-      .toEqual({ kind: 'out', reason: 'no-bucket' });
+    expect(
+      signInCohort({ kind: 'percent', percent: 50 }, { cookieHeader: null, optIn: false })
+    ).toEqual({ kind: 'out', reason: 'no-bucket' });
     expect(
       signInCohort(
         { kind: 'percent', percent: 50 },
@@ -212,9 +213,9 @@ describe('internal testers', () => {
 
   test('a null email_domain falls back to the primary address', () => {
     const allow = parseAllowUserIds(undefined);
-    expect(
-      accountIsInternalTester(user({ google_user_email: 'someone@KILOCODE.ai' }), allow)
-    ).toBe(true);
+    expect(accountIsInternalTester(user({ google_user_email: 'someone@KILOCODE.ai' }), allow)).toBe(
+      true
+    );
     expect(accountIsInternalTester(user({ google_user_email: 'someone@example.com' }), allow)).toBe(
       false
     );

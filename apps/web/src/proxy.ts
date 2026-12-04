@@ -48,9 +48,10 @@ function baseProxy(request: NextRequestWithAuth) {
   });
 
   if (mintedBucket !== null) {
-    const scheme = (
-      request.headers.get('x-forwarded-proto') ?? request.nextUrl.protocol
-    ).replace(/:$/, '');
+    const scheme = (request.headers.get('x-forwarded-proto') ?? request.nextUrl.protocol).replace(
+      /:$/,
+      ''
+    );
     response.cookies.set({
       name: SIGNIN_BUCKET_COOKIE,
       value: mintedBucket,

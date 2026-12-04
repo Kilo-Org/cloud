@@ -47,9 +47,7 @@ function isSpeculative(request: Request): boolean {
   if (request.headers.get('next-router-prefetch') === '1') return true;
   if (request.headers.get('x-middleware-prefetch') === '1') return true;
   const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
-  return purpose
-    .split(',')
-    .some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
 }
 
 function escapeHtml(value: string): string {
@@ -140,9 +138,7 @@ async function admissionRefusal(request: NextRequest): Promise<Response | null> 
     hasBrowserBinding(cookieHeader) ||
     hasScopedBrowserAuthority(cookieHeader) ||
     params.getAll('reauth').length > 0;
-  return cohort.kind === 'in' || carriesAuthority
-    ? null
-    : browserSessionResponse({ status: 404 });
+  return cohort.kind === 'in' || carriesAuthority ? null : browserSessionResponse({ status: 404 });
 }
 
 /**
@@ -188,10 +184,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   return startSignIn(request, setup);
 }
 
-async function startSignIn(
-  request: NextRequest,
-  setup: BrowserSessionSetup
-): Promise<Response> {
+async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Promise<Response> {
   const params = request.nextUrl.searchParams;
   const reauth = params.getAll('reauth');
   const hint = requestedHint(params) ?? undefined;
@@ -252,11 +245,7 @@ async function startSignIn(
       const pending =
         reauth.length === 0
           ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null, hint)
-          : await startBrowserRecovery(
-              setup,
-              returnTo.length === 1 ? returnTo[0] : null,
-              hint
-            );
+          : await startBrowserRecovery(setup, returnTo.length === 1 ? returnTo[0] : null, hint);
       if (pending === null) {
         return browserSessionResponse({
           status: 503,

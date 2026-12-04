@@ -111,10 +111,7 @@ async function callMiddleware(pathname: string, session: Session, cookie?: strin
     async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 })
   );
   const middleware = withAuthenticatedAdminApiRoutes(nextMiddleware);
-  const result = await middleware(
-    requestWithSession(pathname, session, cookie),
-    nextFetchEvent()
-  );
+  const result = await middleware(requestWithSession(pathname, session, cookie), nextFetchEvent());
   if (!(result instanceof Response)) {
     throw new Error(`Middleware answered without a response for ${pathname}`);
   }

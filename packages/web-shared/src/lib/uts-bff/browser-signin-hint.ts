@@ -12,17 +12,12 @@ export type SignInRoutingHint = {
   domain: string | null;
 };
 
-const DOMAIN_PATTERN =
-  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 /** A lower-case DNS domain, or null. Bad input is dropped, never forwarded or thrown. */
 export function normalizeSignInDomain(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
-  const domain = value
-    .trim()
-    .toLowerCase()
-    .replace(/^@+/, '')
-    .replace(/\.+$/, '');
+  const domain = value.trim().toLowerCase().replace(/^@+/, '').replace(/\.+$/, '');
   return DOMAIN_PATTERN.test(domain) ? domain : null;
 }
 

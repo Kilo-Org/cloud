@@ -211,10 +211,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         let endFailure: unknown = undefined;
         if (credential !== undefined) {
           try {
-            const ended = await endBrowserSession(
-              setup,
-              `${setup.cookies.session}=${credential}`
-            );
+            const ended = await endBrowserSession(setup, `${setup.cookies.session}=${credential}`);
             if (ended.kind === 'retry') endFailure = ended.reason;
           } catch (error) {
             endFailure = error;

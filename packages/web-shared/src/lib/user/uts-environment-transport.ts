@@ -1,5 +1,5 @@
 import 'server-only';
-import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -7,7 +7,6 @@ import {
   httpsFeedSources,
   utsScopeEntry,
   type FeedFetch,
-  type PatLookupBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
@@ -21,7 +20,6 @@ import {
 } from '@kilocode/verify';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
@@ -37,13 +35,6 @@ export type UtsEnvironmentTransport = {
   revocation: RevocationFeedSource;
   bootstrap: UtsBootstrapSource;
   scopeRegistry: UtsScopeRegistry;
-  /**
-   * The mint Worker's hash-only PAT lookup: this client always builds the HTTPS source at the mint
-   * Worker's issuer, whose one PAT target comes from this deployment's own STS workload token, and
-   * a Worker deployment may instead pass the `PatLookup` entrypoint binding. The source does no I/O
-   * until a receiver asks it, and the receiver decides whether it accepts PATs at all.
-   */
-  patLookup: PatLookupBinding | null;
   /**
    * Starts the workload-token read in the background so a cold feed fetch can join its mint.
    * The verifier ignores this outcome; the feed fetch must obtain its own token.
@@ -130,8 +121,7 @@ const keySetFetch: FetchLike = (url, init) => fetch(url, { ...init, redirect: 'm
 
 export function utsEnvironmentTransportFor(
   environment: UtsEnvironment | null,
-  stsUrl: string,
-  patLookup?: PatLookupBinding | null
+  stsUrl: string
 ): UtsEnvironmentTransportConfig {
   if (environment === null) {
     return { status: 'unconfigured', reason: 'no UTS environment for this deploy target' };
@@ -151,16 +141,6 @@ export function utsEnvironmentTransportFor(
       ? stsServiceTokenFrom(stsUrl, FEED_READ_TOKEN)
       : stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
-  // The PAT lookup is its own caller: the token names this deployment's workload and the lookup
-  // scope, so the mint Worker decides the one PAT target it may ask about.
-  const patSource =
-    patLookup !== undefined
-      ? patLookup
-      : httpsPatLookup(endpoints.issuer, () =>
-          local
-            ? stsServiceTokenFrom(stsUrl, STS_UTS_PAT_LOOKUP)
-            : stsServiceToken(stsEnvironment, STS_UTS_PAT_LOOKUP)
-        );
   return {
     status: 'configured',
     transport: {
@@ -170,7 +150,6 @@ export function utsEnvironmentTransportFor(
       revocation: feed.feed,
       bootstrap: feed.bootstrap,
       scopeRegistry,
-      patLookup: patSource,
       prewarmFeedToken: feedTokenPrewarm(readToken),
     },
   };

@@ -1,7 +1,5 @@
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import {
-  KILO_API_AUDIENCE,
-  KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatLookupRequestSchema,
@@ -13,15 +11,7 @@ import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 
-const VERCEL_TARGETS = {
-  web: { audience: KILO_API_AUDIENCE, scope: KILO_API_PROFILE_READ_SCOPE },
-  'ai-gateway': { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE },
-};
-const TARGETS: Record<UtsEnvironment, Readonly<Record<string, PatLookupTarget | undefined>>> = {
-  production: VERCEL_TARGETS,
-  staging: VERCEL_TARGETS,
-  development: {},
-};
+const INFERENCE_TARGET = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
 
 const MAX_BODY_BYTES = 128;
 const MAX_AUTHORIZATION_LENGTH = 8192;
@@ -61,9 +51,7 @@ async function serve(
     case 'unavailable':
       return lookupResponse(caller);
   }
-  const targets = TARGETS[deps.environment];
-  const target = Object.hasOwn(targets, caller.workload) ? targets[caller.workload] : undefined;
-  if (target === undefined) {
+  if (deps.environment === 'development' || caller.workload !== 'ai-gateway') {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
 
@@ -71,7 +59,7 @@ async function serve(
   signal.throwIfAborted();
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
 
-  const result = await deps.lookup(body.data.hash, target);
+  const result = await deps.lookup(body.data.hash, INFERENCE_TARGET);
   if (result.status === 'found' && result.record.expiresAt <= Math.floor(Date.now() / 1000)) {
     return lookupResponse({ status: 'not_found' });
   }

@@ -6,8 +6,6 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
-  KILO_API_AUDIENCE,
-  KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -377,15 +375,12 @@ describe('the PAT lookup HTTP boundary', () => {
     callers: callers('production').patLookupCallers,
   });
 
-  it.each([
-    ['production', 'web', KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE],
-    ['production', 'ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
-    ['staging', 'web', KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE],
-    ['staging', 'ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
-  ] as const)(
-    'serves %s %s only its own live PATs',
-    async (environment, workload, audience, scope) => {
-      const token = await stsToken(workload, UTS_PAT_LOOKUP_SCOPE, { environment });
+  it.each(['production', 'staging'] as const)(
+    'serves the %s Gateway only its own live PATs',
+    async environment => {
+      const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment });
+      const audience = KILO_GATEWAY_AUDIENCE;
+      const scope = KILO_GATEWAY_INFERENCE_SCOPE;
       const row: PatRow = {
         patId: crypto.randomUUID(),
         accountId: 'oauth/test-subject',
@@ -443,8 +438,23 @@ describe('the PAT lookup HTTP boundary', () => {
     }
   );
 
+  it.each(['production', 'staging'] as const)(
+    'refuses the %s web workload before lookup',
+    async environment => {
+      const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment });
+      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      const response = await handlePatLookup(request(token), {
+        environment,
+        callers: callers(environment).patLookupCallers,
+        lookup,
+      });
+      expect(response.status).toBe(403);
+      expect(lookup).not.toHaveBeenCalled();
+    }
+  );
+
   it('answers not_found when a PAT expires between the query and the response', async () => {
-    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
     const expiresAt = Math.floor(Date.now() / 1000) + 30;
     const started = Promise.withResolvers<void>();
     const query = Promise.withResolvers<UtsPatLookupResult>();
@@ -463,8 +473,8 @@ describe('the PAT lookup HTTP boundary', () => {
         record: {
           patId: crypto.randomUUID(),
           subject: 'oauth/test-subject',
-          audience: KILO_API_AUDIENCE,
-          scope: KILO_API_PROFILE_READ_SCOPE,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
           org: null,
           expiresAt,
         },
@@ -484,10 +494,10 @@ describe('the PAT lookup HTTP boundary', () => {
     const production = { environment: 'production' } as const;
     const queries = [
       [null, 401],
-      [await stsToken('web', UTS_PAT_LOOKUP_SCOPE), 401],
-      [await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }), 403],
-      [await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { ...production, foreignKey: true }), 401],
-      [await stsToken('web', UTS_ACCOUNT_CHECK_SCOPE, production), 403],
+      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE), 401],
+      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }), 403],
+      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, foreignKey: true }), 401],
+      [await stsToken('ai-gateway', UTS_ACCOUNT_CHECK_SCOPE, production), 403],
       [await stsToken('web-preview', UTS_PAT_LOOKUP_SCOPE, production), 403],
       [await stsToken('constructor', UTS_PAT_LOOKUP_SCOPE, production), 403],
     ] as const;
@@ -502,7 +512,7 @@ describe('the PAT lookup HTTP boundary', () => {
   it('does not let a staging workload look up a PAT in development', async () => {
     // A token from another STS environment fails verification in development, so the lookup is
     // refused as an invalid credential before any target or hash read.
-    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE);
+    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE);
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
     const response = await handlePatLookup(request(token), {
       environment: 'development',
@@ -514,7 +524,7 @@ describe('the PAT lookup HTTP boundary', () => {
   });
 
   it('does not let a caller add a scope or send an oversized streaming body', async () => {
-    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
     const deps = { ...productionLookup(), lookup };
     const extraField = request(
@@ -537,7 +547,7 @@ describe('the PAT lookup HTTP boundary', () => {
   });
 
   it('cancels a stalled upload instead of starting a lookup', async () => {
-    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
     const cancel = vi.fn();
     const response = await handlePatLookup(request(token, new ReadableStream({ cancel })), {
@@ -555,7 +565,7 @@ describe('the PAT lookup HTTP boundary', () => {
       vi.spyOn(console, level).mockImplementation(() => {})
     );
     try {
-      const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+      const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
       const response = await handlePatLookup(request(token), {
         ...productionLookup(),
         lookup: key =>
@@ -586,7 +596,7 @@ describe('the PAT lookup HTTP boundary', () => {
       PAT_LOOKUP_CONNECTIONS: '12',
       IDENTITY_STORE_PAT: undefined,
     };
-    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+    const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
     await callers('production').patLookupCallers(`Bearer ${token}`, UTS_PAT_LOOKUP_SCOPE);
     expect((await handleRequest(request(null), target, context)).status).toBe(401);
     const response = await handleRequest(request(token), target, context);

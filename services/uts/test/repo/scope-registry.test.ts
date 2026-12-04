@@ -121,7 +121,7 @@ describe('the UTS scope registry', () => {
     ).toBe(UTS_PROBE_READ_SCOPE);
   });
 
-  it('lists the Kilo API profile scope for CLI, mobile, browser extension and PATs', () => {
+  it('lists the Kilo API profile scope for CLI, mobile and browser extension access tokens only', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
@@ -130,7 +130,7 @@ describe('the UTS scope registry', () => {
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
-      patEligible: true,
+      patEligible: false,
       privileged: false,
       requiresSession: false,
       requiresOrgClaim: false,
@@ -140,7 +140,9 @@ describe('the UTS scope registry', () => {
       consentText: null,
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
-    expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
   });
 
   it('admits the browser extension to the profile, organization, gateway, preference, search and Cloud Agent scopes', () => {

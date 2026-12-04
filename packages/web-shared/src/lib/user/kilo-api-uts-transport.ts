@@ -12,11 +12,6 @@ import {
   utsEnvironmentTransport,
   type UtsEnvironmentTransportConfig,
 } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import {
-  WEB_PAT_WORKLOAD,
-  utsPatAcceptEnabled,
-  utsPatConfig,
-} from '@kilocode/web-shared/lib/user/uts-pat-verification';
 
 /**
  * The UTS verifier and its transport. The bearer-family classifier lives in
@@ -25,17 +20,14 @@ import {
  * set code or the STS client.
  */
 
-/** A `kilo-api` user verifier: UTS issuer only, with the PAT port when this deployment holds one. */
-export type KiloApiUserVerifier = Verifier<true>;
+/** A UTS access-token verifier for the Kilo API. */
+export type KiloApiUserVerifier = Verifier<false>;
 
 /**
  * One verifier per instance for `kilo-api` user routes: UTS issuer only, so an STS token on a user
- * route fails its issuer check. A PAT reaches `verifyPat`, which admits it only for a route whose
- * scope the owner registry marks PAT-eligible; without a lookup binding the verifier has no PAT
- * port and refuses every PAT with 401 `pat_not_accepted`.
+ * route fails its issuer check. Only the Gateway accepts PATs.
  */
 export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloApiUserVerifier {
-  const pat = utsPatConfig(transport.patLookup, WEB_PAT_WORKLOAD, utsPatAcceptEnabled());
   return createVerifier({
     audience: KILO_API_AUDIENCE,
     environment: transport.environment,
@@ -46,23 +38,19 @@ export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloA
       revocation: transport.revocation,
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
-      ...(pat !== null && { pat }),
     },
   });
 }
 
 /**
  * Verifies a UTS bearer for one route. The route's own organization, when it names one, is the
- * one the token's `org` must equal; a personal route passes none. `clientAddress` is the address
- * the platform observed: a PAT needs it for its per-address lookup limit, and a request without
- * one refuses any PAT with 400 before a lookup.
+ * one the token's `org` must equal; a personal route passes none.
  */
 export function verifyKiloApiUtsBearer(
   verifier: KiloApiUserVerifier,
   authorization: string,
   route: KiloApiUtsRoute,
-  waitUntil: WaitUntil,
-  clientAddress: string | null
+  waitUntil: WaitUntil
 ): Promise<VerifyResult> {
   return verifier.verify(
     authorization,
@@ -72,7 +60,7 @@ export function verifyKiloApiUtsBearer(
       ...(route.organizationId !== undefined && { org: route.organizationId }),
       ...(route.requiresSession === true && { requiresSession: true }),
     },
-    { waitUntil, clientAddress }
+    { waitUntil }
   );
 }
 

@@ -460,8 +460,7 @@ async function forwardUtsControlToken(
     state.verifier,
     `Bearer ${bearer}`,
     { scope: presented.scope, requiresSession: true },
-    waitUntil,
-    null
+    waitUntil
   );
   if (!verified.ok) {
     if (verified.status === 401) unauthorized();

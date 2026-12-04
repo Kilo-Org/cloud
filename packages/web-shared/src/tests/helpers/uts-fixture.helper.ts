@@ -30,16 +30,10 @@ async function signingKey(kidPrefix: string): Promise<SigningKey> {
   return { kid, privateKey, jwk: { ...exported, kid, alg: 'EdDSA', use: 'sig' } };
 }
 
-/** The feed a fixture serves; tests change `list`, `available` or `patLookup` before a request. */
+/** The feed a fixture serves; tests change `list` or `available` before a request. */
 export type UtsFixtureFeed = {
   list: RevocationListWire;
   available: boolean;
-  /**
-   * The mint Worker's hash-only PAT lookup, as a Workers binding exposes it. Absent means this
-   * deployment holds none, so the verifier refuses every PAT with 401, as both web receivers do
-   * today.
-   */
-  patLookup?: PatLookupBinding;
 };
 
 export function emptyRevocationList(): RevocationListWire {
@@ -167,7 +161,6 @@ export async function createUtsFixture(
             : audience === 'kilo-api' && registeredScopes.includes(scope)
               ? { requiresSession: false, patEligible: patEligibleScopes.includes(scope) }
               : null,
-        patLookup: feed.patLookup ?? null,
         // The fixture's feed needs no workload token.
         prewarmFeedToken: () => {},
       };

@@ -22,7 +22,6 @@ import { join } from 'node:path';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import { kiloApiUtsTransport } from './kilo-api-uts-transport';
-import { UTS_PAT_ACCEPT_ENV, utsPatAcceptEnabled, utsPatConfig } from './uts-pat-verification';
 import {
   utsDeploymentEnvironment,
   utsEnvironmentTransportFor,
@@ -246,33 +245,5 @@ describe('authenticated feed transport', () => {
     transport.prewarmFeedToken(waitUntil);
     expect(readToken).toHaveBeenCalledTimes(2);
     await Promise.all(background);
-  });
-});
-
-describe('the PAT lookup client and the receiver admission', () => {
-  const original = process.env[UTS_PAT_ACCEPT_ENV];
-
-  afterEach(() => {
-    if (original === undefined) delete process.env[UTS_PAT_ACCEPT_ENV];
-    else process.env[UTS_PAT_ACCEPT_ENV] = original;
-  });
-
-  test('ships the client while the receiver admits no PAT until its own selector says so', () => {
-    const transport = environmentTransport('development');
-    // The client is part of the deployment unconditionally and does no I/O until it is used.
-    expect(transport.patLookup).not.toBeNull();
-    // Only the exact value admits PATs; nothing else does, and no value is the default.
-    expect(utsPatAcceptEnabled({})).toBe(false);
-    expect(utsPatAcceptEnabled({ [UTS_PAT_ACCEPT_ENV]: 'off' })).toBe(false);
-    expect(utsPatAcceptEnabled({ [UTS_PAT_ACCEPT_ENV]: 'on' })).toBe(true);
-    expect(utsPatConfig(transport.patLookup, 'web', false)).toBeNull();
-    expect(utsPatConfig(transport.patLookup, 'web', true)).toMatchObject({ workload: 'web' });
-  });
-
-  test('gives no receiver a PAT port when the deployment binds no lookup', () => {
-    const transport = utsEnvironmentTransportFor('development', STS_ISSUERS.staging, null);
-    expect(transport.status).toBe('configured');
-    if (transport.status !== 'configured') return;
-    expect(utsPatConfig(transport.transport.patLookup, 'web', true)).toBeNull();
   });
 });

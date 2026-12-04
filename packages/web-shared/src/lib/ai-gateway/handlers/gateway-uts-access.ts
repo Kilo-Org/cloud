@@ -89,8 +89,6 @@ export type GatewayChatContext = {
   allowCi?: boolean;
   allowReleaseSmokeMessages?: boolean;
   watch?: boolean;
-  /** The address the platform's edge set; a PAT's lookup limit is keyed by it. */
-  clientAddress?: string | null;
 };
 
 /**

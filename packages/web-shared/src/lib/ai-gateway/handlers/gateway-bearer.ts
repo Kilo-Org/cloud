@@ -125,6 +125,7 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
+    headers,
     route && {
       requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
@@ -134,9 +135,6 @@ export function resolveGatewayBearer(
       bearer: token,
       allowReleaseSmokeMessages: route === 'messages',
       watch: route === 'ci-chat' || route === 'responses',
-      // Only the address the platform's edge set: a forwarded header is one the client can choose,
-      // and a PAT's lookup limit is keyed by this address.
-      clientAddress: ipAddress(headers) ?? null,
     }
   );
 }
@@ -145,6 +143,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
+  headers: Headers,
   chat?: GatewayUtsBearerContext
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
@@ -163,7 +162,8 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, chat);
+  // Only the edge-observed address keys the PAT lookup limit, regardless of the route policy.
+  const result = await verifyGatewayUtsBearer(authorization, ipAddress(headers) ?? null, chat);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 

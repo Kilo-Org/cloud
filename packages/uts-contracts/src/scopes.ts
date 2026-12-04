@@ -496,7 +496,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
-    patEligible: true,
+    patEligible: false,
     privileged: false,
     requiresSession: false,
     requiresOrgClaim: false,

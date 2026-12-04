@@ -1,5 +1,6 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
+import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
@@ -8,11 +9,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import {
-  GATEWAY_PAT_WORKLOAD,
-  utsPatAcceptEnabled,
-  utsPatConfig,
-} from '@kilocode/web-shared/lib/user/uts-pat-verification';
+import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
+import { utsPatLookupPort } from '@kilocode/web-shared/lib/user/uts-pat-verification';
 import {
   decideGatewayUtsAccess,
   gatewayUtsRequest,
@@ -29,7 +28,16 @@ function configureVerifier(): Verifier<true> | null {
   if (!resource || !UTS_FEED_HTTPS_WORKLOADS[transport.environment].includes('ai-gateway')) {
     return null;
   }
-  const pat = utsPatConfig(transport.patLookup, GATEWAY_PAT_WORKLOAD, utsPatAcceptEnabled());
+  const { environment, issuer } = transport;
+  const pat =
+    process.env.UTS_PAT_ACCEPT === 'on' && environment !== 'development'
+      ? {
+          workload: 'ai-gateway',
+          lookup: utsPatLookupPort(
+            httpsPatLookup(issuer, () => stsServiceToken(environment, STS_UTS_PAT_LOOKUP))
+          ),
+        }
+      : null;
   return createVerifier({
     audience: KILO_GATEWAY_AUDIENCE,
     environment: transport.environment,
@@ -54,6 +62,7 @@ export type GatewayUtsBearerContext = GatewayChatContext & {
 
 export async function verifyGatewayUtsBearer(
   authorization: string,
+  clientAddress: string | null,
   chat?: GatewayUtsBearerContext
 ) {
   if (state === undefined) state = configureVerifier();
@@ -72,7 +81,7 @@ export async function verifyGatewayUtsBearer(
   const result = await state.verify(
     authorization,
     { issuer: 'uts', scope },
-    { waitUntil, clientAddress: chat?.clientAddress ?? null },
+    { waitUntil, clientAddress },
     inspection ?? undefined
   );
   // A PAT is a long-lived credential the user manages: it carries no actor, no session and no

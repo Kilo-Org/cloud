@@ -48,8 +48,17 @@ const GATEWAY_STAGING_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
   'web:usage.region-handoff.record',
   'web:claude-billing.payer-state.read',
+  'uts-feed:revocation.read',
+  'uts:pats.lookup',
 ];
-const GATEWAY_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy', 'web'];
+const GATEWAY_STAGING_AUDIENCES = [
+  'usage-ingest',
+  'o11y',
+  'ai-gateway-secure-proxy',
+  'web',
+  'uts-feed',
+  'uts',
+];
 
 /**
  * The four database URLs web and ai-gateway read from their own bundles in staging and production
@@ -265,6 +274,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'auto-routing-benchmark',
   'notifications',
   'uts-feed',
+  'uts',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -280,6 +290,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
   'uts-feed:revocation.read',
+  'uts:pats.lookup',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
@@ -1428,11 +1439,10 @@ secrets: [APP_TWO_SECRET]
       dynamic: [],
       environmentGrants: {},
     });
-    expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
 
   it.each([
-    ['staging', ['web']],
+    ['staging', ['ai-gateway', 'web']],
     ['production', ['ai-gateway', 'web']],
   ] as const)(
     'grants the UTS feed read to exactly the expected workloads in %s',
@@ -1444,6 +1454,14 @@ secrets: [APP_TWO_SECRET]
       expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
     }
   );
+
+  it.each(['staging', 'production'] as const)('grants PAT lookup only to Gateway in %s', environment => {
+    const granted = policyIndex.forEnvironment(environment).filter(policy =>
+      policy.scopes.includes('uts:pats.lookup')
+    );
+    expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+    expect(granted[0]?.audiences).toContain('uts');
+  });
 });
 
 describe('dual-accept grants of the shipped policies', () => {

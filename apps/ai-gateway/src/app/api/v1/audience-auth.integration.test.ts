@@ -2,6 +2,7 @@ let currentHeaders = new Headers();
 const mockHeaders = jest.fn(() => currentHeaders);
 const mockGetServerSession = jest.fn();
 const mockUtsTransport = jest.fn<UtsEnvironmentTransportConfig, []>();
+const mockPatLookup = jest.fn<PatLookupBinding['lookup']>();
 let mockReplicaSelectOverride: (() => never) | undefined;
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
@@ -19,6 +20,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   utsEnvironmentTransport: () => mockUtsTransport(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/user/uts-pat-lookup', () => ({
+  httpsPatLookup: () => ({ lookup: mockPatLookup }),
 }));
 
 jest.mock('next/headers', () => ({
@@ -64,6 +69,8 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
+import { createRequire } from 'node:module';
+import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -476,11 +483,13 @@ describe('gateway models audience authentication', () => {
     const list = emptyRevocationList();
     const held = new Map<string, PatRecord>();
     const patLookup = fixturePatLookup(held);
-    const transport = fixture.transport({ list, available: true, patLookup });
+    mockPatLookup.mockImplementation((...args) => patLookup.lookup(...args));
+    const transport = fixture.transport({ list, available: true });
     mockUtsTransport.mockReturnValue({
       status: 'configured',
       transport: {
         ...transport,
+        environment: 'staging',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -586,9 +595,92 @@ describe('gateway models audience authentication', () => {
     expect(unavailable.retryAfter).not.toBeNull();
   });
 
-  test('a PAT port that is absent, unaddressed or malformed never admits a PAT', async () => {
+  test('non-chat routes admit a PAT from the edge IP, including a Web validation rewrite', async () => {
     process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
     process.env.UTS_PAT_ACCEPT = 'on';
+    const user = await insertTestUser();
+    const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+    mockUtsTransport.mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...transport,
+        environment: 'staging',
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+            ? { requiresSession: false, patEligible: true }
+            : null,
+      },
+    });
+    const held = new Map<string, PatRecord>();
+    mockPatLookup.mockImplementation(fixturePatLookup(held).lookup);
+
+    const { buildAiGatewayRewrites }: {
+      buildAiGatewayRewrites(env: Record<string, string>): { source: string; destination: string }[];
+    } = createRequire(__filename)('../../../../../web/ai-gateway-rewrites.mjs');
+    const webPath = '/api/openrouter/v1/models/validate';
+    const rewrite = buildAiGatewayRewrites({ AI_GATEWAY_URL: 'http://localhost:3010' }).find(
+      ({ source }) => source === '/api/openrouter/v1/:path*'
+    );
+    const rewritten = rewrite?.destination.replace(':path*', webPath.slice('/api/openrouter/v1/'.length));
+    expect(rewritten).toBe('http://localhost:3010/api/v1/models/validate');
+    if (!rewritten) throw new Error('missing Web validation rewrite');
+
+    // Unsupported model choices stop inference after auth and before any upstream call.
+    const privateModel = 'private-a1b2c3d4e5/test';
+    // Load the route modules inside the isolate so they share a fresh Gateway verifier.
+    await jest.isolateModulesAsync(async () => {
+      const routes = [
+        ['http://localhost/api/v1/fim/completions', (await import('./fim/completions/route')).POST,
+          { model: 'not-a-fim-model', prompt: 'test' }, 400,
+          { error: 'not-a-fim-model is not a supported FIM model' }],
+        ['http://localhost/api/v1/embeddings', (await import('./embeddings/route')).POST,
+          { model: privateModel, input: 'test' }, 404, { error: 'Model not found' }],
+        ['http://localhost/api/v1/audio/transcriptions', (await import('./audio/transcriptions/route')).POST,
+          { model: privateModel, input_audio: { data: 'AA==', format: 'wav' } }, 404, { error: 'Model not found' }],
+        ['http://localhost/api/v1/models', (await import('./models/route')).GET,
+          undefined, 200, { data: [{ id: 'public/model' }, { id: 'private/byok' }] }],
+        ['http://localhost/api/v1/models/validate', (await import('./models/validate/route')).POST,
+          { modelId: 'private/byok' }, 200, { valid: true }],
+        [rewritten, (await import('./models/validate/route')).POST,
+          { modelId: 'private/byok' }, 200, { valid: true }],
+      ] as const;
+      for (const [url, handle, body, status, expected] of routes) {
+        const { pat, hash } = await newFixturePat();
+        held.set(hash, {
+          patId: crypto.randomUUID(),
+          subject: user.id,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: INFERENCE_SCOPE,
+          org: null,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        });
+        mockPatLookup.mockClear();
+        const request = (edge: boolean) => new NextRequest(url, {
+          method: body === undefined ? 'GET' : 'POST',
+          body: body === undefined ? undefined : JSON.stringify(body),
+          headers: {
+            authorization: `Bearer ${pat}`,
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.27',
+            ...(edge && { 'x-real-ip': '203.0.113.7' }),
+          },
+        });
+        const forwardedOnly = await handle(request(false));
+        expect({ url, status: forwardedOnly.status }).toEqual({ url, status: 400 });
+        expect(mockPatLookup).not.toHaveBeenCalled();
+
+        const addressed = await handle(request(true));
+        expect({ url, status: addressed.status }).toEqual({ url, status });
+        expect(mockPatLookup).toHaveBeenCalledTimes(1);
+        expect(mockPatLookup).toHaveBeenCalledWith(hash, expect.any(AbortSignal));
+        expect(await addressed.json()).toMatchObject(expected);
+      }
+    });
+  });
+
+  test('a PAT port that is disabled, unaddressed or malformed never admits a PAT', async () => {
+    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    delete process.env.UTS_PAT_ACCEPT;
     /** What the fresh verifier module answers for one authorization value and address. */
     async function decision(pat: string, clientAddress: string | null) {
       const answer: {
@@ -600,12 +692,7 @@ describe('gateway models audience authentication', () => {
       await jest.isolateModulesAsync(async () => {
         const fresh =
           await import('@kilocode/web-shared/lib/ai-gateway/handlers/gateway-uts-verifier');
-        const result = await fresh.verifyGatewayUtsBearer(`Bearer ${pat}`, {
-          bearer: `Bearer ${pat}`,
-          proof: null,
-          requestedOrganizationId: null,
-          clientAddress,
-        });
+        const result = await fresh.verifyGatewayUtsBearer(`Bearer ${pat}`, clientAddress);
         answer.kind = result.kind;
         if (result.kind !== 'refused') return;
         answer.status = result.status;
@@ -632,8 +719,7 @@ describe('gateway models audience authentication', () => {
       return answered;
     }
 
-    // No lookup bound: a well-formed, addressed PAT is refused before any key-set, feed or
-    // bootstrap read.
+    // With the flag unset, an addressed PAT is refused without key-set, feed or lookup I/O.
     const plain = fixture.transport({ list: emptyRevocationList(), available: true });
     const head = jest.fn(plain.revocation.head);
     const list = jest.fn(plain.revocation.list);
@@ -641,7 +727,7 @@ describe('gateway models audience authentication', () => {
     const bootstrap = jest.fn(plain.bootstrap);
     mockUtsTransport.mockReturnValue({
       status: 'configured',
-      transport: { ...plain, jwks, bootstrap, revocation: { head, list } },
+      transport: { ...plain, environment: 'staging', jwks, bootstrap, revocation: { head, list } },
     });
     const unbound = await newFixturePat();
     expect(await decision(unbound.pat, '203.0.113.7')).toEqual({
@@ -654,10 +740,11 @@ describe('gateway models audience authentication', () => {
     expect(list).not.toHaveBeenCalled();
     expect(jwks).not.toHaveBeenCalled();
     expect(bootstrap).not.toHaveBeenCalled();
+    expect(mockPatLookup).not.toHaveBeenCalled();
+    process.env.UTS_PAT_ACCEPT = 'on';
 
     // A live port through the header path: only the platform's own address is read, so a request
     // that carries a forwarded header alone refuses the PAT with 400 and asks the lookup nothing.
-    const looked: string[] = [];
     const held = new Map<string, PatRecord>();
     held.set(unbound.hash, {
       patId: crypto.randomUUID(),
@@ -667,14 +754,12 @@ describe('gateway models audience authentication', () => {
       org: null,
       expiresAt: Math.floor(Date.now() / 1000) + 86_400,
     });
+    mockPatLookup.mockImplementation(fixturePatLookup(held).lookup);
     mockUtsTransport.mockReturnValue({
       status: 'configured',
       transport: {
-        ...fixture.transport({
-          list: emptyRevocationList(),
-          available: true,
-          patLookup: fixturePatLookup(held, looked),
-        }),
+        ...plain,
+        environment: 'staging',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -686,10 +771,10 @@ describe('gateway models audience authentication', () => {
       kind: 'refused',
       auth: { authFailedResponse: { status: 400 } },
     });
-    expect(looked).toEqual([]);
+    expect(mockPatLookup).not.toHaveBeenCalled();
     const platformAddress = await headerDecision(unbound.pat, { 'x-real-ip': '203.0.113.7' });
     expect(platformAddress).toMatchObject({ kind: 'uts', subject: expect.any(String) });
-    expect(looked).toHaveLength(1);
+    expect(mockPatLookup).toHaveBeenCalledTimes(1);
     expect(await decision(unbound.pat, null)).toEqual({
       kind: 'refused',
       status: 400,
@@ -699,14 +784,7 @@ describe('gateway models audience authentication', () => {
 
     // An answer whose top-level status the contract does not list is a rejected lookup, never a
     // refusal of the credential: 503 rather than the `not_found` answer's 401.
-    mockUtsTransport.mockReturnValue({
-      status: 'configured',
-      transport: fixture.transport({
-        list: emptyRevocationList(),
-        available: true,
-        patLookup: { lookup: async () => ({ status: 'expired' }) },
-      }),
-    });
+    mockPatLookup.mockResolvedValue({ status: 'expired' });
     const malformed = await decision((await newFixturePat()).pat, '203.0.113.7');
     expect(malformed).toMatchObject({
       kind: 'refused',

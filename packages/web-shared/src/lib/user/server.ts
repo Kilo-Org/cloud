@@ -36,7 +36,6 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import jwt from 'jsonwebtoken';
-import { ipAddress } from '@vercel/functions';
 import {
   logExceptInTest,
   sentryLogger,
@@ -1612,10 +1611,7 @@ async function resolveKiloApiBearer(
     verifierState.verifier,
     authorization,
     { ...uts, ...(routeOrganizationId !== null && { organizationId: routeOrganizationId }) },
-    waitUntil,
-    // Only the address the platform's edge set: a forwarded header is one the client can choose,
-    // and a PAT's lookup limit is keyed by this address.
-    ipAddress(headersList) ?? null
+    waitUntil
   );
   if (!verified.ok) {
     return bearerGateRefusal(
@@ -1625,10 +1621,7 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // A success is a UTS user token or a PAT of this route's scope. Both name one subject and at
-  // most one organization, and neither carries an actor: a PAT's organization is the one it was
-  // minted bound to, and the route's own organization check below refuses any other.
-  if (verified.caller.kind === 'service') {
+  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -1639,32 +1632,25 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org } = verified.caller;
-  // A PAT carries no live session, client identity or signed claims: the verifier bounds each
-  // claim itself, and a PAT is admitted only for a registry scope that marks it eligible.
-  const sessionId = verified.caller.kind === 'user' ? verified.caller.sessionId : null;
-  const clientId = verified.caller.kind === 'user' ? verified.caller.clientId : null;
-  const claims = verified.credential === 'access_token' ? verified.claims : null;
-  const actor = verified.caller.kind === 'user' ? verified.caller.actor : null;
+  const { subject, org, sessionId, clientId, actor } = verified.caller;
+  const { claims } = verified;
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const mcpDelegation = mcpCall || mcpRead;
   const actorAllowed =
-    claims === null
-      ? true
-      : uts.runtimeActor !== undefined
-        ? actor?.sub === uts.runtimeActor &&
+    uts.runtimeActor !== undefined
+      ? actor?.sub === uts.runtimeActor &&
+        actor.act === undefined &&
+        clientId === uts.runtimeActor &&
+        claims.req === uts.runtimeActor &&
+        claims.workflow_grant === true &&
+        claims.workflow_root !== undefined
+      : mcpDelegation
+        ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+          actor.client_id === undefined &&
           actor.act === undefined &&
-          clientId === uts.runtimeActor &&
-          claims.req === uts.runtimeActor &&
-          claims.workflow_grant === true &&
-          claims.workflow_root !== undefined
-        : mcpDelegation
-          ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
-            actor.client_id === undefined &&
-            actor.act === undefined &&
-            claims.req === UTS_TOKEN_EXCHANGE_ACTOR
-          : actor === null;
+          claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+        : actor === null;
   if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
@@ -1672,33 +1658,23 @@ async function resolveKiloApiBearer(
   // token names none. A runtime route's workflow grant always carries its own signed target and
   // keeps that route's admission unchanged. The issuer signs the target, so a batch, another path
   // or a raw actor value can never substitute one.
-  // A PAT carries no signed claims, so it names no target: the mint bounds what it can reach, and
-  // the organization below is the one it was minted bound to.
   if (
-    claims !== null &&
-    (mcpCall
-      ? typeof claims.target !== 'string' ||
-        uts.target === undefined ||
-        claims.target !== uts.target
-      : uts.runtimeActor === undefined && claims.target !== undefined)
+    mcpCall
+      ? typeof claims.target !== 'string' || uts.target === undefined || claims.target !== uts.target
+      : uts.runtimeActor === undefined && claims.target !== undefined
   ) {
     return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
-    claims !== null &&
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
     (claims.req !== undefined || claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? claims === null || !isBenchmarkBotGrant(claims) : benchmarkGrant) {
+  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (
-    uts.allowedClients !== undefined &&
-    clientId !== null &&
-    !uts.allowedClients.includes(clientId)
-  ) {
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // A signed `org` must equal the request's organization, so an org-bound token never reaches a
@@ -1782,14 +1758,9 @@ async function resolveKiloApiBearer(
     },
     userBearerFamily: 'uts',
     ...(sessionId !== null && { userBearerSid: sessionId }),
-    ...(verified.credential === 'access_token' &&
-      typeof verified.claims.sid === 'string' && {
-        utsGrant: {
-          sid: verified.claims.sid,
-          issuedAt: verified.claims.iat,
-          expiresAt: verified.claims.exp,
-        },
-      }),
+    ...(typeof claims.sid === 'string' && {
+      utsGrant: { sid: claims.sid, issuedAt: claims.iat, expiresAt: claims.exp },
+    }),
   };
 }
 

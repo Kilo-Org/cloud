@@ -1,4 +1,5 @@
 import { verifyServiceToken, webStsDeployment, type WebStsDeployment } from '@/lib/internal-api-auth';
+import { lookupSso } from '@/lib/organizations/workos-authority';
 import { createOrUpdateUser } from '@/lib/user';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
@@ -8,14 +9,16 @@ import {
 } from '@kilocode/db/schema';
 import {
   UTS_SIGN_IN_RESOLVE_SCOPE, UtsSignInResolveRequestSchema,
+  providerSubjectKeys,
   type UtsSignInResolveRequest, type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
-import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
+import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress, getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { getWebCopyRpId, webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
@@ -39,8 +42,8 @@ function primaryMailboxIndex(email: string) {
 
 function exactKey(input: Exclude<UtsSignInResolveRequest, { provider: 'email' | 'passkey' }>) {
   const provider: AuthProviderId = input.provider === 'anthropic' ? 'claude' : input.provider;
-  const subject = provider === 'claude' ? `${CLAUDE_OIDC_ISSUER}#${input.subject}` :
-    provider === 'openai' ? `${OPENAI_ISSUER}#${input.subject}` : input.subject;
+  const [bare, qualified] = providerSubjectKeys(input.provider, input.subject, CLAUDE_OIDC_ISSUER);
+  const subject = qualified ?? bare;
   return and(eq(methods.provider, provider), eq(methods.provider_account_id, subject));
 }
 
@@ -65,12 +68,18 @@ async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
 }
 
 async function enrollMailbox(email: string): Promise<{ id: string } | typeof missing | typeof refused | typeof retry> {
+  const candidates = await db.select({ id: users.id, email: users.google_user_email })
+    .from(users).where(primaryMailboxIndex(email)).orderBy(users.id).limit(2);
+  if (candidates.length === 0) return missing;
+  if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email) return refused;
+  const reserved = await webMirrorAccountOperator()?.emailReserved(candidates[0].id, email);
+  if (reserved !== false) return reserved ? refused : retry;
   return withWebAuthorityWriter(async tx => {
-    const candidates = await tx.select({ id: users.id, email: users.google_user_email })
+    const locked = await tx.select({ id: users.id, email: users.google_user_email })
       .from(users).where(primaryMailboxIndex(email)).orderBy(users.id).limit(2).for('update');
-    if (candidates.length === 0) return missing;
-    if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email) return refused;
-    const { id } = candidates[0];
+    if (locked.length !== 1 || locked[0].id !== candidates[0].id ||
+      getDeliveredEmailAddress(locked[0].email) !== email) return retry;
+    const { id } = locked[0];
     const user = await tx.query.kilocode_users.findFirst({
       where: and(eq(users.id, id), webCopySubject(users.id, users.is_bot)),
       columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
@@ -107,6 +116,10 @@ async function provisionWorkos(input: WorkosSignup, environment: WebStsDeploymen
   if (getLowerDomainFromEmail(email) !== input.domain) return refused;
   const policy = await resolveSsoAuthorityForDomain(input.domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId) return refused;
+  if (await isEmailBlacklisted(email) || await isBlockedTLD(email)) return refused;
+  const workos = await lookupSso(input.appOrganizationId);
+  if (!workos || workos.id !== input.organization || !workos.connectionIds.includes(input.connection) ||
+    !workos.verifiedDomains.includes(input.domain)) return refused;
   const proof = utsAuthMethodProofSchema.parse({
     provider: 'workos',
     providerAccountId: input.subject,

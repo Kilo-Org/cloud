@@ -50,12 +50,8 @@ scopes:
 # (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
 # POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
 # everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
-# sign_out). UTS admits the subject end from Web only with UTS_WEB_AUTHORITY_CALLERS=on. These
-# are production grants only: preview and the staging
-# custom environment read staging, which lists no uts audience or scope, so there these calls fail
-# closed. STS keeps the protocol's one token one audience and one scope, and refuses a second entry
-# for an audience (MintRequestSchema); the scopes share the uts audience, so the web app asks for
-# each in its own mint request and STS has no per-policy exact-request restriction to add.
+# sign_out). Staging grants only the account read and import scopes for gated copy.
+# Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
@@ -82,6 +78,7 @@ environmentGrants:
       - usage-ingest
       - o11y
       - uts-feed
+      - uts
     scopes:
       - usage-ingest:sts.canary
       - usage-ingest:usage.publish
@@ -89,6 +86,8 @@ environmentGrants:
       - o11y:alerting.read
       - o11y:alerting.write
       - uts-feed:revocation.read
+      - uts:accounts.import
+      - uts:accounts.read
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

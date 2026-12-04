@@ -321,30 +321,34 @@ it('refuses UTS-native passkey enrollment on an imported account', async () => {
   }))).toEqual({ outcome: 'account_managed_by_web' });
 });
 
-it('removes a native exact overlap after Web unlink even if the link was never copied', async () => {
+it.each([
+  ['github', null],
+  ['openai', 'https://auth.openai.com'],
+  ['anthropic', 'https://identity.anthropic.com/users'],
+] as const)('removes a native %s overlap after Web unlink even if the link was never copied', async (provider, issuer) => {
   const first = account();
   const subject = first.app_user_id;
   const key = randomUUID();
   expect(await write(first)).toMatchObject({ outcome: 'imported' });
   await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject)
-    values ($1,'github',$2)`, [subject, key]);
+    values ($1,$2,$3)`, [subject, provider, key]);
   const appStore = new IdentityStore(await db.connect('uts_app_a'));
   const methods = identityStoreProviderSignIn(appStore);
-  expect(await methods.localSignInOwner('github', key)).toBe(subject);
+  expect(await methods.localSignInOwner(provider, key)).toBe(subject);
   expect(await identityStoreSubjects(appStore).syncCredentialRemoval({
     workload: 'web', environment: 'development', request: {
       operation_id: randomUUID(), subject, actor: 'system:web', source_version: 101,
-      credential: { kind: 'identity', provider: 'github', provider_subject: key },
+      credential: { kind: 'identity', provider, provider_subject: issuer ? `${issuer}#${key}` : key },
       assurance: { kind: 'not_attested' },
     },
   })).toMatchObject({ outcome: 'applied', feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id: subject })]) });
-  expect(await methods.localSignInOwner('github', key)).toBeUndefined();
+  expect(await methods.localSignInOwner(provider, key)).toBeUndefined();
   const stateHash = randomBytes(32);
   const binderHash = randomBytes(32);
-  await expect(methods.startFlow({ environment: 'development', provider: 'github', stateHash,
+  await expect(methods.startFlow({ environment: 'development', provider, stateHash,
     binderHash, intent: { kind: 'sign_in' }, ssoDomain: null, returnTo: '/signin/done' }))
     .resolves.toMatchObject({ outcome: 'started' });
-  await expect(methods.completeFlow({ environment: 'development', provider: 'github', stateHash, binderHash,
+  await expect(methods.completeFlow({ environment: 'development', provider, stateHash, binderHash,
     identity: { subject: key, email: first.primary_email, emailProven: true,
       workosConnectionId: null, workosOrganizationId: null }, sessionTokenHash: randomBytes(32),
     network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },

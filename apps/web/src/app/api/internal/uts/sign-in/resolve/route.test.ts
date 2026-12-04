@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import { kilocode_users, organizations, organization_memberships, user_auth_provider,
+import { blacklisted_domains, kilocode_users, organizations, organization_memberships, user_auth_provider,
   uts_account_import_outbox, uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { lookupSso } from '@/lib/organizations/workos-authority';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { POST } from './route';
@@ -14,9 +16,13 @@ jest.mock('@/lib/internal-api-auth', () => ({
   verifyServiceToken: jest.fn(),
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
+const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
+jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
-  webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend, emailExists: async () => false }),
+  webMirrorAccountOperator: () => ({
+    deliverAccountImport: mockSend, emailExists: async () => false, emailReserved: mockEmailReserved,
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   createStripeCustomer: async () => ({ id: 'cus_resolver_fixture' }),
@@ -39,6 +45,8 @@ const call = (body: object) => POST(new Request('http://localhost:3000/api/inter
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  mockEmailReserved.mockReset().mockResolvedValue(false);
+  jest.mocked(lookupSso).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({ status: 200, retryAfterMs: 0,
     result: { outcome: 'imported', source_version: snapshot.source_version } }));
 });
@@ -107,6 +115,20 @@ it('does not enroll an unconfirmed primary, even when the proof address matches 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
+it('does not commit a mailbox method when UTS already reserves the address', async () => {
+  const fixture = await seed('linkedin');
+  mockEmailReserved.mockResolvedValue(true);
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'refused' });
+  expect(mockEmailReserved).toHaveBeenCalledExactlyOnceWith(fixture.id, fixture.email);
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await db.query.uts_account_import_outbox.findFirst({
+    where: eq(uts_account_import_outbox.user_id, fixture.id),
+  })).toBeUndefined();
+  const linked = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(linked).toEqual([{ provider: 'linkedin' }]);
+});
+
 it('commits Web proof and a pending copy before calling UTS, and leaves them on transport failure', async () => {
   const fixture = await seed('linkedin');
   let observed: { id: string | undefined; markerVersion: number | null | undefined; state: string | undefined } | undefined;
@@ -129,16 +151,25 @@ it('commits Web proof and a pending copy before calling UTS, and leaves them on 
     .toEqual({ outcome: 'ready', accountId: fixture.id });
 });
 
-it('provisions an exact first-time WorkOS user and membership before importing, without creating another user on retry', async () => {
+async function seedWorkosSignup(domainSuffix = 'example.test') {
   const id = randomUUID();
-  const domain = `${id}.example.test`;
+  const domain = `${id}.${domainSuffix}`;
   organizationIds.push(id);
   await db.insert(organizations).values({ id, name: 'SSO Fixture', sso_domain: domain, require_seats: false });
   const input = {
-    provider: 'workos', subject: randomUUID(), connection: 'conn_test', organization: 'org_test',
+    provider: 'workos' as const, subject: randomUUID(), connection: 'conn_test', organization: 'org_test',
     clientIp: '203.0.113.91',
     domain, email: `member@${domain}`, appOrganizationId: id, clientId: 'client_test',
   };
+  jest.mocked(lookupSso).mockResolvedValue({
+    id: input.organization, connectionIds: [input.connection], verifiedDomains: [input.domain],
+  });
+  return input;
+}
+
+it('provisions an exact first-time WorkOS user and membership before importing, without creating another user on retry', async () => {
+  const input = await seedWorkosSignup();
+  const id = input.appOrganizationId;
   const response = await (await call(input)).json();
   expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
   users.push(response.accountId);
@@ -151,6 +182,32 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
     where: eq(kilocode_users.id, response.accountId), columns: { personal_account_disabled: true },
   })).toEqual({ personal_account_disabled: true });
   expect(await (await call(input)).json()).toEqual(response);
+});
+
+it('refuses first-time WorkOS signup when the connection is no longer active for its Web organization', async () => {
+  const input = await seedWorkosSignup();
+  jest.mocked(lookupSso).mockResolvedValue({
+    id: input.organization, connectionIds: ['conn_replacement'], verifiedDomains: [input.domain],
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, input.email) }))
+    .toBeUndefined();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it.each(['blacklist', 'blocked TLD'] as const)('applies the existing %s before first-time WorkOS signup', async gate => {
+  const input = await seedWorkosSignup(gate === 'blocked TLD' ? 'shop' : 'example.test');
+  if (gate === 'blacklist') await db.insert(blacklisted_domains).values({ domain: input.domain });
+  clearEmailBlacklistCache();
+  try {
+    expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+    expect(await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, input.email) }))
+      .toBeUndefined();
+    expect(mockSend).not.toHaveBeenCalled();
+  } finally {
+    if (gate === 'blacklist') await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, input.domain));
+    clearEmailBlacklistCache();
+  }
 });
 
 it('finds and enrolls a mixed-case primary with no normalized email', async () => {

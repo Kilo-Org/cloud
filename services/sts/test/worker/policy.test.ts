@@ -33,8 +33,10 @@ const WEB_BASE_SCOPES = [
   'o11y:alerting.write',
 ];
 
-const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed'];
-const WEB_STAGING_SCOPES = [...WEB_BASE_SCOPES, 'uts-feed:revocation.read'];
+const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed', 'uts'];
+const WEB_STAGING_SCOPES = [
+  ...WEB_BASE_SCOPES, 'uts-feed:revocation.read', 'uts:accounts.import', 'uts:accounts.read',
+];
 
 /** The shipped ai-gateway policy's grants in every environment. */
 const GATEWAY_BASE_SCOPES = [
@@ -1992,7 +1994,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       .forEnvironment(environment)
       .filter(policy => WEB_UTS_SCOPES.some(scope => policy.scopes.includes(scope)))
       .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+    expect(holders).toEqual(['web']);
   });
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
@@ -2020,14 +2022,12 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('keeps preview and the custom staging environment on staging, which grants neither', () => {
+  it('grants only the copy account scopes in the custom staging environment', () => {
     for (const environment of ['preview', WEB_PREVIEW] as const) {
       expect(vercelStsEnvironments(environment)).toEqual(['staging']);
       const staging = policyFor('staging', 'web');
-      expect(staging?.audiences ?? []).not.toContain('uts');
-      expect(staging?.scopes ?? []).not.toEqual(
-        expect.arrayContaining([...ACCOUNT_SCOPES, CI_BOT_PROVISION_SCOPE])
-      );
+      expect(staging?.audiences).toContain('uts');
+      expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
     }
   });
 });

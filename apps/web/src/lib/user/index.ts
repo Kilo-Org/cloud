@@ -26,7 +26,6 @@ import {
   webAccountCopyEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { UtsAuthMethodObservation } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
@@ -933,7 +932,7 @@ export async function createOrUpdateUser(
       method: args.provider,
     });
   }
-  if (utsBrowserSessionEnvironment() !== null) {
+  if (webAccountCopyEnabled()) {
     const exists = await webMirrorAccountOperator()?.emailExists(getDeliveredEmailAddress(args.google_user_email));
     if (exists === true) return failureResult('EMAIL-ALREADY-USED');
     if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');

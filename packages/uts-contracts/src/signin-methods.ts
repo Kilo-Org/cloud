@@ -21,6 +21,20 @@ export const UTS_OAUTH_PROVIDERS = [
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
 export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 
+export function providerSubjectKeys(
+  provider: UtsOAuthProvider | 'workos' | 'email',
+  subject: string,
+  anthropicIssuer = 'https://identity.anthropic.com/users'
+): readonly [bare: string, qualified?: string] {
+  const issuer = provider === 'anthropic' ? anthropicIssuer
+    : provider === 'openai' ? 'https://auth.openai.com' : null;
+  if (!issuer) return [subject];
+  const prefix = `${issuer}#`;
+  if (subject.startsWith(prefix) && subject.length > prefix.length)
+    return [subject.slice(prefix.length), subject];
+  return [subject, `${prefix}${subject}`];
+}
+
 /** Whether Google is authoritative for a normalized address with `email_verified` already checked. */
 export function googleEmailIsAuthoritative(email: string, hasHostedDomain: boolean): boolean {
   return email.endsWith('@gmail.com') || hasHostedDomain;

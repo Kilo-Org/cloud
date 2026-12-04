@@ -1,4 +1,5 @@
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { providerSubjectKeys } from '@kilocode/uts-contracts';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -133,7 +134,7 @@ export async function syncCredentialRemoval(
         const m = signInMethods;
         const identities = await tx.delete(m).where(and(eq(m.accountId, subject), or(
           and(isNull(m.legacyCredentialRef), eq(m.provider, credential.provider),
-            eq(m.providerSubject, credential.provider_subject)),
+            inArray(m.providerSubject, providerSubjectKeys(credential.provider, credential.provider_subject))),
           eq(m.legacyCredentialRef, ref)
         ))).returning({ provider: m.provider, subject: m.providerSubject });
         for (const identity of identities) {

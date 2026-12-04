@@ -9,6 +9,7 @@ import {
   AccountImportRequestSchema,
   canAttestPortableImport,
   UTS_ACCOUNT_EMAIL_EXISTS_PATH,
+  UTS_ACCOUNT_EMAIL_RESERVED_PATH,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
@@ -133,6 +134,24 @@ export function createUtsAccountOperator({
     return { result, status: response?.status ?? null, retryAfterMs: response?.retryAfterMs ?? 0 };
   }
 
+  async function checkPrimary(path: string, data: object) {
+    const deadline = AbortSignal.timeout(2_000);
+    const timeout = Promise.withResolvers<null>();
+    const onAbort = () => timeout.resolve(null);
+    deadline.addEventListener('abort', onAbort, { once: true });
+    try {
+      const response = await Promise.race([
+        send(path, UTS_ACCOUNT_CHECK_SCOPE, data, deadline),
+        timeout.promise,
+      ]);
+      return response?.status === 200
+        ? (AccountCheckAnswerSchema.safeParse(response.body).data?.exists ?? null)
+        : null;
+    } finally {
+      deadline.removeEventListener('abort', onAbort);
+    }
+  }
+
   return {
     deliverAccountImport(
       snapshot: AccountImportRequest | WebMirrorImportRequest,
@@ -179,22 +198,11 @@ export function createUtsAccountOperator({
         ? (AccountCheckAnswerSchema.safeParse(response.body).data ?? null)
         : null;
     },
-    async emailExists(email: string) {
-      const deadline = AbortSignal.timeout(2_000);
-      const timeout = Promise.withResolvers<null>();
-      const onAbort = () => timeout.resolve(null);
-      deadline.addEventListener('abort', onAbort, { once: true });
-      try {
-        const response = await Promise.race([
-          send(UTS_ACCOUNT_EMAIL_EXISTS_PATH, UTS_ACCOUNT_CHECK_SCOPE, { email }, deadline),
-          timeout.promise,
-        ]);
-        return response?.status === 200
-          ? (AccountCheckAnswerSchema.safeParse(response.body).data?.exists ?? null)
-          : null;
-      } finally {
-        deadline.removeEventListener('abort', onAbort);
-      }
+    emailExists(email: string) {
+      return checkPrimary(UTS_ACCOUNT_EMAIL_EXISTS_PATH, { email });
+    },
+    emailReserved(appUserId: string, email: string) {
+      return checkPrimary(UTS_ACCOUNT_EMAIL_RESERVED_PATH, { app_user_id: appUserId, email });
     },
   };
 }

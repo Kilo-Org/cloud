@@ -1,33 +1,43 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_user_limits,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
 import {
   BOUNCER_WATCH_BOT,
-  CiBotAccountInputSchema,
-  CiBotAccountResponseSchema,
+  GATEWAY_CI_BOT_SLUGS,
+  type GatewayCiBot,
   InternalBotAccountInputSchema,
   InternalBotAccountResponseSchema,
-  UTS_CI_BOT_ACCOUNT_PATH,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_ENDPOINTS,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
 } from '@kilocode/uts-contracts';
+import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import {
-  ensureBotUserForOrg,
   ensureInternalBotUser,
   InternalBotUnusableError,
   listInternalBotUsers,
 } from '@/lib/bot-users/bot-user-service';
-import { INTERNAL_BOT_SLUG_PATTERN, internalBotUserEmail } from '@/lib/bot-users/types';
+import {
+  CI_BOT_DEFAULT_DAILY_LIMIT_USD,
+  CI_BOTS,
+  INTERNAL_BOT_SLUG_PATTERN,
+  internalBotUserEmail,
+} from '@/lib/bot-users/types';
 import {
   addAdminAuditMetadata,
   setAdminAuditTarget,
@@ -45,10 +55,29 @@ export const CreateInternalBotUserInputSchema = z.object({
   organizationId: z.string().uuid(),
 });
 
-const internalBotTargets = {
+const internalBotTargets: Record<string, { userId: string; organizationId: string }> = {
   'bouncer-watch': BOUNCER_WATCH_BOT,
   benchmark: { userId: DEFAULT_BENCHMARK_USER_ID, organizationId: DEFAULT_BENCHMARK_ORG_ID },
-} as const;
+  ...Object.fromEntries(
+    CI_BOTS.map(bot => [
+      bot.slug,
+      { userId: bot.accountId, organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
+    ])
+  ),
+};
+
+export const ProvisionCiBotsInputSchema = z.strictObject({
+  limits: z
+    .array(
+      z.strictObject({
+        bot: z.enum(GATEWAY_CI_BOT_SLUGS as [GatewayCiBot['slug'], ...GatewayCiBot['slug'][]]),
+        dailyLimitUsd: z.number().min(0).max(2000),
+      })
+    )
+    .max(CI_BOTS.length)
+    .optional(),
+  overwriteLimits: z.boolean().optional(),
+});
 
 async function requestBotAccount(path: string, input: object) {
   const token = await stsServiceToken('production', {
@@ -67,54 +96,117 @@ async function requestBotAccount(path: string, input: object) {
 export const adminInternalBotUsersRouter = createTRPCRouter({
   list: adminProcedure.query(() => listInternalBotUsers()),
 
-  ensureCiBot: adminProcedure
-    .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.ensure_ci_bot' } })
-    .input(CiBotAccountInputSchema)
+  provisionCiBots: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.provision_ci_bots' } })
+    .input(ProvisionCiBotsInputSchema)
     .mutation(async ({ input }) => {
-      const { organizationId } = input;
-      addAdminAuditMetadata({ organizationId });
-      const payers = [
-        process.env.CI_BOT_PAYER_ORGANIZATION_ID,
-        process.env.BENCH_BOT_PAYER_ORGANIZATION_ID,
-      ].flatMap(payer => (payer === undefined || payer.trim() === '' ? [] : [payer.toLowerCase()]));
-      if (payers.length === 0 || new Set(payers).size !== payers.length) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'CI bot payers must be configured and distinct',
-        });
+      if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
       }
-      if (!payers.includes(organizationId)) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization is not a CI bot payer' });
+      if (!isAdminStepUpEnabled()) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
+      const organizationId = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+      addAdminAuditMetadata({ organizationId, bots: CI_BOTS.map(bot => bot.slug) });
       const [organization] = await db
-        .select({ id: organizations.id })
+        .select({ id: organizations.id, requireSeats: organizations.require_seats })
         .from(organizations)
         .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
         .limit(1);
       if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Kilo organization not found' });
       }
-      const bot = await ensureBotUserForOrg(organizationId, 'ci').catch((error: unknown) => {
-        if (error instanceof InternalBotUnusableError) {
-          throw new TRPCError({ code: 'CONFLICT', message: error.message });
-        }
-        throw error;
-      });
-      setAdminAuditTarget(userActionTarget(bot.id));
-      const response = await requestBotAccount(UTS_CI_BOT_ACCOUNT_PATH, input);
-      if (response.status === 409) {
-        throw new TRPCError({ code: 'CONFLICT', message: 'CI bot account is unusable in UTS' });
-      }
-      if (
-        response.status !== 200 ||
-        !CiBotAccountResponseSchema.safeParse(await response.json().catch(() => null)).success
-      ) {
+      if (organization.requireSeats === true) {
         throw new TRPCError({
-          code: 'BAD_GATEWAY',
-          message: 'UTS did not confirm CI bot provisioning',
+          code: 'PRECONDITION_FAILED',
+          message: 'Kilo organization requires seats; CI bots must not consume seats',
         });
       }
-      return { id: bot.id };
+      const requested = new Map(
+        (input.limits ?? []).map(limit => [limit.bot, limit.dailyLimitUsd])
+      );
+      const bots = [];
+      for (const bot of CI_BOTS) {
+        const dailyLimitUsd = requested.get(bot.slug) ?? CI_BOT_DEFAULT_DAILY_LIMIT_USD[bot.slug];
+        const result: {
+          bot: GatewayCiBot['slug'];
+          workload: string;
+          accountId: string;
+          cloud: 'created' | 'existing' | 'error';
+          uts: 'ensured' | 'error' | 'skipped';
+          limit: 'applied' | 'kept' | 'error' | 'skipped';
+          dailyLimitUsd: number;
+          error?: string;
+        } = {
+          bot: bot.slug,
+          workload: bot.workload,
+          accountId: bot.accountId,
+          cloud: 'error',
+          uts: 'skipped',
+          limit: 'skipped',
+          dailyLimitUsd,
+        };
+        try {
+          const { created } = await ensureInternalBotUser({
+            slug: bot.slug,
+            displayName: `${bot.workload} bot`,
+            organizationId,
+          });
+          result.cloud = created ? 'created' : 'existing';
+        } catch (error) {
+          result.error =
+            error instanceof InternalBotUnusableError ? error.message : 'Cloud provisioning failed';
+          bots.push(result);
+          continue;
+        }
+        try {
+          const [existingLimit] = await db
+            .select({ id: organization_user_limits.id })
+            .from(organization_user_limits)
+            .where(
+              and(
+                eq(organization_user_limits.organization_id, organizationId),
+                eq(organization_user_limits.kilo_user_id, bot.accountId),
+                eq(organization_user_limits.limit_type, 'daily')
+              )
+            )
+            .limit(1);
+          if (existingLimit && input.overwriteLimits !== true) {
+            result.limit = 'kept';
+          } else {
+            await updateOrganizationUserLimit(organizationId, bot.accountId, dailyLimitUsd);
+            result.limit = 'applied';
+          }
+        } catch {
+          result.limit = 'error';
+          result.error = 'Daily limit could not be applied';
+          bots.push(result);
+          continue;
+        }
+        try {
+          const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, {
+            bot: bot.slug,
+          });
+          const uts =
+            response.status === 200
+              ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
+              : null;
+          if (uts?.success) {
+            result.uts = 'ensured';
+          } else {
+            result.uts = 'error';
+            result.error =
+              response.status === 409
+                ? 'CI bot account is unusable in UTS'
+                : 'UTS did not confirm CI bot provisioning';
+          }
+        } catch {
+          result.uts = 'error';
+          result.error = 'UTS did not confirm CI bot provisioning';
+        }
+        bots.push(result);
+      }
+      return { organizationId, bots };
     }),
 
   // Only UTS is written. Cloud is the authority for the already-enrolled bot and payer.

@@ -161,4 +161,24 @@ describe('GET /api/organizations/[id]/models', () => {
       selector.restore();
     }
   });
+
+  test('an unverified CI bot credential is refused and never falls through to the legacy catalog', async () => {
+    const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        client_id: 'ci-kilocode-docs-sync',
+        req: 'ci-kilocode-docs-sync',
+        sub: 'bot-internal-ci-kilocode-docs-sync',
+        scope: 'kilo-gateway:inference',
+      })
+    ).toString('base64url');
+    const response = await handleOrganizationModelsRequest(
+      request({ authorization: `Bearer ${header}.${payload}.signature` }),
+      { params: Promise.resolve({ id: '9d278969-5453-4ae3-a51f-a8d2274a7b56' }) }
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+    expect(listAvailableModels).not.toHaveBeenCalled();
+  });
 });

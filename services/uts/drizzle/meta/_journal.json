@@ -225,6 +225,13 @@
       "when": 1796362401989,
       "tag": "0031_authority_result_invariants",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796389861198,
+      "tag": "0032_per_job_ci_bots",
+      "breakpoints": true
     }
   ]
 }

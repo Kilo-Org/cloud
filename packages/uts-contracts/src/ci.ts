@@ -53,35 +53,81 @@ export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClie
   return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
 }
 
-/** The bench workloads bill a dedicated payer organization, separate from the other CI jobs. */
-export const BENCH_CI_BOT_WORKLOAD_PREFIX = 'ci-kilo-bench-';
+/** The one fixed payer organization of every per-job Gateway CI bot: the Kilo organization. */
+export const KILO_CI_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
-export const GATEWAY_CI_BOT_WORKLOADS = [
-  'ci-kilocode-docs-sync',
-  'ci-kilocode-v2-port-tracker',
-  'ci-kilocode-landing-review-bot',
-  'ci-kilocode-publish-version',
-  'ci-kilo-bench-eval',
-  'ci-kilo-bench-deepswe',
-  'ci-kilo-bench-frontier',
-  'ci-kilo-bench-smoke',
-  'ci-handbook-weekly-digest',
-  'ci-handbook-kilo-review',
-] as const;
+function ciBot<Slug extends string, Lifetime extends number>(
+  slug: Slug,
+  lifetimeSeconds: Lifetime
+) {
+  return {
+    slug,
+    accountId: `bot-internal-${slug}`,
+    email: `${slug}-internal-bot@kilocode.internal`,
+    lifetimeSeconds,
+  } as const;
+}
 
-export function isGatewayCiBotWorkload(value: string): boolean {
-  return GATEWAY_CI_BOT_WORKLOADS.some(workload => workload === value);
+/**
+ * The one authoritative registry of per-job Gateway CI bots: each CI workload runs as its own
+ * `bot-internal-<slug>` account in the Kilo organization, so each job's spend limit and
+ * revocation are independent. Bench jobs may spend the CI token's full hour; every other CI job
+ * keeps the Gateway's ten minutes.
+ */
+export const GATEWAY_CI_BOTS = {
+  'ci-kilocode-docs-sync': ciBot('ci-kilocode-docs-sync', GATEWAY_CI_INFERENCE.lifetimeSeconds),
+  'ci-kilocode-v2-port-tracker': ciBot(
+    'ci-kilocode-v2-port-tracker',
+    GATEWAY_CI_INFERENCE.lifetimeSeconds
+  ),
+  'ci-kilocode-landing-review-bot': ciBot(
+    'ci-kilocode-landing-review',
+    GATEWAY_CI_INFERENCE.lifetimeSeconds
+  ),
+  'ci-kilocode-publish-version': ciBot(
+    'ci-kilocode-publish-version',
+    GATEWAY_CI_INFERENCE.lifetimeSeconds
+  ),
+  'ci-kilo-bench-eval': ciBot('ci-kilo-bench-eval', UTS_CI_TOKEN_MAX_LIFETIME_SECONDS),
+  'ci-kilo-bench-deepswe': ciBot('ci-kilo-bench-deepswe', UTS_CI_TOKEN_MAX_LIFETIME_SECONDS),
+  'ci-kilo-bench-frontier': ciBot('ci-kilo-bench-frontier', UTS_CI_TOKEN_MAX_LIFETIME_SECONDS),
+  'ci-kilo-bench-smoke': ciBot('ci-kilo-bench-smoke', UTS_CI_TOKEN_MAX_LIFETIME_SECONDS),
+  'ci-handbook-weekly-digest': ciBot(
+    'ci-handbook-weekly-digest',
+    GATEWAY_CI_INFERENCE.lifetimeSeconds
+  ),
+  'ci-handbook-kilo-review': ciBot('ci-handbook-kilo-review', GATEWAY_CI_INFERENCE.lifetimeSeconds),
+} as const;
+
+export type GatewayCiBotWorkload = keyof typeof GATEWAY_CI_BOTS;
+export type GatewayCiBot = (typeof GATEWAY_CI_BOTS)[GatewayCiBotWorkload];
+
+export const GATEWAY_CI_BOT_WORKLOADS = Object.keys(GATEWAY_CI_BOTS) as GatewayCiBotWorkload[];
+
+/** The provisioning selectors of the per-job CI bots: their internal-bot slugs. */
+export const GATEWAY_CI_BOT_SLUGS = Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug);
+
+export const GATEWAY_CI_BOT_ACCOUNT_IDS = Object.values(GATEWAY_CI_BOTS).map(bot => bot.accountId);
+
+export function isGatewayCiBotWorkload(value: string): value is GatewayCiBotWorkload {
+  return Object.hasOwn(GATEWAY_CI_BOTS, value);
+}
+
+export function gatewayCiBot(workload: string): GatewayCiBot | undefined {
+  return isGatewayCiBotWorkload(workload) ? GATEWAY_CI_BOTS[workload] : undefined;
+}
+
+export function isGatewayCiBotAccountId(accountId: string): boolean {
+  return GATEWAY_CI_BOT_ACCOUNT_IDS.some(id => id === accountId);
 }
 
 export function gatewayCiBotMaxLifetimeSeconds(workload: string): number {
-  // Bench jobs may spend the CI token's full hour; every other CI job keeps the Gateway's ten minutes.
-  return workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)
-    ? UTS_CI_TOKEN_MAX_LIFETIME_SECONDS
-    : GATEWAY_CI_INFERENCE.lifetimeSeconds;
+  return gatewayCiBot(workload)?.lifetimeSeconds ?? 0;
 }
 
-export function gatewayCiBotAccountId(organizationId: string): string {
-  return `bot-ci-${organizationId.toLowerCase()}`;
+/** The exact bot account of a CI workload, or undefined for any other workload. */
+export function gatewayCiBotAccountId(workload: string): string | undefined {
+  return gatewayCiBot(workload)?.accountId;
 }
 
 /** The success answer (RFC 8693 section 2.2.1). No refresh token is issued. */

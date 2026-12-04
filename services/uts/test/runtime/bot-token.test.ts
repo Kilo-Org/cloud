@@ -2,16 +2,17 @@ import { createExecutionContext } from 'cloudflare:test';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   BotTokenResponseSchema,
+  gatewayCiBotAccountId,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
-  UTS_CI_BOT_ACCOUNT_PATH,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UtsAccessTokenClaimsSchema,
@@ -26,7 +27,7 @@ import {
   BotTokenPolicySchema,
   botTokenPolicies,
 } from '../../src/bot-token/policy';
-import { handleCiBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
+import { handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
 import { handleRequest } from '../../src/http';
@@ -139,33 +140,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('provisions only for the signed Web caller, exact scope and configured payer', async () => {
-  const ensure = vi.fn(async () => true);
-  const verify = deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens;
-  const invoke = async (workload: string, scope: string, organizationId = ORG) =>
-    handleCiBotAccount(
-      new Request(`${config.endpoints.issuer}${UTS_CI_BOT_ACCOUNT_PATH}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${await stsToken(workload, scope)}` },
-        body: JSON.stringify({ organizationId }),
-      }),
-      [ORG],
-      verify,
-      ensure
-    );
-
-  expect((await invoke(WORKLOAD, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE)).status).toBe(403);
-  expect((await invoke('web', UTS_AUTHORITY_SCOPE)).status).toBe(403);
-  expect(
-    (await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, crypto.randomUUID())).status
-  ).toBe(403);
-  expect(ensure).not.toHaveBeenCalled();
-  const response = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, ORG.toUpperCase());
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ outcome: 'ensured' });
-  expect(ensure.mock.calls).toEqual([[ORG]]);
-});
-
 it('provisions a fixed internal bot only when on, for the signed Web caller and exact scope', async () => {
   const ensure = vi.fn(async () => ({
     outcome: 'ensured' as const,
@@ -238,18 +212,15 @@ async function receiverVerifiers() {
   return { feed, verifierFor };
 }
 
-const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
-
 it.each([
-  ['ci-kilocode-docs-sync', ORG, 600],
-  ['ci-kilo-bench-eval', BENCH_ORG, 3600],
-])('mints for the pinned %s payer', async (workload, org, ttl) => {
-  const account = `bot-ci-${org}`;
+  ['ci-kilocode-docs-sync', 600],
+  ['ci-kilo-bench-eval', 3600],
+] as const)('mints for the pinned %s account in the Kilo payer', async (workload, ttl) => {
+  const org = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+  const account = gatewayCiBotAccountId(workload);
   const store = recordingStore();
   const policies = botTokenPolicies(
     {
-      CI_BOT_PAYER_ORGANIZATION_ID: ORG,
-      BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
       BOT_TOKEN_POLICIES: JSON.stringify([
         {
           workload,
@@ -288,7 +259,7 @@ it.each([
   expect(await verify(crypto.randomUUID())).toMatchObject({ status: 403, error: 'org_mismatch' });
 });
 
-it('admits the bench payer at the CI bot route, and hides it without it', async () => {
+it('serves CI bot provisioning only at the internal bot route, and hides it while off', async () => {
   const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
   const options = {
     authorizationHandoff: null,
@@ -303,22 +274,28 @@ it('admits the bench payer at the CI bot route, and hides it without it', async 
     stsCallers: null,
   };
   const token = await stsToken('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE);
-  const provision = (target: typeof env, organizationId: string) =>
+  const provision = (target: typeof env, path: string, body: unknown) =>
     handleRequest(
-      new Request(`${config.endpoints.issuer}${UTS_CI_BOT_ACCOUNT_PATH}`, {
+      new Request(`${config.endpoints.issuer}${path}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
-        body: JSON.stringify({ organizationId }),
+        body: JSON.stringify(body),
       }),
       target,
       createExecutionContext(),
       options
     );
-  const benchEnv = { ...env, BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG };
+  const onEnv = { ...env, UTS_INTERNAL_BOT_ENSURE_MODE: 'on' };
   // The test identity store points at an unreachable database: admission shows as 503, never 403.
-  expect((await provision(benchEnv, BENCH_ORG)).status).toBe(503);
-  expect((await provision(env, BENCH_ORG)).status).toBe(404);
-  expect((await provision(benchEnv, ORG)).status).toBe(403);
+  expect(
+    (await provision(onEnv, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
+  ).toBe(503);
+  expect(
+    (await provision(env, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
+  ).toBe(404);
+  expect(
+    (await provision(onEnv, '/internal/ci-bot-account', { bot: 'ci-kilo-bench-eval' })).status
+  ).toBe(404);
 });
 
 describe('the bot-token mint', () => {

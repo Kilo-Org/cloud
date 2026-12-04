@@ -950,14 +950,12 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('accepts only valid bot-token policies and their configured payer pins', () => {
+  it('accepts only valid bot-token policies', () => {
     const VarsSchema = z
       .object({
         vars: z
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
-            CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
-            BENCH_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })

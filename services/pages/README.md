@@ -245,7 +245,8 @@ The Worker binds `sts` at `SecretsBroker` with `props.caller` `pages-dev`, and
 `services/sts/policy/pages-dev.yaml` grants it the session keyring and the
 exchange secret in production, the one environment it deploys. STS reads a name
 from `/workloads/pages-dev` when it is there, else from `/shared`. A new value
-reaches the Worker within 8 minutes, so rotation needs no deploy.
+reaches running isolates within about nine minutes: STS refreshes the bundle
+within four minutes and the Worker caches it for five. Rotation needs no deploy.
 
 The two Slack secrets stay Worker secrets, the migration's Exception #2: their
 readable copies are the Infisical rows `sync-pages-secrets` reads, and no
@@ -272,8 +273,8 @@ workflow.
 To rotate the exchange secret, set a new value in both `/workloads/pages-dev`
 and `PAGES_DEV_AUTH_SECRET` in `/workloads/web`. Until both match, sign-in fails
 and nothing else changes. Rotating the session keyring replaces it in
-`/shared`; losing it only signs browser sessions out, since a new keyring can
-replace it.
+`/shared`. Losing a valid keyring signs browser sessions out, and `/health`
+answers `500 server_misconfigured` until a valid keyring returns.
 
 ## Environment Variables
 

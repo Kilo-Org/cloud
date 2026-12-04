@@ -91,7 +91,7 @@ strong { color: var(--foreground); font-weight: 600; }
   border-block-start: 1px solid var(--border);
 }
 
-input:not([type='checkbox'], [type='hidden']) {
+input:not([type='checkbox'], [type='hidden']), select {
   inline-size: 100%;
   min-inline-size: 0;
   min-block-size: var(--control-height);
@@ -160,7 +160,7 @@ a:hover { color: var(--link-hover); }
   min-inline-size: var(--control-size-touch);
   min-block-size: var(--control-size-touch);
 }
-:is(a, button, input):focus-visible {
+:is(a, button, input, select):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -205,7 +205,7 @@ a:hover { color: var(--link-hover); }
 
 @media (max-width: 30rem) {
   .card { padding: 1rem; }
-  input:not([type='checkbox'], [type='hidden']) { font-size: 1rem; }
+  input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }
 }
 @media (any-pointer: coarse) {
   :root { --control-height: var(--control-size-touch); }

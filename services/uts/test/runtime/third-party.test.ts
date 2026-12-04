@@ -1,14 +1,18 @@
 import {
+  DeviceAuthorizationResponseSchema,
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  TokenResponseSchema,
+  UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { DeviceAuthorizationResponseSchema, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { paramsOf } from '../../src/oauth/params';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
-import { handleDevicePage } from '../../src/signin/device/verification';
+import { deviceCodeGrant } from '../../src/signin/device/grant';
+import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import type { BrowserSession } from '../../src/signin/store';
 import {
   type ClientResolution,
@@ -18,9 +22,10 @@ import {
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
 import type { MetadataFetcher } from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
+import { signerAccess } from '../../src/token/mint';
 import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
-import { ORIGIN, deviceDeps, fakeSignIn, pageForm } from './signin-support';
-import { config, noSignInMethods } from './test-env';
+import { ORIGIN, deviceDeps, fakeSignIn, pageForm, pageJson } from './signin-support';
+import { config, env, noSignInMethods } from './test-env';
 
 /**
  * Third-party clients (design 5.9): the metadata resolver with a fake store and fetcher, the
@@ -266,11 +271,18 @@ describe('the third-party client resolver', () => {
 
 it('allows device authorization only for declared clients when enabled and discloses the application', async () => {
   const deviceClient = { ...metadataDocument, client_name: 'Terminal <app>', grant_types: [UTS_GRANT_TYPES.deviceCode], redirect_uris: [] };
+  const grantId = crypto.randomUUID();
   const signIn = fakeSignIn({
     createDeviceCode: async () => ({ outcome: 'created', expiresAt: new Date(Date.now() + 600_000), interval: 5 }),
     readDeviceCode: async () => ({
       outcome: 'pending_third_party', accountId: session.accountId, accountEmail: 'device-user@example.test',
       clientId: CLIENT_ID, scopes: [KILO_MCP_CATALOG_READ_SCOPE], createdAt: new Date(), expiresAt: new Date(), userAgent: null, country: null, city: null,
+    }),
+    decideDeviceCode: async () => 'approved',
+    exchangeDeviceCode: async () => ({
+      outcome: 'issued', grantId, subjectId: session.accountId, orgId: null, orgRole: null,
+      authTime: session.authTime, amr: ['passkey', 'device_grant'], tokenIds: [crypto.randomUUID()],
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE], refreshExpiresAt: new Date(Date.now() + 86_400_000),
     }),
   });
   const store = fakeStore({
@@ -299,6 +311,21 @@ it('allows device authorization only for declared clients when enabled and discl
   expect(html).toContain('Only approve if you started this sign-in yourself on another device');
   expect(html).toContain(KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;'));
   expect(html).not.toContain('id="consent-organization"');
+  const approvalSession = /data-approval-session="([^"]+)"/.exec(html)?.[1];
+  const binding = /data-approval-binding="([^"]+)"/.exec(html)?.[1];
+  const decision = (source: 'typed' | 'link') => pageJson('/device/decision', {
+    user_code: issued.user_code, source, approval_session: approvalSession, approve: true,
+    third_party: { binding, organization: null, consent: [KILO_MCP_CATALOG_READ_SCOPE] },
+  }, { cookie: COOKIE });
+  expect((await handleDeviceDecision(decision('link'), deps)).status).toBe(404);
+  expect((await handleDeviceDecision(decision('typed'), deps)).status).toBe(200);
+  const fields = { client_id: CLIENT_ID, device_code: issued.device_code };
+  const poll = deviceCodeGrant({ config, sign: signerAccess(env, config), scopes: testScopes, publish: recordingPublisher().publish }, signIn.deps.signIn, deps.thirdParty.clients);
+  const redeemed = await poll(pageForm('/token', fields), paramsOf(new URLSearchParams(fields)));
+  expect(redeemed.status).toBe(200);
+  const body = TokenResponseSchema.parse(await redeemed.json());
+  expect(body.token_type).toBe('Bearer');
+  expect(body.refresh_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
 });
 const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;
 

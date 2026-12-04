@@ -287,7 +287,7 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
           eq(thirdPartyConsents.status, 'active'),
           eq(thirdPartyClients.status, 'active'),
           sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
-        )).for('share', { of: thirdPartyConsents });
+        )).for('share');
       if (!consent) return { outcome: 'invalid_grant', feedEntries: [] };
       await createThirdPartyFamily(tx, {
         id: grantId,

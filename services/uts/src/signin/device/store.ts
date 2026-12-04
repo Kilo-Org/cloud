@@ -192,8 +192,8 @@ export async function decideDeviceCode(
     const { orgId, consent: ticked, scopes } = input.thirdParty;
     const [client] = await tx.select({ id: thirdPartyClients.clientId })
       .from(thirdPartyClients)
-      .where(and(eq(thirdPartyClients.clientId, code.clientId), eq(thirdPartyClients.status, 'active'), declaresDeviceGrant))
-      .for('share', { of: thirdPartyClients });
+      .where(and(eq(thirdPartyClients.clientId, code.clientId), eq(thirdPartyClients.status, 'active'), gt(thirdPartyClients.cacheExpiresAt, now), declaresDeviceGrant))
+      .for('share');
     if (!client || clientScopeRefusal(code.scopes, { kind: 'third_party', clientId: code.clientId }, scopes) !== null) {
       return 'client_denied';
     }

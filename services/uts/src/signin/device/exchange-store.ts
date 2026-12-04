@@ -1,5 +1,6 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
@@ -194,9 +195,16 @@ async function exchangeThirdPartyDeviceCode(tx: UtsDb, input: DeviceExchangeInpu
     return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
   }
 
-  const familyTable = thirdPartyGrantFamilies;
+  const familyTable = alias(thirdPartyGrantFamilies, 'family');
   const [family] = await tx.select({
-    ...deviceFamilyFields,
+    accountId: familyTable.accountId,
+    orgId: familyTable.orgId,
+    scopes: familyTable.scopes,
+    authTime: familyTable.authTime,
+    amr: familyTable.amr,
+    browserSessionId: familyTable.selectedSsoBrowserSessionId,
+    connection: familyTable.selectedSsoConnection,
+    organization: familyTable.selectedSsoOrganization,
     activation: thirdPartyConsents.selectedSsoActivation,
   }).from(familyTable)
     .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
@@ -207,6 +215,7 @@ async function exchangeThirdPartyDeviceCode(tx: UtsDb, input: DeviceExchangeInpu
       eq(familyTable.status, 'active'),
       gt(familyTable.expiresAt, now),
       eq(thirdPartyClients.status, 'active'),
+      gt(thirdPartyClients.cacheExpiresAt, now),
       declaresDeviceGrant,
       eq(thirdPartyConsents.status, 'active')
     )).for('update', { of: familyTable });
@@ -246,14 +255,3 @@ async function exchangeThirdPartyDeviceCode(tx: UtsDb, input: DeviceExchangeInpu
     authTime: new Date(authTime), amr, tokenIds, scopes: chosen.scopes, refreshExpiresAt: new Date(deadline),
   };
 }
-
-const deviceFamilyFields = {
-  accountId: thirdPartyGrantFamilies.accountId,
-  orgId: thirdPartyGrantFamilies.orgId,
-  scopes: thirdPartyGrantFamilies.scopes,
-  authTime: thirdPartyGrantFamilies.authTime,
-  amr: thirdPartyGrantFamilies.amr,
-  browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
-  connection: thirdPartyGrantFamilies.selectedSsoConnection,
-  organization: thirdPartyGrantFamilies.selectedSsoOrganization,
-};

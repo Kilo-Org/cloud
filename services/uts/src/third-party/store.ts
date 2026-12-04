@@ -94,8 +94,9 @@ export type ThirdPartyStore = {
   saveClient(input: SaveClientInput): Promise<CachedClient>;
   /** Moves the cache time of a document its host revalidated with `304`. */
   extendClient(clientId: string, cacheSeconds: number): Promise<void>;
-  /** The active consent of the account that covers every scope, or null. */
+  /** Active memberships and the most recent active organization consent for this client. */
   consentOrganizations(accountId: string, clientId: string): Promise<{ id: string; lastConsented: boolean }[]>;
+  /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */

@@ -34,13 +34,9 @@ const PENDING_ERRORS = {
 } as const;
 
 /**
- * POST /token with `urn:ietf:params:oauth:grant-type:device_code` (RFC 8628 section 3.4) for a
- * first-party client that may use the device grant. Like a first-party code exchange (design 5.4):
- * the request carries a DPoP proof, one statement consumes the approved code, records the proof's
- * `jti` under the new grant (its id comes from the device code) and creates the device session and
- * the DPoP-bound refresh grant with their audit row, and the tokens are signed in one call to the
- * grant's signer object. A retry after a failed signing gets the same grant with a new refresh
- * token while the device code's 10 minutes last.
+ * RFC 8628 token exchange. First-party clients bind the grant to their DPoP key, which can retry
+ * the exchange during the device code lifetime. Third-party clients redeem once for a bearer
+ * credential in the consent family; a repeated redemption revokes that family.
  */
 export function deviceCodeGrant(
   tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion' | 'publish'>,

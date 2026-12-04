@@ -128,11 +128,11 @@ describe('third-party device approval and redemption', () => {
     } else {
       expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'issued', grantId: id, subjectId: accountId, scopes: [SCOPE] });
       if (action === 'device_code') {
-        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'invalid_grant', feedEntries: [expect.objectContaining({ subjectId: id })] });
+        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'invalid_grant', feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })] });
         expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'invalid_grant' });
       } else {
         expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'issued', familyId: id });
-        expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'reuse_detected', feedEntries: [expect.objectContaining({ subjectId: id })] });
+        expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'reuse_detected', feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })] });
         expect(await grants.refreshThirdParty({ ...refresh, tokenHash: refresh.newTokenHash, newTokenHash: sha256(token()) })).toMatchObject({ outcome: 'invalid_grant' });
       }
     }

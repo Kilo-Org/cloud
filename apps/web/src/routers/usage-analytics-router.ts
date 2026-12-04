@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, asc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
@@ -479,6 +480,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
    * history as zero usage.
    */
   getCoverage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CoverageInputSchema)
     .output(CoverageOutputSchema)
     .query(async ({ input, ctx }): Promise<CoverageOutput> => {
@@ -501,6 +503,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     }),
 
   getSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(UsageAnalyticsFiltersSchema)
     .output(SummaryOutputSchema)
     .query(async ({ input, ctx }): Promise<SummaryOutput> => {
@@ -524,6 +527,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     }),
 
   getTimeseries: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TimeseriesInputSchema)
     .output(TimeseriesOutputSchema)
     .query(async ({ input, ctx }) => {
@@ -565,6 +569,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     }),
 
   getBreakdown: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(BreakdownInputSchema)
     .output(BreakdownOutputSchema)
     .query(async ({ input, ctx }) => {

@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { eq, sql } from 'drizzle-orm';
 import { user_model_preferences } from '@kilocode/db/schema';
@@ -53,7 +54,9 @@ function isAllowed(id: string, allowed: Set<string> | null): boolean {
 }
 
 export const modelPreferencesRouter = createTRPCRouter({
-  get: baseProcedure.input(getInput).query(async ({ ctx, input }) => {
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .input(getInput).query(async ({ ctx, input }) => {
     const organizationId = input?.organizationId;
     if (organizationId) {
       await ensureOrganizationAccess(ctx, organizationId);
@@ -73,7 +76,9 @@ export const modelPreferencesRouter = createTRPCRouter({
     return { favorites, lastSelected };
   }),
 
-  setLastSelected: baseProcedure.input(lastSelectedInput).mutation(async ({ ctx, input }) => {
+  setLastSelected: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    .input(lastSelectedInput).mutation(async ({ ctx, input }) => {
     await db
       .insert(user_model_preferences)
       .values({
@@ -90,7 +95,9 @@ export const modelPreferencesRouter = createTRPCRouter({
     return { success: true };
   }),
 
-  clearLastSelected: baseProcedure.mutation(async ({ ctx }) => {
+  clearLastSelected: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    .mutation(async ({ ctx }) => {
     await db
       .insert(user_model_preferences)
       .values({ user_id: ctx.user.id, last_selected: null })
@@ -101,7 +108,9 @@ export const modelPreferencesRouter = createTRPCRouter({
     return { success: true };
   }),
 
-  addFavorite: baseProcedure.input(modelIdInput).mutation(async ({ ctx, input }) => {
+  addFavorite: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    .input(modelIdInput).mutation(async ({ ctx, input }) => {
     const appended = JSON.stringify([input.model]);
     await db
       .insert(user_model_preferences)
@@ -116,7 +125,9 @@ export const modelPreferencesRouter = createTRPCRouter({
     return { success: true };
   }),
 
-  removeFavorite: baseProcedure.input(modelIdInput).mutation(async ({ ctx, input }) => {
+  removeFavorite: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    .input(modelIdInput).mutation(async ({ ctx, input }) => {
     await db
       .insert(user_model_preferences)
       .values({ user_id: ctx.user.id, favorites: [] })
@@ -130,7 +141,9 @@ export const modelPreferencesRouter = createTRPCRouter({
     return { success: true };
   }),
 
-  setFavorites: baseProcedure.input(setFavoritesInput).mutation(async ({ ctx, input }) => {
+  setFavorites: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    .input(setFavoritesInput).mutation(async ({ ctx, input }) => {
     const deduped = Array.from(new Set(input.models));
     await db
       .insert(user_model_preferences)

@@ -577,7 +577,9 @@ export const activeSessionsRouter = createTRPCRouter({
    * Mint a web ticket. This is the path forward: minting is not idempotent,
    * so it belongs on a mutation.
    */
-  createWebTicket: baseProcedure.mutation(({ ctx }) => mintRelayTicket(ctx)),
+  createWebTicket: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .mutation(({ ctx }) => mintRelayTicket(ctx)),
 
   /**
    * TODO: remove once no shipped client calls this. Superseded by
@@ -591,6 +593,7 @@ export const activeSessionsRouter = createTRPCRouter({
   getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
 
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(listInputSchema)
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
@@ -658,6 +661,7 @@ export const activeSessionsRouter = createTRPCRouter({
     }),
 
   widgetCredential: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.homeWidgetUse })
     .input(z.object({ organizationId: z.uuid().nullable() }))
     .output(z.object({ token: z.string().min(1), expiresAt: z.number().int().positive() }))
     .query(({ ctx, input }) =>
@@ -682,7 +686,9 @@ export const activeSessionsRouter = createTRPCRouter({
    * instead of the HS256 internal-service token. A refusal of that mint is final and never falls
    * back to the legacy token. Every other caller keeps the legacy token.
    */
-  listInstances: baseProcedure.query(async ({ ctx }) => {
+  listInstances: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .query(async ({ ctx }) => {
     const workerUrl = sessionIngestWorkerUrl();
     const utsArm = liveInstancesReadIssuer() === 'uts' && ctx.interactiveUtsBrowser === true;
     // One budget covers the authorization work, the Worker fetch and the body read: a slow mint

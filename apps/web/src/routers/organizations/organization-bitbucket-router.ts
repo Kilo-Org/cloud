@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -180,7 +181,9 @@ function rethrowBitbucketMutationError(error: unknown): never {
 }
 
 export const organizationBitbucketRouter = createTRPCRouter({
-  getStatus: baseProcedure.input(OrganizationIdInputSchema).query(async ({ ctx, input }) => {
+  getStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(OrganizationIdInputSchema).query(async ({ ctx, input }) => {
     const role = await ensureOrganizationAccess(ctx, input.organizationId);
     const canManage = role === 'owner' || role === 'billing_manager';
     const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
@@ -201,6 +204,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
   }),
 
   connect: organizationBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -239,6 +243,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   replaceToken: organizationBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ReplaceTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -284,6 +289,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   refreshRepositories: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -322,6 +328,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   disconnect: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(({ ctx, input }) =>
       runBitbucketWrite(

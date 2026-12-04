@@ -10,6 +10,7 @@ import {
   KILO_API_UTS_MIXED_SCOPES,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_PROCEDURE_SCOPES } from './kilo-api-uts-procedures';
 
 const pendingPath = 'organizations.cloudAgentNext.getPendingInteractions';
 
@@ -19,6 +20,7 @@ export function orgPendingInteractionsUtsPolicy(
 ): KiloApiUtsPolicy | undefined {
   if (
     process.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT !== 'true' ||
+    KILO_API_UTS_PROCEDURE_SCOPES[pendingPath] !== KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE ||
     !info.calls?.some(call => call.path === pendingPath)
   )
     return undefined;
@@ -27,15 +29,15 @@ export function orgPendingInteractionsUtsPolicy(
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return undefined;
   const token = extractBearerToken(authorization);
   if (token === null) return undefined;
-  let scope: unknown;
+  let claims;
   try {
-    scope = decodeJwt(token).scope;
+    claims = decodeJwt(token);
   } catch {
     return undefined;
   }
   if (
-    scope !== KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE &&
-    scope !== KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+    (claims.scope !== KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE || claims.org === undefined) &&
+    claims.scope !== KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
   )
     return undefined;
 
@@ -49,5 +51,5 @@ export function orgPendingInteractionsUtsPolicy(
   )
     return KILO_API_UTS_MIXED_SCOPES;
 
-  return { scope, requiresSession: true, orgPendingInteractions: true };
+  return { scope: claims.scope, requiresSession: true, orgPendingInteractions: true };
 }

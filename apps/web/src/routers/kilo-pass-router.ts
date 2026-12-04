@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import type { PaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy';
@@ -1454,7 +1455,9 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  getState: baseProcedure.output(GetStateOutputSchema).query(async ({ ctx }) => {
+  getState: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .output(GetStateOutputSchema).query(async ({ ctx }) => {
     const subscriptionBase = await getKiloPassStateForUser(db, ctx.user.id);
     if (!subscriptionBase) {
       return {
@@ -2037,6 +2040,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   cancelSubscription: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -2114,6 +2118,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   resumeCancelledSubscription: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -2172,6 +2177,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   resumePausedSubscription: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -2217,6 +2223,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getScheduledChange: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(GetScheduledChangeOutputSchema)
     .query(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(db, ctx.user.id);
@@ -2552,6 +2559,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   cancelScheduledChange: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelScheduledChangeOutputSchema)
     .mutation(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(db, ctx.user.id);
@@ -2592,6 +2600,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getBillingHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CursorInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -2623,6 +2632,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getCreditHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CursorInputSchema)
     .output(KiloPassCreditHistoryResponseSchema)
     .query(async ({ ctx, input }) => {

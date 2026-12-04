@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   GitHubIdentityConflictError,
@@ -235,7 +236,9 @@ export const githubAppsRouter = createTRPCRouter({
       return { authorizationUrl: url.toString() };
     }),
   // Display contract shared by personal and organization integration pickers.
-  listIntegrations: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
+  listIntegrations: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(optionalOrgInput).query(async ({ ctx, input }) => {
     if (input?.organizationId) {
       await ensureOrganizationAccess(ctx, input.organizationId);
     }
@@ -353,11 +356,15 @@ export const githubAppsRouter = createTRPCRouter({
       };
     }),
 
-  getUserAuthorization: baseProcedure.query(({ ctx }) =>
+  getUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .query(({ ctx }) =>
     getGitHubUserAuthorizationStatus(ctx.user.id)
   ),
 
-  connectUserAuthorization: baseProcedure.mutation(async ({ ctx }) => {
+  connectUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .mutation(async ({ ctx }) => {
     const authorization = await getGitHubUserAuthorizationStatus(ctx.user.id);
     if (authorization.connected) {
       throw new TRPCError({
@@ -570,6 +577,7 @@ export const githubAppsRouter = createTRPCRouter({
 
   // Uninstall GitHub App
   uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(
       z
         .object({

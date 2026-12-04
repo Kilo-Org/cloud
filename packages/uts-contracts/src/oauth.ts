@@ -15,6 +15,9 @@ export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
 
+/** Maximum scopes a registered public first-party client can authorize in one grant. */
+export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
+
 export const UTS_GRANT_TYPES = {
   authorizationCode: 'authorization_code',
   refreshToken: 'refresh_token',

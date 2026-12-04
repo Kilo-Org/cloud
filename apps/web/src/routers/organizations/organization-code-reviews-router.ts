@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   adminProcedure,
   baseProcedure,
@@ -431,6 +432,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
 
 export const organizationReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(CreateManualReviewJobInputSchema)
     .mutation(async ({ input }) => {
       const botUser = await ensureBotUserForOrg(input.organizationId, 'code-review');
@@ -450,6 +452,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   getCouncilEntitlement: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
@@ -457,6 +460,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   getBitbucketReadiness: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
@@ -514,7 +518,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitHub App installation status
    */
-  getGitHubStatus: organizationMemberProcedure.query(async ({ input }) => {
+  getGitHubStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ input }) => {
     return await getGitHubConnectionStatusForOwner({
       type: 'org',
       id: input.organizationId,
@@ -525,6 +531,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * List GitHub repositories accessible by the organization's GitHub integration
    */
   listGitHubRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       OrganizationIdInputSchema.extend({
         forceRefresh: z.boolean().optional().default(false),
@@ -540,7 +547,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitLab OAuth integration status for organization
    */
-  getGitLabStatus: organizationMemberProcedure.query(async ({ input, ctx }) => {
+  getGitLabStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ input, ctx }) => {
     const integration = await getIntegrationForOrganization(input.organizationId, PLATFORM.GITLAB);
 
     // An existing row that cannot serve a review is a different state from
@@ -612,6 +621,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * List GitLab repositories accessible by the organization's GitLab integration
    */
   listGitLabRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       OrganizationIdInputSchema.extend({
         forceRefresh: z.boolean().optional().default(false),
@@ -629,6 +639,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Gets the review agent configuration
    */
   getReviewConfig: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema.extend({ platform: PlatformSchema }))
     .query(async ({ input }) => {
       const platform = input.platform ?? 'github';
@@ -977,6 +988,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * `getReviewConfig` returns and creates the row (disabled).
    */
   patchReviewConfig: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -1378,6 +1390,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Toggles the review agent on/off
    */
   toggleReviewAgent: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       OrganizationIdInputSchema.extend({
         platform: PlatformSchema,

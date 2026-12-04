@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import * as discordService from '@/lib/integrations/discord-service';
@@ -44,7 +45,9 @@ export const discordRouter = createTRPCRouter({
   }),
 
   // Uninstall Discord integration
-  uninstallApp: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
+  uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput).mutation(async ({ ctx, input }) => {
     const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
     const result = await discordService.uninstallApp(owner);
 

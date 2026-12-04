@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
@@ -441,7 +442,9 @@ function downloadCodeError(result: Exclude<ReserveDownloadCodeResult, 'ok'>): TR
 }
 
 export const userExportsRouter = createTRPCRouter({
-  uiAccess: baseProcedure.query(async ({ ctx }) => {
+  uiAccess: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .query(async ({ ctx }) => {
     requireSignedInSession(ctx);
     return {
       enabled: await isCloudDataExportUIEnabled(ctx.user.google_user_email),
@@ -449,7 +452,9 @@ export const userExportsRouter = createTRPCRouter({
     };
   }),
 
-  request: baseProcedure.mutation(async ({ ctx }) => {
+  request: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .mutation(async ({ ctx }) => {
     requireSignedInSession(ctx);
     const row = await createExportRequest({ kiloUserId: ctx.user.id, organizationId: null }, ctx);
     return serialize(row);
@@ -476,7 +481,9 @@ export const userExportsRouter = createTRPCRouter({
     return { organizations: await exportableOrganizations(ctx.user.id) };
   }),
 
-  list: baseProcedure.input(ListInputSchema).query(async ({ ctx, input }) => {
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(ListInputSchema).query(async ({ ctx, input }) => {
     requireSignedInSession(ctx);
     // Two independent reasons an export is visible.
     //
@@ -536,7 +543,9 @@ export const userExportsRouter = createTRPCRouter({
    * held web session alone cannot reach the artifact without also reaching the
    * inbox.
    */
-  requestDownloadCode: baseProcedure.input(ExportIdSchema).mutation(async ({ ctx, input }) => {
+  requestDownloadCode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(ExportIdSchema).mutation(async ({ ctx, input }) => {
     requireSignedInSession(ctx);
     await requireDownloadableExport(ctx, input.exportId);
     const email = requireDownloadCodeRecipient(ctx.user.google_user_email);
@@ -567,7 +576,9 @@ export const userExportsRouter = createTRPCRouter({
   }),
 
   /** Step 2 of the download: redeem the emailed code for one signed URL. */
-  createDownload: baseProcedure.input(DownloadInputSchema).mutation(async ({ ctx, input }) => {
+  createDownload: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(DownloadInputSchema).mutation(async ({ ctx, input }) => {
     requireSignedInSession(ctx);
     const subject = await requireDownloadableExport(ctx, input.exportId);
     const email = requireDownloadCodeRecipient(ctx.user.google_user_email);

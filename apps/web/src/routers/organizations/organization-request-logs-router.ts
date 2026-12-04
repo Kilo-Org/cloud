@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   api_kind,
   auto_model,
@@ -258,7 +259,9 @@ async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetada
 export const organizationRequestLogsRouter = createTRPCRouter({
   isAvailable: organizationBillingProcedure.query(() => ({ available: true })),
 
-  list: organizationBillingProcedure.input(RequestLogsListInputSchema).query(async ({ input }) => {
+  list: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
+    .input(RequestLogsListInputSchema).query(async ({ input }) => {
     const rows = await timedUsageQuery(
       {
         db: readDb,

@@ -18,6 +18,7 @@
  */
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
@@ -908,7 +909,9 @@ async function reconcileMergeProviderRow<T extends Record<string, unknown>>(
 // ----- router ------------------------------------------------------------------
 
 export const providerReviewRouter = createTRPCRouter({
-  getPullRequest: baseProcedure.input(GetPullRequestInput).query(async ({ ctx, input }) => {
+  getPullRequest: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetPullRequestInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return providerCall(() =>
@@ -921,7 +924,9 @@ export const providerReviewRouter = createTRPCRouter({
     );
   }),
 
-  listChecks: baseProcedure.input(ListChecksInput).query(async ({ ctx, input }) => {
+  listChecks: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListChecksInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return providerCall(() =>
@@ -934,7 +939,9 @@ export const providerReviewRouter = createTRPCRouter({
     );
   }),
 
-  listFiles: baseProcedure.input(ListFilesInput).query(async ({ ctx, input }) => {
+  listFiles: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListFilesInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return providerCall(() =>
@@ -959,7 +966,9 @@ export const providerReviewRouter = createTRPCRouter({
     );
   }),
 
-  getFileLines: baseProcedure.input(GetFileLinesInput).query(async ({ ctx, input }) => {
+  getFileLines: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetFileLinesInput).query(async ({ ctx, input }) => {
     if (input.endLine < input.startLine) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
@@ -994,7 +1003,9 @@ export const providerReviewRouter = createTRPCRouter({
     );
   }),
 
-  listDiscussions: baseProcedure.input(ListDiscussionsInput).query(async ({ ctx, input }) => {
+  listDiscussions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListDiscussionsInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return providerCall(() =>
@@ -1024,7 +1035,9 @@ export const providerReviewRouter = createTRPCRouter({
    * review. Every item carries its provider ref, so the list can never
    * navigate into a different provider's repo. Read-only — no ledger.
    */
-  listInbox: baseProcedure.input(ListInboxInput).query(async ({ ctx, input }) => {
+  listInbox: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListInboxInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return providerCall(() => gitlabRead.listInbox(owner, input.cursor, input.instanceHint));
@@ -1038,7 +1051,9 @@ export const providerReviewRouter = createTRPCRouter({
    * (no `request_changes` event — the provider has none), Bitbucket with the
    * shared s1 constant (auto-merge and reactions carry their reason strings).
    */
-  getCapabilities: baseProcedure.input(GetCapabilitiesInput).query(async ({ ctx, input }) => {
+  getCapabilities: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetCapabilitiesInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       await gitlabOwner(ctx, input);
       return GITLAB_MR_REVIEW_CAPABILITIES;
@@ -1047,7 +1062,9 @@ export const providerReviewRouter = createTRPCRouter({
     return BITBUCKET_PR_REVIEW_CAPABILITIES;
   }),
 
-  getMergeState: baseProcedure.input(GetMergeStateInput).query(async ({ ctx, input }) => {
+  getMergeState: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetMergeStateInput).query(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return providerCall(() =>
@@ -1061,7 +1078,9 @@ export const providerReviewRouter = createTRPCRouter({
   }),
 
   /** Post a comment. With an `anchor` it becomes a real inline discussion. */
-  addComment: baseProcedure.input(AddCommentInput).mutation(async ({ ctx, input }) => {
+  addComment: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(AddCommentInput).mutation(async ({ ctx, input }) => {
     await assertTermsAccepted(ctx.user.id);
     const anchorFields = {
       path: input.anchor?.path,
@@ -1116,7 +1135,9 @@ export const providerReviewRouter = createTRPCRouter({
   }),
 
   /** Reply inside an existing thread (GitLab discussion / Bitbucket comment). */
-  replyToComment: baseProcedure.input(ReplyToCommentInput).mutation(async ({ ctx, input }) => {
+  replyToComment: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ReplyToCommentInput).mutation(async ({ ctx, input }) => {
     await assertTermsAccepted(ctx.user.id);
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
@@ -1170,7 +1191,9 @@ export const providerReviewRouter = createTRPCRouter({
    * An optional `comments` batch lands as real inline discussions before the
    * review state/summary note.
    */
-  submitReview: baseProcedure.input(SubmitReviewInput).mutation(async ({ ctx, input }) => {
+  submitReview: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(SubmitReviewInput).mutation(async ({ ctx, input }) => {
     await assertTermsAccepted(ctx.user.id);
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
@@ -1222,7 +1245,9 @@ export const providerReviewRouter = createTRPCRouter({
     });
   }),
 
-  resolveThread: baseProcedure.input(ResolveThreadInput).mutation(async ({ ctx, input }) => {
+  resolveThread: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ResolveThreadInput).mutation(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return runProviderMutation({
@@ -1267,7 +1292,9 @@ export const providerReviewRouter = createTRPCRouter({
     });
   }),
 
-  unresolveThread: baseProcedure.input(ResolveThreadInput).mutation(async ({ ctx, input }) => {
+  unresolveThread: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ResolveThreadInput).mutation(async ({ ctx, input }) => {
     if (input.platform === 'gitlab') {
       const owner = await gitlabOwner(ctx, input);
       return runProviderMutation({
@@ -1319,7 +1346,9 @@ export const providerReviewRouter = createTRPCRouter({
    * preflight and Bitbucket's own ref re-validation (409 → stale_head) is the
    * merge-time check.
    */
-  mergePullRequest: baseProcedure.input(MergePullRequestInput).mutation(async ({ ctx, input }) => {
+  mergePullRequest: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(MergePullRequestInput).mutation(async ({ ctx, input }) => {
     const ref = providerRef(input);
     const base: ProviderLedgerBase = {
       userId: ctx.user.id,
@@ -1424,7 +1453,9 @@ export const providerReviewRouter = createTRPCRouter({
    * exposes no auto-merge API: the procedure returns the capability reason
    * (no effect, no ledger row) so the UI shows why instead of failing.
    */
-  enableAutoMerge: baseProcedure.input(EnableAutoMergeInput).mutation(async ({ ctx, input }) => {
+  enableAutoMerge: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(EnableAutoMergeInput).mutation(async ({ ctx, input }) => {
     if (input.platform === 'bitbucket') {
       await bitbucketOwner(ctx, input);
       return {
@@ -1458,7 +1489,9 @@ export const providerReviewRouter = createTRPCRouter({
   }),
 
   /** Disable auto-merge. Bitbucket returns the capability reason — see enableAutoMerge. */
-  disableAutoMerge: baseProcedure.input(DisableAutoMergeInput).mutation(async ({ ctx, input }) => {
+  disableAutoMerge: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(DisableAutoMergeInput).mutation(async ({ ctx, input }) => {
     if (input.platform === 'bitbucket') {
       await bitbucketOwner(ctx, input);
       return {

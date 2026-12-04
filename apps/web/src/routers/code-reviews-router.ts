@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -184,6 +185,7 @@ const PatchReviewConfigInputSchema = z
 
 export const personalReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(ManualCodeReviewJobInputSchema)
     .mutation(async ({ ctx, input }) => {
       const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
@@ -193,7 +195,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitHub App installation status for personal user
    */
-  getGitHubStatus: baseProcedure.query(async ({ ctx }) => {
+  getGitHubStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ ctx }) => {
     const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
     return await getGitHubConnectionStatusForOwner(owner);
   }),
@@ -202,6 +206,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * List GitHub repositories accessible by the user's personal GitHub integration
    */
   listGitHubRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ forceRefresh: z.boolean().optional().default(false) }).optional())
     .query(async ({ ctx, input }) => {
       return await fetchGitHubRepositoriesForUser(ctx.user.id, input?.forceRefresh ?? false);
@@ -210,7 +215,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitLab OAuth integration status for personal user
    */
-  getGitLabStatus: baseProcedure.query(async ({ ctx }) => {
+  getGitLabStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ ctx }) => {
     const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
     const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
 
@@ -274,6 +281,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * List GitLab repositories accessible by the user's personal GitLab integration
    */
   listGitLabRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ forceRefresh: z.boolean().optional().default(false) }).optional())
     .query(async ({ ctx, input }) => {
       return await fetchGitLabRepositoriesForUser(ctx.user.id, input?.forceRefresh ?? false);
@@ -283,6 +291,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * Gets the review agent configuration for personal user
    */
   getReviewConfig: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ platform: PlatformSchema }).optional())
     .query(async ({ ctx, input }) => {
       const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
@@ -551,6 +560,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * `getReviewConfig` returns and creates the row (disabled).
    */
   patchReviewConfig: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -843,6 +853,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * Toggles the review agent on/off for personal user
    */
   toggleReviewAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       z.object({
         platform: PlatformSchema,

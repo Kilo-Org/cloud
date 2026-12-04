@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { and, eq, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
@@ -45,6 +46,7 @@ const safeguardInput = {
 };
 export const agentBriefingRouter = createTRPCRouter({
   preferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(
       z
         .object({
@@ -58,6 +60,7 @@ export const agentBriefingRouter = createTRPCRouter({
       getBriefingPreferences(ctx.user.id, input?.timezone, input?.language)
     ),
   updatePreferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(
       z.object({
         timezone: timezoneSchema.optional(),
@@ -71,6 +74,7 @@ export const agentBriefingRouter = createTRPCRouter({
     .output(briefingPreferencesSchema)
     .mutation(({ ctx, input }) => saveBriefingPreferences(ctx.user.id, input)),
   updateContextPreferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -170,9 +174,11 @@ export const agentBriefingRouter = createTRPCRouter({
       return getBriefingPreferences(ctx.user.id);
     }),
   estimateSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(z.object({ organizationId: z.uuid().optional(), ...safeguardInput }))
     .query(({ ctx, input }) => estimateBriefingSummary(ctx.user, input)),
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(
       z
         .object({
@@ -191,10 +197,13 @@ export const agentBriefingRouter = createTRPCRouter({
     .output(z.object({ reports: z.array(briefingReportSchema), nextCursor: z.string().nullable() }))
     .query(({ ctx, input }) => listBriefings(ctx.user.id, input)),
   get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(reportInput)
     .output(briefingReportSchema)
     .query(({ ctx, input }) => getBriefingReport(ctx.user.id, input.reportId)),
-  read: baseProcedure.input(reportInput).mutation(async ({ ctx, input }) => {
+  read: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
+    .input(reportInput).mutation(async ({ ctx, input }) => {
     await getBriefingReport(ctx.user.id, input.reportId);
     await db
       .update(agent_briefing_snapshots)
@@ -207,7 +216,9 @@ export const agentBriefingRouter = createTRPCRouter({
       );
     return { success: true as const };
   }),
-  dismiss: baseProcedure.input(reportInput).mutation(async ({ ctx, input }) => {
+  dismiss: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
+    .input(reportInput).mutation(async ({ ctx, input }) => {
     await getBriefingReport(ctx.user.id, input.reportId);
     await db
       .update(agent_briefing_snapshots)

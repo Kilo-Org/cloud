@@ -1,10 +1,11 @@
 import {
   type DeviceAuthorizationResponse,
   UTS_DEVICE_VERIFICATION_PATH,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
 } from '@kilocode/uts-contracts';
 import { requestFirstPartyClient } from '../../oauth/clients';
 import { failureResponse, oauthError } from '../../oauth/errors';
-import { MAX_PUBLIC_CLIENT_GRANT_SCOPES, parseScopes, readForm } from '../../oauth/params';
+import { parseScopes, readForm } from '../../oauth/params';
 import { jsonResponse } from '../../responses';
 import { type ScopeRegistry, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { randomCredential, sha256 } from '../../token/credentials';
@@ -41,13 +42,13 @@ export async function handleDeviceAuthorization(
   const scopeParam = form.params.one('scope');
   const requested =
     scopeParam.status === 'present'
-      ? parseScopes(scopeParam.value, MAX_PUBLIC_CLIENT_GRANT_SCOPES)
+      ? parseScopes(scopeParam.value, UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES)
       : null;
   if (requested === null) {
     return oauthError(
       'invalid_scope',
       400,
-      `scope must name at most ${MAX_PUBLIC_CLIENT_GRANT_SCOPES} UTS scopes once each`
+      `scope must name at most ${UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES} UTS scopes once each`
     );
   }
   const scopes = requested.sort();

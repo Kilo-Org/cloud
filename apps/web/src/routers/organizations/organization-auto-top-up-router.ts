@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationBillingProcedure,
@@ -68,7 +69,9 @@ function assertValidSettings(amountCents: number, thresholdCents: number): void 
 }
 
 export const organizationAutoTopUpRouter = createTRPCRouter({
-  getConfig: organizationBillingProcedure.query(async ({ input }) => {
+  getConfig: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .query(async ({ input }) => {
     const { organizationId } = input;
 
     const config = await db.query.auto_top_up_configs.findFirst({

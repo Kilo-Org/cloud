@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -956,7 +957,9 @@ export const userRouter = createTRPCRouter({
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
   ),
   // Account linking routes
-  getMe: baseProcedure.query(async ({ ctx }) => {
+  getMe: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
+    .query(async ({ ctx }) => {
     return successResult({
       id: ctx.user.id,
       email: ctx.user.google_user_email,
@@ -970,6 +973,7 @@ export const userRouter = createTRPCRouter({
    * needs.
    */
   getProfileLinks: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ linkedinUrl: z.string().nullable(), githubUrl: z.string().nullable() }))
     .query(async ({ ctx }) => {
       const [row] = await db
@@ -990,6 +994,7 @@ export const userRouter = createTRPCRouter({
   // request. The lookup is an indexed `LIMIT 1` on
   // `idx_kilo_user_id_created_at2`, so a cold-boot call is cheap.
   hasGatewayUsage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ hasUsage: z.boolean() }))
     .query(async ({ ctx }) => {
       const row = await db.query.microdollar_usage.findFirst({
@@ -999,7 +1004,9 @@ export const userRouter = createTRPCRouter({
       return { hasUsage: row !== undefined };
     }),
 
-  getAuthProviders: baseProcedure.query(async ({ ctx }) => {
+  getAuthProviders: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
     const providers = await getUserAuthProviders(ctx.user.id);
 
     return successResult({
@@ -1015,7 +1022,9 @@ export const userRouter = createTRPCRouter({
 
   // ─── Passkeys ───────────────────────────────────────────────────────
 
-  getPasskeys: baseProcedure.query(async ({ ctx }) => {
+  getPasskeys: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
     const passkeys = await listPasskeysForUser(ctx.user.id);
 
     return successResult({
@@ -1031,6 +1040,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   renamePasskey: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
         id: z.uuid(),
@@ -1074,6 +1084,7 @@ export const userRouter = createTRPCRouter({
     ),
 
   deletePasskey: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
         id: z.uuid(),
@@ -1294,6 +1305,7 @@ export const userRouter = createTRPCRouter({
     ),
 
   unlinkAuthProvider: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(UnlinkAuthProviderInputSchema)
     .mutation(async ({ ctx, input }) => {
       // recordSignInMethodChange records the unlink; a refusal is recorded here.
@@ -1438,7 +1450,9 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  signOutBrowserSessions: baseProcedure.mutation(async ({ ctx }) => {
+  signOutBrowserSessions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .mutation(async ({ ctx }) => {
     const revocation = await auditAuthProcedure(
       ctx,
       { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
@@ -1456,7 +1470,9 @@ export const userRouter = createTRPCRouter({
 
   // ─── Device Sessions ────────────────────────────────────────────────
 
-  listDeviceSessions: baseProcedure.query(async ({ ctx }) => {
+  listDeviceSessions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
     const rows = await db
       .select({
         id: device_sessions.id,
@@ -1480,6 +1496,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   revokeDeviceSessionById: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ sessionId: DeviceSessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
@@ -1498,7 +1515,9 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  revokeCurrentDeviceSession: baseProcedure.mutation(async ({ ctx }) => {
+  revokeCurrentDeviceSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .mutation(async ({ ctx }) => {
     // A browser session has no device session, so its call changes nothing
     // and records nothing.
     if (ctx.deviceSessionId) {
@@ -1508,6 +1527,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   getCreditBlocks: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditBlocksInputSchema)
     .output(GetCreditBlocksOutputSchema)
     .query(async ({ ctx }) => {
@@ -1550,6 +1570,7 @@ export const userRouter = createTRPCRouter({
   // requires `is_free = false`, so a balance funded by a welcome grant or a
   // referral bonus has a row here instead.
   getCreditGrantHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({}))
     .output(CreditGrantHistoryOutputSchema)
     .query(async ({ ctx }) => {
@@ -1590,6 +1611,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getCreditPurchaseHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CreditPurchaseHistoryInputSchema)
     .output(CreditPurchaseHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1678,6 +1700,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getCreditPurchaseReceipt: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CreditPurchaseTransactionInputSchema)
     .output(CreditPurchaseReceiptOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1712,6 +1735,7 @@ export const userRouter = createTRPCRouter({
    * to the caller's own customer instead of an organization's.
    */
   invoicesPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(PersonalInvoicesPageInputSchema)
     .query(async ({ ctx, input }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -1729,6 +1753,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getBalance: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx }) => {
       const { balance } = await getBalanceForUser(ctx.user);
@@ -1736,6 +1761,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getContextBalance: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx, input }) => {
@@ -1976,6 +2002,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   updateProfile: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
         linkedin_url: z
@@ -2070,6 +2097,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   requestAccountDeletionChallenge: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .output(z.object({ challengeId: z.uuid(), devCode: z.string().optional() }))
     .mutation(async ({ ctx }) => {
       const userEmail = ctx.user.google_user_email;
@@ -2128,6 +2156,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   requestAccountDeletion: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ challengeId: z.uuid(), code: z.string().min(1) }).optional())
     .mutation(async ({ ctx, input }) => {
       const userEmail = ctx.user.google_user_email;
@@ -2222,6 +2251,7 @@ export const userRouter = createTRPCRouter({
   // ─── Push Notification Tokens ──────────────────────────────────────
 
   registerPushToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
         token: z.string().min(1),
@@ -2314,6 +2344,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   unregisterPushToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
         z.object({ token: z.string().min(1) }),
@@ -2371,6 +2402,7 @@ export const userRouter = createTRPCRouter({
   // registers its one Expo push token once per followed session.
 
   registerActivityToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z
         .object({
@@ -2575,6 +2607,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   unregisterActivityToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
         z.object({
@@ -2654,7 +2687,9 @@ export const userRouter = createTRPCRouter({
       return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
-  getMyPushTokens: baseProcedure.query(async ({ ctx }) => {
+  getMyPushTokens: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
+    .query(async ({ ctx }) => {
     return db
       .select({
         token: user_push_tokens.token,
@@ -2674,6 +2709,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   lookupDeliveryRegistrations: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
         expoToken: z.string().min(1).optional(),
@@ -2719,7 +2755,9 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification Preferences ──────────────────────────────────────
 
-  getNotificationPreferences: baseProcedure.query(async ({ ctx }) => {
+  getNotificationPreferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
+    .query(async ({ ctx }) => {
     const [row] = await db
       .select({
         agent_push_enabled: user_notification_preferences.agent_push_enabled,
@@ -2757,6 +2795,7 @@ export const userRouter = createTRPCRouter({
   // ─── Notification History ──────────────────────────────────────────
 
   getNotificationHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .input(
       z.object({
         /**
@@ -2781,6 +2820,7 @@ export const userRouter = createTRPCRouter({
     ),
 
   setNotificationPreferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
         chatMessages: z.boolean().optional(),

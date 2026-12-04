@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { POST } from './route';
 
@@ -20,7 +20,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(async () => ({ user: { id: 'fixture-user' }, userBearerFamily: 'uts' })),
 }));
-jest.mock('@/lib/trpc/kilo-api-uts-procedures', () => ({ utsSignedOrganizationId: jest.fn() }));
+jest.mock('@/lib/trpc/uts-signed-organization', () => ({ utsSignedOrganizationId: jest.fn() }));
 jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
   computeCloudAgentNextBalanceCheckEligibility: jest.fn(),
 }));

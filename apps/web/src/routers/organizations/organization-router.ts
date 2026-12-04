@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
 import {
   microdollar_usage,
@@ -176,7 +177,9 @@ export const organizationsRouter = createTRPCRouter({
   guardrails: organizationGuardrailsRouter,
   mcpGuardrails: organizationMcpGuardrailsRouter,
 
-  list: baseProcedure.query(async opts => {
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .query(async opts => {
     const { user } = opts.ctx;
     const directOrganizations = await getUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(
@@ -226,7 +229,9 @@ export const organizationsRouter = createTRPCRouter({
     }));
   }),
 
-  create: baseProcedure.input(OrganizationCreateRequestSchema).mutation(async opts => {
+  create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .input(OrganizationCreateRequestSchema).mutation(async opts => {
     const { user } = opts.ctx;
     const org = await createOrganization(
       opts.input.name,
@@ -312,6 +317,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   withMembers: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query<OrganizationWithMembersResponse>(async opts => {
       const organizationId = opts.input.organizationId;
@@ -491,6 +497,7 @@ export const organizationsRouter = createTRPCRouter({
   }),
 
   update: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(OrganizationUpdateSchema)
     .mutation(async opts => {
       const anthropicUserProfileId = await db.transaction(async tx => {
@@ -594,7 +601,9 @@ export const organizationsRouter = createTRPCRouter({
       };
     }),
 
-  usageStats: organizationMemberProcedure.output(UsageStatsSchema).query(async opts => {
+  usageStats: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .output(UsageStatsSchema).query(async opts => {
     // Fetch and return usage stats for the organization (last 30 days)
     // Get usage statistics
     const rows = await timedUsageQuery(
@@ -630,6 +639,7 @@ export const organizationsRouter = createTRPCRouter({
   }),
 
   creditTransactionsPage: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationTransactionsPageInputSchema)
     .query(async opts => {
       return await getCreditTransactionsForOrganizationPage(
@@ -638,7 +648,9 @@ export const organizationsRouter = createTRPCRouter({
       );
     }),
 
-  getCreditBlocks: organizationMemberProcedure.query(async opts => {
+  getCreditBlocks: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .query(async opts => {
     const now = new Date();
     const organizationId = opts.input.organizationId;
 
@@ -661,7 +673,9 @@ export const organizationsRouter = createTRPCRouter({
     );
   }),
 
-  seats: organizationMemberProcedure.query(async opts => {
+  seats: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .query(async opts => {
     const res = await getOrganizationSeatUsage(opts.input.organizationId);
     return {
       totalSeats: res.total,
@@ -703,6 +717,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   invoicesPage: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationInvoicesPageInputSchema)
     .query(async opts => {
       const organization = await getOrganizationById(opts.input.organizationId);

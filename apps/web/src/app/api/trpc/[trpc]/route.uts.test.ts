@@ -190,6 +190,8 @@ import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-i
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
+import { rootRouter } from '@/routers/root-router';
+import { UTS_SCOPE_SAMPLES } from '@/lib/trpc/first-party-uts-procedures.fixture';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
@@ -215,7 +217,6 @@ beforeAll(async () => {
     KILO_API_MCP_READ_SCOPE,
     KILO_API_MCP_CALL_SCOPE,
     KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-    KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   ];
   fixture = await createUtsFixture(scopes);
   policyFixture = await createUtsFixture(scopes, registeredPolicy);
@@ -338,6 +339,33 @@ type BatchItem = {
     };
   };
 };
+test.each(UTS_SCOPE_SAMPLES)('%s admits its procedure and rejects another scope', async (scope, path) => {
+  useRegisteredPolicy();
+  const subject = crypto.randomUUID();
+  // Stop at the post-verification account lookup. Some procedures have real side effects.
+  mockFailingAccountReads.add(subject);
+  const claims = { sub: subject, client_id: KILO_MOBILE_CLIENT_ID, sid: crypto.randomUUID() };
+  const call = (token: string) => rootRouter._def.procedures[path]?._def.type === 'mutation'
+    ? trpcPostBatch([path], [null], token)
+    : trpcBatch([path], token);
+  const allowed = await call(await policyFixture.token({ ...claims, scope }));
+  expect(allowed.status).toBe(503);
+  expect(allowed.headers.get('retry-after')).not.toBeNull();
+  const wrong = scope === KILO_API_UTS_SCOPES.profileRead ? KILO_API_UTS_SCOPES.modelsRead : KILO_API_UTS_SCOPES.profileRead;
+  const refused = await call(await policyFixture.token({ ...claims, scope: wrong }));
+  expect(refused.status).toBe(403);
+  const [item] = (await refused.json()) as BatchItem[];
+  expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+});
+
+test('an undeclared procedure refuses a signed UTS bearer without running it', async () => {
+  const user = await insertTestUser();
+  const token = await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.profileRead });
+  const response = await trpcBatch(['user.getPaidCreditPolicy'], token);
+  expect(response.status).toBe(401);
+  expect(mockVerifierState).not.toHaveBeenCalled();
+});
+
 
 test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {
   useRegisteredPolicy();
@@ -383,7 +411,7 @@ describe('organization pending interactions with a scoped bearer', () => {
     ['mobile user', mobile, 'true', 200],
     ['MCP delegate', mcp, 'true', 200],
     ['unrelated delegate', { ...mcp, act: { sub: 'other-workload' } }, 'true', 403],
-    ['disabled organization read', mobile, undefined, 401],
+    ['disabled organization read', mobile, undefined, 403],
   ] as const)(
     'admits only the exact organization pending read for %s',
     async (_label, claims, enabled, status) => {
@@ -551,8 +579,8 @@ describe('/api/trpc managed personal history', () => {
   test.each([
     [runtimePath, readScope, { cloudAgentSessionId: cloud }],
     [hydratePath, hydrateScope, { sessionId: cloud }],
-  ] as const)('refuses a CLI history grant on %s', async (path, scope, input) => {
-    const token = await historyToken(owner, scope, KILO_CLI_CLIENT_ID);
+  ] as const)('refuses an unlisted client on %s', async (path, scope, input) => {
+    const token = await historyToken(owner, scope, 'kilo-web');
     const response = await trpcBatch([path], token, {}, { 0: input });
     expect(response.status).toBe(403);
     const [item] = (await response.json()) as BatchItem[];
@@ -1236,10 +1264,10 @@ describe('/api/trpc with a Kilo MCP read token', () => {
     const iat = Math.floor(Date.now() / 1000) - 600;
     const token = await mcpToken(await insertTestUser(), { iat, exp: iat + 300 });
 
-    expect((await query('models.list', token)).status).toBe(401);
+    expect((await query('models.selectorList', token)).status).toBe(401);
   });
 
-  test('an unlisted mutation refuses the token without running it', async () => {
+  test('a first-party mutation refuses the MCP read token without running it', async () => {
     const response = await trpcPostBatch(
       ['agentProfiles.create'],
       [{ name: `mcp-${crypto.randomUUID()}` }],
@@ -1374,7 +1402,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
   }
 
   test.each([
-    ['modelPreferences.get', null, KILO_API_UTS_SCOPES.modelPreferencesRead],
+    ['modelPreferences.get', null, KILO_API_UTS_SCOPES.modelsRead],
     [
       'modelPreferences.setLastSelected',
       { model: MODEL },
@@ -1398,7 +1426,12 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     const response = await callModelPreferences(
       path,
       input,
-      await fixture.token({ sub: user.id, scope, client_id: KILO_EXTENSION_CLIENT_ID })
+      await fixture.token({
+        sub: user.id,
+        scope,
+        client_id: scope === KILO_API_UTS_SCOPES.modelsRead ? KILO_MOBILE_CLIENT_ID : KILO_EXTENSION_CLIENT_ID,
+        sid: crypto.randomUUID(),
+      })
     );
 
     expect(response.status).toBe(200);
@@ -1418,13 +1451,13 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     const [readItem] = (await readResponse.json()) as BatchItem[];
     expect(readItem?.error?.data?.bearerRefusal).toEqual({
       error: 'insufficient_scope',
-      scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      scope: KILO_API_UTS_SCOPES.modelsRead,
     });
 
     const writeResponse = await trpcPostBatch(
       ['modelPreferences.addFavorite'],
       [{ model: MODEL }],
-      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelsRead })
     );
     expect(writeResponse.status).toBe(403);
     const [writeItem] = (await writeResponse.json()) as BatchItem[];
@@ -1441,7 +1474,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     // `kiloApiUtsProcedurePolicy`; this proves the route refuses two real scopes in one batch.
     const response = await trpcBatch(
       ['modelPreferences.get', 'user.getMe'],
-      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead }),
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelsRead }),
       {},
       { 0: {} }
     );
@@ -1476,7 +1509,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
     const response = await trpcBatch(
       ['modelPreferences.get'],
-      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelsRead })
     );
 
     expect(response.status).toBe(401);
@@ -1486,26 +1519,26 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
   describe('under the registered scope policy', () => {
     const LIVE_SID = 'synthetic-live-sid';
 
-    async function extensionReadToken(
+    async function mobileReadToken(
       sub: string,
       overrides: Record<string, unknown> = {}
     ): Promise<string> {
       return await policyFixture.token({
         sub,
-        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
-        client_id: KILO_EXTENSION_CLIENT_ID,
+        scope: KILO_API_UTS_SCOPES.modelsRead,
+        client_id: KILO_MOBILE_CLIENT_ID,
         sid: LIVE_SID,
         ...overrides,
       });
     }
 
-    test('accepts the extension client with its read scope and a live session', async () => {
+    test('accepts the mobile client with its read scope and a live session', async () => {
       useRegisteredPolicy();
       const user = await insertTestUser();
 
       const response = await trpcBatch(
         ['modelPreferences.get'],
-        await extensionReadToken(user.id),
+        await mobileReadToken(user.id),
         {},
         { 0: {} }
       );
@@ -1519,7 +1552,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
       const response = await trpcBatch(
         ['modelPreferences.get'],
-        await extensionReadToken(user.id, { client_id: 'kilo-cli' }),
+        await mobileReadToken(user.id, { client_id: 'kilo-cli' }),
         {},
         { 0: {} }
       );
@@ -1528,7 +1561,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       const [item] = (await response.json()) as BatchItem[];
       expect(item?.error?.data?.bearerRefusal).toEqual({
         error: 'insufficient_scope',
-        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+        scope: KILO_API_UTS_SCOPES.modelsRead,
       });
     });
 
@@ -1538,7 +1571,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
       const response = await trpcBatch(
         ['modelPreferences.get'],
-        await extensionReadToken(user.id, { sid: undefined }),
+        await mobileReadToken(user.id, { sid: undefined }),
         {},
         { 0: {} }
       );
@@ -1555,7 +1588,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
       const response = await trpcBatch(
         ['modelPreferences.get'],
-        await extensionReadToken(user.id),
+        await mobileReadToken(user.id),
         {},
         { 0: {} }
       );
@@ -1569,7 +1602,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
       const response = await trpcBatch(
         ['modelPreferences.get'],
-        await extensionReadToken(user.id, { aud: 'kilo-gateway' }),
+        await mobileReadToken(user.id, { aud: 'kilo-gateway' }),
         {},
         { 0: {} }
       );
@@ -1578,7 +1611,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       const [item] = (await response.json()) as BatchItem[];
       expect(item?.error?.data?.bearerRefusal).toEqual({
         error: 'insufficient_scope',
-        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+        scope: KILO_API_UTS_SCOPES.modelsRead,
       });
     });
 
@@ -1588,7 +1621,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
       const response = await trpcBatch(
         ['modelPreferences.get'],
-        await extensionReadToken(user.id, {
+        await mobileReadToken(user.id, {
           scope: KILO_API_UTS_SCOPES.notificationsRead,
         }),
         {},
@@ -1599,7 +1632,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       const [item] = (await response.json()) as BatchItem[];
       expect(item?.error?.data?.bearerRefusal).toEqual({
         error: 'insufficient_scope',
-        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+        scope: KILO_API_UTS_SCOPES.modelsRead,
       });
     });
   });
@@ -1688,7 +1721,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
+    const response = await trpcBatch(['user.getPaidCreditPolicy'], await legacyToken(user));
 
     expect(response.status).toBe(200);
   });

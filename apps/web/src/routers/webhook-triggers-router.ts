@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
   existingChatWorkspaceSettingsError,
@@ -745,6 +746,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * `canEdit: null` (unknown), never a guessed `false`.
    */
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         organizationId: z.string().uuid().optional(),
@@ -851,6 +853,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Worker is authoritative - PostgreSQL is used for ownership verification only.
    */
   get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         triggerId: triggerIdSchema,
@@ -928,7 +931,9 @@ export const webhookTriggersRouter = createTRPCRouter({
    * DB-first with unique conflict and ambiguous failure handling.
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
-  create: baseProcedure.input(WebhookTriggerCreateInput).mutation(async ({ ctx, input }) => {
+  create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
+    .input(WebhookTriggerCreateInput).mutation(async ({ ctx, input }) => {
     assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
     const userId = ctx.user.id;
 
@@ -1149,7 +1154,9 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Worker-first, then DB.
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
-  update: baseProcedure.input(WebhookTriggerUpdateInput).mutation(async ({ ctx, input }) => {
+  update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
+    .input(WebhookTriggerUpdateInput).mutation(async ({ ctx, input }) => {
     const userId = ctx.user.id;
 
     let actorRole: OrganizationRole | undefined;
@@ -1356,7 +1363,9 @@ export const webhookTriggersRouter = createTRPCRouter({
     };
   }),
 
-  invoke: baseProcedure.input(WebhookTriggerInvokeInput).mutation(async ({ ctx, input }) => {
+  invoke: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
+    .input(WebhookTriggerInvokeInput).mutation(async ({ ctx, input }) => {
     const userId = ctx.user.id;
 
     if (input.organizationId) {
@@ -1416,6 +1425,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Worker-first, then DB.
    */
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(
       z.object({
         triggerId: triggerIdSchema,
@@ -1479,6 +1489,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     }),
 
   listRequests: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         triggerId: triggerIdSchema,

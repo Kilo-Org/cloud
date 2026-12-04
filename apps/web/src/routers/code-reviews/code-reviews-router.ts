@@ -5,6 +5,7 @@
  * Supports both organization and personal user code reviews.
  */
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationMemberProcedure,
@@ -196,6 +197,7 @@ export const codeReviewRouter = createTRPCRouter({
    * Requires organization membership
    */
   listForOrganization: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ListCodeReviewsInputSchema.omit({ organizationId: true }))
     .query(async ({ input, ctx }) => {
       try {
@@ -275,6 +277,7 @@ export const codeReviewRouter = createTRPCRouter({
    * List code reviews for the current user (personal)
    */
   listForUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ListCodeReviewsForUserInputSchema)
     .query(async ({ input, ctx }) => {
       const owner: Owner = {
@@ -330,7 +333,9 @@ export const codeReviewRouter = createTRPCRouter({
    * Get a specific code review by ID
    * Verifies user ownership
    */
-  get: baseProcedure.input(GetCodeReviewInputSchema).query(async ({ input, ctx }) => {
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .input(GetCodeReviewInputSchema).query(async ({ input, ctx }) => {
     try {
       const review = await getCodeReviewById(input.reviewId);
 
@@ -608,6 +613,7 @@ export const codeReviewRouter = createTRPCRouter({
    * Resets status to 'pending' and dispatches for processing
    */
   retrigger: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(RetriggerCodeReviewInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -705,6 +711,7 @@ export const codeReviewRouter = createTRPCRouter({
    * - For personal reviews: user must be the owner
    */
   getReviewStreamInfo: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       z.object({
         reviewId: z.string().uuid(),
@@ -766,6 +773,7 @@ export const codeReviewRouter = createTRPCRouter({
     }),
 
   getSessionMessages: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       z.object({
         reviewId: z.string().uuid(),

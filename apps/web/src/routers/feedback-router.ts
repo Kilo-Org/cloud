@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -23,7 +24,9 @@ const SubmitFeedbackInputSchema = z.object({
 });
 
 export const feedbackRouter = createTRPCRouter({
-  submit: baseProcedure.input(SubmitFeedbackInputSchema).mutation(async ({ ctx, input }) => {
+  submit: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.feedbackWrite })
+    .input(SubmitFeedbackInputSchema).mutation(async ({ ctx, input }) => {
     try {
       return await submitUserFeedback({
         userId: ctx.user.id,

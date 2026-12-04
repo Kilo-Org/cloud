@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   cli_sessions_v2,
   todo_item_sessions,
@@ -363,6 +364,7 @@ async function selectOpenItemsWithList(
 
 const listsRouter = createTRPCRouter({
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -381,6 +383,7 @@ const listsRouter = createTRPCRouter({
     }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -422,6 +425,7 @@ const listsRouter = createTRPCRouter({
     }),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z
         .object({
@@ -471,7 +475,9 @@ const listsRouter = createTRPCRouter({
       return getList(db, ctx.user.id, row.id);
     }),
 
-  move: baseProcedure.input(moveInputSchema).mutation(async ({ ctx, input }) =>
+  move: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(moveInputSchema).mutation(async ({ ctx, input }) =>
     db.transaction(async tx => {
       await lockPositions(tx, ctx.user.id);
       const moved = await requireListRow(tx, ctx.user.id, input.id);
@@ -512,7 +518,9 @@ const listsRouter = createTRPCRouter({
     })
   ),
 
-  delete: baseProcedure.input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
     const [row] = await db
       .delete(todo_lists)
       .where(and(eq(todo_lists.kilo_user_id, ctx.user.id), eq(todo_lists.id, input.id)))
@@ -523,7 +531,9 @@ const listsRouter = createTRPCRouter({
 });
 
 const itemsRouter = createTRPCRouter({
-  list: baseProcedure.input(z.object({ listId: idSchema })).query(async ({ ctx, input }) => {
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ listId: idSchema })).query(async ({ ctx, input }) => {
     await requireListRow(db, ctx.user.id, input.listId);
     const rows = await db
       .select()
@@ -539,6 +549,7 @@ const itemsRouter = createTRPCRouter({
   }),
 
   upNext: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -555,12 +566,15 @@ const itemsRouter = createTRPCRouter({
       }));
     }),
 
-  get: baseProcedure.input(z.object({ id: idSchema })).query(async ({ ctx, input }) => {
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ id: idSchema })).query(async ({ ctx, input }) => {
     const item = await getItem(db, ctx.user.id, input.id);
     return { ...item, list: await getList(db, ctx.user.id, item.listId) };
   }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ listId: idSchema, title: titleSchema, notes: notesSchema.optional() }))
     .mutation(async ({ ctx, input }) =>
       db.transaction(async tx => {
@@ -592,6 +606,7 @@ const itemsRouter = createTRPCRouter({
     ),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z
         .object({
@@ -625,7 +640,9 @@ const itemsRouter = createTRPCRouter({
       return getItem(db, ctx.user.id, row.id);
     }),
 
-  move: baseProcedure.input(moveInputSchema).mutation(async ({ ctx, input }) =>
+  move: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(moveInputSchema).mutation(async ({ ctx, input }) =>
     db.transaction(async tx => {
       await lockPositions(tx, ctx.user.id);
       const moved = await requireItemRow(tx, ctx.user.id, input.id);
@@ -667,7 +684,9 @@ const itemsRouter = createTRPCRouter({
     })
   ),
 
-  delete: baseProcedure.input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
     const [row] = await db
       .delete(todo_items)
       .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.id, input.id)))
@@ -677,6 +696,7 @@ const itemsRouter = createTRPCRouter({
   }),
 
   linkSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ id: idSchema, sessionId: sessionIdSchema, origin: originSchema }))
     .mutation(async ({ ctx, input }) =>
       db.transaction(async tx => {
@@ -709,6 +729,7 @@ const itemsRouter = createTRPCRouter({
     ),
 
   unlinkSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ id: idSchema, sessionId: sessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
       const item = await requireItemRow(db, ctx.user.id, input.id);
@@ -725,6 +746,7 @@ const itemsRouter = createTRPCRouter({
     }),
 
   forSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ sessionId: sessionIdSchema }))
     .query(async ({ ctx, input }) => {
       const [row] = await db
@@ -759,6 +781,7 @@ const itemsRouter = createTRPCRouter({
     }),
 
   candidatesForSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ sessionId: sessionIdSchema }))
     .query(async ({ ctx, input }) => {
       const [session] = await db

@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 
 import { getCodeReviewAnalyticsDashboard } from '@/lib/code-reviews/analytics/db';
@@ -27,7 +28,9 @@ const SetEnabledInputSchema = z.object({
 });
 
 export const codeReviewAnalyticsRouter = createTRPCRouter({
-  getDashboard: baseProcedure.input(GetDashboardInputSchema).query(async ({ ctx, input }) => {
+  getDashboard: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .input(GetDashboardInputSchema).query(async ({ ctx, input }) => {
     const role = await ensureOrganizationAccess(ctx, input.organizationId);
     const owner = { type: 'org' as const, id: input.organizationId };
     const canManage = role === 'owner' || role === 'billing_manager';

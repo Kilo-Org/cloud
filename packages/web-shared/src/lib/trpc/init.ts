@@ -495,6 +495,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
  */
 export type TRPCMeta = {
   adminAudit?: AdminAuditSpec;
+  uts?: KiloApiUtsScope;
+  utsAlternate?: KiloApiUtsScope;
 };
 
 // Avoid exporting the entire t-object

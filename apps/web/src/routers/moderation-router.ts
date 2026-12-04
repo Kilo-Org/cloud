@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
@@ -227,7 +228,9 @@ async function listOwnedReports(input: {
 }
 
 export const moderationRouter = createTRPCRouter({
-  reportContent: baseProcedure.input(ReportContentInput).mutation(async ({ ctx, input }) => {
+  reportContent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(ReportContentInput).mutation(async ({ ctx, input }) => {
     const [row] = await db
       .insert(content_moderation_reports)
       .values({
@@ -249,7 +252,9 @@ export const moderationRouter = createTRPCRouter({
     return { receiptId: row.receipt_id, triageStatus: 'received' as const };
   }),
 
-  reportUser: baseProcedure.input(ReportUserInput).mutation(async ({ ctx, input }) => {
+  reportUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(ReportUserInput).mutation(async ({ ctx, input }) => {
     const [row] = await db
       .insert(content_moderation_reports)
       .values({
@@ -269,7 +274,9 @@ export const moderationRouter = createTRPCRouter({
     return { receiptId: row.receipt_id, triageStatus: 'received' as const };
   }),
 
-  getReportReceipt: baseProcedure.input(ReceiptInput).query(async ({ ctx, input }) => {
+  getReportReceipt: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .input(ReceiptInput).query(async ({ ctx, input }) => {
     const row = await getOwnedReport(input.receiptId, ctx.user.id);
     return {
       receiptId: row.receipt_id,
@@ -281,6 +288,7 @@ export const moderationRouter = createTRPCRouter({
   }),
 
   listReportReceipts: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .input(
       z.object({
         /** Opaque cursor from a previous page's `nextCursor`. */
@@ -292,7 +300,9 @@ export const moderationRouter = createTRPCRouter({
       listOwnedReports({ userId: ctx.user.id, cursor: input.cursor, limit: input.limit })
     ),
 
-  appealReport: baseProcedure.input(AppealInput).mutation(async ({ ctx, input }) => {
+  appealReport: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(AppealInput).mutation(async ({ ctx, input }) => {
     const row = await getOwnedReport(input.receiptId, ctx.user.id);
 
     const appealable =
@@ -310,7 +320,9 @@ export const moderationRouter = createTRPCRouter({
     return { appealStatus: 'submitted' as const };
   }),
 
-  blockUser: baseProcedure.input(HiddenUserInput).mutation(async ({ ctx, input }) => {
+  blockUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
     await assertNotSelf(ctx.user.id, input.githubLogin);
     await db
       .insert(user_moderation_blocks)
@@ -322,7 +334,9 @@ export const moderationRouter = createTRPCRouter({
     return { ok: true };
   }),
 
-  unblockUser: baseProcedure.input(HiddenUserInput).mutation(async ({ ctx, input }) => {
+  unblockUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
     await db
       .delete(user_moderation_blocks)
       .where(
@@ -334,7 +348,9 @@ export const moderationRouter = createTRPCRouter({
     return { ok: true };
   }),
 
-  muteUser: baseProcedure.input(HiddenUserInput).mutation(async ({ ctx, input }) => {
+  muteUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
     await assertNotSelf(ctx.user.id, input.githubLogin);
     await db
       .insert(user_moderation_mutes)
@@ -343,7 +359,9 @@ export const moderationRouter = createTRPCRouter({
     return { ok: true };
   }),
 
-  unmuteUser: baseProcedure.input(HiddenUserInput).mutation(async ({ ctx, input }) => {
+  unmuteUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
     await db
       .delete(user_moderation_mutes)
       .where(
@@ -355,7 +373,9 @@ export const moderationRouter = createTRPCRouter({
     return { ok: true };
   }),
 
-  listHiddenUsers: baseProcedure.query(async ({ ctx }) => {
+  listHiddenUsers: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
     const [blocks, mutes] = await Promise.all([
       db
         .select({ login: user_moderation_blocks.blocked_github_login })
@@ -372,7 +392,9 @@ export const moderationRouter = createTRPCRouter({
     };
   }),
 
-  getTermsStatus: baseProcedure.query(async ({ ctx }) => {
+  getTermsStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
     const [row] = await db
       .select()
       .from(user_terms_acceptances)
@@ -390,7 +412,9 @@ export const moderationRouter = createTRPCRouter({
     };
   }),
 
-  acceptTerms: baseProcedure.input(AcceptTermsInput).mutation(async ({ ctx, input }) => {
+  acceptTerms: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(AcceptTermsInput).mutation(async ({ ctx, input }) => {
     if (input.version !== CURRENT_UGC_TERMS_VERSION || input.agePosture !== UGC_AGE_POSTURE) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid_terms' });
     }

@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   baseProcedure,
@@ -1788,7 +1789,9 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * List sessions for the current user with cursor-based pagination.
    */
-  list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const {
       cursor,
       limit,
@@ -1888,7 +1891,9 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * Search sessions by title or session_id with ILIKE matching.
    */
-  search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
+  search: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(SearchInputSchema).query(async ({ ctx, input }) => {
     const {
       search_string,
       limit,
@@ -2002,6 +2007,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   }),
 
   recentRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(
       z.object({
         organizationId: z.uuid().nullable().optional(),
@@ -2041,7 +2047,9 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * Get a single session by session_id.
    */
-  get: baseProcedure.input(GetSessionInputSchema).query(async ({ ctx, input }) => {
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(GetSessionInputSchema).query(async ({ ctx, input }) => {
     const { session_id } = input;
 
     // Look the rows up without the owner filter first, so a session that exists
@@ -2139,6 +2147,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Get snapshot metadata and messages for a V2 session from the session ingest worker.
    */
   getSessionMessages: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2173,6 +2182,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * retryable from non-retryable failures without inferring retry semantics.
    */
   getSessionMessagesPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2295,6 +2305,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * oversized diff is a typed `too_large` result.
    */
   getSessionDiff: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2331,6 +2342,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Failures reading a supported runtime ID still propagate to the caller.
    */
   getWithRuntimeState: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSessionInputSchema)
     .output(
       z.object({
@@ -3033,7 +3045,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       };
     }),
 
-  delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
     const session = await findSessionWithAccessCheck(session_id, ctx);
     let cleanup: 'complete' | 'pending' = 'complete';
@@ -3293,7 +3307,9 @@ export const cliSessionsV2Router = createTRPCRouter({
    * After a successful DB write, best-effort notify the owning CLI via
    * session-ingest (Next `after` — rename response never fails on notify errors).
    */
-  rename: baseProcedure.input(RenameSessionInputSchema).mutation(async ({ ctx, input }) => {
+  rename: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(RenameSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, title } = input;
     const session = await getSessionWithAccessCheck(session_id, ctx);
 
@@ -3355,7 +3371,9 @@ export const cliSessionsV2Router = createTRPCRouter({
    * capability. Each call issues a fresh share generation and invalidates the
    * previous link.
    */
-  share: baseProcedure.input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
+  share: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, ...shareOptions } = input;
     const session = await getSessionWithAccessCheck(session_id, ctx);
     const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
@@ -3396,7 +3414,9 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Owner-only, matching the session-ingest worker. A missing or inaccessible
    * session is NOT_FOUND. Worker 404 is mapped the same way.
    */
-  unshare: baseProcedure.input(UnshareSessionInputSchema).mutation(async ({ ctx, input }) => {
+  unshare: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(UnshareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
     const session = await getSessionWithAccessCheck(session_id, ctx);
     const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
@@ -3442,7 +3462,9 @@ export const cliSessionsV2Router = createTRPCRouter({
    * `transcriptUnavailable`, so a transient upstream fault never reads as a
    * revoked link.
    */
-  getSharedSession: baseProcedure.input(GetSharedSessionInputSchema).query(async ({ input }) => {
+  getSharedSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(GetSharedSessionInputSchema).query(async ({ input }) => {
     const shared = await fetchSharedSession(input.share_token);
     if (!shared) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });

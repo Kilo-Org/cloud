@@ -523,6 +523,67 @@ describe('Sandbox notification buffering', () => {
     expect(calls.filter(call => call.sessionId === 'critical')).toHaveLength(1);
   });
 
+  it('frees the slot for critical work ahead of an older transcript batch', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    for (let index = 0; index < 4; index++) dispatcher.enqueue(`lane-${index}`, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toHaveLength(8);
+    expect(dispatcher.snapshot()).toMatchObject({ active: 4, pending: 0 });
+
+    await vi.advanceTimersByTimeAsync(10);
+    dispatcher.enqueue('older', event('older'));
+    await vi.advanceTimersByTimeAsync(40);
+    dispatcher.enqueue('critical', outcome('critical'));
+    await pump();
+    expect(calls[8]?.sessionId).toBe('critical');
+    expect(calls[8]?.notification.kind).toBe('outcome');
+    expect(calls[8]?.deadlineAt).toBe(4_050);
+    releases[8]?.();
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        cause: 'yielded',
+        eventCount: 1,
+        attempts: 2,
+        remote: 'ambiguous',
+      })
+    );
+    expect(calls.filter(call => call.sessionId === 'critical')).toHaveLength(1);
+  });
+
+  it('does not free a retry lane when the critical session is already sending', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    for (let index = 0; index < 3; index++) dispatcher.enqueue(`lane-${index}`, event('held'));
+    dispatcher.enqueue('critical', route('first'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(dispatcher.snapshot()).toMatchObject({ active: 3 });
+
+    dispatcher.enqueue('critical', route('second'));
+    await pump();
+    expect(dispatcher.snapshot()).toMatchObject({ active: 4 });
+    await vi.advanceTimersByTimeAsync(50);
+    dispatcher.enqueue('critical', outcome('critical'));
+    await pump();
+    expect(dispatcher.snapshot().losses.some(loss => loss.cause === 'yielded')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_950);
+    const outcomeCall = calls.findIndex(
+      call => call.sessionId === 'critical' && call.notification.kind === 'outcome'
+    );
+    expect(outcomeCall).toBeGreaterThanOrEqual(0);
+    expect(calls[outcomeCall]?.deadlineAt).toBe(4_050);
+    releases[outcomeCall]?.();
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics.some(loss => loss.cause === 'yielded')).toBe(false);
+    expect(
+      calls.filter(call => call.sessionId === 'critical' && call.notification.kind === 'outcome')
+    ).toHaveLength(1);
+  });
+
   it('reports a yield after an earlier send as ambiguous', async () => {
     const { dispatcher, calls, releases, diagnostics } = harness();
     for (let index = 0; index < 3; index++) dispatcher.enqueue(`lane-${index}`, route('held'));

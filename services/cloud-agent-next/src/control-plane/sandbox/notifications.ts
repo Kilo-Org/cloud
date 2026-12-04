@@ -300,18 +300,23 @@ export function createSandboxNotificationDispatcher(options: {
   }
 
   /**
-   * A grace retry must not take a lane ahead of any other waiting session, so
-   * retried heads are selected only when no other lane is ready.
+   * Route and outcome work is served first, then regular heads, and grace
+   * retries only when no other lane is ready. Choosing by head keeps the order
+   * inside each session unchanged.
    */
   function nextLane(): number {
+    let regular = -1;
     let retried = -1;
     for (let index = 0; index < ready.length; index++) {
       const sessionId = ready[index];
       if (sessionId === undefined || active.has(sessionId)) continue;
-      if (pending.find(item => item.sessionId === sessionId)?.graceRetried !== true) return index;
-      if (retried < 0) retried = index;
+      const head = pending.find(item => item.sessionId === sessionId);
+      if (head !== undefined && isCritical(head.notification)) return index;
+      if (head?.graceRetried === true) {
+        if (retried < 0) retried = index;
+      } else if (regular < 0) regular = index;
     }
-    return retried;
+    return regular >= 0 ? regular : retried;
   }
 
   function schedulePump() {
@@ -352,7 +357,11 @@ export function createSandboxNotificationDispatcher(options: {
                   recordEntryLoss('yielded', entry, now - entry.enqueuedAt, undefined, 'ambiguous');
                 } else if (!controller.signal.aborted) {
                   const expired = now >= entry.deadlineAt;
-                  if (expired && criticalQueued(sessionId)) {
+                  if (
+                    expired &&
+                    entry.notification.kind === 'events' &&
+                    criticalQueued(sessionId)
+                  ) {
                     recordEntryLoss(
                       'yielded',
                       entry,
@@ -424,9 +433,12 @@ export function createSandboxNotificationDispatcher(options: {
 
   /**
    * Grace yields across sessions too: when a route or outcome cannot get a lane
-   * because grace retries occupy them all, free one retry lane for it.
+   * because grace retries occupy them all, free one retry lane for critical
+   * work. A critical session that already sends cannot use a freed lane, so it
+   * does not cost an unrelated retry.
    */
   function freeRetryLane(sessionId: string) {
+    if (active.has(sessionId)) return;
     const freeing = [...active.values()].filter(running => running.yielded).length;
     if (active.size - freeing < SANDBOX_NOTIFICATION_LIMITS.activeLanes) return;
     for (const running of active.values()) {

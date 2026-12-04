@@ -538,8 +538,9 @@ preparation that continued while the wrapper was disconnected.
   outbox, receipt, replay reconciliation or second event log. Reconstruction starts with an empty
   dispatcher; notifications remain best effort.
 - The dispatcher retains at most 1,000 entries and 8 MiB of serialized UTF-8 notification envelopes,
-  including routing identity and active entries. At most four session lanes run concurrently, with one active notification
-  per session. Eligible session heads are selected round-robin, not by draining one session first.
+  including routing identity and active entries. At most four session lanes run concurrently, with one
+  active notification per session. Eligible session heads are selected round-robin, not by draining
+  one session first; route and outcome heads are served before regular and retried heads.
 - The dispatcher pins an immutable delivery identity on each transcript batch when it is admitted:
   one UUID and `expiresAt` that stay with the batch for every attempt, and whose bytes are part of
   the byte budget. The Session DO receipt deduplicates a replayed identity, so a retry after an
@@ -549,12 +550,13 @@ preparation that continued while the wrapper was disconnected.
   cancellation bounds local transport work, not proof that an already-started remote RPC was cancelled.
 - A transcript batch that expires in the queue or on a send is retried while its age is below a fixed
   10-second grace cap. Each retry gets a fresh two-second attempt deadline, capped by the remaining
-  grace. Grace yields to critical traffic without changing its deadlines: a batch is not retried
-  while a route or outcome notification waits for the same session, a queued retry is dropped and an
-  in-flight retry is aborted when one arrives, a retried head never takes a lane ahead of another
-  waiting session, and a new route or outcome aborts one retry when retries occupy all four lanes.
-  Route, outcome and other notifications keep one attempt, because their consumers have a backstop.
-  When the grace ends or the batch yields, it is dropped once and recorded.
+  grace. Grace yields to critical traffic without changing its deadlines: a transcript batch is not
+  retried while a route or outcome notification waits for the same session, a queued retry is dropped
+  and an in-flight retry is aborted when one arrives, a route or outcome head is served before regular
+  and retried heads, and a new route or outcome aborts one retry when retries occupy all four lanes
+  and that session has no send active. Route, outcome and other notifications keep one attempt,
+  because their consumers have a backstop, and they are never yielded. When the grace ends or the
+  batch yields, it is dropped once and recorded.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
   the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome. Retained
   earlier events precede that session's outcome; transitions from different attempts remain distinct.

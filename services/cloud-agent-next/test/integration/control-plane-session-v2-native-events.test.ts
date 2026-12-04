@@ -279,12 +279,12 @@ describe('native event delivery', () => {
       vi.spyOn(instance, 'requireOwner').mockResolvedValue('native-events-user');
       vi.spyOn(instance, 'sessionPeerFor').mockReturnValue({
         async onEvents(notification: ControlPlaneEventsNotification) {
-          attempts.push(notification);
+          const attempt = attempts.push(notification);
           // Apply the batch, then withhold the response past the attempt
           // deadline: the dispatcher sees a timeout, and its grace retry must
           // replay the same delivery identity past the receipt.
           await target.onEvents(notification);
-          if (attempts.length === 1) await new Promise(resolve => setTimeout(resolve, 2_200));
+          if (attempt === 1) await new Promise(resolve => setTimeout(resolve, 2_200));
           else replayApplied = true;
         },
       } as never);

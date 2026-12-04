@@ -193,12 +193,17 @@ it('matches audit envelope, transaction time, default provenance and byte-bound 
   isolated(async db => {
     const owner = await db.connectAsOwner();
     await owner.query('SELECT uts.maintain_audit_partitions()');
-    const app = await db.connect('uts_app_a');
-    const input = { environment: 'development', type: 'ai.kilo.uts.token.minted', classUid: 6003,
-      activityId: 1, outcome: 'success', accountId, attributes: { tokenRef: 'fixture', omit: null } };
-    const old = await owner.query<{ id: string }>(`SELECT uts.write_audit_event($1, $2, $3, $4, $5, NULL, $6, $7) AS id`,
-      [input.environment, input.type, input.classUid, input.activityId, input.outcome, input.accountId, input.attributes]);
-    const newId = await new IdentityStore(app).transaction(tx => writeAuditEvent(tx, input));
+    const app = new IdentityStore(await db.connect('uts_app_a'));
+    const input = {
+      environment: 'development',
+      type: 'ai.kilo.uts.token.minted',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      accountId,
+      attributes: { tokenRef: 'fixture', omit: null },
+    };
+    const prefix = [input.environment, input.type, input.classUid, input.activityId];
     async function audit(id: string) {
       const { rows } = await owner.query(`SELECT event - 'id' - 'time' AS event, event_type, account_id,
         event->>'id' = event_id::text AS identity_match, shard = id % 8 AS shard_match,
@@ -208,7 +213,28 @@ it('matches audit envelope, transaction time, default provenance and byte-bound 
       expect(rows[0]).toMatchObject({ identity_match: true, shard_match: true, time_match: true, has_txid: true });
       return rows[0];
     }
-    expect(await audit(newId)).toEqual(await audit(old.rows[0].id));
+    for (const actor of [
+      undefined,
+      { kind: 'system', id: 'uts' },
+      { kind: 'workload', id: 'notice-fixture' },
+    ] as const) {
+      const { rows } = await (actor?.kind === 'system'
+        ? owner.query<{ id: string }>(
+            'SELECT uts.write_system_audit_event($1, $2, $3, $4, $5, $6) AS id',
+            [...prefix, accountId, input.attributes]
+          )
+        : actor?.kind === 'workload'
+          ? owner.query<{ id: string }>(
+              'SELECT uts.write_workload_audit_event($1, $2, $3, $4, $5, $6, $7) AS id',
+              [...prefix, accountId, actor.id, input.attributes]
+            )
+          : owner.query<{ id: string }>(
+              'SELECT uts.write_audit_event($1, $2, $3, $4, $5, NULL, $6, $7) AS id',
+              [...prefix, input.outcome, accountId, input.attributes]
+            ));
+      const newId = await app.transaction(tx => writeAuditEvent(tx, { ...input, actor }));
+      expect(await audit(newId)).toEqual(await audit(rows[0].id));
+    }
     for (const id of ['a'.repeat(512), 'é'.repeat(257)]) {
       const { rows } = await owner.query<{ label: string }>('SELECT uts.audit_client_id($1) AS label', [id]);
       expect(await auditClientId(id)).toBe(rows[0].label);

@@ -156,9 +156,17 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
   await expect(sqlStateOf(() => owner.query(`update uts.revocations set revoked_at = revoked_at - interval '1 second'
     where subject_id = $1 and kind = 'unblocked_account'`, [id]))).resolves.toBe('40001');
-  await expect(sqlStateOf(() => owner.query(`update uts.revocations
-    set revoked_at = now() + interval '1 minute', feed_expires_at = now() + interval '30 minutes'
-    where subject_id = $1 and kind = 'unblocked_account'`, [id]))).resolves.toBe('23514');
+  await owner.query('BEGIN');
+  try {
+    await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+    await expect(owner.query(`update uts.revocations
+      set revoked_at = now() + interval '1 minute', feed_expires_at = now() + interval '30 minutes'
+      where subject_id = $1 and kind = 'unblocked_account'`, [id])).rejects.toMatchObject({
+      code: '23514', constraint: 'revocations_not_in_future',
+    });
+  } finally {
+    await owner.query('ROLLBACK');
+  }
 });
 
 it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {

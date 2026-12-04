@@ -133,6 +133,7 @@ import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-
 import { TRPCError } from '@trpc/server';
 import { TRPCClientError } from '@trpc/client';
 import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
+import { queryOrgPendingInteractions } from '@/lib/cloud-agent-next/org-pending-interactions';
 import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import {
@@ -1488,6 +1489,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(GetPendingInteractionsInput)
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
+      if (ctx.orgPendingInteractionsGrant !== undefined) {
+        return baseGetPendingInteractionsNextOutputSchema.parse(
+          await queryOrgPendingInteractions(
+            ctx.orgPendingInteractionsGrant,
+            ctx.user.id,
+            ctx.headersList,
+            input
+          )
+        );
+      }
       await assertOrganizationOwnsSession({
         organizationId: input.organizationId,
         userId: ctx.user.id,

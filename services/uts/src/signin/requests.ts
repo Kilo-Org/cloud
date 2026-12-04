@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import { jsonResponse } from '../responses';
+import { base64url, sha256 } from '../token/credentials';
 
 /**
  * The JSON calls of the sign-in pages. Each is a `fetch` from a page on the issuer origin, so it
@@ -20,6 +21,13 @@ export function isSameOriginPost(request: Request): boolean {
     request.headers.get('Origin') === new URL(request.url).origin &&
     (fetchSite === null || fetchSite === 'same-origin')
   );
+}
+
+export async function authorizationFormBinding(
+  sessionId: string,
+  request: Request
+): Promise<string> {
+  return base64url(await sha256(JSON.stringify([sessionId, request.url])));
 }
 
 /** The JSON body of a sign-in page call, or the error response; see `isSameOriginPost`. */

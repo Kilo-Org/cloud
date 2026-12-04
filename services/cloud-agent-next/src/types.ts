@@ -526,6 +526,7 @@ export type Env = {
   UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
   UTS_SESSION_HISTORY_HYDRATE_ACCEPT?: string;
+  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
@@ -772,6 +773,7 @@ export type TRPCContext = {
   utsSessionReaderUserId?: string;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;
+  utsOrgPendingInteractionsOrganizationId?: string;
   /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
   utsWriteBearer?: string;
   /** The verified write grant that prepared a session whose runtime custody is being established. */

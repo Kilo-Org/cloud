@@ -148,6 +148,7 @@ export type UtsUserRoute = {
    * another party's behalf.
    */
   actorWorkloads?: readonly string[];
+  authorizeCaller?: (claims: UtsAccessTokenClaims) => boolean;
 };
 
 export type UtsUserCaller = {
@@ -365,9 +366,10 @@ export function createUtsUserGate<Route extends string>(
       ) {
         return challenged('runtime_actor', metadataUrl, route.scope);
       }
-    } else if (caller.actor !== null) {
+    } else if (caller.actor !== null && route.authorizeCaller === undefined) {
       // A delegated token acts for a user at another party's request. Only a route that names the
-      // workloads of its durable workflow grants admits one, and only a single hop.
+      // workloads of its durable workflow grants admits one, and only a single hop; a route with
+      // its own caller check decides every delegated caller itself.
       const actor = caller.actor;
       if (
         !result.claims.workflow_grant ||
@@ -397,9 +399,11 @@ export function createUtsUserGate<Route extends string>(
     if (
       entry === null ||
       (route.runtimeActor === undefined &&
-        (caller.actor === null
-          ? !entry.allowedClients.includes(caller.clientId)
-          : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry)))
+        (route.authorizeCaller !== undefined
+          ? !route.authorizeCaller(result.claims)
+          : caller.actor === null
+            ? !entry.allowedClients.includes(caller.clientId)
+            : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry)))
     ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }

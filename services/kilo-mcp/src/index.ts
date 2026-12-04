@@ -1,6 +1,6 @@
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
-  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   mcpInvokeProcedureV1,
 } from '@kilocode/uts-contracts';
 import {
@@ -37,7 +37,7 @@ import {
   MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
-import { MCP_DELEGATED_READ_PATHS } from './uts/paths';
+import { MCP_DELEGATED_READ_PATHS, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
 import { isGuardedRow } from './search';
 import { createDefaultHandler } from './oauth/consent';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
@@ -77,6 +77,7 @@ import {
   mcpAuthorizationRoute,
   readUtsRequest,
   delegationRefusalResponse,
+  usesOrgPendingInteractions,
   usesUts,
   utsChallenge,
   type McpUtsEnv,
@@ -114,6 +115,7 @@ const catalog = catalogJson as unknown as Catalog;
 const utsReadCatalog: Catalog = {};
 const utsPersonalInvokeCatalog: Catalog = {};
 const utsOrgInvokeCatalog: Catalog = {};
+const utsOrgPendingInteractionsCatalog: Catalog = {};
 for (const [path, row] of Object.entries(catalog)) {
   if (isGuardedRow(row)) continue;
   const procedure = mcpInvokeProcedureV1(path);
@@ -123,6 +125,9 @@ for (const [path, row] of Object.entries(catalog)) {
   }
   if (Object.hasOwn(MCP_DELEGATED_READ_PATHS, path) && row.kind === 'query')
     utsReadCatalog[path] = row;
+  if (path === MCP_ORG_PENDING_INTERACTIONS_PATH && row.kind === 'query') {
+    utsOrgPendingInteractionsCatalog[path] = row;
+  }
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
@@ -323,6 +328,7 @@ function unknownTool(name: string): JsonRpcFailure {
 type McpHandlerDeps = {
   catalog: Catalog;
   webBaseUrl: string;
+  requireOrgPendingInteractionsConsent?: boolean;
   fetchImpl?: typeof fetch;
   /**
    * The pending protected-request store (o2). A guarded call without it is
@@ -614,6 +620,16 @@ async function runTool(
       );
     }
     const { path, input } = parsed.data;
+    if (
+      deps.requireOrgPendingInteractionsConsent === true &&
+      auth.credential !== 'uts' &&
+      path === MCP_ORG_PENDING_INTERACTIONS_PATH
+    ) {
+      throw new JsonRpcFailure(
+        UNAUTHORIZED,
+        'Reconnect with organization consent for this procedure.'
+      );
+    }
     const outcome = await callCatalogEndpoint({
       catalog: deps.catalog,
       path,
@@ -963,11 +979,7 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
         return withCorsHeaders(
-          delegationRefusalResponse(
-            request,
-            error.refusal,
-            auth.canInvoke ? KILO_MCP_CATALOG_INVOKE_SCOPE : KILO_MCP_CATALOG_READ_SCOPE
-          )
+          delegationRefusalResponse(request, error.refusal, auth.catalogScope)
         );
       }
       throw error;
@@ -1052,6 +1064,7 @@ export const apiHandler = {
     const handler = createMcpHandler({
       catalog,
       webBaseUrl: env.WEB_BASE_URL,
+      requireOrgPendingInteractionsConsent: usesOrgPendingInteractions(env),
       semanticCandidates: createSemanticCandidates(env),
       // The per-account allowance for the paid semantic stage. Resolved only
       // when the binding is present so a handler built without one (tests)
@@ -1235,11 +1248,14 @@ async function serve(
     const auth = await readUtsRequest(request, env, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
-      const catalog = !auth.canInvoke
-        ? utsReadCatalog
-        : auth.organizationId === undefined
-          ? utsPersonalInvokeCatalog
-          : utsOrgInvokeCatalog;
+      const catalog =
+        auth.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+          ? utsOrgPendingInteractionsCatalog
+          : auth.catalogScope !== KILO_MCP_CATALOG_INVOKE_SCOPE
+            ? utsReadCatalog
+            : auth.organizationId === undefined
+              ? utsPersonalInvokeCatalog
+              : utsOrgInvokeCatalog;
       return createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,

@@ -168,6 +168,10 @@ export const KILO_MCP_CATALOG_INVOKE_SCOPE = 'kilo-mcp:catalog.invoke';
 export const KILO_API_MCP_CALL_SCOPE = 'kilo-api:mcp.call';
 export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
   'kilo-api:cloud-agent.pending-interactions.read';
+export const KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-mcp:cloud-agent.pending-interactions.read';
+export const KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:mcp.cloud-agent.pending-interactions.read';
 
 /**
  * The UTS scope each opted-in Kilo API route requires. A route names one of these in code; no
@@ -223,6 +227,8 @@ export type KiloApiUtsScope =
   | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
   | typeof KILO_API_MCP_READ_SCOPE
   | typeof KILO_API_MCP_CALL_SCOPE
+  | typeof KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+  | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
   | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
@@ -289,6 +295,7 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
 };
+
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -340,6 +347,18 @@ export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
  * account revokes it.
  */
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
+
+/**
+ * The Bitbucket Code Reviewer's git-token-service operations, one scope each. Only the
+ * organization's Code Reviewer workflow grant (purpose `git-forge`) holds them: an owner, admin or
+ * billing manager gives it when enabling Code Reviewer, and the Worker accepts a token only for
+ * the grant stored on the live integration.
+ */
+export const BITBUCKET_CODE_REVIEW_SCOPES = {
+  pullRequest: 'git-token-service:bitbucket.code-review.pull-request',
+  webhookEnsure: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+  webhookDelete: 'git-token-service:bitbucket.code-review.webhooks.delete',
+} as const;
 
 /**
  * One exact tenant's live session roster for the Web picker: the caller's
@@ -431,6 +450,15 @@ function botCatalogScope(audience: string): UtsScopeEntry {
   };
 }
 
+/** A Bitbucket Code Reviewer operation: minted from its workflow grant, 5 minutes. */
+function bitbucketCodeReviewScope(): UtsScopeEntry {
+  return firstPartyScope('git-token-service', [BFF], {
+    requiresSession: false,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    orgRoles: ['owner', 'admin', 'billing_manager'],
+  });
+}
+
 function workGrantScope(scope: string, orgRequired = false): UtsScopeEntry {
   return {
     ...firstPartyScope(audienceOfScope(scope), [BFF], {
@@ -507,14 +535,18 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   // The Kilo API routes (phase 4 caller map). Each route keeps its own authorization and
   // resource checks; there is no generic write scope.
-  'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  //
+  // The web BFF (`kilo-web`) also mints a scope from its signed-in browser session for a managed
+  // client that has no UTS client yet: one scope, 10 minutes, session-bound and revocable. It
+  // never widens the registry minimum; the receiver still re-reads the resource and its owner.
+  'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
   'kilo-api:delivery.manage': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
     accountOnly: true,
   }),
-  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
+  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION, BFF], {
     requiresSession: false,
   }),
   'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
@@ -575,22 +607,28 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
-  [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
-  'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
-  'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
-  'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
-  'kilo-api:shell-security.analyze': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
-  'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
-  'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
+  'kilo-api:shell-security.analyze': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+    requiresSession: true,
+  }),
+  'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+    requiresSession: true,
+  }),
+  'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+    requiresSession: true,
+  }),
   // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
   [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
     requiresSession: true,
@@ -755,16 +793,43 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     [BFF],
     { requiresSession: true, lifetimeSeconds: SHORT_LIFETIME_SECONDS }
   ),
+  // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
+  // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
+  // Account-only: the connection belongs to the user alone.
+  'git-token-service:github-user-authorizations.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    accountOnly: true,
+  }),
   'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
-  // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
-  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
+  // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
+  // grant the connecting member gives when connecting the organization's workspace. The
+  // git-token-service admits it only with the grant stored on that live integration row.
+  'git-token-service:bitbucket.workspace-access-token': firstPartyScope(
+    'git-token-service',
+    [BFF],
+    { requiresSession: false, lifetimeSeconds: SHORT_LIFETIME_SECONDS, orgRoles: 'any' }
+  ),
+  // One GitLab project-exact credential read for an integration's unattended review work, minted
+  // only from the `git-forge` workflow grant its user gave while enabling GitLab projects. The
+  // token service rechecks the integration's stored grant, tenant, GitLab account and project.
+  'git-token-service:gitlab.credentials.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
+  [BITBUCKET_CODE_REVIEW_SCOPES.pullRequest]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
+  // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself. The BFF
+  // mints both for a signed-in organization member, as above.
+  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
   }),
-  'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI], {
+  'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
   }),
@@ -796,15 +861,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
   // The AI gateway. The CLI (which the IDE extensions run) calls it for inference; the mobile app
-  // reads its model catalog with the user's bearer; the browser extension runs Chat inference and
-  // reads the model catalog through the web app's `/api/gateway/*` rewrite. The web app reaches
-  // the gateway only through its rewrites, where the gateway ignores the browser session, so
-  // `kilo-web` is not listed. A PAT and an org bot key may carry it: they replace the long-lived
-  // API key that the gateway's OpenAI-compatible API takes today (decision Q4).
+  // and browser extension read its model catalog, and the extension also runs Chat inference.
+  // The BFF mints this scope from the browser session for managed clients. The gateway still
+  // checks any organization the request names. PATs and org bot keys may carry it as well.
   [KILO_GATEWAY_INFERENCE_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI, MOBILE, EXTENSION],
+    allowedClients: [CLI, MOBILE, EXTENSION, BFF],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
@@ -886,6 +949,25 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     issuance: 'token_exchange',
     delegatesTo: [],
     consentText: null,
+  },
+  [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_MCP_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegatesTo: [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+    consentText: 'Read pending Cloud Agent interactions in the selected organization',
+  },
+  [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_API_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegable: true,
+    issuance: 'token_exchange',
   },
   'cloud-agent-next:review-session.start': workGrantScope('cloud-agent-next:review-session.start'),
   'cloud-agent-next:review-session.resume': workGrantScope(
@@ -976,6 +1058,13 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_CALL_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       renewable: false,
       environments: ['production', 'staging', 'development'],
     },
@@ -1094,6 +1183,65 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
 
 export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
   return (Object.hasOwn(UTS_EXCHANGE_POLICY, actor) && UTS_EXCHANGE_POLICY[actor]) || [];
+}
+
+/**
+ * The exact organization scopes the web BFF mints from its signed-in browser session for managed
+ * clients that have no UTS client yet (G4-07a): one scope per call, 10 minutes, session-bound and
+ * revocable, and only for an organization the session's account may act in.
+ */
+export const BFF_ORG_RESOURCE_SCOPES = [
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  'kilo-api:organizations.read',
+  'kilo-api:organizations.write',
+] as const;
+
+/**
+ * The attribution scopes the organization route offers only once the attribution receiver accepts
+ * UTS tokens for them (`AI_ATTRIBUTION_UTS_RECEIVER_READY=on`) and the environment registers its
+ * origin.
+ */
+export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
+  'ai-attribution:identity.read',
+  'ai-attribution:attributions.write',
+] as const;
+
+/** The exact personal scopes the same BFF mint offers (G4-07b); never an organization claim. */
+export const BFF_PERSONAL_RESOURCE_SCOPES = [
+  'kilo-api:notifications.read',
+  'kilo-api:organizations.read',
+  'kilo-api:auto-routing.read',
+  'kilo-api:auto-routing.write',
+  'kilo-api:sessions.write',
+  'kilo-api:shell-security.analyze',
+  'kilo-api:feedback.write',
+  'kilo-api:credits.redeem',
+  KILO_GATEWAY_INFERENCE_SCOPE,
+] as const;
+
+/**
+ * Every scope the web BFF mints from a live browser session for its resource tokens. The live
+ * session is the authority: none of these is a durable workflow-grant scope, even though the
+ * registry names `kilo-web` for them.
+ */
+export const BFF_RESOURCE_SCOPES: ReadonlySet<string> = new Set([
+  ...BFF_ORG_RESOURCE_SCOPES,
+  ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  ...BFF_PERSONAL_RESOURCE_SCOPES,
+]);
+
+/**
+ * The attribution scopes the organization route offers: only when the attribution receiver accepts
+ * UTS tokens AND the environment registers its origin. Staging registers none, so it never offers
+ * them whatever the readiness switch says.
+ */
+export function bffAttributionResourceScopes(
+  runtime: Readonly<Record<string, string | undefined>>,
+  environmentHasOrigin: boolean
+): readonly (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number][] {
+  return runtime['AI_ATTRIBUTION_UTS_RECEIVER_READY'] === 'on' && environmentHasOrigin
+    ? BFF_ATTRIBUTION_RESOURCE_SCOPES
+    : [];
 }
 
 /** The registry entry of `scope`, or null when the registry does not list it. */

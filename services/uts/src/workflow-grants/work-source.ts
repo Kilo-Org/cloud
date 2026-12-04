@@ -9,6 +9,7 @@ import {
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
+  UtsGitHubForgeRetirementTargetSchema,
   UtsInstallationTargetSchema,
   UtsReviewInstallationTargetSchema,
   UtsSecurityConfigTargetSchema,
@@ -261,6 +262,17 @@ export type WebWorkGrantRevokeValidator = (
   input: z.infer<typeof WebWorkGrantRevokeSchema>
 ) => Promise<'valid' | 'not_found' | 'unavailable'>;
 
+/**
+ * The scope of the `git-forge` grant class the web app retires, or null for a target UTS revokes
+ * through its work sources. The web app is the only workload that creates these grants.
+ */
+function forgeRetirementScope(target: string): string | null {
+  if (UtsGitHubForgeRetirementTargetSchema.safeParse(target).success) {
+    return 'git-token-service:github-user-authorizations.read';
+  }
+  return null;
+}
+
 export async function handleWorkSourceRevoke(
   request: Request,
   deps: {
@@ -269,6 +281,7 @@ export async function handleWorkSourceRevoke(
     store: WorkSources;
     publish: FeedPublish;
     validateWebRevocation: WebWorkGrantRevokeValidator;
+    revokeGitForgeGrant?: (grantId: string, scope: string) => ReturnType<WorkSources['revoke']>;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -282,22 +295,30 @@ export async function handleWorkSourceRevoke(
   const body = WorkGrantRevokeSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
   try {
+    const forgeScope = forgeRetirementScope(body.data.target);
+    if (forgeScope !== null && (caller.workload !== 'web' || !deps.revokeGitForgeGrant)) {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
+    const grantId = body.data.grant_id.toLowerCase();
     if (caller.workload === 'web') {
       const revocation = WebWorkGrantRevokeSchema.safeParse(body.data);
       if (!revocation.success) return jsonResponse({ error: 'not_found' }, 404);
       const verified = await deps.validateWebRevocation({
         ...revocation.data,
-        grant_id: revocation.data.grant_id.toLowerCase(),
+        grant_id: grantId,
       });
       if (verified === 'unavailable') return temporarilyUnavailable();
       if (verified !== 'valid') return jsonResponse({ error: 'not_found' }, 404);
     }
-    const result = await deps.store.revoke({
-      environment: deps.config.environment,
-      actor: caller.workload,
-      grantId: body.data.grant_id.toLowerCase(),
-      target: body.data.target,
-    });
+    const result =
+      forgeScope !== null && deps.revokeGitForgeGrant
+        ? await deps.revokeGitForgeGrant(grantId, forgeScope)
+        : await deps.store.revoke({
+            environment: deps.config.environment,
+            actor: caller.workload,
+            grantId,
+            target: body.data.target,
+          });
     if (result.outcome === 'not_found') return jsonResponse({ error: 'not_found' }, 404);
     if ((await deps.publish(result.feed_entries)) !== 'published') return temporarilyUnavailable();
     return new Response(null, { status: 204 });

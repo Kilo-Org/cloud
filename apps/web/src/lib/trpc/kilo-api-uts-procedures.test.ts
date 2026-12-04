@@ -78,26 +78,6 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'))).toBeUndefined();
   });
 
-  test('one ordinary read takes the target-bound call scope', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(single('query', 'models.list'), KILO_API_MCP_CALL_SCOPE)
-    ).toMatchObject({
-      scope: KILO_API_MCP_CALL_SCOPE,
-      target: 'models.list',
-      requiresSession: true,
-    });
-  });
-
-  test('one ordinary mutation takes the target-bound call scope', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'), KILO_API_MCP_CALL_SCOPE)
-    ).toMatchObject({
-      scope: KILO_API_MCP_CALL_SCOPE,
-      target: 'agentProfiles.create',
-      requiresSession: true,
-    });
-  });
-
   test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.lookupDeliveryRegistrations'))).toEqual({
       scope: KILO_API_UTS_SCOPES.deliveryManage,
@@ -116,6 +96,32 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
     ).toBeUndefined();
+  });
+
+  test('an approved MCP batch requires the exchange scope and a live session', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'models.providerNames'))
+    ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
+  });
+
+  test('one ordinary read takes the target-bound call scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'models.list'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'models.list',
+      requiresSession: true,
+    });
+  });
+
+  test('one ordinary mutation takes the target-bound call scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'agentProfiles.create',
+      requiresSession: true,
+    });
   });
 
   test.each([
@@ -175,6 +181,8 @@ describe('kiloApiUtsProcedurePolicy', () => {
       },
     ],
     ['a non-query invocation of a global model read', calls('mutation', 'models.preferred')],
+    ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
+    ['user.listDeviceSessions, which no consent names', calls('query', 'user.listDeviceSessions')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('a call token on %s keeps the legacy bearer only', (_label, info) => {
@@ -481,6 +489,24 @@ describe('policy table against the router', () => {
     expect(leaves.has(path)).toBe(true);
   });
 
+  test('only the two consented global queries accept the delegated read scope', () => {
+    const paths = Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)
+      .filter(([, scope]) => scope === KILO_API_MCP_READ_SCOPE)
+      .map(([path]) => path);
+    expect(paths.sort()).toEqual(['models.preferred', 'models.providerNames']);
+    for (const path of paths) expect(leaves.get(path)).toMatchObject({ type: 'query', inputs: [] });
+  });
+
+  test('every consented invoke target is a published ordinary procedure with the same kind', () => {
+    const catalog: unknown = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8'));
+    for (const [path, { kind }] of Object.entries(MCP_INVOKE_PROCEDURES_V1)) {
+      expect(leaves.get(path)).toMatchObject({ type: kind });
+      expect(catalog).toHaveProperty([path], expect.objectContaining({ kind }));
+      expect(catalog).not.toHaveProperty([path, 'admin']);
+      expect(catalog).not.toHaveProperty([path, 'debug']);
+    }
+  });
+
   test.each(Object.entries(KILO_API_UTS_PROCEDURE_SCOPES))(
     '%s maps to a scope its real method shape allows',
     (path, scope) => {
@@ -500,15 +526,5 @@ describe('policy table against the router', () => {
       .map(([path]) => path);
     expect(paths).toEqual(['models.preferred', 'models.providerNames']);
     for (const path of paths) expect(leaves.get(path)?.type).toBe('query');
-  });
-
-  test('every consented invoke target is a published ordinary procedure with the same kind', () => {
-    const catalog: unknown = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8'));
-    for (const [path, { kind }] of Object.entries(MCP_INVOKE_PROCEDURES_V1)) {
-      expect(leaves.get(path)).toMatchObject({ type: kind });
-      expect(catalog).toHaveProperty([path], expect.objectContaining({ kind }));
-      expect(catalog).not.toHaveProperty([path, 'admin']);
-      expect(catalog).not.toHaveProperty([path, 'debug']);
-    }
   });
 });

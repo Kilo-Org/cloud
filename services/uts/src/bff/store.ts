@@ -1,4 +1,8 @@
-import type { BrowserInheritedMembership, UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
+import type {
+  BrowserInheritedMembership,
+  UtsEnvironment,
+  UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';

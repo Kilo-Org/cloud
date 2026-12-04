@@ -254,6 +254,7 @@ export const ThirdPartyConsentRowSchema = z.strictObject({
   granted_at: timestamp,
   status: z.enum(enums.CREDENTIAL_STATUSES),
   revoked_at: timestamp.nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
@@ -271,6 +272,9 @@ export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
   revoked_at: timestamp.nullable(),
   revoke_reason: z.enum(enums.REVOKE_REASONS).nullable(),
   denied_audited_at: timestamp.nullable(),
+  selected_sso_browser_session_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
 });
 
 export const ThirdPartyRefreshTokenRowSchema = z.strictObject({
@@ -781,6 +785,18 @@ export const IDENTITY_STORE_TABLES = {
   bot_runtime_stops: z.strictObject({
     environment: z.enum(['production', 'development']),
     id: uuid,
+    expires_at: timestamp,
+  }),
+  discord_run_streams: z.strictObject({
+    run_id: uuid,
+    reference: uuid,
+    kilo_session_id: z.string(),
+    payer_id: z.string(),
+    payer_org: uuid.nullable(),
+  }),
+  discord_run_stream_tickets: z.strictObject({
+    ticket_hash: sha256,
+    run_id: uuid,
     expires_at: timestamp,
   }),
   runtime_delegations: z.strictObject({

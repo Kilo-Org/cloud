@@ -5,6 +5,12 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  orgPendingInteractionsGrant,
+} from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
@@ -19,6 +25,11 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
+import {
+  INTERNAL_API_KEY_HEADER,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
@@ -100,6 +111,20 @@ const kiloApiOperationRoutes = {
 const kiloApiOperationGate = createUtsUserGate({
   audience: 'kilo-api',
   routes: kiloApiOperationRoutes,
+});
+
+const orgPendingInteractionsGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: {
+    mobile: {
+      ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+    mcp: {
+      ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+  },
 });
 
 const routingClaims = z.object({
@@ -481,6 +506,70 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      if (
+        c.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT === 'true' &&
+        pathname === '/trpc/getPendingInteractions' &&
+        family === 'uts' &&
+        token !== null
+      ) {
+        const routing = readRoutingClaims(token);
+        if (routing?.audienceHint === 'kilo-api') {
+          if (c.req.method !== 'GET' || url.searchParams.has('batch')) {
+            return buildTrpcErrorResponse(400, 'Expected one query', 'getPendingInteractions');
+          }
+          const route =
+            routing.claims?.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+              ? 'mobile'
+              : routing.claims?.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                ? 'mcp'
+                : null;
+          if (route === null || requestOrg === undefined || requestOrg === null) {
+            return buildTrpcErrorResponse(403, 'Session access denied', 'getPendingInteractions');
+          }
+          const decision = await orgPendingInteractionsGate.decide(
+            token,
+            sessionReaderEnv(c.env),
+            route,
+            promise => executionCtx?.waitUntil(promise),
+            requestOrg
+          );
+          if (decision.kind !== 'uts') {
+            return decision.kind === 'refused'
+              ? sessionReaderRefusal(decision.response, 'getPendingInteractions')
+              : buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
+          }
+          const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+          if (!serviceAuthorization || c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
+            return buildTrpcErrorResponse(
+              401,
+              'Web service proof required',
+              'getPendingInteractions'
+            );
+          }
+          const service = await verifyServiceToken(
+            c.env,
+            serviceAuthorization,
+            ORG_PENDING_INTERACTIONS_FORWARD,
+            executionCtx
+          );
+          if (!service.ok) {
+            return sessionReaderRefusal(service.response, 'getPendingInteractions');
+          }
+          const { userId } = decision.caller;
+          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              'getPendingInteractions'
+            );
+          }
+          c.set('userId', userId);
+          c.set('utsSessionReaderUserId', userId);
+          c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
+          return next();
+        }
+      }
       const previewOptionsReadRoute =
         pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
       const messageResultReadRoute =

@@ -25,6 +25,7 @@ import {
   type UtsPublicJwk,
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
+import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
@@ -127,6 +128,18 @@ describe('the development web loopback redirect', () => {
     expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
     redirect.password = 'fixture-only';
     expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+  });
+});
+
+describe('BFF attribution resource scopes', () => {
+  it('offers attribution only with receiver readiness and a registered origin', () => {
+    expect(bffAttributionResourceScopes({}, true)).toEqual([]);
+    expect(
+      bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, false)
+    ).toEqual([]);
+    expect(bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, true)).toEqual(
+      BFF_ATTRIBUTION_RESOURCE_SCOPES
+    );
   });
 });
 

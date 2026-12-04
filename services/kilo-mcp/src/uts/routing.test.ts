@@ -1,10 +1,17 @@
+import {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ORGANIZATION_ID_HEADER } from '../auth';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
 import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
 import { createUtsTokenExchange } from './exchange';
 import { createKiloApiAuthorizer } from './delegation';
+import { MCP_ORG_PENDING_INTERACTIONS_PATH } from './paths';
 
 const subject = 'test-user';
 const resource = 'http://localhost:8815/mcp';
@@ -31,7 +38,7 @@ function caller(
     credential: 'uts',
     kiloUserId: subject,
     clientId: 'kilo-cli',
-    canInvoke,
+    catalogScope: canInvoke ? KILO_MCP_CATALOG_INVOKE_SCOPE : KILO_MCP_CATALOG_READ_SCOPE,
     kiloApiAuthorization: exchange,
   };
 }
@@ -98,6 +105,46 @@ describe('UTS MCP route authority', () => {
         method: 'GET',
         redirect: 'manual',
         headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
+      }
+    );
+  });
+
+  it('sends the organization query only with its own consent and matching signed tenant', async () => {
+    const organizationId = '26ef646a-13d5-4ca7-95e8-4a52a4d47e50';
+    const input = { organizationId, cloudAgentSessionId: 'fixture-session' };
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
+    const auth: UtsForwardedAuth = {
+      ...caller(exchange),
+      catalogScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      organizationId,
+    };
+    const options = { row: row(MCP_ORG_PENDING_INTERACTIONS_PATH), input, webBaseUrl, fetchImpl };
+
+    for (const refused of [
+      { ...options, auth: { ...caller(exchange, true), organizationId } },
+      { ...options, auth: { ...auth, organizationId: undefined } },
+      { ...options, auth: { ...auth, organizationId: '9d732542-d82f-4fa7-9c11-fd89239fd677' } },
+      { ...options, auth, row: row('models.preferred') },
+      { ...options, auth, row: { ...options.row, kind: 'mutation' as const } },
+    ]) {
+      await expect(fetchCatalogCall(refused)).rejects.toThrow('cannot call that procedure');
+    }
+    expect(exchange).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    await expect(fetchCatalogCall({ ...options, auth })).resolves.toEqual([]);
+    expect(exchange).toHaveBeenCalledOnce();
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${webBaseUrl}/api/trpc/${options.row.path}?input=${encodeURIComponent(JSON.stringify(input))}`,
+      {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/json',
+          Authorization: 'Bearer delegated',
+          [ORGANIZATION_ID_HEADER]: organizationId,
+        },
       }
     );
   });
@@ -420,6 +467,25 @@ describe('authorization server switch', () => {
     );
     expect(dcr?.status).toBe(404);
     expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it('offers the separate organization consent only with both selectors on', async () => {
+    const request = new Request(`http://localhost:8815${metadataPath}`);
+    const env = { ...fixture, KILO_MCP_ORG_PENDING_INTERACTIONS: 'on' };
+    expect(
+      mcpAuthorizationRoute(request, { ...env, KILO_MCP_AUTHORIZATION_SERVER: 'legacy' })
+    ).toBe(null);
+    const response = mcpAuthorizationRoute(request, {
+      ...env,
+      KILO_MCP_AUTHORIZATION_SERVER: 'uts',
+    });
+    expect(await response?.json()).toMatchObject({
+      scopes_supported: [
+        KILO_MCP_CATALOG_READ_SCOPE,
+        KILO_MCP_CATALOG_INVOKE_SCOPE,
+        KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      ],
+    });
   });
 });
 

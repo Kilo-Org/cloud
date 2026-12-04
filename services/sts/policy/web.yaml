@@ -178,6 +178,7 @@ environmentGrants:
       - uts:accounts.guided.start
       - uts:accounts.guided.claim
       - uts:accounts.guided.resume
+      - uts:discord-stream.issue
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

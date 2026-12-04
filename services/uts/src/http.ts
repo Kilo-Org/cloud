@@ -1,10 +1,16 @@
+import { handleDiscordStream } from './tickets/discord-stream';
 import {
+  DISCORD_RUN_STREAM_PATHS,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
@@ -12,6 +18,7 @@ import {
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
@@ -67,6 +74,7 @@ import { subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
+import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -95,12 +103,14 @@ import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
+  handleBitbucketWorkspaceAccessTokenGrantRevoke,
+  handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
-import { workSources } from './workflow-grants/work-source-store';
+import { revokeGitForgeGrant, workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
   automationRuntimeLinkValidator,
@@ -385,18 +395,46 @@ export async function handleRequest(
     }
     return await managerKeySet(env, config);
   }
+  const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
+    (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
+  );
+  if (discordStreamPath) {
+    if (env.UTS_DISCORD_RUN_STREAMS !== 'on') return new Response(null, { status: 404 });
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    return handleDiscordStream(
+      request,
+      discordStreamPath,
+      config,
+      binding.connectionString,
+      ctx,
+      mint.serviceTokens,
+      botRuntimeLinkValidator(env.STS, config, ctx)
+    );
+  }
+
   const secrets = requestSecrets(env, config, ctx);
   const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const oauth = oauthService(
     env,
     ctx,
     config,
     {
       ...mint,
-      scopes: scope =>
-        scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled
-          ? null
-          : mint.scopes(scope),
+      scopes(scope) {
+        if (scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled) {
+          return null;
+        }
+        if (
+          (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+            scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+          !mcpOrgPendingEnabled
+        ) {
+          return null;
+        }
+        return mint.scopes(scope);
+      },
     },
     secrets
   );
@@ -556,6 +594,10 @@ export async function handleRequest(
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
         : undefined,
+    selectedOrganizationMcpCurrent:
+      mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+        ? selectedOrganizationMcpCurrent(env, ctx)
+        : undefined,
     selectedOrganizationMobileCurrent:
       mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
         ? selectedOrganizationMobileCurrent(env, ctx)
@@ -644,6 +686,18 @@ export async function handleRequest(
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
   }
+  if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
+    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
+  if (pathname === UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH) {
+    return await handleBitbucketCodeReviewGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
   if (pathname === UTS_WORK_GRANT_DERIVE_PATH && env.UTS_WORK_SOURCES === 'on') {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
@@ -664,6 +718,8 @@ export async function handleRequest(
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
+      revokeGitForgeGrant: (grantId: string, scope: string) =>
+        revokeGitForgeGrant(binding.connectionString, ctx, config.environment, grantId, scope),
     });
   }
   if (account !== null) {

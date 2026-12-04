@@ -25,9 +25,10 @@ BEGIN
       IS DISTINCT FROM (OLD.status, OLD.account_id, OLD.denied_at))
     OR (OLD.status = 'consumed' AND (NEW.status, NEW.grant_id, NEW.dpop_jkt, NEW.consumed_at)
       IS DISTINCT FROM (OLD.status, OLD.grant_id, OLD.dpop_jkt, OLD.consumed_at))
-    OR (OLD.status IN ('approved', 'consumed') AND (NEW.status NOT IN ('approved', 'consumed')
-      OR (NEW.account_id, NEW.gate_pass_id, NEW.auth_time, NEW.amr, NEW.approved_at)
-        IS DISTINCT FROM (OLD.account_id, OLD.gate_pass_id, OLD.auth_time, OLD.amr, OLD.approved_at)))
+    OR (OLD.status IN ('approved', 'consumed') AND (
+      NEW.status = 'pending' OR NEW.account_id IS DISTINCT FROM OLD.account_id
+      OR (NEW.status <> 'denied' AND (NEW.gate_pass_id, NEW.auth_time, NEW.amr, NEW.approved_at)
+        IS DISTINCT FROM (OLD.gate_pass_id, OLD.auth_time, OLD.amr, OLD.approved_at))))
   THEN
     RAISE EXCEPTION 'a decided device code cannot be reopened or rebound' USING ERRCODE = '23514';
   END IF;

@@ -442,7 +442,8 @@ describe('uts.mint_sandbox_token', () => {
         [issued.grantId]
       );
       await expect(direct.query('COMMIT')).rejects.toMatchObject({
-        code: '23514', constraint: 'sandbox_end_audited',
+        code: '23514',
+        constraint: 'sandbox_end_audited',
       });
       expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
         outcome: 'issued',

@@ -93,8 +93,6 @@ const FUNCTION_ONLY_TABLES = [
   'bot_runtime_stops',
   'runtime_delegation_pepper_generations',
   'runtime_delegation_revoked_keys',
-  'runtime_handles',
-  'preview_sessions',
   // Migration 0047: only the sandbox grant end and issue functions reach it.
   'retired_sandbox_sessions',
   // Only the runtime Session Ingest functions reach it.
@@ -111,6 +109,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   third_party_rotated_tokens: 'family_id',
   revocations: 'kind',
   dpop_proofs: 'jti',
+  tickets: 'expires_at',
   passkey_credentials: 'name',
   guided_provider_attempts: 'expires_at',
   guided_signin_continuations: 'expires_at',
@@ -442,7 +441,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   });
 
   it.each(FUNCTION_WRITTEN_TABLES)(
-    'cannot insert, update or delete uts.%s directly, only read it',
+    'cannot use unrestricted INSERT, UPDATE or DELETE on uts.%s',
     async table => {
       const app = await db.connect(login);
       // Closed here: this file opens a connection per test, and these cases alone are dozens.
@@ -666,6 +665,8 @@ describe('table privileges', () => {
         table !== 'audit_events' &&
         table !== 'audit_relay_watermarks' &&
         !(table in gatedUpdates) &&
+        table !== 'runtime_handles' &&
+        table !== 'preview_sessions' &&
         !FUNCTION_ONLY_TABLES.includes(table)
     );
     const views = await admin.query<{ relname: string }>(
@@ -688,6 +689,19 @@ describe('table privileges', () => {
         app(`uts.${table}`, 'SELECT'),
         ...columns.map(column => app(`uts.${table}(${column})`, 'UPDATE')),
       ]),
+      ...['status', 'consumed_at', 'denied_audited_at'].map(column =>
+        app(`uts.tickets(${column})`, 'UPDATE')
+      ),
+      ...['last_seen_at', 'idle_expires_at', 'denied_audited_at'].map(column =>
+        app(`uts.browser_sessions(${column})`, 'UPDATE')
+      ),
+      ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
+      ...['runtime_handles', 'preview_sessions'].flatMap(table =>
+        ['SELECT', 'INSERT'].map(privilege => app(`uts.${table}`, privilege))
+      ),
+      ...['credential_hash', 'binding', 'expires_at'].map(column =>
+        app(`uts.runtime_handles(${column})`, 'UPDATE')
+      ),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')
@@ -810,6 +824,7 @@ describe('functions', () => {
       { routine: 'mint_workflow_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
+      { routine: 'org_requirement_met', grantee: 'uts_app' },
       { routine: 'organization_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_fresh_authority_hold', grantee: 'uts_app' },
@@ -843,6 +858,7 @@ describe('functions', () => {
       { routine: 'revoke_runtime_delegation', grantee: 'uts_app' },
       { routine: 'revoke_web_device', grantee: 'uts_app' },
       { routine: 'revoke_work_source', grantee: 'uts_app' },
+      { routine: 'role_allows_scopes', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
@@ -850,6 +866,7 @@ describe('functions', () => {
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'sso_app_organization', grantee: 'uts_app' },
       { routine: 'start_email_sign_in', grantee: 'uts_app' },
+      { routine: 'subject_revoked_since', grantee: 'uts_app' },
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },
       { routine: 'sync_credential_removal', grantee: 'uts_app' },
       { routine: 'sync_org_membership', grantee: 'uts_app' },

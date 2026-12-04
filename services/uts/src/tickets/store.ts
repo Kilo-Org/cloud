@@ -1,11 +1,9 @@
-import {
-  type UtsEnvironment,
-  type UtsTicketPurpose,
-  UtsTicketPurposeSchema,
-} from '@kilocode/uts-contracts';
+import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { ProofBinding } from '../grants/store';
+import { byteaParameter } from '../bff/session-queries';
+import { redeemTicket } from './redeem';
 
 /**
  * The one-time ticket statements (migration `0008_passkeys_device_tickets.sql`, design 5.3): a
@@ -91,18 +89,6 @@ const IssueScopeRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-const RedeemRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('redeemed'),
-    ticket_account: z.string(),
-    ticket_purpose: UtsTicketPurposeSchema,
-    ticket_resource: z.string().nullable(),
-    ticket_org: z.uuid().nullable(),
-    ticket_grant: z.uuid(),
-    ticket_client: z.string(),
-  }),
-  z.object({ outcome: z.literal('unknown') }),
-]);
 
 export function identityStoreTickets(store: IdentityStore): TicketStore {
   async function one<Row extends z.ZodType>(
@@ -161,21 +147,9 @@ export function identityStoreTickets(store: IdentityStore): TicketStore {
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
-      const row = await one(
-        'SELECT * FROM uts.redeem_ticket($1, $2, $3, $4, $5)',
-        [environment, ticketHash, audience, purpose, resource],
-        RedeemRowSchema
+      return store.transaction(tx =>
+        redeemTicket(tx, environment, byteaParameter(ticketHash), audience, purpose, resource)
       );
-      if (row.outcome !== 'redeemed') return { outcome: 'unknown' };
-      return {
-        outcome: 'redeemed',
-        accountId: row.ticket_account,
-        purpose: row.ticket_purpose,
-        resource: row.ticket_resource,
-        orgId: row.ticket_org,
-        grantId: row.ticket_grant,
-        clientId: row.ticket_client,
-      };
     },
   };
 }

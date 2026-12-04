@@ -32,10 +32,7 @@ import {
   prepareBrowserSessionRetirement,
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
-import {
-  getUserFromAuth,
-  getUserFromSessionForCredentialIssuance,
-} from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const ROUTE = '/api/auth/uts/callback';
 
@@ -84,9 +81,18 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
-    // A conversion was started for a signed-in NextAuth account. Every attempt, including a
-    // retry of a bound reservation, must still resolve that same account and session server-side;
-    // a signed-out or revoked NextAuth session refuses before any exchange or publication.
+    const ordinaryOperation = createHash('sha256')
+      .update(state)
+      .update('\0')
+      .update(code)
+      .update(reauth ? '\0reauth' : '')
+      .digest('hex');
+    // The issue claim keeps the verified subject after the continuation.
+    const forSubject = (subject: string | null) =>
+      subject === null ? null : { subject, operation: `${ordinaryOperation}\0cohort\0${subject}` };
+    // A conversion was started for a signed-in NextAuth account with a concrete session id. Every
+    // attempt, including a retry of a bound reservation, must still resolve that same cookie
+    // session server-side; a signed-out or revoked session refuses before any exchange.
     const conversion = reauth ? undefined : await readBrowserContinuation(state, 'conversion');
     let conversionSubject: string | null = null;
     if (conversion !== undefined) {
@@ -98,10 +104,27 @@ export async function GET(request: NextRequest): Promise<Response> {
       };
       const expected = expectedSubjectOf(conversion);
       const webSessionId = fact('nextauth_web_session_id');
-      if (expected === null) return { kind: 'stale' as const };
-      const auth = await getUserFromAuth({ adminOnly: false });
-      if (auth.user === null || auth.user.id !== expected) return { kind: 'stale' as const };
-      if ((auth.webSessionId ?? null) !== webSessionId) return { kind: 'stale' as const };
+      const refuse = async () => {
+        // A definitive refusal frees the reservation this flow claimed, so the browser can start
+        // over immediately. A backend that could not answer is retried instead, unreserved.
+        if (expected !== null) {
+          const owned = forSubject(expected);
+          if (owned !== null) {
+            await releaseBrowserAuthority(authority, owned.operation).catch(() => undefined);
+          }
+        }
+        return { kind: 'stale' as const };
+      };
+      if (expected === null || webSessionId === null) return refuse();
+      const auth = await getUserFromSessionForCredentialIssuance();
+      if (auth.authFailedResponse?.status === 503) return { kind: 'retry' as const };
+      if (
+        auth.user === null ||
+        auth.user.id !== expected ||
+        auth.webSessionId !== webSessionId
+      ) {
+        return refuse();
+      }
       conversionSubject = expected;
       conversionProof = state;
     }
@@ -111,15 +134,6 @@ export async function GET(request: NextRequest): Promise<Response> {
         ? authority.user_id
         : null;
     if (reauth && reauthSubject === null) return { kind: 'stale' as const };
-    const ordinaryOperation = createHash('sha256')
-      .update(state)
-      .update('\0')
-      .update(code)
-      .update(reauth ? '\0reauth' : '')
-      .digest('hex');
-    // The issue claim keeps the verified subject after the continuation is consumed.
-    const forSubject = (subject: string | null) =>
-      subject === null ? null : { subject, operation: `${ordinaryOperation}\0cohort\0${subject}` };
     let bound = !reauth && selected.kind === 'current' ? forSubject(authority.user_id) : null;
     // A conversion's subject is the continuation's, so an initial (null-family) binding claims
     // and retries it exactly like a current authority's ordinary flow.

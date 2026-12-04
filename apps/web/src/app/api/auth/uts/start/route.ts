@@ -18,7 +18,10 @@ import {
   utsCallbackMayPublish,
   type BrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
-import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
@@ -208,7 +211,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
   // stage-internal session answers exactly as the app itself would. Without any session cookie
   // the answer is signed out, and the app's auth must not log a failure for every anonymous start.
-  let conversion: { userId: string; webSessionId: string | null } | null = null;
+  let conversion: { userId: string; webSessionId: string } | null = null;
   let endedSession = false;
   const liveRedirect = () => {
     const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
@@ -223,19 +226,17 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       // The stage-0 opt-in is explicit: a NextAuth-signed-in browser the internal stage admits
       // proceeds to UTS bound to its own account, instead of being sent back to the app.
       if (!optIn || state.family === 'uts') return liveRedirect();
-      const auth = await getUserFromAuth({ adminOnly: false });
+      const auth = await getUserFromSessionForCredentialIssuance();
       const stage = await readBrowserSignInStage();
       if (
         auth.user === null ||
+        typeof auth.webSessionId !== 'string' ||
         stage.kind !== 'internal' ||
         !(await utsCallbackMayPublish(stage, auth.user))
       ) {
         return liveRedirect();
       }
-      conversion = {
-        userId: auth.user.id,
-        webSessionId: auth.webSessionId ?? null,
-      };
+      conversion = { userId: auth.user.id, webSessionId: auth.webSessionId };
     }
     if (state.status === 'ended') endedSession = true;
     if (state.status === 'unavailable') {

@@ -196,11 +196,16 @@ async function signIn(userId: string, ...priorCookies: string[]) {
 }
 
 /** A bare NextAuth session cookie, under both the HTTP and the HTTPS cookie names. */
-async function bareNextAuthCookie(user: { id: string }): Promise<string> {
+async function bareNextAuthCookie(
+  user: { id: string },
+  options: { webSessionId?: string | null } = {}
+): Promise<string> {
+  const webSessionId = options.webSessionId === undefined ? randomUUID() : options.webSessionId;
   const token = {
     sub: user.id,
     kiloUserId: user.id,
     webSessionPepper: await readWebSessionPepper(user.id),
+    ...(webSessionId === null ? {} : { webSessionId }),
   };
   const encoded = await encode({ token, secret: getEnvVariable('NEXTAUTH_SECRET') });
   return `next-auth.session-token=${encoded}; __Secure-next-auth.session-token=${encoded}`;
@@ -627,6 +632,32 @@ describe('UTS browser session routes', () => {
     ).toBe(true);
   });
 
+  test('an ID-less legacy NextAuth cookie does not convert, even with a bearer', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner, { webSessionId: null });
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const withoutId = await start(navigation(url, { cookie: bare }));
+    expect(withoutId.status).toBe(303);
+    expect(withoutId.headers.get('Location')).toBe(`${APP}/profile`);
+    const withBearer = await start(
+      new NextRequest(`${APP}${url}`, {
+        headers: {
+          host: 'localhost:3000',
+          'sec-fetch-site': 'same-origin',
+          cookie: bare,
+          authorization: 'Bearer fixture-token',
+        },
+      })
+    );
+    expect(withBearer.status).toBe(303);
+    expect(withBearer.headers.get('Location')).toBe(`${APP}/profile`);
+  });
+
   test('a bare NextAuth browser converts to UTS end to end', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
     retired.mockResolvedValue(false);
@@ -762,6 +793,45 @@ describe('UTS browser session routes', () => {
         .getSetCookie()
         .some(value => firstPair(value).startsWith('kilo-web-authority-'))
     ).toBe(false);
+    // The refusal released the reservation: a fresh start and sign-in complete immediately.
+    const restarted = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(restarted.status).toBe(303);
+    expect(new URL(restarted.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    const restartedTransaction = firstPair(restarted.headers.getSetCookie()[0] ?? '');
+    const { verifier: restartedVerifier } = JSON.parse(
+      Buffer.from(
+        restartedTransaction.slice(restartedTransaction.indexOf('=') + 1),
+        'base64url'
+      ).toString('utf8')
+    ) as { verifier: string };
+    const restartedLocation = new URL(restarted.headers.get('Location') ?? '');
+    const published = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(restartedVerifier).digest('base64url')
+          ),
+          state: restartedLocation.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: {
+            cookie: `${cookie}; ${restartedTransaction}`,
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
   });
 
   test('an in-flight conversion cannot publish after a NextAuth sign-out', async () => {

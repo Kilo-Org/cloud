@@ -455,7 +455,9 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
             ? ['INSERT INTO uts.tickets (consumed_at) VALUES (now())']
             : table === 'browser_sessions'
               ? ["INSERT INTO uts.browser_sessions (status) VALUES ('active')"]
-              : table === 'dpop_proofs' ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
+              : table === 'device_sessions'
+                ? ['INSERT INTO uts.device_sessions (id) VALUES (gen_random_uuid())']
+                : table === 'dpop_proofs' ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
           ...(table === 'tickets' || table === 'browser_sessions' ? [] : [`DELETE FROM uts.${table} WHERE false`]),
         ]) {

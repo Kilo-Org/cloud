@@ -37,6 +37,13 @@ const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
 
 const mockGetSession =
   jest.fn<(sessionId: string, organizationId?: string) => Promise<Record<string, unknown>>>();
+const mockGetSessionIfPresent = jest.fn<
+  (sessionId: string, organizationId?: string) => Promise<Record<string, unknown> | null>
+>((sessionId, organizationId) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId)
+);
 const mockGetPendingInteractions =
   jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
 const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();
@@ -61,6 +68,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPendingInteractions: mockGetPendingInteractions,
   })),
   rethrowCloudAgentError: jest.fn(),
@@ -249,6 +257,19 @@ describe('cliSessionsV2.worktreeParent', () => {
       organization_id: null,
     });
     expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+    expect(mockGetSessionIfPresent).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+  });
+
+  it('returns null when the Worker no longer keeps the anchor session', async () => {
+    await insertAnchor();
+    await insertParent();
+    mockGetSessionIfPresent.mockResolvedValueOnce(null);
+
+    const caller = await createCallerForUser(USER_ID);
+    await expect(
+      caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    expect(mockGetSession).not.toHaveBeenCalled();
   });
 
   it('returns an organization parent only within the exact organization', async () => {

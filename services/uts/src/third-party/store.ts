@@ -1,9 +1,10 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedEntry } from '../revocation/entries';
+import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -44,6 +45,7 @@ export type FindConsentInput = {
   clientId: string;
   orgId: string | null;
   scopes: readonly string[];
+  selectedOrganizationBrowser?: { sessionId: string; authTime: Date };
 };
 
 export type ConsentListing = {
@@ -113,20 +115,6 @@ function cacheWindow(cacheSeconds: number) {
   };
 }
 
-const GrantConsentRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('granted'), consent_id: z.uuid() }),
-  z.object({ outcome: z.enum(['no_session', 'unknown_client', 'org_denied', 'gate_required']) }),
-]);
-
-const WithdrawRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('withdrawn'),
-    ended_families: z.number().int().nonnegative(),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({ outcome: z.enum(['not_found', 'no_session']) }),
-]);
-
 function cachedClient(
   clientId: string,
   row: Pick<typeof thirdPartyClients.$inferSelect, 'status' | 'redirectUris' | 'etag'> & {
@@ -145,16 +133,6 @@ function cachedClient(
 
 /** Every third-party statement over one identity-store connection. */
 export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a third-party statement returned no row');
-    return result;
-  }
-
   return {
     async readClient(clientId) {
       return store.drizzle(async db => {
@@ -214,6 +192,20 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
     },
 
     async findConsent(input) {
+      if (input.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+        const browser = input.selectedOrganizationBrowser;
+        const orgId = input.orgId;
+        if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        return store.transaction(async tx => {
+          const proof = await selectedOrgSsoFromBrowser(tx, browser.sessionId, input.accountId, orgId, browser.authTime.toISOString());
+          if (!proof) return null;
+          const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
+            WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
+              AND scopes = ${sql.param(input.scopes)}::text[] AND status = 'active'
+              AND selected_sso_activation = ${proof.activation}`);
+          return typeof rows[0]?.id === 'string' ? rows[0].id : null;
+        });
+      }
       return store.drizzle(async db => {
         const [row] = await db.select({ id: thirdPartyConsents.id })
           .from(thirdPartyConsents)
@@ -230,16 +222,7 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
       });
     },
 
-    async grantConsent(input) {
-      const row = await one(
-        'SELECT * FROM uts.grant_third_party_consent($1, $2, $3, $4, $5)',
-        [input.environment, input.sessionTokenHash, input.clientId, input.orgId, input.scopes],
-        GrantConsentRowSchema
-      );
-      return row.outcome === 'granted'
-        ? { outcome: 'granted', consentId: row.consent_id }
-        : { outcome: row.outcome };
-    },
+    grantConsent: input => store.transaction(tx => grantConsent(tx, input)),
 
     async listConsents(sessionTokenHash) {
       return store.drizzle(async db => {
@@ -285,22 +268,7 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
       });
     },
 
-    async withdrawConsent(input) {
-      const row = await one(
-        `SELECT result.*, CASE WHEN result.outcome = 'withdrawn'
-           THEN uts.feed_entries_of_statement() ELSE '[]'::jsonb END AS feed_entries
-         FROM uts.withdraw_third_party_consent($1, $2, $3) AS result`,
-        [input.environment, input.sessionTokenHash, input.consentId],
-        WithdrawRowSchema
-      );
-      return row.outcome === 'withdrawn'
-        ? {
-            outcome: 'withdrawn',
-            endedFamilies: row.ended_families,
-            feedEntries: row.feed_entries,
-          }
-        : { outcome: row.outcome };
-    },
+    withdrawConsent: input => store.transaction(tx => withdrawConsent(tx, input)),
   };
 }
 

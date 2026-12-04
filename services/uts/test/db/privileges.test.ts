@@ -69,6 +69,37 @@ const CLIENT_METADATA_COLUMNS = [
   'cache_expires_at',
 ];
 
+const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[] }> = {
+  authorization_codes: {
+    INSERT: ['code_hash','client_id','client_kind','account_id','browser_session_id','redirect_uri','resources','scopes','org_id','code_challenge','dpop_jkt','auth_time','amr','expires_at','consent_id','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
+    UPDATE: ['status','consumed_at','grant_id'],
+  },
+  device_sessions: {
+    INSERT: ['account_id','client_class','device_label','platform','auth_time','amr','client_ip','asn','country','city'],
+    UPDATE: ['last_seen_at'],
+  },
+  refresh_grants: {
+    INSERT: ['id','account_id','device_session_id','client_id','client_class','token_hash','dpop_jkt','allowed_scopes','org_id','idle_expires_at','expires_at','parent_grant_id','audit_environment','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
+    UPDATE: ['last_used_at','idle_expires_at','status','revoked_at','revoke_reason','denied_audited_at','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
+  },
+  third_party_clients: { INSERT: ['client_id', ...CLIENT_METADATA_COLUMNS], UPDATE: CLIENT_METADATA_COLUMNS },
+  third_party_consents: {
+    INSERT: ['id','account_id','client_id','org_id','scopes','gate_pass_id','selected_sso_activation'],
+    UPDATE: ['status','revoked_at'],
+  },
+  third_party_grant_families: {
+    INSERT: ['id','account_id','client_id','consent_id','scopes','org_id','auth_time','amr','expires_at','selected_sso_browser_session_id','selected_sso_connection','selected_sso_organization'],
+    UPDATE: ['status','revoked_at','revoke_reason','denied_audited_at'],
+  },
+  third_party_refresh_tokens: { INSERT: ['family_id','token_hash','idle_expires_at'], UPDATE: ['token_hash','issued_at','idle_expires_at'] },
+  third_party_rotated_tokens: { INSERT: ['token_key','family_id','family_expires_at'] },
+};
+
+const OAUTH_GUARDED_DELETES = [
+  'authorization_codes', 'third_party_clients', 'third_party_refresh_tokens',
+  'third_party_rotated_tokens', 'revocations', 'dpop_proofs',
+];
+
 /**
  * Tables the app login cannot even read: only the sign-in functions reach the flows and the
  * per-network wrong email code counts (migration 0018), and only the subject operation, import
@@ -468,7 +499,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES.filter(table => table !== 'third_party_clients' && !(table in SSO_COLUMN_GRANTS)))(
+  it.each(FUNCTION_WRITTEN_TABLES.filter(table => !(table in OAUTH_COLUMN_GRANTS) && !(table in SSO_COLUMN_GRANTS) && !OAUTH_GUARDED_DELETES.includes(table)))(
     'cannot write outside the granted columns of uts.%s',
     async table => {
       const app = await db.connect(login);
@@ -493,12 +524,12 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     }
   );
 
-  it('cannot create blocked clients, change status, or delete clients directly', async () => {
+  it('cannot create blocked clients, change status, or change a client identity directly', async () => {
     const app = await db.connect(login);
     for (const statement of [
       `INSERT INTO uts.third_party_clients (status) VALUES ('blocked')`,
       `UPDATE uts.third_party_clients SET status = 'active' WHERE false`,
-      `DELETE FROM uts.third_party_clients WHERE false`,
+      `UPDATE uts.third_party_clients SET client_id = client_id WHERE false`,
     ]) {
       expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
     }
@@ -730,10 +761,12 @@ describe('table privileges', () => {
         app(`uts.${table}`, 'SELECT'),
         ...columns.map(column => app(`uts.${table}(${column})`, 'UPDATE')),
       ]),
-      ...['client_id', ...CLIENT_METADATA_COLUMNS].map(column =>
-        app(`uts.third_party_clients(${column})`, 'INSERT')
+      ...Object.entries(OAUTH_COLUMN_GRANTS).flatMap(([table, grants]) =>
+        Object.entries(grants).flatMap(([privilege, columns]) =>
+          columns.map(column => app(`uts.${table}(${column})`, privilege))
+        )
       ),
-      ...CLIENT_METADATA_COLUMNS.map(column => app(`uts.third_party_clients(${column})`, 'UPDATE')),
+      ...OAUTH_GUARDED_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')

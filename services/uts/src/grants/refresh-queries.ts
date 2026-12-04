@@ -1,5 +1,6 @@
 import { type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -7,12 +8,16 @@ import {
   dpopProofs,
   orgMemberships,
   orgSsoPolicies,
-  refreshGrants,
+  refreshGrants as refreshGrantsTable,
   thirdPartyClients,
   thirdPartyConsents,
-  thirdPartyGrantFamilies,
-  thirdPartyRefreshTokens,
+  thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
+  thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
 } from '../db/schema';
+
+const refreshGrants = alias(refreshGrantsTable, 'grant_row');
+const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
+const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
 
 export type ScopedRefresh = { scopes: readonly string[] | null; resources: readonly string[] | null };
 
@@ -55,18 +60,21 @@ export async function consumeProof(tx: UtsDb, jkt: Buffer, jti: string): Promise
   return rows.length !== 0;
 }
 
-export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array) {
-  const [row] = await tx.select({
+export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lock = false) {
+  const query = tx.select({
     id: refreshGrants.id,
     accountId: refreshGrants.accountId,
     deviceSessionId: refreshGrants.deviceSessionId,
     clientId: refreshGrants.clientId,
+    clientClass: refreshGrants.clientClass,
+    parentId: refreshGrants.parentGrantId,
+    idleExpiresAt: refreshGrants.idleExpiresAt,
     jkt: refreshGrants.dpopJkt,
     scopes: refreshGrants.allowedScopes,
     orgId: refreshGrants.orgId,
     createdAt: refreshGrants.createdAt,
     expiresAt: refreshGrants.expiresAt,
-    deadline: sql<string>`least(${refreshGrants.expiresAt}, ${refreshGrants.idleExpiresAt})`,
+    deadline: sql<string>`least(${refreshGrants.expiresAt}, ${refreshGrants.idleExpiresAt})::text`,
     revision: refreshGrants.widgetRevision,
     authTime: deviceSessions.authTime,
     amr: deviceSessions.amr,
@@ -89,6 +97,7 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array) {
     .leftJoin(orgMemberships, and(eq(orgMemberships.orgId, refreshGrants.orgId), eq(orgMemberships.accountId, refreshGrants.accountId)))
     .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, refreshGrants.orgId))
     .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
+  const [row] = await (lock ? query.for('no key update', { of: refreshGrants }) : query);
   return row;
 }
 
@@ -103,7 +112,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
     amr: thirdPartyGrantFamilies.amr,
     issuedAt: thirdPartyRefreshTokens.issuedAt,
     expiresAt: thirdPartyGrantFamilies.expiresAt,
-    deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})`,
+    deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,
     live: sql<boolean>`(${thirdPartyRefreshTokens.idleExpiresAt} > now()
       AND ${thirdPartyGrantFamilies.status} = 'active'
       AND ${thirdPartyGrantFamilies.expiresAt} > now()

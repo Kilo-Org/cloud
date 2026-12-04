@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
+import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 /**
@@ -83,18 +84,16 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
  * each kind per call and returns one `(kind, deleted)` row per kind.
  */
 const ROW_MAINTENANCE = {
-  oauth_rows: 'SELECT kind, deleted FROM uts.maintain_oauth_rows()',
   sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
   provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
   guided_attempts: 'SELECT kind, deleted FROM uts.maintain_guided_attempts()',
   subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',
   attestation_rows: 'SELECT kind, deleted FROM uts.maintain_attestation_rows()',
-  third_party_client_rows: 'SELECT kind, deleted FROM uts.maintain_third_party_client_rows()',
   runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_runtime_delegations()',
   bot_runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_bot_runtime_delegations()',
 } as const;
 
-export type RowMaintenance = keyof typeof ROW_MAINTENANCE;
+export type RowMaintenance = keyof typeof ROW_MAINTENANCE | 'oauth_rows' | 'third_party_client_rows';
 
 /** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
 const END_LONG_TRANSACTIONS = `SELECT pid, login,
@@ -179,6 +178,8 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
+  if (which === 'oauth_rows') return store.transaction(maintainOAuthRows);
+  if (which === 'third_party_client_rows') return store.transaction(maintainThirdPartyClients);
   return await store.rows({ text: ROW_MAINTENANCE[which], values: [] }, OAuthStepSchema);
 }
 

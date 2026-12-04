@@ -10,7 +10,13 @@ import {
   gitForgeIssuer,
   type GitForgeIssuer,
 } from '../git-forge-grants';
-import type { BitbucketCodeReviewWorkspaceIdentity } from './token-service-client';
+
+/** The Bitbucket workspace a code-review grant or token-service call is bound to. */
+export type BitbucketCodeReviewWorkspaceIdentity = {
+  integrationId: string;
+  workspaceUuid: string;
+  workspaceSlug: string;
+};
 
 /**
  * The Bitbucket Code Reviewer's issuer selector (`gitForgeIssuer` modes). `enroll`: enabling Code

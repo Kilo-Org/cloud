@@ -1,6 +1,7 @@
 import {
   GATEWAY_CI_INFERENCE,
   isGatewayCiClientId,
+  KILO_API_PROFILE_READ_SCOPE,
   UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   type UtsEnvironment,
@@ -32,9 +33,7 @@ import type { ScopeRegistry } from '../scopes/policy';
  * - in production, `refs` is exactly `refs/heads/main`;
  * - `legacySubject` (GitHub's default subject, still bound to the ids) only for Kilo-Org/kilocode,
  *   which cannot switch to immutable subjects yet (design 6.2, Q62a);
- * - every scope is registered, PAT-eligible and needs no organization claim. A PAT carries such a
- *   scope for up to a year, so a 1-hour CI token with it holds no more than a PAT can; this keeps
- *   privileged, step-up, session-bound, staff and credential-changing scopes out of CI.
+ * - scopes must be registered grants on the CI access-token allowlist, without an organization claim.
  */
 
 /** The events a policy may list; every event a fork author can start is missing. */
@@ -91,6 +90,11 @@ export const CiPolicySchema = z.strictObject({
 export type CiPolicy = z.infer<typeof CiPolicySchema>;
 
 const CiPoliciesSchema = z.array(CiPolicySchema).max(64);
+
+const CI_ACCESS_TOKEN_SCOPES: readonly string[] = [
+  KILO_API_PROFILE_READ_SCOPE,
+  GATEWAY_CI_INFERENCE.scope,
+];
 
 function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
@@ -172,8 +176,12 @@ function policyProblems(
     const entry = scopes(scope);
     if (entry === null) {
       problems.push(`${at}: a scope is not registered`);
-    } else if (!entry.patEligible || entry.requiresOrgClaim || entry.issuance !== 'grant') {
-      problems.push(`${at}: a scope is not PAT-eligible, or needs an organization claim`);
+    } else if (
+      !CI_ACCESS_TOKEN_SCOPES.includes(scope) ||
+      entry.requiresOrgClaim ||
+      entry.issuance !== 'grant'
+    ) {
+      problems.push(`${at}: a scope is not eligible for CI access tokens`);
     }
   }
   return problems;

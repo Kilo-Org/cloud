@@ -3,8 +3,8 @@ import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 
 /**
- * Error answers of the account API and the PAT probe route (RFC 6750 section 3, RFC 9728 section
- * 5.1, design 7): a JSON body `{ error, error_description }`, `no-store`, and for 401 and 403 a
+ * Error answers of the account API (RFC 6750 section 3, RFC 9728 section 5.1): a JSON body
+ * `{ error, error_description }`, `no-store`, and for 401 and 403 a
  * `WWW-Authenticate` challenge that names the resource metadata.
  */
 

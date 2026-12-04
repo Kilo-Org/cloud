@@ -1,9 +1,7 @@
 import {
   gatewayCiBotAccountId,
-  gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  RELEASE_SMOKE_WORKLOAD,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
@@ -51,7 +49,6 @@ const BotTokenPoliciesSchema = z.array(BotTokenPolicySchema).max(64);
 function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
   ciPayer: string | undefined,
-  smokePayer: string | undefined,
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
@@ -59,18 +56,15 @@ function botTokenPolicyProblems(
   for (const policy of policies) {
     const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
     if (isCiWorkload || policy.account.startsWith('bot-ci-')) {
-      const releaseSmoke = policy.workload === RELEASE_SMOKE_WORKLOAD;
-      const payerOrganizationId = releaseSmoke ? smokePayer : ciPayer;
       if (
         !isCiWorkload ||
         ciWorkloads.has(policy.workload) ||
-        payerOrganizationId === undefined ||
-        (releaseSmoke && payerOrganizationId === ciPayer) ||
-        policy.org !== payerOrganizationId ||
-        policy.account !== gatewayCiBotAccountId(payerOrganizationId) ||
+        ciPayer === undefined ||
+        policy.org !== ciPayer ||
+        policy.account !== gatewayCiBotAccountId(ciPayer) ||
         policy.scopes.length !== 1 ||
         policy.scopes[0] !== KILO_GATEWAY_INFERENCE_SCOPE ||
-        policy.lifetimeSeconds > gatewayCiBotMaxLifetimeSeconds(policy.workload)
+        policy.lifetimeSeconds > 600
       ) {
         problems.push('invalid Gateway CI bot policy');
       }
@@ -115,10 +109,7 @@ export type BotTokenPolicies =
 
 /** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function botTokenPolicies(
-  env: Pick<
-    Env,
-    'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID' | 'RELEASE_SMOKE_PAYER_ORGANIZATION_ID'
-  >,
+  env: Pick<Env, 'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID'>,
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const raw = env.BOT_TOKEN_POLICIES;
@@ -140,7 +131,6 @@ export function botTokenPolicies(
   const problems = botTokenPolicyProblems(
     parsed.data,
     env.CI_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
-    env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID?.toLowerCase(),
     scopes
   );
   return problems.length === 0

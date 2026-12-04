@@ -393,7 +393,7 @@ async function deliverSecurityNotice(
       return;
     }
     if (!email.value.sent) {
-      // A rejected address or a missing provider will not change on a retry.
+      // A missing provider will not change on a retry.
       captureException(new Error('security_notice_email_not_sent'), {
         tags: { security_notice: event.type },
         extra: { reason: email.value.reason },

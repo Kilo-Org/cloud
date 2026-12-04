@@ -96,7 +96,14 @@ export async function selectedOrgCurrent(
 ) {
   if (clientId !== 'kilo-extension' || orgId === null) return true;
   if (grant === undefined || grant.boundOrg !== orgId.toLowerCase()) return false;
-  return selectedOrgSsoIsCurrent(tx, accountId, orgId, grant.connection, grant.organization, grant.activation);
+  return selectedOrgSsoIsCurrent(
+    tx,
+    accountId,
+    orgId,
+    grant.connection,
+    grant.organization,
+    grant.activation
+  );
 }
 
 export async function personalExchange(

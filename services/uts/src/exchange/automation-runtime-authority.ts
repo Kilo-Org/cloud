@@ -62,10 +62,17 @@ export async function automationRuntimePurpose(
   ) {
     return null;
   }
-  const identity = and(eq(grant.id, source.grantId), eq(grant.status, 'active'),
-    eq(grant.purpose, rule.purpose), eq(grant.requestingWorkload, actor));
-  const [candidate] = await tx.select({ owner: grant.accountId }).from(grant)
-    .where(identity).for('share');
+  const identity = and(
+    eq(grant.id, source.grantId),
+    eq(grant.status, 'active'),
+    eq(grant.purpose, rule.purpose),
+    eq(grant.requestingWorkload, actor)
+  );
+  const [candidate] = await tx
+    .select({ owner: grant.accountId })
+    .from(grant)
+    .where(identity)
+    .for('share');
   if (candidate === undefined) return null;
   await lockAccount(tx, candidate.owner, 'share');
   if (candidate.owner !== source.subject) await lockAccount(tx, source.subject, 'share');

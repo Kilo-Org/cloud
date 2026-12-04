@@ -315,8 +315,13 @@ async function liveAutomationLease(tx: UtsDb, environment: UtsEnvironment, id: s
   return purpose === null
     ? null
     : {
-        source, grantId: source.grantId, subject: source.subject, organizationId: source.organizationId,
-        purpose, pepperGeneration, deadline: lease.deadline,
+        source,
+        grantId: source.grantId,
+        subject: source.subject,
+        organizationId: source.organizationId,
+        purpose,
+        pepperGeneration,
+        deadline: lease.deadline,
       };
 }
 

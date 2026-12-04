@@ -95,7 +95,7 @@ export async function selectedOrgCurrent(
   grant: GrantAuthority | undefined
 ) {
   if (clientId !== 'kilo-extension' || orgId === null) return true;
-  if (grant === undefined || grant.boundOrg !== orgId) return false;
+  if (grant === undefined || grant.boundOrg !== orgId.toLowerCase()) return false;
   return selectedOrgSsoIsCurrent(tx, accountId, orgId, grant.connection, grant.organization, grant.activation);
 }
 

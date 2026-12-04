@@ -113,9 +113,10 @@ export function botRuntimeDelegations(
           return { status: 'pepper_unavailable' };
         }
         const source = 'scope' in link ? link : null;
+        const normalizedId = id.toLowerCase();
         if (
-          id === link.grantId ||
-          (source && 'rootGrantId' in source && id === source.rootGrantId)
+          normalizedId === link.grantId.toLowerCase() ||
+          (source && 'rootGrantId' in source && normalizedId === source.rootGrantId.toLowerCase())
         ) {
           return { status: 'invalid_grant' };
         }
@@ -140,7 +141,7 @@ export function botRuntimeDelegations(
             current === null ||
             current.subject !== link.subject ||
             current.target !== link.target ||
-            current.organizationId !== link.organizationId
+            current.organizationId !== (link.organizationId?.toLowerCase() ?? null)
           )
             return { status: 'invalid_grant' };
         }
@@ -313,7 +314,10 @@ async function liveAutomationLease(tx: UtsDb, environment: UtsEnvironment, id: s
   const purpose = await automationRuntimePurpose(tx, environment, source);
   return purpose === null
     ? null
-    : { ...source, source, purpose, pepperGeneration, deadline: lease.deadline };
+    : {
+        source, grantId: source.grantId, subject: source.subject, organizationId: source.organizationId,
+        purpose, pepperGeneration, deadline: lease.deadline,
+      };
 }
 
 export type BotRuntime = {

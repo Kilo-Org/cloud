@@ -740,6 +740,13 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 
   await invalidGrant(await register({ scope: 'cloud-agent-next:slack.session.continue' }));
   await invalidGrant(await register({ sessionId: `workspace_${randomUUID()}` }));
+  const rootProof = await pepper(grant);
+  if (rootProof === null) throw new Error('missing test pepper');
+  expect(await botRuntime.store.register({
+    environment, id: grant, scope: launchScope, issuedAt: new Date(now * 1000), kid,
+    deadline: new Date(botDeadline * 1000), pepper: rootProof,
+    link: { grantId: grant.toUpperCase(), subject: account, organizationId: null, purpose: 'slack-bot', target },
+  })).toEqual({ status: 'invalid_grant' });
   const first = await register();
   expect(first.status).toBe(200);
   const reply = TokenExchangeResponseSchema.parse(await first.json());
@@ -784,6 +791,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   publish.mockClear();
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
+  await expect(app.query('UPDATE uts.bot_runtime_delegations SET revoked_at = NULL WHERE id = $1', [id]))
+    .rejects.toHaveProperty('code', expect.stringMatching(/^(23514|42501)$/));
   await invalidGrant(await act(id, { botRuntime }));
   await invalidGrant(await register());
 

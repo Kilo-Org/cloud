@@ -141,13 +141,13 @@ it('reconciles an unchanged mailbox after a committed hold and a changed mailbox
   const nextHold = await prepareMailbox(102, primary_email);
   expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
   expect((await owner.query('select primary_email, credential_import_version from uts.accounts where id=$1', [subject])).rows)
-    .toEqual([{ primary_email: first.primary_email, credential_import_version: '102' }]);
+    .toEqual([{ primary_email: first.primary_email, credential_import_version: 102n }]);
   expect(await nextHold.deliver()).toMatchObject({ outcome: 'applied' });
   expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
   expect(await nextHold.commit()).toMatchObject({ outcome: 'committed' });
   expect(await write(changed)).toMatchObject({ outcome: 'imported' });
   expect((await owner.query('select primary_email, credential_import_version from uts.accounts where id=$1', [subject])).rows)
-    .toEqual([{ primary_email, credential_import_version: '104' }]);
+    .toEqual([{ primary_email, credential_import_version: 104n }]);
   expect(await write(changed)).toMatchObject({ outcome: 'already_imported' });
 });
 

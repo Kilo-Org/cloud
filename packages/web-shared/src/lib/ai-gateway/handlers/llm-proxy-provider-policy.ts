@@ -15,10 +15,8 @@ import {
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import {
-  getIgnoredProviders,
-  remainingOnlyProviders,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
@@ -201,7 +199,7 @@ export async function resolveProviderAndPolicy(
         (await getAccessCheck()).groupModelAllowedForInferenceProviderUserByok;
 
   const isNonTrialEnterprise = await resolveIsNonTrialEnterprise(input);
-  const kiloIgnoredProviders = getIgnoredProviders(model, isNonTrialEnterprise);
+  const kiloIgnoredProviders = await getByokOnlyProviders(model, isNonTrialEnterprise);
   const organizationAccount = input.organizationId
     ? await input.balanceAndSettingsPromise
     : undefined;

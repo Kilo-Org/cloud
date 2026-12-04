@@ -9,7 +9,6 @@ import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
   applyReasoningDetailsTransform,
-  getIgnoredProviders,
   remainingOnlyProviders,
   removeModelsFallback,
   removeUnsupportedRequestServiceTier,
@@ -24,6 +23,8 @@ import {
 import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
+import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
@@ -51,6 +52,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: jest.fn(
+    async () =>
+      jest.requireActual<typeof ByokOnlyProviders>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+      ).DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG
+  ),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(async () => ({
     rules: [
@@ -1556,7 +1565,7 @@ describe('applyPreferredProvider', () => {
     model => {
       const request = makeRequest(model);
 
-      applyPreferredProvider(config, model, request.body, true);
+      applyPreferredProvider(config, DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, true);
 
       expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
     }
@@ -1566,7 +1575,7 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-oss-120b';
     const request = makeRequest(model);
 
-    applyPreferredProvider(config, model, request.body, false);
+    applyPreferredProvider(config, DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, false);
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1575,7 +1584,13 @@ describe('applyPreferredProvider', () => {
     const model = 'moonshotai/kimi-k3';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, true);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1584,7 +1599,13 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-5.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['amazon-bedrock'] });
   });
@@ -1593,7 +1614,13 @@ describe('applyPreferredProvider', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['anthropic'] });
   });
@@ -1601,7 +1628,13 @@ describe('applyPreferredProvider', () => {
   it('prefers Vertex then Bedrock and ignores Anthropic for Fable', () => {
     const request = makeRequest('anthropic/claude-fable-5');
 
-    applyPreferredProvider(config, 'anthropic/claude-fable-5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-fable-5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1612,7 +1645,13 @@ describe('applyPreferredProvider', () => {
   it('does not ignore Anthropic for Claude when Anthropic is allowed', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toEqual({ order: ['google-vertex', 'amazon-bedrock'] });
   });
@@ -1621,7 +1660,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { order: ['anthropic'], ignore: ['azure', 'anthropic'] };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['anthropic'],
@@ -1632,7 +1677,13 @@ describe('applyPreferredProvider', () => {
   it('ignores Amazon Bedrock instead of Anthropic for OpenAI models', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
@@ -1640,7 +1691,13 @@ describe('applyPreferredProvider', () => {
   it('ignores Amazon Bedrock for OpenAI models even when the organization is a non-trial enterprise', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
@@ -1648,7 +1705,13 @@ describe('applyPreferredProvider', () => {
   it('does not ignore Amazon Bedrock for gpt-oss', () => {
     const request = makeRequest('openai/gpt-oss-120b');
 
-    applyPreferredProvider(config, 'openai/gpt-oss-120b', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-oss-120b',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1657,7 +1720,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { zdr: true };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       zdr: true,
@@ -1670,7 +1739,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('moonshotai/kimi-k3');
     request.body.provider = { only: ['alibaba'], order: ['alibaba'] };
 
-    applyPreferredProvider(config, 'moonshotai/kimi-k3', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'moonshotai/kimi-k3',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ only: ['alibaba'], order: ['alibaba'] });
   });
@@ -1679,7 +1754,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     Object.assign(request.body, { provider: 'lmstudio' });
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1761,22 +1842,6 @@ describe('withIgnoredProviders', () => {
     });
     expect(withIgnoredProviders(undefined, ['anthropic'])).toEqual({ ignore: ['anthropic'] });
   });
-});
-
-describe('getIgnoredProviders', () => {
-  it.each([
-    ['anthropic/claude-opus-5', false, ['anthropic']],
-    ['anthropic/claude-opus-5', true, []],
-    ['openai/gpt-5.5', false, ['amazon-bedrock']],
-    ['openai/gpt-5.5', true, ['amazon-bedrock']],
-    ['openai/gpt-oss-120b', false, []],
-    ['moonshotai/kimi-k3', false, []],
-  ] as const)(
-    'for %s with non-trial enterprise=%s returns %j',
-    (model, isNonTrialEnterprise, expected) => {
-      expect(getIgnoredProviders(model, isNonTrialEnterprise)).toEqual(expected);
-    }
-  );
 });
 
 describe('remainingOnlyProviders', () => {

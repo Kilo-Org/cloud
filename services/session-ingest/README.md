@@ -71,8 +71,8 @@ for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and a
 arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.
 
 To roll back this change, restore `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts`: the
-receiver admits the route-scoped STS bearer again beside the shared secret the previous sender
-sends. Rolling all the way back to `legacy-only` also needs the previous Web sender and user issuer
+receiver accepts either the route-scoped STS bearer or the previous Web sender's user-bearer-only
+requests (never both workload headers on one request). Rolling all the way back to `legacy-only` also needs the previous Web sender and user issuer
 settings, and, if scoped rename was enabled, restore its receiver selector
 (`SESSION_INGEST_UTS_RENAME_NOTIFY`) before switching to `legacy-only`: under `legacy-only`
 `renameArm` returns `refuse` and the rename POST answers 401.

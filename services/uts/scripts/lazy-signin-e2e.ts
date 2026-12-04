@@ -28,6 +28,7 @@ const web = 'http://localhost:3000';
 const uts = UTS_ENDPOINTS.development.issuer;
 const sts = 'http://localhost:8825';
 const gateway = 'http://localhost:3010';
+const protectedPath = '/connected-accounts';
 assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
 const webDatabase = localDatabaseUrl('UTS_E2E_WEB_DB_URL');
 const utsDatabase = localDatabaseUrl('UTS_E2E_ADMIN_URL');
@@ -179,7 +180,7 @@ async function seed(identity: Identity): Promise<string> {
 async function open(page: Page, identity: Identity) {
   selected = identity;
   const prior = tokenExchanges;
-  await page.goto(`${web}/users/sign_in?callbackPath=/profile`, {
+  await page.goto(`${web}/users/sign_in?callbackPath=${encodeURIComponent(protectedPath)}`, {
     waitUntil: 'domcontentloaded',
     timeout: 60_000,
   });
@@ -206,15 +207,19 @@ async function signedInAs(context: BrowserContext, id: string) {
   assert.equal(issued.rowCount, 1, 'UTS session belongs to the original Kilo user');
 }
 
-async function openProtectedProfile(page: Page, context: BrowserContext, id: string) {
+async function openProtectedAccounts(page: Page, context: BrowserContext, id: string) {
   await page.waitForURL(
-    url => url.origin === web && (url.pathname === '/users/continue' || url.pathname === '/profile'),
+    url => url.origin === web && (url.pathname === '/users/continue' || url.pathname === protectedPath),
     { waitUntil: 'commit', timeout: 60_000 }
   );
   await signedInAs(context, id);
-  const profile = await page.goto(`${web}/profile`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-  assert.equal(profile?.status(), 200, 'the authenticated browser reached the protected page');
-  assert.equal(new URL(page.url()).pathname, '/profile');
+  const accounts = await page.goto(`${web}${protectedPath}`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60_000,
+  });
+  assert.equal(accounts?.status(), 200, 'the authenticated browser reached the protected page');
+  assert.equal(new URL(page.url()).pathname, protectedPath);
+  await page.getByRole('heading', { name: 'Connected Accounts', exact: true }).waitFor();
 }
 
 async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number, storedWebLink = 0) {
@@ -310,6 +315,7 @@ try {
     NEXT_PUBLIC_KILO_API_BASE_URL: web,
     AI_GATEWAY_BASE_URL: gateway,
     OPENROUTER_BASE_URL: gateway,
+    SKIP_STRIPE_API: 'true',
     NEXT_FONT_GOOGLE_MOCKED_RESPONSES: fonts,
     NEXT_TELEMETRY_DISABLED: '1',
   });
@@ -373,7 +379,7 @@ try {
 
     await scenario('exact Google link signs in as the same Kilo user', async (page, context) => {
       assert.equal(await open(page, google), 303);
-      await openProtectedProfile(page, context, googleId);
+      await openProtectedAccounts(page, context, googleId);
     });
     await scenario('unknown Google identity reaches normal signup', async (page, context) => {
       const identity = { ...google, subject: randomUUID(), email: email('new') };
@@ -404,7 +410,7 @@ try {
       assert.equal(new URL(message.link).origin, uts);
       await page.goto(message.link);
       await page.getByRole('button', { name: /^Sign in as / }).click();
-      await openProtectedProfile(page, context, linkedinId);
+      await openProtectedAccounts(page, context, linkedinId);
     });
     assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {

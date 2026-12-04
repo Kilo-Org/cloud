@@ -3,7 +3,7 @@ import { isPersonalRuntimeControlScope, type UtsOrgRole } from '@kilocode/uts-co
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
-import { acceptClientAssertion, liveWebSession } from '../bff/session-queries';
+import { acceptClientAssertion, byteaParameter, liveWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, orgMemberships, orgSsoPolicies } from '../db/schema';
@@ -33,7 +33,7 @@ export async function mintBrowserToken(
     return { outcome: 'assertion_replay' };
   }
 
-  const hash = Buffer.from(input.handleHash);
+  const hash = byteaParameter(input.handleHash);
   let live = await liveWebSession(tx, hash);
   if (!live || !live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   if (isPersonalRuntimeControlScope(scope)) {
@@ -88,7 +88,7 @@ export async function mintBrowserToken(
   await writeAuditEvent(tx, { environment, type: 'ai.kilo.uts.token.issued', classUid: 6003,
     activityId: 1, outcome: 'success', accountId: live.accountId, attributes: {
       grantType: 'browser_session', clientId: 'kilo-web', clientKind: 'confidential_web',
-      sessionId: live.id, handleRef: hash.toString('base64url').slice(0, 8), tokenRefs: [tokenId],
+      sessionId: live.id, handleRef: hash.toString('base64url', 0, 6), tokenRefs: [tokenId],
       scopes, audiences: [scope.split(':', 1)[0]], tokenLifetimeSeconds: [String(lifetime)],
       tokenLifetimeCapSeconds: [String(cap)], org: orgId,
       ...(inheritedMembership === undefined ? {} : { membershipSource: 'inherited' }),

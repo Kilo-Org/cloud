@@ -4,7 +4,6 @@ GRANT INSERT (account_id, name, token_hash, last_four, audience, scope, org_id, 
   UPDATE (status, revoked_at, revoke_reason) ON uts.personal_access_tokens TO uts_app;
 GRANT INSERT (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at),
   UPDATE (status, revoked_at, revoked_by, kept_at, kept_by) ON uts.org_bot_keys TO uts_app;
-GRANT INSERT (status, consumed_at) ON uts.gate_passes TO uts_app;
 
 -- PostgreSQL requires UPDATE privilege for a locking SELECT. Keep the locking paths
 -- narrow instead of granting unrelated writes to accounts or memberships.

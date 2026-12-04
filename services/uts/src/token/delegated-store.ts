@@ -91,14 +91,13 @@ export async function exchangeDelegated(tx: UtsDb, input: DelegatedExchangeInput
       refusal = 'invalid_scope';
     }
   }
+  if (refusal && !await claimDeniedAudit(tx, clientKind, grantId)) return { outcome: refusal };
   const clientId = await auditClientId(input.clientId);
   const attributes = { grantType: 'token_exchange', clientId, clientKind, grantId, actor,
     subjectTokenRef: input.subjectTokenId, scopes: [scope] };
   if (refusal) {
-    if (await claimDeniedAudit(tx, clientKind, grantId)) {
-      await writeAuditEvent(tx, { environment, type: 'ai.kilo.uts.token.exchange_refused', classUid: 6003,
-        activityId: 1, outcome: 'denied', outcomeDetail: refusal, accountId, attributes });
-    }
+    await writeAuditEvent(tx, { environment, type: 'ai.kilo.uts.token.exchange_refused', classUid: 6003,
+      activityId: 1, outcome: 'denied', outcomeDetail: refusal, accountId, attributes });
     return { outcome: refusal };
   }
   const tokenId = randomUUID();

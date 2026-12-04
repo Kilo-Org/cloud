@@ -141,6 +141,9 @@ const BotKeyJsonSchema = z
   })
   .pipe(BotKeySummarySchema);
 
+const PatListSchema = z.array(PatJsonSchema);
+const BotKeyListSchema = z.array(BotKeyJsonSchema);
+
 export function identityStoreAccount(store: IdentityStore): AccountStore {
   return {
     createPat: input => store.transaction(tx => createPat(tx, input)),
@@ -149,7 +152,7 @@ export function identityStoreAccount(store: IdentityStore): AccountStore {
       const row = await store.drizzle(db => readPats(db, session));
       return row === undefined
         ? { outcome: 'invalid_session' }
-        : { outcome: 'listed', pats: z.array(PatJsonSchema).parse(row.pats) };
+        : { outcome: 'listed', pats: PatListSchema.parse(row.pats) };
     },
 
     revokePat: input => store.transaction(tx => revokePat(tx, input)),
@@ -160,7 +163,7 @@ export function identityStoreAccount(store: IdentityStore): AccountStore {
       if (row === undefined) return { outcome: 'invalid_session' };
       return row.keys === null
         ? { outcome: 'not_org_admin' }
-        : { outcome: 'listed', botKeys: z.array(BotKeyJsonSchema).parse(row.keys) };
+        : { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) };
     },
 
     revokeBotKey: input => store.transaction(tx => revokeBotKey(tx, input)),

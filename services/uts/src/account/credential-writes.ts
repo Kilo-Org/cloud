@@ -1,8 +1,11 @@
 import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
+import { byteaParameter } from '../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, orgMemberships, orgSsoPolicies, personalAccessTokens, revocations } from '../db/schema';
+import { StatementFeedEntriesSchema } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, type CredentialHolder } from './credential-reads';
@@ -15,7 +18,6 @@ const keys = orgBotKeys;
 const member = orgMemberships;
 const rule = orgSsoPolicies;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
-const FeedRow = z.object({ subjectId: z.string(), revokedAt: z.string(), feedExpiresAt: z.string() });
 type Holder = CredentialHolder;
 type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
 type GateCheck = 'recent_sign_in' | 'passkey';
@@ -70,7 +72,7 @@ async function recordCreate(tx: UtsDb, input: CreatePatInput | CreateBotKeyInput
   kind: 'pat' | 'bot_key', row: z.infer<typeof CreatedRow>, gatePassId: string, gateChecks: GateCheck[]):
   Promise<{ outcome: 'created'; id: string; createdAt: Date; expiresAt: Date }> {
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
-  const ref = Buffer.from(tokenHash).toString('base64url').slice(0, 8);
+  const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
   const identifier = kind === 'pat' ? { patId: row.id } : { botKeyId: row.id };
   const eventId = await writeAuditEvent(tx, {
@@ -109,7 +111,7 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
   const gatePassId = await insertPass(tx, accountId, holder, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${pats} (account_id, org_id, name, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
-    values (${accountId}, ${orgId}, ${name}, ${Buffer.from(tokenHash)}, ${lastFour}, ${scope},
+    values (${accountId}, ${orgId}, ${name}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
       ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
@@ -139,40 +141,31 @@ export async function createBotKey(tx: UtsDb, input: CreateBotKeyInput): Promise
   const gatePassId = await insertPass(tx, accountId, holder, 'bot_key_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
-    values (${orgId}, ${name}, ${accountId}, ${Buffer.from(tokenHash)}, ${lastFour}, ${scope},
+    values (${orgId}, ${name}, ${accountId}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
       ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
   return recordCreate(tx, input, holder, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);
 }
 
-function credentialRevocation(kind: 'pat' | 'bot_key', row: { subjectId: string; revokedAt: string; feedExpiresAt: string }) {
-  return { kind, id: row.subjectId, revokedBefore: null, revokedAt: Date.parse(row.revokedAt), expiresAt: Date.parse(row.feedExpiresAt) };
-}
-
-async function replayRevocation(tx: UtsDb, kind: 'pat' | 'bot_key', id: string) {
-  const [entry] = await tx.select({ subjectId: revocations.subjectId, revokedAt: revocations.revokedAt,
-    feedExpiresAt: revocations.feedExpiresAt }).from(revocations).where(and(eq(revocations.kind, kind),
-    eq(revocations.subjectId, id), gt(revocations.feedExpiresAt, now)));
-  return entry ? [credentialRevocation(kind, entry)] : [];
-}
-
 async function recordRevocation(tx: UtsDb, input: RevokePatInput | BotKeyActionInput, hash: Buffer) {
   const { environment, accountId, grantId } = input;
   const kind = 'patId' in input ? 'pat' : 'bot_key';
   const id = 'patId' in input ? input.patId : input.keyId;
-  const ref = hash.toString('base64url').slice(0, 8);
+  const ref = hash.toString('base64url', 0, 6);
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
     values (${kind}, ${id}, now() + interval '15 minutes')
     on conflict (kind, subject_id) do nothing
-    returning subject_id as "subjectId", revoked_at::text as "revokedAt", feed_expires_at::text as "feedExpiresAt"
+    returning kind, subject_id as id, null as revoked_before,
+      floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
+      floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
   `);
   await writeAuditEvent(tx, { environment, type: `ai.kilo.uts.${kind}.revoked`, classUid: 6003,
     activityId: 4, outcome: 'success', accountId, attributes: { grantId, ...('patId' in input
       ? { patId: id, patRef: ref, reason: 'user_revoke' }
       : { botKeyId: id, botKeyRef: ref, org: input.orgId, reason: 'org_admin_revoke' }) } });
-  return rows.length ? [credentialRevocation(kind, FeedRow.parse(rows[0]))] : [];
+  return StatementFeedEntriesSchema.parse(rows);
 }
 
 export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<RevokeResult> {
@@ -183,7 +176,7 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
     .where(and(owns, eq(pats.status, 'active'))).returning({ hash: pats.tokenHash });
   if (revoked) return { outcome: 'revoked', feedEntries: await recordRevocation(tx, input, revoked.hash) };
   const [existing] = await tx.select({ id: pats.id }).from(pats).where(owns);
-  return existing ? { outcome: 'already_revoked', feedEntries: await replayRevocation(tx, 'pat', input.patId) }
+  return existing ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'pat', input.patId) }
     : { outcome: 'not_found', feedEntries: [] };
 }
 
@@ -196,7 +189,7 @@ export async function revokeBotKey(tx: UtsDb, input: BotKeyActionInput): Promise
     .where(and(owns, ne(keys.status, 'revoked'))).returning({ hash: keys.tokenHash });
   if (revoked) return { outcome: 'revoked', feedEntries: await recordRevocation(tx, input, revoked.hash) };
   const [existing] = await tx.select({ id: keys.id }).from(keys).where(owns);
-  return existing ? { outcome: 'already_revoked', feedEntries: await replayRevocation(tx, 'bot_key', input.keyId) }
+  return existing ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'bot_key', input.keyId) }
     : { outcome: 'not_found', feedEntries: [] };
 }
 
@@ -218,7 +211,7 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   if (key.lapsed) return 'lapsed';
   await tx.update(keys).set({ status: 'kept', keptBy: accountId, keptAt: now }).where(eq(keys.id, keyId));
   await writeAuditEvent(tx, { environment, type: 'ai.kilo.uts.bot_key.kept', classUid: 6003, activityId: 3,
-    outcome: 'success', accountId, attributes: { botKeyId: keyId, botKeyRef: key.hash.toString('base64url').slice(0, 8),
+    outcome: 'success', accountId, attributes: { botKeyId: keyId, botKeyRef: key.hash.toString('base64url', 0, 6),
       org: orgId, createdBy: key.createdBy, grantId, clientId: await auditClientId(holder.clientId), gateChecks: checks } });
   return 'kept';
 }

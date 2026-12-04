@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EnvironmentMemberCredentialError } from '../../sandbox-control/session-credential-members.js';
 import { SessionCredentialUpgradeRequiredError } from '../../sandbox-control/session-credentials.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import { grantIssueFailure } from './routes.js';
 import { OrganizationMembershipUnavailableError } from './organization-membership.js';
 import {
@@ -32,6 +33,30 @@ describe('grantIssueFailure', () => {
     ).toEqual({
       reason: 'credential_upgrade_required',
       stage: 'credential_upgrade_required',
+    });
+  });
+
+  it('keeps a bounded GitHub installation-token denial as its own non-permanent reason', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError('github', 'github_installation_token_rejected'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'github_installation_token_rejected',
+      stage: 'credential_grant_failed',
+    });
+  });
+
+  it('leaves a denied GitHub reason on the generic workspace failure', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError('github', 'repository_not_installed'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'workspace_setup_failed',
+      stage: 'credential_grant_failed',
     });
   });
 

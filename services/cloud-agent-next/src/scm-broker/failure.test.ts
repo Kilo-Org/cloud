@@ -53,6 +53,7 @@ describe('SCM failures survive issuance and build authorization', () => {
     ['repository_not_installed', 'denied'],
     ['database_not_configured', 'transient'],
     ['repository_permissions_unavailable', 'transient'],
+    ['github_installation_token_rejected', 'transient'],
   ] as const)('classifies GitHub %s', async (reason, kind) => {
     const refuse = async () => ({ success: false as const, reason });
     await assertFailure(

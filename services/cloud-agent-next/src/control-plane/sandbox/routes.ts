@@ -46,6 +46,7 @@ import {
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -427,6 +428,11 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
+  if (error instanceof ScmCapabilityIssueError && error.githubInstallationTokenRejected) {
+    // GitHub answered and refused the installation token. The attempt fails and
+    // the session may retry; this reason is not a permanent denial.
+    return { reason: 'github_installation_token_rejected', stage: fallbackStage };
+  }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
       reason: 'network_secret_configuration_invalid',

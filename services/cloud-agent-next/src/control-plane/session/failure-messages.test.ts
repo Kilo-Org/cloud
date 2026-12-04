@@ -13,6 +13,12 @@ describe('immediateFailureText', () => {
     );
   });
 
+  it('shows the bounded credential denial copy before a message settles', () => {
+    expect(immediateFailureText('github_installation_token_rejected')).toBe(
+      'GitHub did not issue a repository credential. Try again shortly.'
+    );
+  });
+
   it('keeps other reasons and free text unchanged until settlement', () => {
     expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
     expect(immediateFailureText('A specific failure')).toBe('A specific failure');
@@ -61,5 +67,11 @@ describe('messageFailureText', () => {
   it('keeps the legacy reason copy for every pre-existing subtype', () => {
     expect(messageFailureText('workspace_setup_failed')).toBe('Workspace setup failed');
     expect(messageFailureText('preparation_timeout')).toBe('Environment preparation timed out');
+  });
+
+  it('names the bounded GitHub credential denial and keeps retry advice', () => {
+    expect(messageFailureText('github_installation_token_rejected')).toBe(
+      'GitHub did not issue a repository credential. Try again shortly.'
+    );
   });
 });

@@ -41,6 +41,8 @@ export function scmFailureKind(platform: ScmPlatform, reason: string): ScmFailur
 /** Preserve broker refusal semantics without carrying credentials or raw responses. */
 export class ScmCapabilityIssueError extends Error {
   readonly kind: ScmFailureKind;
+  /** The provider answered and refused the installation token; a later attempt may succeed. */
+  readonly githubInstallationTokenRejected: boolean;
 
   constructor(platform: ScmPlatform, reason: string) {
     const kind = scmFailureKind(platform, reason);
@@ -49,5 +51,7 @@ export class ScmCapabilityIssueError extends Error {
     );
     this.name = 'ScmCapabilityIssueError';
     this.kind = kind;
+    this.githubInstallationTokenRejected =
+      platform === 'github' && reason === 'github_installation_token_rejected';
   }
 }

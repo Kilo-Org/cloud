@@ -74,6 +74,7 @@ const GITHUB_AUTHORIZATION_REASONS = [
   'repository_not_installed',
   'integration_mismatch',
   'invalid_org_id',
+  'github_installation_token_rejected',
 ] as const;
 
 /** The client extras already declared on the resolve/issue results. */

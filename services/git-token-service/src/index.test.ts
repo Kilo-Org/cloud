@@ -1599,7 +1599,7 @@ describe.each([
     expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
   });
 
-  it.each([403, 429, 500, undefined])(
+  it.each([429, 500, undefined])(
     'leaves unclassified %s token failures as exceptions',
     async status => {
       const error = new GitHubTokenGenerationError(status);
@@ -1610,6 +1610,24 @@ describe.each([
       expect(serviceMocks.getToken).not.toHaveBeenCalled();
     }
   );
+
+  it('handles an unclassified installation-token 403 for capability issuance only', async () => {
+    const error = new GitHubTokenGenerationError(403);
+    serviceMocks.getTokenForRepo.mockRejectedValueOnce(error);
+
+    const result = createService()[method](params);
+    if (method === 'issueGitHubSessionCapability') {
+      await expect(result).resolves.toEqual({
+        success: false,
+        reason: 'github_installation_token_rejected',
+      });
+    } else {
+      await expect(result).rejects.toBe(error);
+    }
+    expect(serviceMocks.getTokenForRepo).toHaveBeenCalledOnce();
+    expect(serviceMocks.getToken).not.toHaveBeenCalled();
+    expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
 });
 
 const outboundContainerId = 'outbound-container-1';

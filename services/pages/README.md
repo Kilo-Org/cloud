@@ -248,27 +248,9 @@ from `/workloads/pages-dev` when it is there, else from `/shared`. A new value
 reaches running isolates within about nine minutes: STS refreshes the bundle
 within four minutes and the Worker caches it for five. Rotation needs no deploy.
 
-The two Slack secrets stay Worker secrets, the migration's Exception #2: their
-readable copies are the Infisical rows `sync-pages-secrets` reads, and no
-binding serves them to code. `wrangler deploy` keeps the secrets already on the
-Worker: secrets persist across deployments, unlike plain vars. The standalone
-`sync-pages-secrets` workflow (`workflow_dispatch`, GitHub environment
-`deploy-pages-dev`) reads the selected secrets from the `ci-deploy-pages-dev` STS
-bundle and writes them to the existing `pages-dev` Worker in one bulk PATCH (one
-new version); it never uploads code. Choose `all` to sync all four values or
-`session-keyring` to rotate only the session keyring. It still writes all four,
-though Pages reads only the two Slack values from them; a follow-up retires the
-other two. Secrets outside the selection remain bound to the Worker unchanged.
-The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
-nothing. The protected job uses GitHub OIDC to read its STS bundle, including
-`PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
-token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
-The activation policy marks `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` in `localOnlySecrets`
-so a same-named `/shared` entry cannot supply the token. Leave `PAGES_SECRETS_SOURCE` unset until
-the STS policy grant is deployed, the selected shared Infisical rows and the local token are in
-place, and the GitHub environment `deploy-pages-dev` exists. Configure its deployment branch
-policy to allow only `main` and verify that rule in the environment settings before enabling the
-workflow.
+The two Slack secrets stay Worker secrets, the migration's Exception #2: no
+binding serves them to code. Set them on the Worker itself; `wrangler deploy`
+keeps the secrets already there, unlike plain vars.
 
 To rotate the exchange secret, set a new value in both `/workloads/pages-dev`
 and `PAGES_DEV_AUTH_SECRET` in `/workloads/web`. Until both match, sign-in fails

@@ -1707,13 +1707,14 @@ the service paths as well.
 **Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
 `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
 approved, recorded owned-account evidence of subject equality. The second setting is a JSON
-object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, or `gitlab`.
-Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the reviewed record,
-and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }` (`teamId` is `null`
-except for Apple). The entry's `basis` is `same_registration` when `legacy` and `uts` name the same
-registration: one client and issuer is one subject namespace. It is the only basis for Apple (same
-team, Services ID and app grouping) and Claude (same app and issuer), and OpenAI and Anaconda accept
-it too. `public_oidc_subject` covers OpenAI and Anaconda on distinct clients (equal public `sub`),
+object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, `gitlab` or
+`linkedin`. Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the
+reviewed record, and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }`
+(`teamId` is `null` except for Apple). The entry's `basis` is `same_registration` when `legacy` and
+`uts` name the same registration: one client and issuer is one subject namespace. It is the only
+basis for Apple (same team, Services ID and app grouping), Claude and LinkedIn (same app and
+issuer; both issue a different `sub` to each app), and OpenAI and Anaconda accept it too.
+`public_oidc_subject` covers OpenAI and Anaconda on distinct clients (equal public `sub`),
 and `gitlab_rest_id_equals_oidc_sub` covers GitLab (same decimal REST ID and OIDC `sub` on distinct
 clients). Client IDs alone are not evidence for distinct clients.
 GitLab REST email does not prove a mailbox; another method must still verify the primary email.
@@ -1724,19 +1725,27 @@ settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently 
 object mapping providers to the versions that deployment serves. A missing serving version is
 invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
 
-Production attests Apple, Claude and OpenAI as `same_registration`, since UTS signs in through
-Web's own registrations, and Anaconda as `public_oidc_subject`: UTS has its own Anaconda client, and
-the issuer offers only public subjects (`subject_types_supported: ["public"]` in its discovery
-document), so a user has the same `sub` at both clients. The reviewed record is
-`import-continuity-evidence.json`; each
-version is the SHA-256 of `JSON.stringify` of that provider's entry, and `test/repo` checks that the
-deployed attestations match it. Changing an entry changes its version, so update both settings in
-the same change. Web's `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
+Production attests Apple, Claude, OpenAI and LinkedIn as `same_registration`, since UTS signs in
+through Web's own registrations, and Anaconda as `public_oidc_subject`: UTS has its own Anaconda
+client, and the issuer offers only public subjects (`subject_types_supported: ["public"]` in its
+discovery document), so a user has the same `sub` at both clients. The reviewed record is
+`import-continuity-evidence.json`; each version is the SHA-256 of `JSON.stringify` of that
+provider's entry, and `test/repo` checks that the deployed attestations match it. Changing an entry
+changes its version, so update both settings in the same change. Web's
+`UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
+
+The registration is the proof. Web copies a method row of a provider whose pair is
+`same_registration` (or `public_oidc_subject` for Anaconda) without a callback observation when its
+own registration is the attested `legacy` one and the row was linked under it. Web keeps a link
+time for a provider whose registration changed after its first rows
+(`REGISTRATION_LINKED_SINCE` in `account-import-provider-continuity.ts`); an older row still needs
+an observation. A row that has an observation must still match it.
 
 The production Web service reads the current pair over an authenticated `uts:accounts.import`
 request. It requires an accepted production-origin legacy observation from the exact legacy
-registration. UTS compares the supplied pair to its own parsed sign-in registration again before
-writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
+registration, or the registration proof above. UTS compares the supplied pair to its own parsed
+sign-in registration again before writing; a change or missing scope returns
+`provider_continuity_mismatch` and writes nothing.
 An unavailable secret or service verifier returns retryable `503` with `Retry-After` before any
 write. The scanner holds its page checkpoint on transient registration outages; the drainer keeps
 the claim pending. Invalid evidence and tuple mismatches are separate from transport outages.
@@ -2018,10 +2027,10 @@ secrets have no Worker secret (Production sign-in providers).
 
 Production offers GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude
 sign-in through the client id vars (and `SIGNIN_APPLE_ENABLED`) in the top level of
-`wrangler.jsonc`. OpenAI, Apple and Claude reuse the Web app's registrations, each with the UTS
-callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and keys exist only in production's
-`/workloads/uts` folder, never as Worker secrets; STS is the only source of runtime secrets
-(Runtime secrets), so a client id needs no other switch.
+`wrangler.jsonc`. OpenAI, Apple, Claude and LinkedIn reuse the Web app's registrations, each with
+the UTS callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and
+keys exist only in production's `/workloads/uts` folder, never as Worker secrets; STS is the only
+source of runtime secrets (Runtime secrets), so a client id needs no other switch.
 
 The changes land in this order, each only after the one before it passed:
 
@@ -2087,7 +2096,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78ip501sirfk5q \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78089xi7ptev4z \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -2095,7 +2104,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78ip501sirfk5q \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78089xi7ptev4z \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -2107,11 +2116,11 @@ In this order:
    hour's LinkedIn refusals and new accounts: `uts.signin.outcome` lines with `provider` `linkedin`
    and `outcome` `link_required`, `email_unverified` or `email_required` (LinkedIn gave no email
    address), and `ai.kilo.uts.account.created` audit rows whose `attributes` name `provider`
-   `linkedin`. The new production LinkedIn app gives imported users a new member id, so they link
-   only through a proven email, and a different LinkedIn email creates a separate account (design
-   decision M161): these counts bound how many sign-in attempts were refused (attempts, not users)
-   and how many may have got a separate account (new LinkedIn accounts, which also include
-   first-time users).
+   `linkedin`. Since UTS signs in through Web's LinkedIn app, imported users keep their member id;
+   before that, UTS's own LinkedIn app gave them a new one, so they linked only through a proven
+   email, and a different LinkedIn email created a separate account (design decision M161): these
+   counts bound how many sign-in attempts were refused (attempts, not users) and how many may have
+   got a separate account (new LinkedIn accounts, which also include first-time users).
 
    The real Discord sign-in after the deploy is the final proof of step 3: it is the first call
    that sends the client secret to Discord. If Discord refuses the client (`invalid_client`, which

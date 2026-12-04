@@ -18,6 +18,7 @@ import {
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import {
   ownsBrowserReservation,
   consumeBrowserContinuation,
@@ -110,9 +111,16 @@ export async function POST(request: NextRequest): Promise<Response> {
     const facts = legacyBrowserFactsSchema.safeParse(proof.facts);
     if (!facts.success) return refused(409, 'fresh_sign_in_required');
     const reauth = facts.data.scopedReauth === true;
+    // A scoped reauth runs on the NextAuth path only where the ramp does not serve this browser
+    // UTS; there it finishes from any ended generation. A browser UTS serves finishes a legacy
+    // reauth only after a rollout refusal.
     if (
       (requireReauth && !reauth) ||
-      (reauth && (selected.kind !== 'ended' || (!requireReauth && !isUtsRolloutRefusal(authority))))
+      (reauth &&
+        (selected.kind !== 'ended' ||
+          (!requireReauth &&
+            !isUtsRolloutRefusal(authority) &&
+            (await servesUtsBrowserSignIn(cookieHeader)))))
     ) {
       return refused(409, 'fresh_sign_in_required');
     }

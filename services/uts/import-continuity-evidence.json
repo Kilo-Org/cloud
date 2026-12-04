@@ -43,5 +43,15 @@
     },
     "subjectNamespace": "Web and UTS use distinct Anaconda clients of one issuer. The issuer's discovery document lists only the public subject type (subject_types_supported [\"public\"]), so it gives a user the same sub at every client (OpenID Connect Core 1.0, section 8).",
     "evidence": "cloud-uts-anaconda-own-client"
+  },
+  "linkedin": {
+    "basis": "same_registration",
+    "registration": {
+      "issuer": "https://www.linkedin.com/oauth",
+      "clientId": "78089xi7ptev4z",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS sign in through the same LinkedIn app and issuer, so the ID token sub is the same. LinkedIn issues a different sub to each app.",
+    "evidence": "web-linkedin-authorize-20261204"
   }
 }

@@ -1489,6 +1489,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.addNote': 'kilo_user_id',
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
+  'admin.utsAccount.retireUtsOnlyAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',

@@ -119,13 +119,13 @@ it('separates the collision prompt from exact provider ownership, even when emai
   );
 });
 
-it('enrolls a redeemed current mailbox without importing a LinkedIn pairwise subject', async () => {
+it('refuses a LinkedIn method until LinkedIn is approved, and enrolls the redeemed mailbox', async () => {
   const fixture = await seed('linkedin');
   expect(
     await (
       await call({ provider: 'linkedin', subject: fixture.subject, emailHint: fixture.email })
     ).json()
-  ).toEqual({ outcome: 'email_in_use' });
+  ).toEqual({ outcome: 'refused' });
   expect(mockSend).not.toHaveBeenCalled();
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
     outcome: 'ready',

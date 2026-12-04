@@ -22,6 +22,7 @@ const VERSION = `sha256:${'a'.repeat(64)}`;
 const PROVIDERS = {
   openai: { issuer: 'https://auth.openai.com', client: 'openai-uts' },
   anaconda: { issuer: 'https://auth.anaconda.com/api/auth', client: 'anaconda-uts' },
+  linkedin: { issuer: 'https://www.linkedin.com/oauth', client: 'linkedin-web' },
 } as const;
 
 /** UTS's registration of `provider`, attested against a Web registration with `webClient`. */
@@ -44,13 +45,18 @@ async function statusOf(
     {
       SIGNIN_OPENAI_CLIENT_ID: PROVIDERS.openai.client,
       SIGNIN_ANACONDA_CLIENT_ID: PROVIDERS.anaconda.client,
+      SIGNIN_LINKEDIN_CLIENT_ID: PROVIDERS.linkedin.client,
       UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ [provider]: pair }),
       UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify(versions),
     },
     config,
     async () => ({
       status: 'read',
-      values: { SIGNIN_OPENAI_CLIENT_SECRET: 'secret', SIGNIN_ANACONDA_CLIENT_SECRET: 'secret' },
+      values: {
+        SIGNIN_OPENAI_CLIENT_SECRET: 'secret',
+        SIGNIN_ANACONDA_CLIENT_SECRET: 'secret',
+        SIGNIN_LINKEDIN_CLIENT_SECRET: 'secret',
+      },
     })
   );
   return (await continuity.read())[provider]?.status;
@@ -70,5 +76,14 @@ describe.each(['openai', 'anaconda'] as const)('%s import continuity', provider 
   it('admits a distinct client with an equal public subject, and not as the same registration', async () => {
     expect(await statusOf(provider, 'web-client', 'public_oidc_subject')).toBe('attested');
     expect(await statusOf(provider, 'web-client', 'same_registration')).toBe('invalid');
+  });
+});
+
+describe('linkedin import continuity', () => {
+  it('admits only Web own LinkedIn app, since each app sees another member subject', async () => {
+    expect(await statusOf('linkedin', 'linkedin-web', 'same_registration')).toBe('attested');
+    expect(await statusOf('linkedin', 'another-app', 'same_registration')).toBe('invalid');
+    expect(await statusOf('linkedin', 'another-app', 'public_oidc_subject')).toBe('invalid');
+    expect(await statusOf('linkedin', 'linkedin-web', 'public_oidc_subject')).toBe('invalid');
   });
 });

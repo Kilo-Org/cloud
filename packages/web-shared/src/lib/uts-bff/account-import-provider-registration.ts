@@ -34,6 +34,8 @@ export function continuityContextFromEnv(
   if (approvedProviders.has('claude')) add('claude', issuers.claude, env.CLAUDE_SIGN_IN_CLIENT_ID);
   if (approvedProviders.has('anaconda'))
     add('anaconda', 'https://auth.anaconda.com/api/auth', env.ANACONDA_CLIENT_ID);
+  if (approvedProviders.has('linkedin'))
+    add('linkedin', 'https://www.linkedin.com/oauth', env.LINKEDIN_CLIENT_ID);
   if (approvedProviders.has('gitlab')) add('gitlab', 'https://gitlab.com', env.GITLAB_CLIENT_ID);
   if (approvedProviders.has('apple') && env.APPLE_TEAM_ID) {
     add('apple', 'https://appleid.apple.com', env.APPLE_CLIENT_ID, env.APPLE_TEAM_ID);

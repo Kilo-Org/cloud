@@ -2,11 +2,11 @@ SET LOCAL ROLE uts_owner;
 
 GRANT INSERT (org_id, workos_connection_id, workos_organization_id),
   UPDATE (org_id, workos_organization_id, status, updated_at) ON uts.sso_connections TO uts_app;
-GRANT INSERT (org_id, domain, status, verified_at), DELETE ON uts.sso_domains TO uts_app;
+GRANT INSERT (org_id, domain, status, verified_at) ON uts.sso_domains TO uts_app;
 GRANT INSERT (org_id, enforcement, event_version, updated_at),
   UPDATE (enforcement, event_version, updated_at) ON uts.org_sso_policies TO uts_app;
 GRANT SELECT, INSERT, UPDATE (state, effect) ON uts.web_organization_authority_holds TO uts_app;
-GRANT SELECT, INSERT, DELETE ON uts.web_organization_authority_domains TO uts_app;
+GRANT SELECT, INSERT ON uts.web_organization_authority_domains TO uts_app;
 GRANT SELECT (operation_id, operation, target, feed_entries),
   INSERT (operation_id, operation, target, source_version, expires_at, feed_entries)
   ON uts.subject_operations TO uts_app;
@@ -87,3 +87,27 @@ END
 $$;
 REVOKE ALL ON FUNCTION uts.lock_live_selected_sso(text, uuid, text, text, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.lock_live_selected_sso(text, uuid, text, text, uuid) TO uts_app;
+
+-- A sync may withdraw domains only for one organization. The app does not
+-- receive a table-wide DELETE privilege to perform that operation.
+CREATE FUNCTION uts.prune_sso_domains(p_org uuid, p_domains text[]) RETURNS integer
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  WITH removed AS (
+    DELETE FROM uts.sso_domains
+    WHERE org_id = p_org AND p_domains IS NOT NULL
+      AND (status <> 'verified' OR domain <> ALL (p_domains))
+    RETURNING 1
+  )
+  SELECT count(*)::integer FROM removed
+$$;
+REVOKE ALL ON FUNCTION uts.prune_sso_domains(uuid, text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.prune_sso_domains(uuid, text[]) TO uts_app;
+
+CREATE FUNCTION uts.release_organization_authority_domains(p_intent uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  DELETE FROM uts.web_organization_authority_domains WHERE intent_id = p_intent
+$$;
+REVOKE ALL ON FUNCTION uts.release_organization_authority_domains(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.release_organization_authority_domains(uuid) TO uts_app;

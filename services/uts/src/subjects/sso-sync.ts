@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import { auditEvents, orgSsoPolicies, ssoConnections, ssoDomains, subjectOperations, webOrganizationAuthorityDomains, webOrganizationAuthorityHolds } from '../db/schema';
 import { lockOrganizationAuthority, lockSsoDomain } from './authority-locks';
@@ -91,9 +91,10 @@ export async function syncSsoRows(tx: UtsDb, input: SsoSync): Promise<'applied' 
     if (connections.length !== new Set(workosConnectionIds).size) throw new AuthorityConflict('connection_conflict');
     changed += (await tx.update(ssoConnections).set({ status: 'inactive', updatedAt: sql`now()` })
       .where(and(eq(ssoConnections.orgId, orgId), eq(ssoConnections.status, 'active'), sql`${ssoConnections.workosConnectionId} <> all(${sql.param(workosConnectionIds)}::text[])`))).rowCount ?? 0;
-    changed += (await tx.delete(ssoDomains).where(and(eq(ssoDomains.orgId, orgId), or(
-      ne(ssoDomains.status, 'verified'), sql`${ssoDomains.domain} <> all(${sql.param(verifiedDomains)}::text[])`
-    )))).rowCount ?? 0;
+    const { rows: [pruned] } = await tx.execute<{ count: number }>(sql`
+      select uts.prune_sso_domains(${orgId}, ${sql.param(verifiedDomains)}::text[]) as count
+    `);
+    changed += pruned.count;
     changed += (await tx.execute(sql`
       insert into ${ssoDomains} (org_id, domain, status, verified_at)
       select ${orgId}::uuid, domain, 'verified', now()

@@ -716,9 +716,8 @@ describe('table privileges', () => {
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
       ),
-      app('uts.sso_domains', 'DELETE'),
       ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
-      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -839,6 +838,8 @@ describe('functions', () => {
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'organization_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_authority_hold', grantee: 'uts_app' },
+      { routine: 'prune_sso_domains', grantee: 'uts_app' },
+      { routine: 'release_organization_authority_domains', grantee: 'uts_app' },
       { routine: 'prepare_fresh_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_guided_signin_resume', grantee: 'uts_app' },
       { routine: 'read_app_account_events', grantee: 'uts_app' },

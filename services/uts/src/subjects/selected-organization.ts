@@ -21,22 +21,26 @@ export function selectedOrganizationMobileCurrent(env: Pick<Env, 'IDENTITY_STORE
           })
           .from(refreshGrants)
           .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-          .where(and(
-            eq(refreshGrants.id, grantId),
-            eq(refreshGrants.accountId, subject),
-            eq(refreshGrants.clientId, clientId),
-            eq(refreshGrants.orgId, organizationId),
-            sql`${refreshGrants.allowedScopes} = array[${scope}::text]`,
-            eq(refreshGrants.status, 'active'),
-            sql`now() < least(${refreshGrants.idleExpiresAt}, ${refreshGrants.expiresAt})`,
-            eq(deviceSessions.status, 'active'),
-            eq(deviceSessions.accountId, subject)
-          ))
-          .for('share', { of: [refreshGrants, deviceSessions], noWait: true });
+          .where(
+            and(
+              eq(refreshGrants.id, grantId),
+              eq(refreshGrants.accountId, subject),
+              eq(refreshGrants.clientId, clientId),
+              eq(refreshGrants.orgId, organizationId),
+              sql`${refreshGrants.allowedScopes} = array[${scope}::text]`,
+              eq(refreshGrants.status, 'active'),
+              sql`now() < least(${refreshGrants.idleExpiresAt}, ${refreshGrants.expiresAt})`,
+              eq(deviceSessions.status, 'active'),
+              eq(deviceSessions.accountId, subject)
+            )
+          )
+          .for('share', { noWait: true });
         return {
-          current: source !== undefined && await selectedOrgSsoIsCurrent(
-            tx, subject, organizationId, source.connection, source.organization, source.activation
-          ),
+          current:
+            source !== undefined &&
+            (await selectedOrgSsoIsCurrent(
+              tx, subject, organizationId, source.connection, source.organization, source.activation
+            )),
         };
       })
     );

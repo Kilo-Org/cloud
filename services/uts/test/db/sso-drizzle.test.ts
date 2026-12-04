@@ -102,12 +102,12 @@ it('matches the legacy organization sync and hold, including receipts and audit 
   expect(legacy.committed?.outcome).toBe('committed');
 });
 
-it.each([
-  ['legacy', 'legacy'],
-  ['legacy', 'drizzle'],
-  ['drizzle', 'legacy'],
-  ['drizzle', 'drizzle'],
-])('serializes competing domain claims (%s winner, %s waiter)', async (winner, waiter) => {
+const raceCases = ['domain', 'connection'].flatMap(conflict =>
+  ['legacy', 'drizzle'].flatMap(winner =>
+    ['legacy', 'drizzle'].map(waiter => ({ conflict, winner, waiter }))
+  )
+);
+it.each(raceCases)('serializes competing $conflict claims ($winner winner, $waiter waiter)', async ({ conflict, winner, waiter }) => {
   const db = await TestDatabase.create();
   try {
     const owner = await db.connectAsOwner();
@@ -122,7 +122,13 @@ it.each([
       );
       return rows[0];
     };
-    const competing = { ...input, operationId: randomUUID(), orgId: newOrgId, workosConnectionIds: ['conn_competing'] };
+    const competing = {
+      ...input,
+      operationId: randomUUID(),
+      orgId: newOrgId,
+      workosConnectionIds: conflict === 'domain' ? ['conn_competing'] : input.workosConnectionIds,
+      verifiedDomains: conflict === 'domain' ? input.verifiedDomains : [replacement],
+    };
     let pending;
     const waitForBlockedClaim = async () => {
       pending = waiter === 'legacy' ? legacy(second, competing) : syncSsoOrganization(new IdentityStore(second), competing);
@@ -151,8 +157,13 @@ it.each([
         await waitForBlockedClaim();
       });
     }
-    expect(await pending).toEqual({ outcome: 'retry_later', error: 'domain_conflict' });
+    expect(await pending).toEqual({ outcome: 'retry_later', error: `${conflict}_conflict` });
     expect((await owner.query('select org_id from uts.sso_domains')).rows).toEqual([{ org_id: orgId }]);
+    expect((await owner.query('select org_id from uts.org_sso_policies')).rows).toEqual([{ org_id: orgId }]);
+    expect((await owner.query('select org_id from uts.sso_connections')).rows).toEqual([{ org_id: orgId }]);
+    expect((await owner.query('select event_type from uts.audit_events')).rows).toEqual([
+      { event_type: 'ai.kilo.uts.sso_organization.synced' },
+    ]);
     expect((await owner.query('select operation_id from uts.subject_operations')).rows).toEqual([{ operation_id: op }]);
   } finally {
     await db.drop();

@@ -141,7 +141,7 @@ export async function applyOrganizationAuthorityHold(
         });
       }
       await tx.update(holds).set({ state: outcome, effect: null }).where(eq(holds.intentId, intentId));
-      await tx.delete(reservations).where(eq(reservations.intentId, intentId));
+      await tx.execute(sql`select uts.release_organization_authority_domains(${intentId})`);
       return answer(outcome, saved.digest);
     });
   } catch (error) {

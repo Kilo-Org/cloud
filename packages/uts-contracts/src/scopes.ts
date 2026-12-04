@@ -558,7 +558,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:model-preferences.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
   }),
-  'kilo-api:exa.search': kiloApiSessionScope(CLI, MOBILE, EXTENSION),
+  // The extension's web-search tool, `POST /api/exa/search`.
+  'kilo-api:exa.search': kiloApiSessionScope(EXTENSION),
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(
     KILO_API_AUDIENCE,
     [EXTENSION, MOBILE, CLI],

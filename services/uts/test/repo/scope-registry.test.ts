@@ -162,7 +162,7 @@ describe('the UTS scope registry', () => {
   it.each([
     ['kilo-api:models.read', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:model-preferences.write', ['kilo-extension', 'kilo-mobile']],
-    ['kilo-api:exa.search', ['kilo-cli', 'kilo-mobile', 'kilo-extension']],
+    ['kilo-api:exa.search', ['kilo-extension']],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile', 'kilo-cli']],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension', 'kilo-mobile']],
   ] as const)(

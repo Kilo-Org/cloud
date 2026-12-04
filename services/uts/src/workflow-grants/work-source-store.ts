@@ -130,6 +130,10 @@ async function liveSource(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput
   return current ?? null;
 }
 
+export async function lockLiveWorkSourceRoot(tx: UtsDb, input: RootLookup): Promise<boolean> {
+  return (await liveSource(tx, input)) !== null;
+}
+
 type LiveSource = {
   target: string;
   orgId: string | null;

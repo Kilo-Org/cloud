@@ -233,14 +233,14 @@
           "name": "accounts_normalized_primary_email_key",
           "columns": [
             {
-              "expression": "lower(btrim(\"primary_email\"))",
+              "expression": "lower(btrim((primary_email)::text))",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "where": "\"uts\".\"accounts\".\"status\" IN ('active', 'blocked')",
+          "where": "(status = ANY (ARRAY['active'::uts.account_status, 'blocked'::uts.account_status]))",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -5609,7 +5609,7 @@
       "checkConstraints": {
         "revocations_not_in_future": {
           "name": "revocations_not_in_future",
-          "value": "\"uts\".\"revocations\".\"revoked_at\" <= now()"
+          "value": "(revoked_at <= now())"
         },
         "revocations_subject_id_check": {
           "name": "revocations_subject_id_check",
@@ -9306,15 +9306,15 @@
       "checkConstraints": {
         "web_account_mirrors_subject_check": {
           "name": "web_account_mirrors_subject_check",
-          "value": "length(\"uts\".\"web_account_mirrors\".\"subject\") BETWEEN 1 AND 255"
+          "value": "((length(subject) >= 1) AND (length(subject) <= 255))"
         },
         "web_account_mirrors_version_check": {
           "name": "web_account_mirrors_version_check",
-          "value": "\"uts\".\"web_account_mirrors\".\"source_version\" BETWEEN 0 AND 9007199254740991"
+          "value": "((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))"
         },
         "web_account_mirrors_hash_check": {
           "name": "web_account_mirrors_hash_check",
-          "value": "octet_length(\"uts\".\"web_account_mirrors\".\"snapshot_hash\") = 32"
+          "value": "(octet_length(snapshot_hash) = 32)"
         }
       },
       "isRLSEnabled": false
@@ -9414,7 +9414,7 @@
       "checkConstraints": {
         "web_invalidation_floors_version_check": {
           "name": "web_invalidation_floors_version_check",
-          "value": "\"uts\".\"web_invalidation_floors\".\"source_version\" BETWEEN 0 AND 9007199254740991"
+          "value": "((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))"
         }
       },
       "isRLSEnabled": false

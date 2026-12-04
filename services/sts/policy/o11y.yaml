@@ -1,6 +1,7 @@
+# o11y deploys only to production (services/o11y/wrangler.jsonc); its local block reads the local
+# broker (sts-local), whose policy is dev/local/auth/workloads.json, not this file.
 workload: o11y
 environments:
-  - staging
   - production
 identity:
   kind: worker-binding
@@ -10,9 +11,6 @@ secrets:
   - O11Y_SLACK_WEBHOOK_TICKET
   - O11Y_CF_CONTAINERS_API_TOKEN
 environmentGrants:
-  staging:
-    secrets:
-      - O11Y_CF_AE_API_TOKEN
   production:
     secrets:
       - CF_ANALYTICS_ENGINE_TOKEN

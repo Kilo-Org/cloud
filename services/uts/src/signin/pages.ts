@@ -528,7 +528,10 @@ export type OrganizationPicker = {
   allowPersonal: boolean;
 };
 
-function organizationPicker(picker: OrganizationPicker, bindings?: ReadonlyMap<string, string>): string {
+function organizationPicker(
+  picker: OrganizationPicker,
+  bindings?: ReadonlyMap<string, string>
+): string {
   if (picker.organizations.length === 0) return '';
   const options = picker.organizations
     .map(({ id }) => {

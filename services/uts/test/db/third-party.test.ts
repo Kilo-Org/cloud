@@ -123,8 +123,18 @@ describe('third-party device approval and redemption', () => {
       expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
         outcome: 'authorization_pending',
       });
-      const pending = await signIn.readDeviceCode({ userCodeHash, sessionTokenHash, clientIp: null });
-      if (pending.outcome !== 'pending_third_party') throw new Error('expected a pending third-party code');
+      const orgId = randomUUID();
+      await owner.query(
+        "INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)",
+        [accountId, orgId]
+      );
+      const pending = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash,
+        clientIp: null,
+      });
+      if (pending.outcome !== 'pending_third_party')
+        throw new Error('expected a pending third-party code');
       const approve = {
         environment,
         userCodeHash,
@@ -139,9 +149,12 @@ describe('third-party device approval and redemption', () => {
           scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
         },
       };
-      expect(await signIn.decideDeviceCode({
-        ...approve, thirdParty: { ...approve.thirdParty, deviceCodeId: randomUUID() },
-      })).toBe('unknown_code');
+      expect(
+        await signIn.decideDeviceCode({
+          ...approve,
+          thirdParty: { ...approve.thirdParty, deviceCodeId: randomUUID() },
+        })
+      ).toBe('unknown_code');
       expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
       expect(
         await signIn.decideDeviceCode({
@@ -149,6 +162,13 @@ describe('third-party device approval and redemption', () => {
           thirdParty: { ...approve.thirdParty, consent: [] },
         })
       ).toBe('consent_required');
+      await owner.query(
+        "UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2 WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      );
+      expect(
+        await signIn.decideDeviceCode({ ...approve, thirdParty: { ...approve.thirdParty, orgId } })
+      ).toBe('org_denied');
       expect(await signIn.decideDeviceCode(approve)).toBe('approved');
       const { rows } = await owner.query<{
         id: string;

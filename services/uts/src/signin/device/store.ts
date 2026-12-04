@@ -73,20 +73,23 @@ function pendingUserCode(hash: Uint8Array) {
 export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
   const live = await liveBrowserSession(tx, entry.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
-  const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () => tx.select({
-      id: c.id,
-      clientId: c.clientId,
-      scopes: c.scopes,
-      createdAt: c.createdAt,
-      expiresAt: c.expiresAt,
-      userAgent: c.userAgent,
-      country: c.country,
-      city: c.city,
-      accountEmail: accounts.primaryEmail,
-    })
-    .from(c)
-    .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
-    .where(pendingUserCode(entry.userCodeHash)));
+  const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
+    tx
+      .select({
+        id: c.id,
+        clientId: c.clientId,
+        scopes: c.scopes,
+        createdAt: c.createdAt,
+        expiresAt: c.expiresAt,
+        userAgent: c.userAgent,
+        country: c.country,
+        city: c.city,
+        accountEmail: accounts.primaryEmail,
+      })
+      .from(c)
+      .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
+      .where(pendingUserCode(entry.userCodeHash))
+  );
   if (result.outcome !== 'found') return { outcome: result.outcome };
   const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
@@ -108,9 +111,10 @@ export async function decideDeviceCode(
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
   const pending = pendingUserCode(userCodeHash);
-  const expected = input.thirdParty === undefined
-    ? pending
-    : and(pending, eq(c.id, input.thirdParty.deviceCodeId));
+  const expected =
+    input.thirdParty === undefined
+      ? pending
+      : and(pending, eq(c.id, input.thirdParty.deviceCodeId));
   const initial = await liveBrowserSession(tx, sessionTokenHash);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -130,7 +134,12 @@ export async function decideDeviceCode(
       await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
-        .where(and(expected, input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined));
+        .where(
+          and(
+            expected,
+            input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined
+          )
+        );
     }
     return 'no_session';
   }

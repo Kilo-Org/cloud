@@ -7,6 +7,10 @@ import {
   type RecordPublicationOutcomeResult,
 } from '../db/code-reviews';
 import { classifyCodeReviewPublication } from './publication-status';
+import {
+  isCodeReviewPublicationProvider,
+  logCodeReviewPublicationOutcome,
+} from './publication-outcome-log';
 
 const PUBLICATION_LOOKUP_TIMEOUT_MS = 10_000;
 
@@ -60,13 +64,25 @@ export async function recordCodeReviewPublicationOutcome(params: {
     return 'write_failed';
   }
 
-  const claim = (status: CodeReviewPublicationStatus, sentence: string | null) =>
-    claimCodeReviewAttemptPublicationOutcome({
+  const claim = async (status: CodeReviewPublicationStatus, sentence: string | null) => {
+    const result = await claimCodeReviewAttemptPublicationOutcome({
       attemptId: params.attemptId,
       reviewId: params.reviewId,
       status,
       sentence,
     });
+    // The claim is a compare-and-set on a null publication status, so only the
+    // delivery that stores the outcome emits the countable event.
+    if (result === 'recorded' && isCodeReviewPublicationProvider(params.platform)) {
+      logCodeReviewPublicationOutcome({
+        provider: params.platform,
+        status,
+        reviewId: params.reviewId,
+        attemptId: params.attemptId,
+      });
+    }
+    return result;
+  };
 
   if (!params.shouldPublish || params.platform !== 'github') {
     return claim(CodeReviewPublicationStatus.NotApplicable, null);

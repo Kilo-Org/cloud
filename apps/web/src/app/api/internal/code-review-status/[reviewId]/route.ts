@@ -77,6 +77,11 @@ import {
 } from '@/lib/code-reviews/summary/publication-status';
 import { recordCodeReviewPublicationOutcome } from '@/lib/code-reviews/summary/record-publication-outcome';
 import {
+  CODE_REVIEW_PUBLICATION_REASONS,
+  isCodeReviewPublicationProvider,
+  logCodeReviewPublicationOutcome,
+} from '@/lib/code-reviews/summary/publication-outcome-log';
+import {
   ensureGitLabReviewInstance,
   getGitLabInstanceUrl,
   resolveGitLabAccessToken,
@@ -1401,6 +1406,7 @@ export async function POST(
     const preUpdateAttemptSessionId = latestAttempt?.session_id ?? null;
     const preUpdateReviewSessionId = review.session_id;
     let publicationWriteFailed = false;
+    let publicationOutcomeRecorded = false;
     let analyticsCompletionApplied = false;
 
     const reviewIsTerminal =
@@ -1413,7 +1419,7 @@ export async function POST(
     // and keep their existing paths.
     let providerReview = review;
     let gitlabVerifiedNote: { noteId: number; body: string } | null = null;
-    let gitlabVerifiedStatus: CodeReviewPublicationStatus | null = null;
+    let verifiedNoteStatus: CodeReviewPublicationStatus | null = null;
     let gitlabPublicationAccessToken: string | undefined;
     let gitlabMissingSummaryApplied = false;
 
@@ -1504,7 +1510,7 @@ export async function POST(
 
       if (verification.kind === 'verified') {
         gitlabVerifiedNote = { noteId: verification.noteId, body: verification.body };
-        gitlabVerifiedStatus = verification.status;
+        verifiedNoteStatus = verification.status;
       } else {
         // Confirmed missing. Terminalize the accepted attempt and the parent
         // atomically, then fall through to the shared failed-only effects.
@@ -1561,10 +1567,11 @@ export async function POST(
           });
         }
 
-        logExceptInTest('[code-review-status] code_review_gitlab_summary_missing', {
+        logCodeReviewPublicationOutcome({
+          provider: 'gitlab',
+          status: 'missing',
           reviewId,
           attemptId: preUpdateAttemptId,
-          terminalReason: missingReason,
         });
 
         status = 'failed';
@@ -1835,15 +1842,34 @@ export async function POST(
       });
     }
 
+    /**
+     * Records one provider publication outcome and logs it once. The database
+     * write is a compare-and-set on a null publication status, so a redelivery
+     * that finds a stored outcome emits no second event. Recording is
+     * best-effort and never changes the callback result.
+     */
     const recordPublication = async (
       attemptId: string,
-      observation: CodeReviewPublicationObservation
+      provider: string,
+      observation: CodeReviewPublicationObservation,
+      reason?: string
     ): Promise<void> => {
+      if (!isCodeReviewPublicationProvider(provider)) return;
       try {
-        await recordCodeReviewAttemptPublicationStatus(
+        const status = classifyCodeReviewPublication(observation);
+        const result = await recordCodeReviewAttemptPublicationStatus(attemptId, status);
+        // Either non-failure result means an outcome is stored; only the first
+        // write emits an event.
+        if (result === 'write_failed') return;
+        publicationOutcomeRecorded = true;
+        if (result !== 'recorded') return;
+        logCodeReviewPublicationOutcome({
+          provider,
+          status,
+          reviewId,
           attemptId,
-          classifyCodeReviewPublication(observation)
-        );
+          ...(reason === undefined ? {} : { reason }),
+        });
       } catch {
         // Recording is best-effort; it must not change the callback result.
       }
@@ -1855,10 +1881,18 @@ export async function POST(
      */
     const recordPublicationStatus = async (
       attemptId: string,
+      provider: string,
       status: CodeReviewPublicationStatus
     ): Promise<void> => {
+      if (!isCodeReviewPublicationProvider(provider)) return;
       try {
-        await recordCodeReviewAttemptPublicationStatus(attemptId, status);
+        const result = await recordCodeReviewAttemptPublicationStatus(attemptId, status);
+        // Either non-failure result means an outcome is stored; only the first
+        // write emits an event.
+        if (result === 'write_failed') return;
+        publicationOutcomeRecorded = true;
+        if (result !== 'recorded') return;
+        logCodeReviewPublicationOutcome({ provider, status, reviewId, attemptId });
       } catch {
         // Recording is best-effort; it must not change the callback result.
       }
@@ -2228,9 +2262,15 @@ export async function POST(
         });
         publicationWriteFailed = publicationResult === 'write_failed';
       } else if (!shouldPublishToProvider) {
-        await recordPublication(attempt.id, { kind: 'not_applicable' });
+        await recordPublication(attempt.id, review.platform, { kind: 'not_applicable' });
       } else if (!integration) {
-        await recordPublication(attempt.id, { kind: 'unknown' });
+        await recordPublication(attempt.id, review.platform, { kind: 'unknown' });
+      } else if (review.platform === PLATFORM.GITLAB && verifiedNoteStatus !== null) {
+        // The verifier classified this note before the completion claim, so the
+        // outcome is known without any provider call. Record it here, before
+        // the optional token lookup, reaction, billing notice and footer, so a
+        // later failure cannot replace a known outcome with `unknown`.
+        await recordPublicationStatus(attempt.id, 'gitlab', verifiedNoteStatus);
       }
     }
 
@@ -2491,6 +2531,29 @@ export async function POST(
                   providerReview.gitlab_instance_url
                 ));
 
+              // A verified outcome was recorded right after the completion
+              // claim. An attempt without a verdict needs one note lookup to
+              // classify; record it before the optional reaction and footer so
+              // a later failure cannot replace a present note's outcome with
+              // `unknown`.
+              let observedNote = gitlabVerifiedNote;
+              if (status === 'completed' && verifiedNoteStatus === null) {
+                observedNote =
+                  gitlabVerifiedNote ??
+                  (await findKiloReviewNote(
+                    accessToken,
+                    review.repo_full_name,
+                    review.pr_number,
+                    instanceUrl
+                  ));
+                await recordPublication(attempt.id, 'gitlab', {
+                  kind: 'summary',
+                  summaryBody: observedNote?.body ?? null,
+                  previousSummaryBody: review.previous_summary_body,
+                  previousSummaryObserved: review.previous_summary_observed,
+                });
+              }
+
               // Reaction
               const emoji = status === 'completed' ? 'tada' : 'confused';
               await addReactionToMR(
@@ -2521,29 +2584,7 @@ export async function POST(
                 const usage = model ? { model, tokensIn, tokensOut, cachedTokens } : undefined;
                 const reviewGuidance = getReviewGuidanceFooterData(review);
 
-                // The provider verification already observed the note; reuse it
-                // rather than re-fetching. A Kilo-only or non-verified path has
-                // no observation and falls back to a fresh lookup.
-                const existing =
-                  gitlabVerifiedNote ??
-                  (await findKiloReviewNote(
-                    accessToken,
-                    review.repo_full_name,
-                    review.pr_number,
-                    instanceUrl
-                  ));
-                if (gitlabVerifiedStatus !== null) {
-                  // The verifier already classified this observation; reuse its
-                  // verdict instead of running the classification policy again.
-                  await recordPublicationStatus(attempt.id, gitlabVerifiedStatus);
-                } else {
-                  await recordPublication(attempt.id, {
-                    kind: 'summary',
-                    summaryBody: existing?.body ?? null,
-                    previousSummaryBody: review.previous_summary_body,
-                    previousSummaryObserved: review.previous_summary_observed,
-                  });
-                }
+                const existing = observedNote;
                 if (existing) {
                   // Inject the code-owned Council Review section first (no-op for non-council),
                   // then history + footer, so the whole note updates in a single PUT.
@@ -2576,7 +2617,15 @@ export async function POST(
               }
             } else if (platform === PLATFORM.BITBUCKET) {
               if (status === 'completed') {
-                await recordPublication(attempt.id, { kind: 'unknown' });
+                // Bitbucket's summary write happens in the sandbox CLI and the
+                // web has no verified read of it, so the attempt stays
+                // deliberately unknown rather than guessed.
+                await recordPublication(
+                  attempt.id,
+                  'bitbucket',
+                  { kind: 'unknown' },
+                  CODE_REVIEW_PUBLICATION_REASONS.VerificationUnsupported
+                );
               }
               logExceptInTest(
                 '[code-review-status] Skipping deferred Bitbucket provider completion actions',
@@ -2584,8 +2633,19 @@ export async function POST(
               );
             }
           } catch (postCompletionError) {
-            if (status === 'completed' && review.platform !== PLATFORM.GITHUB) {
-              await recordPublication(attempt.id, { kind: 'unknown' });
+            if (
+              status === 'completed' &&
+              review.platform !== PLATFORM.GITHUB &&
+              !publicationOutcomeRecorded
+            ) {
+              await recordPublication(
+                attempt.id,
+                review.platform,
+                { kind: 'unknown' },
+                review.platform === PLATFORM.BITBUCKET
+                  ? CODE_REVIEW_PUBLICATION_REASONS.VerificationUnsupported
+                  : undefined
+              );
             }
             // Non-blocking - log but don't fail the callback
             logExceptInTest(

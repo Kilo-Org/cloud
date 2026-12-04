@@ -1248,12 +1248,14 @@ export async function claimCodeReviewAttemptPublicationOutcome(params: {
   }
 }
 
+export type RecordPublicationStatusResult = 'recorded' | 'already_recorded' | 'write_failed';
+
 export async function recordCodeReviewAttemptPublicationStatus(
   attemptId: string,
   status: CodeReviewPublicationStatus
-): Promise<void> {
+): Promise<RecordPublicationStatusResult> {
   try {
-    await db
+    const recorded = await db
       .update(cloud_agent_code_review_attempts)
       .set({
         publication_status: status,
@@ -1264,7 +1266,13 @@ export async function recordCodeReviewAttemptPublicationStatus(
           eq(cloud_agent_code_review_attempts.id, attemptId),
           isNull(cloud_agent_code_review_attempts.publication_status)
         )
-      );
+      )
+      .returning({ id: cloud_agent_code_review_attempts.id });
+
+    if (recorded.length > 0) return 'recorded';
+
+    const stored = await getCodeReviewAttemptPublicationStatus(attemptId);
+    return stored !== null ? 'already_recorded' : 'write_failed';
   } catch (error) {
     logExceptInTest('[code-review] Failed to record attempt publication status', {
       attemptId,
@@ -1275,6 +1283,7 @@ export async function recordCodeReviewAttemptPublicationStatus(
       tags: { operation: 'recordCodeReviewAttemptPublicationStatus' },
       extra: { attemptId, status },
     });
+    return 'write_failed';
   }
 }
 

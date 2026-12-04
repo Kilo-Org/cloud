@@ -554,6 +554,18 @@ describe('AI Adoption Calculations', () => {
       expect(timeseries[0].frequency).toBeGreaterThan(0);
     });
 
+    it('keeps the last day when the range ends on an hour inside it', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-11-26T10:00:00.000Z',
+        '2026-12-03T10:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.at(-1)?.datetime).toBe('2026-12-03T10:00:00.000Z');
+      expect(timeseries.at(-1)?.frequency).toBeGreaterThan(0);
+    });
+
     it('gives a day without member activity null scores instead of zeros', () => {
       const { timeseries } = generateDailyTimeseries(
         '2026-12-01T00:00:00.000Z',

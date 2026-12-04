@@ -307,9 +307,12 @@ export type AdoptionTimeseriesPoint = {
   coverage: number | null;
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * One point per day, a day apart from `startDate`, before the exclusive
- * `endDate`: a range ending at midnight does not add the next day.
+ * One point per day, a day apart from `startDate`, for each UTC day that starts
+ * before the exclusive `endDate`: a range ending at midnight does not add the
+ * next day, and a range ending later in a day keeps that day.
  */
 export function generateDailyTimeseries(
   startDate: string,
@@ -326,7 +329,7 @@ export function generateDailyTimeseries(
   const timeseries: AdoptionTimeseriesPoint[] = [];
   const currentDate = new Date(start);
 
-  while (currentDate < end) {
+  while (Math.floor(currentDate.getTime() / DAY_MS) * DAY_MS < end.getTime()) {
     const timestamp = currentDate.toISOString();
     const dateStr = currentDate.toISOString().split('T')[0];
 

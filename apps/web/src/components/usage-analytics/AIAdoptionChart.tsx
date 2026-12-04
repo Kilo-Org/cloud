@@ -32,7 +32,7 @@ import {
   Info,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { BackgroundChart, type BackgroundChartData } from './BackgroundChart';
+import { BackgroundChart } from './BackgroundChart';
 import { AIAdoptionDistribution } from './AIAdoptionDistribution';
 import { MetricDetailDrawer } from './MetricDetailDrawer';
 import { AIAdoptionEmptyState } from './AIAdoptionEmptyState';
@@ -92,33 +92,44 @@ export function AIAdoptionChart({
   );
   const hasActivity = currentScore !== null;
 
+  // The last 7 days with activity left in, so the sparklines connect across gaps.
+  const last7ScoredDays = useMemo(
+    () =>
+      chartData
+        .slice(-7)
+        .flatMap(d =>
+          d.Frequency !== null && d.Depth !== null && d.Coverage !== null && d.total !== null
+            ? [
+                {
+                  ...d,
+                  Frequency: d.Frequency,
+                  Depth: d.Depth,
+                  Coverage: d.Coverage,
+                  total: d.total,
+                },
+              ]
+            : []
+        ),
+    [chartData]
+  );
+
   // Prepare sparkline data for weekly trends
   const sparklineData = useMemo(() => {
     if (!chartData || chartData.length < 7) {
       return {
-        frequency: [[], []] as BackgroundChartData,
-        depth: [[], []] as BackgroundChartData,
-        coverage: [[], []] as BackgroundChartData,
+        frequency: [[], []] as [number[], number[]],
+        depth: [[], []] as [number[], number[]],
+        coverage: [[], []] as [number[], number[]],
       };
     }
 
-    const last7Days = chartData.slice(-7);
-
+    const timestamps = last7ScoredDays.map(d => d.timestamp);
     return {
-      frequency: [
-        last7Days.map(d => d.timestamp),
-        last7Days.map(d => d.Frequency),
-      ] satisfies BackgroundChartData,
-      depth: [
-        last7Days.map(d => d.timestamp),
-        last7Days.map(d => d.Depth),
-      ] satisfies BackgroundChartData,
-      coverage: [
-        last7Days.map(d => d.timestamp),
-        last7Days.map(d => d.Coverage),
-      ] satisfies BackgroundChartData,
+      frequency: [timestamps, last7ScoredDays.map(d => d.Frequency)] as [number[], number[]],
+      depth: [timestamps, last7ScoredDays.map(d => d.Depth)] as [number[], number[]],
+      coverage: [timestamps, last7ScoredDays.map(d => d.Coverage)] as [number[], number[]],
     };
-  }, [chartData]);
+  }, [chartData, last7ScoredDays]);
 
   // Custom tooltip
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -289,6 +300,8 @@ export function AIAdoptionChart({
                     />
                     <RechartsTooltip
                       content={<CustomTooltip />}
+                      // Keeps a day without activity, whose scores are all null, so its tooltip says so.
+                      filterNull={false}
                       cursor={{ fill: 'rgba(255, 255, 255, 0.05)' }}
                     />
                     <Bar
@@ -340,8 +353,8 @@ export function AIAdoptionChart({
                   <div className="pointer-events-none">
                     <BackgroundChart
                       data={[
-                        chartData.slice(-7).map(d => d.timestamp),
-                        chartData.slice(-7).map(d => d.total),
+                        last7ScoredDays.map(d => d.timestamp),
+                        last7ScoredDays.map(d => d.total),
                       ]}
                       color="#9ca3af"
                       className="opacity-40"

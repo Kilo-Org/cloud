@@ -227,7 +227,13 @@ export function createSandboxNotificationDispatcher(options: {
       cause === 'expired'
         ? { phase: 'queue_expiry', kind: entry.notification.kind, queueWaitMs }
         : undefined,
-      cause === 'expired' || cause === 'yielded' ? 'not_attempted' : undefined
+      // A batch that sent before may have reached the receiver even if it is
+      // dropped from the queue now.
+      cause === 'expired' || cause === 'yielded'
+        ? entry.attempts > 0
+          ? 'ambiguous'
+          : 'not_attempted'
+        : undefined
     );
   }
 
@@ -416,10 +422,29 @@ export function createSandboxNotificationDispatcher(options: {
     }
   }
 
+  /**
+   * Grace yields across sessions too: when a route or outcome cannot get a lane
+   * because grace retries occupy them all, free one retry lane for it.
+   */
+  function freeRetryLane(sessionId: string) {
+    const freeing = [...active.values()].filter(running => running.yielded).length;
+    if (active.size - freeing < SANDBOX_NOTIFICATION_LIMITS.activeLanes) return;
+    for (const running of active.values()) {
+      if (running.entry.sessionId === sessionId || running.yielded) continue;
+      if (!running.entry.graceRetried) continue;
+      running.yielded = true;
+      running.controller.abort();
+      return;
+    }
+  }
+
   return {
     enqueue(sessionId: string, notification: SandboxNotification) {
       expire();
-      if (isCritical(notification)) yieldToCritical(sessionId);
+      if (isCritical(notification)) {
+        yieldToCritical(sessionId);
+        freeRetryLane(sessionId);
+      }
       const now = Date.now();
       const deadlineAt = now + options.budgetMs();
       // Pin the delivery identity at admission, so it covers the immutable

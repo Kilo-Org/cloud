@@ -126,6 +126,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   notices: 'delivery',
   org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
+  session_ingest_runtime_parents: 'expires_at',
 };
 
 let db: TestDatabase;

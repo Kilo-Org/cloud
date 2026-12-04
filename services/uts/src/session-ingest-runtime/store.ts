@@ -77,7 +77,7 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         input.workload !== 'cloud-agent-next' ||
         parent.environment !== input.environment ||
         parent.rootSessionId !== input.rootSessionId ||
-        parent.orgId !== input.orgId
+        parent.orgId !== (input.orgId?.toLowerCase() ?? null)
       ) return { outcome: 'binding_mismatch' };
       if (lock.account_status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
 

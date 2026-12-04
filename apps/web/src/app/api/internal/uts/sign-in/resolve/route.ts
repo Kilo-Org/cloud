@@ -19,7 +19,10 @@ import { getWebCopyRpId, webAccountCopyEnabled } from '@kilocode/web-shared/lib/
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { advanceUserAuthorityVersion, readUserAuthorityVersion, withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  advanceUserAuthorityVersion, credentialRemovalAuthorityEvent, enqueueUserAuthority,
+  readUserAuthorityVersion, withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, eq, ne, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -120,7 +123,18 @@ async function enrollMailbox(email: string): Promise<UtsSignInResolveResponse> {
   } catch (error) {
     if (attempted) {
       const { subject, version } = attempted;
-      await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, subject, { newerThan: version }));
+      await withWebAuthorityWriter(async tx => {
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, subject)).for('update');
+        const [live] = await tx.select({ id: methods.kilo_user_id }).from(methods).where(and(
+          eq(methods.kilo_user_id, subject), eq(methods.provider, 'email'), eq(methods.provider_account_id, email)
+        ));
+        await advanceUserAuthorityVersion(tx, subject, { newerThan: version });
+        if (!live) {
+          await enqueueUserAuthority(tx, subject, credentialRemovalAuthorityEvent(
+            { kind: 'identity', provider: 'email', provider_subject: email }, 'system:mailbox-copy'
+          ));
+        }
+      });
     }
     if (error instanceof MailboxImportRollback) return error.result;
     throw error;

@@ -130,6 +130,8 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
   }
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  if (input.ceremony === 'registration' && live.importedAt !== null)
+    return { outcome: 'account_managed_by_web' };
   const credentials = await tx
     .select({
       credentialId: p.credentialId,

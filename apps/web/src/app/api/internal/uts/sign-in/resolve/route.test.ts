@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import { kilocode_users, user_auth_provider, uts_web_authority_versions } from '@kilocode/db/schema';
+import { kilocode_users, user_auth_provider, uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -105,7 +105,7 @@ it('rolls back the Web method if the issuer rejects the snapshot containing it',
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
-it('queues a strictly newer Web snapshot if issuer acceptance is uncertain', async () => {
+it('queues an exact removal even when a newer snapshot cannot prove a portable primary mailbox', async () => {
   const fixture = await seed('linkedin');
   mockSend.mockResolvedValue({ status: 503, retryAfterMs: 2000, result: { outcome: 'unavailable' } });
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'retry' });
@@ -114,6 +114,13 @@ it('queues a strictly newer Web snapshot if issuer acceptance is uncertain', asy
     where: eq(uts_web_authority_versions.subject, fixture.id), columns: { source_version: true },
   });
   expect(authority?.source_version).toBeGreaterThan(attempted.source_version);
+  const removal = await db.query.uts_web_authority_outbox.findFirst({
+    where: eq(uts_web_authority_outbox.subject, fixture.id), columns: { kind: true, source_version: true, body: true },
+  });
+  expect(removal).toMatchObject({ kind: 'credential-removal', body: {
+    credential: { kind: 'identity', provider: 'email', provider_subject: fixture.email },
+  } });
+  expect(removal?.source_version).toBeGreaterThan(attempted.source_version);
   const methods = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
   expect(methods).toEqual([{ provider: 'linkedin' }]);

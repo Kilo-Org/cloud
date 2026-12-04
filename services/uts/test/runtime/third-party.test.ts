@@ -299,7 +299,7 @@ it('allows device authorization only for declared clients when enabled and discl
     clients: thirdPartyClients(resolverDeps(store.access, async () => Response.json(metadata))), store: store.access,
   } });
   const start = () => pageForm('/device_authorization', { client_id: CLIENT_ID, scope: KILO_MCP_CATALOG_READ_SCOPE });
-  expect((await handleDeviceAuthorization(start(), base)).status).toBe(401);
+  expect(await (await handleDeviceAuthorization(start(), base)).json()).toMatchObject({ error: 'unauthorized_client' });
   expect(await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()).toMatchObject({ error: 'unauthorized_client' });
   const deps = fixture(deviceClient);
   const issued = DeviceAuthorizationResponseSchema.parse(await (await handleDeviceAuthorization(start(), deps)).json());

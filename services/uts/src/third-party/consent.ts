@@ -8,7 +8,7 @@ import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readForm } from '../oauth/params';
 import type { FeedPublish } from '../revocation/publish';
-import { type ScopeRegistry, orgScopeRefusal } from '../scopes/policy';
+import { type ScopeRegistry, accountOnlyRefusal, orgScopeRefusal } from '../scopes/policy';
 import { returnPathOf, signInChoices, type SignInMethods } from '../signin/flows';
 import {
   type AppListing,
@@ -196,6 +196,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return { status: 'denied' };
     }
     const orgId = selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
+    if (deps.organizationPickerEnabled === true && (
+      accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
+      (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null)
+    )) {
+      return { status: 'denied' };
+    }
     const ticked = new Set(form.params.all('consent'));
     if (
       decision.status !== 'present' ||

@@ -29,8 +29,11 @@ export async function resolveDeviceClient(
   clientId: string,
   address: string | null
 ) {
-  const resolved = await clients?.(clientId, address);
-  switch (resolved?.kind) {
+  if (clients === undefined) {
+    return oauthError('unauthorized_client', 400, 'this endpoint serves first-party clients only');
+  }
+  const resolved = await clients(clientId, address);
+  switch (resolved.kind) {
     case 'client':
       return resolved.client.deviceGrant
         ? resolved.client

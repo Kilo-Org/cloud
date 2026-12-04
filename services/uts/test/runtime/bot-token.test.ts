@@ -185,10 +185,12 @@ async function receiverVerifiers() {
 }
 
 const RELEASE_SMOKE_ORG = '94908d9b-0be2-42f3-9359-c85a5f63e577';
+const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
 
 it.each([
   ['ci-kilocode-docs-sync', ORG, 600],
   ['ci-kilocode-release-smoke', RELEASE_SMOKE_ORG, 1800],
+  ['ci-kilo-bench-eval', BENCH_ORG, 3600],
 ])('mints for the pinned %s payer', async (workload, org, ttl) => {
   const account = `bot-ci-${org}`;
   const store = recordingStore();
@@ -196,6 +198,7 @@ it.each([
     {
       CI_BOT_PAYER_ORGANIZATION_ID: ORG,
       RELEASE_SMOKE_PAYER_ORGANIZATION_ID: RELEASE_SMOKE_ORG,
+      BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
       BOT_TOKEN_POLICIES: JSON.stringify([
         {
           workload,
@@ -246,7 +249,7 @@ it.each([
 
 it.each([
   [ORG, 1800],
-  [RELEASE_SMOKE_ORG, 1801],
+  [RELEASE_SMOKE_ORG, 3601],
 ])('refuses release smoke outside its fixture payer or token lifetime', (org, lifetimeSeconds) => {
   const policies = botTokenPolicies(
     {
@@ -265,6 +268,39 @@ it.each([
     utsScopeEntry
   );
   expect(policies.status).toBe('misconfigured');
+});
+
+it('admits the bench payer at the CI bot route, and hides it without it', async () => {
+  const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
+  const options = {
+    authorizationHandoff: null,
+    signer: unexpectedSigner,
+    scopes: utsScopeEntry,
+    recordingMailer: null,
+    serviceTokens: callers.serviceTokens,
+    botTokenCallers: callers.botTokenCallers,
+    metadataFetcher: async () => {
+      throw new Error('unexpected metadata fetch');
+    },
+    stsCallers: null,
+  };
+  const token = await stsToken('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE);
+  const provision = (target: typeof env, organizationId: string) =>
+    handleRequest(
+      new Request(`${config.endpoints.issuer}${UTS_CI_BOT_ACCOUNT_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ organizationId }),
+      }),
+      target,
+      createExecutionContext(),
+      options
+    );
+  const benchEnv = { ...env, BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG };
+  // The test identity store points at an unreachable database: admission shows as 503, never 403.
+  expect((await provision(benchEnv, BENCH_ORG)).status).toBe(503);
+  expect((await provision(env, BENCH_ORG)).status).toBe(404);
+  expect((await provision(benchEnv, ORG)).status).toBe(403);
 });
 
 describe('the bot-token mint', () => {

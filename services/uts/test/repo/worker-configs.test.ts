@@ -958,6 +958,7 @@ describe('the UTS configs themselves', () => {
             BOT_TOKEN_POLICIES: z.string().optional(),
             CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
             RELEASE_SMOKE_PAYER_ORGANIZATION_ID: z.string().optional(),
+            BENCH_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })

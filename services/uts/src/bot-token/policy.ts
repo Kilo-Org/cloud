@@ -1,4 +1,5 @@
 import {
+  BENCH_CI_BOT_WORKLOAD_PREFIX,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
@@ -52,15 +53,20 @@ function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
   ciPayer: string | undefined,
   smokePayer: string | undefined,
+  benchPayer: string | undefined,
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
+  if (benchPayer !== undefined && (benchPayer === ciPayer || benchPayer === smokePayer)) {
+    problems.push('the bench payer must differ from the CI and release-smoke payers');
+  }
   const ciWorkloads = new Set<string>();
   for (const policy of policies) {
     const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
     if (isCiWorkload || policy.account.startsWith('bot-ci-')) {
       const releaseSmoke = policy.workload === RELEASE_SMOKE_WORKLOAD;
-      const payerOrganizationId = releaseSmoke ? smokePayer : ciPayer;
+      const bench = policy.workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX);
+      const payerOrganizationId = releaseSmoke ? smokePayer : bench ? benchPayer : ciPayer;
       if (
         !isCiWorkload ||
         ciWorkloads.has(policy.workload) ||
@@ -117,7 +123,10 @@ export type BotTokenPolicies =
 export function botTokenPolicies(
   env: Pick<
     Env,
-    'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID' | 'RELEASE_SMOKE_PAYER_ORGANIZATION_ID'
+    | 'BOT_TOKEN_POLICIES'
+    | 'CI_BOT_PAYER_ORGANIZATION_ID'
+    | 'RELEASE_SMOKE_PAYER_ORGANIZATION_ID'
+    | 'BENCH_BOT_PAYER_ORGANIZATION_ID'
   >,
   scopes: ScopeRegistry
 ): BotTokenPolicies {
@@ -141,6 +150,7 @@ export function botTokenPolicies(
     parsed.data,
     env.CI_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
     env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID?.toLowerCase(),
+    env.BENCH_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
     scopes
   );
   return problems.length === 0

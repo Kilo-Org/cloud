@@ -22,6 +22,27 @@ const load = (value: unknown) =>
     utsScopeEntry
   );
 
+const CI_ORG = '1944703b-ea86-4f97-849a-64364a7f21e7';
+const SMOKE_ORG = '94908d9b-0be2-42f3-9359-c85a5f63e577';
+const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
+
+const ciPolicy = (workload: string, org: string, lifetimeSeconds = 3600) => ({
+  workload,
+  account: `bot-ci-${org}`,
+  org,
+  scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+  lifetimeSeconds,
+});
+
+const loadWith = (value: unknown, payers: Record<string, string> = {}) =>
+  botTokenPolicies(
+    {
+      ...payers,
+      BOT_TOKEN_POLICIES: typeof value === 'string' ? value : JSON.stringify(value),
+    },
+    utsScopeEntry
+  );
+
 describe('bot-token policies', () => {
   it('stay off without the var, with an empty var and with an empty list', () => {
     expect(botTokenPolicies({}, utsScopeEntry)).toEqual({ status: 'off' });
@@ -110,5 +131,70 @@ describe('bot-token policies', () => {
     expect(botTokenLifetimeSeconds(parsed, gateway)).toBe(3600);
     expect(botTokenLifetimeSeconds(parsed, organizations)).toBe(600);
     expect(botTokenLifetimeSeconds({ ...parsed, lifetimeSeconds: 300 }, organizations)).toBe(300);
+  });
+
+  it('admit every new CI workload at the one-hour ceiling, and nothing longer', () => {
+    const payers = {
+      CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+      RELEASE_SMOKE_PAYER_ORGANIZATION_ID: SMOKE_ORG,
+      BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
+    };
+    for (const workload of [
+      'ci-kilocode-publish-version',
+      'ci-kilo-bench-eval',
+      'ci-kilo-bench-deepswe',
+      'ci-kilo-bench-frontier',
+      'ci-kilo-bench-smoke',
+      'ci-handbook-weekly-digest',
+      'ci-handbook-kilo-review',
+    ]) {
+      const org = workload.startsWith('ci-kilo-bench-') ? BENCH_ORG : CI_ORG;
+      expect(loadWith([ciPolicy(workload, org)], payers)).toMatchObject({ status: 'on' });
+      expect(loadWith([ciPolicy(workload, org, 3601)], payers).status).toBe('misconfigured');
+    }
+  });
+
+  it('bill the bench payer, refusing one that reuses the CI or release-smoke payer', () => {
+    const benchFor = (org: string) => [ciPolicy('ci-kilo-bench-eval', org)];
+    expect(
+      loadWith(benchFor(BENCH_ORG), {
+        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+        RELEASE_SMOKE_PAYER_ORGANIZATION_ID: SMOKE_ORG,
+        BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
+      })
+    ).toMatchObject({ status: 'on' });
+    for (const payer of [CI_ORG, SMOKE_ORG]) {
+      expect(
+        loadWith(benchFor(payer), {
+          CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+          RELEASE_SMOKE_PAYER_ORGANIZATION_ID: SMOKE_ORG,
+          BENCH_BOT_PAYER_ORGANIZATION_ID: payer,
+        }).status
+      ).toBe('misconfigured');
+    }
+  });
+
+  it('refuse a bench policy without a bench payer, leaving others unchanged', () => {
+    expect(
+      loadWith([ciPolicy('ci-kilo-bench-eval', BENCH_ORG)], {
+        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+      }).status
+    ).toBe('misconfigured');
+    expect(loadWith([policy], { BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG })).toEqual({
+      status: 'on',
+      policies: [policy],
+    });
+    expect(
+      loadWith([ciPolicy('ci-kilocode-docs-sync', CI_ORG, 600)], {
+        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+        BENCH_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+      }).status
+    ).toBe('misconfigured');
+    expect(
+      loadWith([ciPolicy('ci-kilocode-docs-sync', CI_ORG, 600)], {
+        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+        BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
+      })
+    ).toMatchObject({ status: 'on' });
   });
 });

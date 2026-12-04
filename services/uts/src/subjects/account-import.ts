@@ -570,13 +570,11 @@ export async function importAccountRows(
         );
       if (!current) throw INACTIVE_IMPORT;
       if (mailbox) {
-        await tx
-          .insert(proof)
-          .values({
-            accountId: subject,
-            emailVersion: current.version,
-            mailboxFingerprint: fingerprint,
-          });
+        await tx.insert(proof).values({
+          accountId: subject,
+          emailVersion: current.version,
+          mailboxFingerprint: fingerprint,
+        });
         return { outcome: 'imported_mailbox' };
       }
     }

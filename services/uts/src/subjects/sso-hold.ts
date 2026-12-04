@@ -145,17 +145,15 @@ export async function applyOrganizationAuthorityHold(
           throw new HoldRefusal('policy_conflict');
         const operationId = crypto.randomUUID();
         if (await ssoReceiptExists(tx, operationId, null)) throw new HoldRefusal('intent_conflict');
-        await tx
-          .insert(holds)
-          .values({
-            intentId,
-            orgId,
-            predecessorVersion: String(version),
-            operationId,
-            effect,
-            batchDigest: Buffer.from(digest, 'hex'),
-            state: 'prepared',
-          });
+        await tx.insert(holds).values({
+          intentId,
+          orgId,
+          predecessorVersion: String(version),
+          operationId,
+          effect,
+          batchDigest: Buffer.from(digest, 'hex'),
+          state: 'prepared',
+        });
         if (domains.length !== 0)
           await tx.insert(reservations).values(domains.map(domain => ({ domain, intentId })));
         if (!(await ready(tx, environment))) throw new HoldRefusal('heartbeat_stale');

@@ -2660,10 +2660,14 @@ To refresh an **unapplied** baseline after the legacy chain changes, replay only
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
 Use Kit `pull` with the `uts` and `uts_read` schemas, leaving rolling children out, and reconcile
 the typed schema with that catalog. Replace the unshipped reference artifacts with a fresh
-`generate --name=baseline`, then run
+`generate --name=baseline`. Keep any later snapshot at the journal entry that actually changes
+those tables; do not add generated SQL for a change that the journal already applies. Remove
+the superseded, unapplied marker and run
 `pnpm exec tsx scripts/create-drizzle-baseline.ts > migrations/<final-number>_drizzle_baseline.sql`.
-The marker number must be higher than every legacy migration. Run the PostgreSQL and migration
-gate tests before shipping. Once applied, change the schema only through post-baseline files.
+Land the legacy chain before shipping the marker. If another numbered migration lands before the
+marker is applied, refresh the marker so it follows and pins the new legacy tip. A checkout with
+a stale legacy prefix refuses to apply. Once the marker is applied, add new migrations only to
+the Drizzle journal. Run the PostgreSQL and migration gate tests before shipping.
 
 An operator runs the migrator (design section 5.2): a break-glass read of the admin login's password
 from `/admin/identity-store`, approved by a secret admin, and a run that raises the same alert as
@@ -2708,43 +2712,54 @@ The second command is a dry run. Dry run and apply both require the exact ordere
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
 An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
 migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
-unless that repository's `main` is the checkout's commit. Both are checked again under the lock,
-right before the first write, so a refusal leaves the ledger unchanged.
+unless that repository's `main` still carries the files this run applies, byte for byte, and adds
+no migration that sorts before one of them (a newer migration on `main` waits for its own run).
+Both are checked again under the lock, right before the first write, so a refusal leaves the
+ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
 
 #### Production migrations from CI
 
-The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`) is
-the operator machine for production. It runs only by manual dispatch on `main`; no deploy or
-push workflow runs it.
+The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
+applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
+`uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
+commit's migrations are applied before CI reports success. The production deploy
+(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
+commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
+failed apply fails CI, and with it the deploy.
 
-- `mode: status` prints each migration on `main` as `applied <name>` or `pending <name>`, read-only.
-- `mode: apply` with `expect_top: <name>` and `window_end: <YYYY-MM-DDTHH:MMZ>` applies
-  exactly the next pending migration, named `NNNN_name` or `drizzle/NNNN_name`.
-  The run refuses before writing when `window_end` has passed or is more than 20 minutes after the
-  dispatch, when it is a rerun (a new window needs a new dispatch), or when `main` has moved past
-  the dispatched commit. The launcher waits for the migration lock only until `window_end`, and
-  checks the window and `main` again under the lock, right before it writes; any refusal leaves
-  the ledger unchanged. The launcher checks the whole ledger but caps the apply at the named
-  file. The checkout's files are not moved or changed.
-- CI does not limit a window to one apply. The operator dispatches one migration per recorded
-  window, in order.
+- `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
+  read-only.
+- `mode: apply` (what the CI call runs) applies every pending migration in order, each in its own
+  transaction, and stops at the first failure; the migrations already committed stay applied.
+  `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
+  launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
+  it, and fetches `main`. It refuses without writing if the checkout no longer matches an exact
+  prefix of main's migration history; later Drizzle entries wait for their own run. A refusal is
+  retried once. The run succeeds only when the status reports nothing pending and verifies every
+  applied checksum against this checkout.
+
+Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
+ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy
+(`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
+its migrations are already applied.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
-deployments from `main` only and has no required reviewers. The decision to run is the operator's
-dispatch inside an approved migration window, in place of the secret admin's approval of a manual
-break-glass read.
-The job installs the committed target (`production-migration-target.json`, pinning the project
-reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA file
-`services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies the
-pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+deployments from `main` only and has no required reviewers. The `build` job installs the
+launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
+nothing. It installs the committed target (`production-migration-target.json`,
+pinning the project reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA
+file `services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies
+the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 `scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
 `scripts/migrate.sh`; it never prints either.
 
 The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
 as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
 production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
-password changes. The runner must reach the session pooler on port 5432: the job checks this before
-it reads the password.
+password changes. The policy admits a `push` to `main` and a manual dispatch on `main`; land the
+policy change and its STS deployment before this workflow change (merge it first, wait for the STS
+deploy, then merge this). The runner must reach the session pooler on port 5432: the job checks
+this before it reads the password.

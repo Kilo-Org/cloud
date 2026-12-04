@@ -86,7 +86,8 @@ describe('uts.mint_bot_token', () => {
   it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
     const org = randomUUID();
     const id = `bot-ci-${org}`;
-    const ensure = () => ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org);
+    const ensure = () =>
+      ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org);
     expect(await ensure()).toBe(true);
     expect(await ensure()).toBe(true);
     const ciInput = input(id, {
@@ -120,7 +121,9 @@ describe('uts.mint_bot_token', () => {
     const legacy = await db.connect('uts_app_b');
     await owner.query('BEGIN');
     try {
-      const { rows: [{ pid }] } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const {
+        rows: [{ pid }],
+      } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       await owner.query('SELECT uts.lock_subject($1)', [id]);
       await owner.query(
         `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
@@ -129,7 +132,9 @@ describe('uts.mint_bot_token', () => {
       );
       const results = Promise.all([
         ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org),
-        legacy.query<{ ensured: boolean }>('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org]),
+        legacy.query<{ ensured: boolean }>('SELECT uts.ensure_ci_bot_account($1) AS ensured', [
+          org,
+        ]),
       ]);
       const settled = Promise.allSettled([results]);
       try {
@@ -142,7 +147,9 @@ describe('uts.mint_bot_token', () => {
       const [current, old] = await results;
       expect(old.rows).toEqual([{ ensured: false }]);
       expect(current).toBe(false);
-      expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual([]);
+      expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual(
+        []
+      );
     } finally {
       await owner.query('ROLLBACK');
     }

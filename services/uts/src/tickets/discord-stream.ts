@@ -15,7 +15,12 @@ import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { randomCredential, sha256 } from '../token/credentials';
-import { issueDiscordStreamTicket, readDiscordStreamLink, redeemDiscordStreamTicket, registerDiscordStreamRun } from './discord-stream-store';
+import {
+  issueDiscordStreamTicket,
+  readDiscordStreamLink,
+  redeemDiscordStreamTicket,
+  registerDiscordStreamRun,
+} from './discord-stream-store';
 
 export async function handleDiscordStream(
   request: Request,
@@ -64,7 +69,9 @@ export async function handleDiscordStream(
         const ticket = `ds1.${randomCredential()}`;
         const hash = byteaParameter(await sha256(ticket));
         const accepted = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx => issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId))
+          store.transaction(tx =>
+            issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId)
+          )
         );
         return accepted ? jsonResponse({ ticket }, 200) : invalid();
       }
@@ -80,7 +87,9 @@ export async function handleDiscordStream(
         const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
         if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
         const row = await withIdentityStore(connection, ctx, store =>
-          store.transaction(tx => redeemDiscordStreamTicket(tx, environment, hash, runId, link.grantId))
+          store.transaction(tx =>
+            redeemDiscordStreamTicket(tx, environment, hash, runId, link.grantId)
+          )
         );
         return row ? jsonResponse(discordStreamTarget.parse(row), 200) : invalid();
       }

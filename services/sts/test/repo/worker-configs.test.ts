@@ -158,6 +158,21 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
+  it('deploys the ai-attribution admin receiver on the production dual credential', () => {
+    const worker = repoConfigs().find(candidate => candidate.config.name === 'kilo-ai-attribution');
+    expect(worker?.path).toBe('services/ai-attribution/wrangler.jsonc');
+    // Wrangler inherits no vars into a named environment, so the top level is production's.
+    expect(worker?.config.vars).toMatchObject({
+      ENVIRONMENT: 'production',
+      AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://ai-attribution.kiloapps.io',
+    });
+    expect(worker?.config.routes).toEqual([
+      { pattern: 'ai-attribution.kiloapps.io/*', zone_name: 'kiloapps.io' },
+    ]);
+  });
+
   it('bind STS as every worker-binding policy, unless its Worker is listed as external', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
   });

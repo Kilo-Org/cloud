@@ -1,7 +1,12 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import { accounts } from '../db/schema';
 
 /** The GitHub run a verified OIDC token came from: bounded strings from its claims. */
@@ -48,10 +53,17 @@ export function identityStoreCiTokens(store: IdentityStore): CiTokenStore {
   return {
     exchange(input) {
       return store.transaction<CiExchangeResult>(async tx => {
-        if (!Number.isInteger(input.lifetimeSeconds) || input.lifetimeSeconds < 60 ||
-          input.lifetimeSeconds > 3600 || !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope)) {
+        if (
+          !Number.isInteger(input.lifetimeSeconds) ||
+          input.lifetimeSeconds < 60 ||
+          input.lifetimeSeconds > 3600 ||
+          !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope)
+        ) {
           throw new IdentityStoreError('permanent', {
-            sqlState: '22023', constraint: undefined, table: undefined, systemCode: undefined,
+            sqlState: '22023',
+            constraint: undefined,
+            table: undefined,
+            systemCode: undefined,
           });
         }
         const { subjectTokenId, ...run } = input.run;
@@ -65,7 +77,9 @@ export function identityStoreCiTokens(store: IdentityStore): CiTokenStore {
         };
         let outcomeDetail: string | null = input.refusal;
         if (outcomeDetail === null) {
-          const [account] = await tx.select({ status: accounts.status }).from(accounts)
+          const [account] = await tx
+            .select({ status: accounts.status })
+            .from(accounts)
             .where(eq(accounts.id, input.accountId));
           if (account?.status !== 'active') outcomeDetail = 'account_inactive';
         }
@@ -78,11 +92,14 @@ export function identityStoreCiTokens(store: IdentityStore): CiTokenStore {
           outcome: tokenId === null ? 'denied' : 'success',
           outcomeDetail,
           accountId: input.accountId,
-          attributes: tokenId === null ? attributes : {
-            ...attributes,
-            tokenRefs: [tokenId],
-            tokenLifetimeSeconds: [String(input.lifetimeSeconds)],
-          },
+          attributes:
+            tokenId === null
+              ? attributes
+              : {
+                  ...attributes,
+                  tokenRefs: [tokenId],
+                  tokenLifetimeSeconds: [String(input.lifetimeSeconds)],
+                },
         });
         if (tokenId !== null) return { outcome: 'issued', tokenId };
         return { outcome: input.refusal === null ? 'account_inactive' : 'refused' };

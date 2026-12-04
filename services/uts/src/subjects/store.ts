@@ -196,7 +196,10 @@ export function identityStoreSubjects(
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       const input = {
-        environment, workload, request, rpId,
+        environment,
+        workload,
+        request,
+        rpId,
         ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
         ...(replayMode === undefined ? {} : { replayMode }),
       };

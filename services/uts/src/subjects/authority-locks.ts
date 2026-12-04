@@ -9,7 +9,9 @@ export function lockSubject(tx: UtsDb, subject: string) {
 }
 
 export function lockOrganizationAuthority(tx: UtsDb, orgId: string) {
-  return tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`);
+  return tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`
+  );
 }
 
 export async function tryLockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
@@ -31,16 +33,32 @@ export function lockSsoDomain(tx: UtsDb, domain: string, mode: 'shared' | 'exclu
 type RowLockMode = 'key share' | 'share' | 'no key update' | 'update';
 
 export function lockAccount(tx: UtsDb, id: string, mode: RowLockMode) {
-  return tx.select({ id: accounts.id, status: accounts.status }).from(accounts).where(eq(accounts.id, id)).for(mode);
+  return tx
+    .select({ id: accounts.id, status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, id))
+    .for(mode);
 }
 
-export function lockMembership(tx: UtsDb, orgId: string, accountId: string, mode: RowLockMode, filter?: SQL) {
-  return tx.select({ status: orgMemberships.status, role: orgMemberships.role }).from(orgMemberships)
-    .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId), filter)).for(mode);
+export function lockMembership(
+  tx: UtsDb,
+  orgId: string,
+  accountId: string,
+  mode: RowLockMode,
+  filter?: SQL
+) {
+  return tx
+    .select({ status: orgMemberships.status, role: orgMemberships.role })
+    .from(orgMemberships)
+    .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId), filter))
+    .for(mode);
 }
 
 export function lockSessionIngestParent(tx: UtsDb, id: string, accountId: string) {
   const parent = sessionIngestRuntimeParents;
-  return tx.select({ id: parent.id }).from(parent)
-    .where(and(eq(parent.id, id), eq(parent.accountId, accountId))).for('share');
+  return tx
+    .select({ id: parent.id })
+    .from(parent)
+    .where(and(eq(parent.id, id), eq(parent.accountId, accountId)))
+    .for('share');
 }

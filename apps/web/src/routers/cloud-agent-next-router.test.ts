@@ -2485,6 +2485,11 @@ describe('cloudAgentNextRouter.createWorktreeChat', () => {
       headersList,
       sourceKiloSessionId,
       operationKey: uuid,
+      browser: {
+        scopedUtsBrowserSession: undefined,
+        webSessionId: undefined,
+        webSessionPepper: undefined,
+      },
     });
   });
 

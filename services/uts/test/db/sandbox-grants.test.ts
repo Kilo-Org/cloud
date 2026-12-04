@@ -420,7 +420,9 @@ describe('uts.mint_sandbox_token', () => {
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
     expect(retry).toEqual(first);
     const legacy = await db.connect('uts_app_b');
-    const { rows: [old] } = await legacy.query<{ entries: unknown }>(
+    const {
+      rows: [old],
+    } = await legacy.query<{ entries: unknown }>(
       'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
       [end.environment, end.sessionId, end.authorizationId, end.allocationId]
     );

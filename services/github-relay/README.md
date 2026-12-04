@@ -237,13 +237,13 @@ root. `<relay-ip>` is the reserved address `migration-proxy-github-relay`; read 
    channel when the check fails for 5 minutes. A failed certificate renewal fails the check too.
 8. **Staging.** Merge the STS grant and proxy change; set `MIGRATION_PROXY_GITHUB_RELAY_URL`
    to `https://github-relay.kiloapps.io/migration-proxy` in the proxy's staging vars and deploy it.
-   Before the proof run, separately review and merge a staging-only re-land of the proxy CI switch
-   ([#13009](https://github.com/Kilo-Org/cloud/pull/13009) was reverted by
-   [#13033](https://github.com/Kilo-Org/cloud/pull/13033)). Run a staging migration through the
-   actual `db-gate` job in `.github/workflows/deploy-staging.yml` on `main`, the workflow pinned
-   by the `ci-db-migrate-staging` STS policy. Record the successful proxy migration and a matching
-   authenticated relay log with caller `migration-proxy`, environment `staging` and a successful
-   GitHub response. A green direct Drizzle run or a health check is not proof.
+   Before the proof run, re-land the retired staging proxy gate and its `ci-db-migrate-staging`
+   STS policy ([#13009](https://github.com/Kilo-Org/cloud/pull/13009) was reverted by
+   [#13033](https://github.com/Kilo-Org/cloud/pull/13033); both were then removed in the STS
+   Layer-2 cleanup). Run a staging migration through that `db-gate` job in
+   `.github/workflows/deploy-staging.yml` on `main`. Record the successful proxy migration and a
+   matching authenticated relay log with caller `migration-proxy`, environment `staging` and a
+   successful GitHub response. A green direct Drizzle run or a health check is not proof.
 
 ## Production
 

@@ -1,6 +1,7 @@
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   awsStackProxyEgress,
   type AwsStackProxyEgressPolicy,
@@ -44,7 +45,11 @@ function awsBuilderStartFailure(error: unknown): unknown {
   return error;
 }
 
-export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
+export function createAwsEc2BuilderLifecycle(
+  env: Env,
+  now = Date.now,
+  ctx?: SecretsExecutionContext
+) {
   const runtime = createAwsEc2RuntimeAccess(env);
   const mutations = new Map<string, Promise<void>>();
 
@@ -155,7 +160,7 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
       assertActive: () => void,
       policy: Omit<AwsStackProxyEgressPolicy, 'build'>
     ) {
-      const secret = await resolveSecret(env.NEXTAUTH_SECRET);
+      const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
       const claims = secret ? verifyRunnerCredential(launch.runner.credential, secret) : null;
       if (
         !claims ||

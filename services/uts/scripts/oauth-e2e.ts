@@ -521,7 +521,8 @@ async function main() {
       scopes: ['kilo-api:profile.read'],
       resources: null,
     });
-    if (refreshed.outcome !== 'issued') throw new Error(`timed refresh returned ${refreshed.outcome}`);
+    if (refreshed.outcome !== 'issued')
+      throw new Error(`timed refresh returned ${refreshed.outcome}`);
     statement.push(performance.now() - started);
   }
   await app.end();

@@ -24,13 +24,15 @@ function epochMillis(column: SQLWrapper) {
 }
 
 function selectEntries(db: UtsDb) {
-  return db.select({
-    kind: revocations.kind,
-    id: revocations.subjectId,
-    revoked_before: epochMillis(revocations.revokedBefore),
-    revoked_at: epochMillis(revocations.revokedAt),
-    expires_at: epochMillis(revocations.feedExpiresAt),
-  }).from(revocations);
+  return db
+    .select({
+      kind: revocations.kind,
+      id: revocations.subjectId,
+      revoked_before: epochMillis(revocations.revokedBefore),
+      revoked_at: epochMillis(revocations.revokedAt),
+      expires_at: epochMillis(revocations.feedExpiresAt),
+    })
+    .from(revocations);
 }
 
 async function orderedEntries(tx: UtsDb, where: SQL | undefined): Promise<FeedEntry[]> {
@@ -71,9 +73,7 @@ export async function readFeedEntries(
       .where(
         and(
           gt(revocations.feedExpiresAt, sql`now()`),
-          read.kind === 'recent'
-            ? gte(revocations.revokedAt, read.since.toISOString())
-            : undefined
+          read.kind === 'recent' ? gte(revocations.revokedAt, read.since.toISOString()) : undefined
         )
       )
       .limit(limit)

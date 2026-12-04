@@ -73,11 +73,8 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       const { organizationId } = input;
       addAdminAuditMetadata({ organizationId });
-      const payers = [
-        process.env.CI_BOT_PAYER_ORGANIZATION_ID,
-        process.env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID,
-      ];
-      if (!payers.some(payer => payer?.toLowerCase() === organizationId)) {
+      const payer = process.env.CI_BOT_PAYER_ORGANIZATION_ID;
+      if (payer?.toLowerCase() !== organizationId) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization is not the CI payer' });
       }
       const [organization] = await db

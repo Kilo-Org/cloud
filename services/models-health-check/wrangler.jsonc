@@ -12,7 +12,7 @@
   "observability": { "enabled": true, "traces": { "enabled": false } },
   "logpush": true,
   "vars": {
-    "MODELS_HEALTH_CHECK_ENABLED": "false",
+    "MODELS_HEALTH_CHECK_ENABLED": "true",
     "WEB_APP_ORIGIN": "https://app.kilo.ai",
   },
   "services": [

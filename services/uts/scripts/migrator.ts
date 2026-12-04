@@ -269,21 +269,13 @@ export async function applyMigrations(
   client: pg.Client,
   migrations: readonly Migration[],
   approvePending?: (names: readonly string[]) => boolean | Promise<boolean>,
-  lockDeadline?: number,
-  through?: string
+  lockDeadline?: number
 ): Promise<MigrationRun> {
   await takeLock(client, lockDeadline);
   try {
     const prefixLength = await readAppliedPrefixLength(client, migrations);
     const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
-    const end =
-      through === undefined
-        ? migrations.length
-        : migrations.findIndex(({ name }, index) => name === through && index >= prefixLength) + 1;
-    if (end === 0 && through !== undefined) {
-      throw new MigrationStateError('The selected migration is not pending');
-    }
-    const pending = migrations.slice(prefixLength, end);
+    const pending = migrations.slice(prefixLength);
     const approved = !approvePending || (await approvePending(pending.map(({ name }) => name)));
     if (!approved || pending.length === 0) {
       return { alreadyApplied, applied: [] };
@@ -319,7 +311,7 @@ export async function applyMigrations(
       }
     }
     const recorded = await recordedChecksums(client);
-    if (appliedPrefixLength(migrations, recorded) !== end) {
+    if (appliedPrefixLength(migrations, recorded) !== migrations.length) {
       throw new MigrationStateError('The migration ledger does not contain every migration');
     }
     return { alreadyApplied, applied: pending.map(({ name }) => name) };

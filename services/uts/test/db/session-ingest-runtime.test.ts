@@ -244,31 +244,55 @@ describe('uts.mint_session_ingest_runtime_token', () => {
   it.each(['parent', 'membership', 'account'] as const)(
     'matches legacy when %s authority changes while a mint is waiting',
     async authority => {
-      const parent = { id: randomUUID(), accountId: await insertAccount(ORG), orgId: ORG, root: rootSession() };
+      const parent = {
+        id: randomUUID(),
+        accountId: await insertAccount(ORG),
+        orgId: ORG,
+        root: rootSession(),
+      };
       expect(await register(parent)).toBe(true);
-      expect(await sqlStateOf(() => app.query(
-        'UPDATE uts.session_ingest_runtime_parents SET id = id WHERE id = $1', [parent.id]
-      ))).toBe('42501');
+      expect(
+        await sqlStateOf(() =>
+          app.query('UPDATE uts.session_ingest_runtime_parents SET id = id WHERE id = $1', [
+            parent.id,
+          ])
+        )
+      ).toBe('42501');
       const observer = await db.connectAsOwner();
       const legacy = await db.connect('uts_app_b');
       await owner.query('BEGIN');
       try {
-        const { rows: [{ pid }] } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const {
+          rows: [{ pid }],
+        } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         if (authority === 'parent') {
           await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]);
         } else if (authority === 'membership') {
-          await owner.query(`UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
-            WHERE org_id = $1 AND account_id = $2`, [ORG, parent.accountId]);
+          await owner.query(
+            `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
+            WHERE org_id = $1 AND account_id = $2`,
+            [ORG, parent.accountId]
+          );
         } else {
-          await owner.query(`UPDATE uts.accounts SET status = 'blocked', blocked_at = now()
-            WHERE id = $1`, [parent.accountId]);
+          await owner.query(
+            `UPDATE uts.accounts SET status = 'blocked', blocked_at = now()
+            WHERE id = $1`,
+            [parent.accountId]
+          );
         }
         const request = input(parent);
         const results = Promise.all([
           mint(request),
           legacy.query<{ outcome: string }>(
             'SELECT outcome FROM uts.mint_session_ingest_runtime_token($1,$2,$3,$4,$5,$6)',
-            [request.environment, request.workload, request.parentId, request.rootSessionId, request.orgId, request.maxLifetimeSeconds]
+            [
+              request.environment,
+              request.workload,
+              request.parentId,
+              request.rootSessionId,
+              request.orgId,
+              request.maxLifetimeSeconds,
+            ]
           ),
         ]);
         const settled = Promise.allSettled([results]);
@@ -280,7 +304,11 @@ describe('uts.mint_session_ingest_runtime_token', () => {
           await settled;
         }
         const [current, old] = await results;
-        const expected = { parent: 'parent_ended', membership: 'membership_denied', account: 'account_inactive' }[authority];
+        const expected = {
+          parent: 'parent_ended',
+          membership: 'membership_denied',
+          account: 'account_inactive',
+        }[authority];
         expect(old.rows).toEqual([{ outcome: expected }]);
         expect(current).toEqual(old.rows[0]);
       } finally {
@@ -313,11 +341,20 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       [input(parent, { workload: 'kilo-mcp' }), 'binding_mismatch'],
       [input(parent, { parentId: randomUUID() }), 'unknown_parent'],
     ] satisfies Array<[RuntimeTokenInput, string]>) {
-      const { rows: [old] } = await legacy.query<{
-        outcome: string; token_id: string | null; account_id: string | null; token_expires_at: Date | null;
+      const {
+        rows: [old],
+      } = await legacy.query<{
+        outcome: string;
+        token_id: string | null;
+        account_id: string | null;
+        token_expires_at: Date | null;
       }>('SELECT * FROM uts.mint_session_ingest_runtime_token($1,$2,$3,$4,$5,$6)', [
-        request.environment, request.workload, request.parentId, request.rootSessionId,
-        request.orgId, request.maxLifetimeSeconds,
+        request.environment,
+        request.workload,
+        request.parentId,
+        request.rootSessionId,
+        request.orgId,
+        request.maxLifetimeSeconds,
       ]);
       const current = await mint(request);
       expect(old.outcome).toBe(expected);

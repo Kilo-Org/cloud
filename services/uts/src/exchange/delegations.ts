@@ -170,7 +170,11 @@ export function runtimeDelegations(
           }
           if (!lease.tagMatches) return null;
           const issuance = await exchangeDelegated(tx, {
-            ...lease, environment, actor, clientKind: 'first_party', subjectIssuedAt: new Date(lease.subjectIssuedAt),
+            ...lease,
+            environment,
+            actor,
+            clientKind: 'first_party',
+            subjectIssuedAt: new Date(lease.subjectIssuedAt),
           });
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({

@@ -6,8 +6,20 @@ import { TestDatabase } from './harness';
 
 const expired = '11111111-1111-4111-8111-111111111111';
 const live = '22222222-2222-4222-8222-222222222222';
-const feed = { kind: 'pat', id: 'item', revokedBefore: null, revokedAt: 10, expiresAt: 20 } as const;
-const storedFeed = { kind: 'pat', id: 'item', revoked_before: null, revoked_at: 10, expires_at: 20 };
+const feed = {
+  kind: 'pat',
+  id: 'item',
+  revokedBefore: null,
+  revokedAt: 10,
+  expiresAt: 20,
+} as const;
+const storedFeed = {
+  kind: 'pat',
+  id: 'item',
+  revoked_before: null,
+  revoked_at: 10,
+  expires_at: 20,
+};
 
 async function capture(arm: 'old' | 'new') {
   const db = await TestDatabase.create();

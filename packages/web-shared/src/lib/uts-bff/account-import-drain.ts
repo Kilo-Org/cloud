@@ -157,7 +157,17 @@ export async function drainUtsAccounts(
           decision = { settlement: { status: 'pending', reason: 'stale', retryMs: backoff } };
         } else {
           const delivery = await send(source.snapshot, deadline);
-          decision = decideDelivery(delivery, backoff);
+          const { result } = delivery;
+          if (mirror && (result.outcome === 'imported' || result.outcome === 'already_imported') &&
+            result.source_version !== source.snapshot.source_version) {
+            decision = {
+              settlement: { status: 'pending', reason: 'unexpected_reply', retryMs: backoff },
+              invariantFailure: true,
+              pauseMs: backoff,
+            };
+          } else {
+            decision = decideDelivery(delivery, backoff);
+          }
           if (decision.settlement.status === 'completed' && 'mode' in source.snapshot &&
             source.snapshot.status === 'deleted') {
             decision = { settlement: { status: 'deleted', reason: 'account_deleted' } };

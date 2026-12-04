@@ -1,0 +1,99 @@
+import { randomUUID } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
+import { kilocode_users, user_auth_provider, uts_web_authority_versions } from '@kilocode/db/schema';
+import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { verifyServiceToken } from '@/lib/internal-api-auth';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import { POST } from './route';
+
+jest.mock('@/lib/internal-api-auth', () => ({
+  webStsDeployment: () => ({ environment: 'development', origin: 'http://localhost:3000' }),
+  verifyServiceToken: jest.fn(),
+}));
+const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
+  webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend }),
+}));
+
+const users: string[] = [];
+const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
+const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.resolve' };
+const call = (body: object) => POST(new Request('http://localhost:3000/api/internal/uts/sign-in/resolve', {
+  method: 'POST', body: JSON.stringify(body),
+}));
+
+beforeEach(() => {
+  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  mockSend.mockReset().mockImplementation(async snapshot => ({ status: 200, retryAfterMs: 0,
+    result: { outcome: 'imported', source_version: snapshot.source_version } }));
+});
+
+afterEach(async () => {
+  if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+  else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
+  if (users.length === 0) return;
+  await clearUtsCopyFixtures(users);
+  await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+  await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+  users.length = 0;
+});
+
+async function seed(provider: 'google' | 'linkedin') {
+  const id = randomUUID();
+  const email = `${id}@gmail.com`;
+  const subject = randomUUID();
+  users.push(id);
+  await db.insert(kilocode_users).values(defineTestUserInsert({ id, google_user_email: email }));
+  await db.insert(user_auth_provider).values({ provider, provider_account_id: subject, kilo_user_id: id, email, avatar_url: '' });
+  return { id, email, subject };
+}
+
+it('separates the collision prompt from exact provider ownership, even when email is identical', async () => {
+  const fixture = await seed('google');
+  expect(await (await call({ provider: 'google', subject: 'unlinked', emailHint: fixture.email })).json())
+    .toEqual({ outcome: 'email_in_use' });
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json())
+    .toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: fixture.id,
+    verified_identities: [expect.objectContaining({ provider: 'google', provider_subject: fixture.subject })] }));
+});
+
+it('enrolls a redeemed current mailbox without importing a LinkedIn pairwise subject', async () => {
+  const fixture = await seed('linkedin');
+  expect(await (await call({ provider: 'linkedin', subject: fixture.subject, emailHint: fixture.email })).json())
+    .toEqual({ outcome: 'email_in_use' });
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json())
+    .toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(mockSend).toHaveBeenLastCalledWith(expect.objectContaining({ app_user_id: fixture.id, verified_identities: [
+    expect.objectContaining({ provider: 'email', provider_subject: fixture.email, verified_email: fixture.email }),
+  ] }));
+  const providers = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id)).orderBy(user_auth_provider.provider);
+  expect(providers).toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
+});
+
+it('does not enroll an unconfirmed primary, even when the proof address matches it exactly', async () => {
+  const fixture = await seed('linkedin');
+  await db.insert(uts_web_authority_versions).values({ stream: 'user', subject: fixture.id,
+    source_version: 40, mailbox_unconfirmed: true });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'refused' });
+  expect(mockSend).not.toHaveBeenCalled();
+  const methods = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(methods).toEqual([{ provider: 'linkedin' }]);
+});
+
+it('does not publish an owner to a refused service caller or while disabled', async () => {
+  const fixture = await seed('google');
+  jest.mocked(verifyServiceToken).mockResolvedValueOnce({ ok: false, status: 403, error: 'insufficient_scope',
+    reason: 'scope', response: new Response(null, { status: 403 }) });
+  expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(403);
+  delete process.env.UTS_WEB_ACCOUNT_COPY;
+  expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(404);
+  expect(mockSend).not.toHaveBeenCalled();
+});

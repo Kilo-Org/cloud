@@ -6,6 +6,7 @@ import {
   uts_account_import_outbox as outbox,
   uts_account_import_checkpoint as checkpoints,
   uts_account_import_drain_state as drainState,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -22,11 +23,13 @@ import {
   scrubUtsAccountImport,
   settleUtsImport,
 } from './account-import-outbox';
+import { advanceUserAuthorityVersion, withWebAuthorityWriter } from './web-authority-outbox';
 
 const all = { mode: 'all' } as const;
 const deadline = () => AbortSignal.timeout(10_000);
 const fixtureUsers = new Set<string>();
 const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+const originalMirror = process.env.UTS_WEB_ACCOUNT_COPY;
 
 beforeEach(() => {
   process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
@@ -35,6 +38,8 @@ beforeEach(() => {
 afterEach(() => {
   if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
   else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
+  if (originalMirror === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+  else process.env.UTS_WEB_ACCOUNT_COPY = originalMirror;
 });
 
 it('does not admit an authenticated enqueue before deletion scrubbing is enabled', async () => {
@@ -65,7 +70,7 @@ async function seedAccounts(ids: string[], verified = true, database: DrizzleCon
 afterEach(async () => {
   await db
     .delete(checkpoints)
-    .where(inArray(checkpoints.scan, ['fixture', 'new-pass', 'canary-fixture']));
+    .where(inArray(checkpoints.scan, ['fixture', 'new-pass', 'canary-fixture', 'mirror:fixture']));
   await db.delete(drainState).where(eq(drainState.singleton, true));
   const subjects = await keyUtsImportSubjects([...fixtureUsers]);
   await db.delete(outbox).where(
@@ -77,6 +82,8 @@ afterEach(async () => {
   await db
     .delete(user_auth_provider)
     .where(inArray(user_auth_provider.kilo_user_id, [...fixtureUsers]));
+  await db.delete(uts_web_authority_versions)
+    .where(inArray(uts_web_authority_versions.subject, [...fixtureUsers]));
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, [...fixtureUsers]));
   fixtureUsers.clear();
 });
@@ -91,6 +98,44 @@ async function makeDue(id: string) {
     .set({ available_at: sql`now() - interval '1 second'` })
     .where(eq(outbox.user_id, id));
 }
+
+it('keeps the initial copy high-water fixed and captures a later signup outside it', async () => {
+  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  await seedAccounts(Array.from({ length: 101 }, (_, index) => `mirror-scan-${index}`));
+  const scan = { ...all, scan: 'fixture' };
+  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({ state: 'advanced', candidates: 100, queued: 100 });
+  const [before] = await db.select().from(checkpoints).where(eq(checkpoints.scan, 'mirror:fixture'));
+  await withWebAuthorityWriter(async tx => {
+    await seedAccounts(['mirror-late'], true, tx);
+    await advanceUserAuthorityVersion(tx, 'mirror-late');
+  });
+  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({ state: 'finished', candidates: 1, queued: 1 });
+  const [after] = await db.select().from(checkpoints).where(eq(checkpoints.scan, 'mirror:fixture'));
+  expect(after).toMatchObject({ high_water: before.high_water, candidate_count: 101, queued_count: 101 });
+  const [late] = await db.select().from(outbox).where(eq(outbox.user_id, 'mirror-late'));
+  expect(late.status).toBe('pending');
+  expect(late.source_version).toBeGreaterThan(0);
+});
+
+it('does not settle a versioned copy from a mismatched success receipt', async () => {
+  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  const userId = 'mirror-receipt';
+  await withWebAuthorityWriter(async tx => {
+    await seedAccounts([userId], true, tx);
+    await advanceUserAuthorityVersion(tx, userId);
+  });
+  const scope = { mode: 'canary', userId } as const;
+  const send: SendUtsImport = async snapshot => ({
+    result: { outcome: 'already_imported', source_version: snapshot.source_version - 1 },
+    retryAfterMs: 0,
+    status: 200,
+  });
+  expect(await drainUtsAccounts(scope, send, deadline())).toMatchObject({
+    claimed_count: 1, completed_count: 0, invariant_failure_count: 1,
+  });
+  const [record] = await db.select().from(outbox).where(eq(outbox.user_id, userId));
+  expect(record).toMatchObject({ status: 'pending', last_outcome: 'unexpected_reply' });
+});
 
 it('advances independent bounded dry and real scans, and resumes using the committed keyset', async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `scan-${String(index).padStart(3, '0')}`);

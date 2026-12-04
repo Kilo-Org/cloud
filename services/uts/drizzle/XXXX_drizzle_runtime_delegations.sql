@@ -2,23 +2,6 @@ SET LOCAL ROLE uts_owner;
 
 GRANT SELECT (subject, state) ON uts.authority_holds TO uts_app;
 GRANT UPDATE (denied_audited_at) ON uts.refresh_grants TO uts_app;
-
--- Row locks need UPDATE privilege; none of these identifiers may change under an app login.
-GRANT UPDATE (id) ON uts.accounts, uts.sso_connections TO uts_app;
-GRANT UPDATE (account_id) ON uts.org_memberships TO uts_app;
-CREATE TRIGGER account_runtime_lock_only
-BEFORE UPDATE OF id ON uts.accounts
-FOR EACH ROW WHEN (current_user <> 'uts_owner')
-EXECUTE FUNCTION uts.deny_runtime_lock_column_update();
-CREATE TRIGGER sso_connection_runtime_lock_only
-BEFORE UPDATE OF id ON uts.sso_connections
-FOR EACH ROW WHEN (current_user <> 'uts_owner')
-EXECUTE FUNCTION uts.deny_runtime_lock_column_update();
-CREATE TRIGGER org_membership_runtime_lock_only
-BEFORE UPDATE OF account_id ON uts.org_memberships
-FOR EACH ROW WHEN (current_user <> 'uts_owner')
-EXECUTE FUNCTION uts.deny_runtime_lock_column_update();
-
 GRANT SELECT, INSERT, DELETE ON uts.runtime_delegations TO uts_app;
 GRANT SELECT (pepper_tag), INSERT (id, environment, work_grant_id, launch_scope, launch_issued_at,
   launch_kid, deadline, pepper_generation, pepper_tag, automation_source), UPDATE (revoked_at)

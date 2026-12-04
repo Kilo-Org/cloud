@@ -406,7 +406,10 @@ export class InstallationLookupService {
    */
   async findInstallationForRepositoryId(
     params: FindInstallationForRepositoryIdParams
-  ): Promise<InstallationLookupResult> {
+  ): Promise<
+    | (InstallationLookupSuccess & { permissions?: Record<string, unknown> | null })
+    | InstallationLookupFailure
+  > {
     if (!this.isConfigured()) return { success: false, reason: 'database_not_configured' };
     if (params.orgId !== undefined && !z.string().uuid().safeParse(params.orgId).success) {
       return { success: false, reason: 'invalid_org_id' };
@@ -450,6 +453,7 @@ export class InstallationLookupService {
       installationId: selected.data.platform_installation_id,
       accountLogin: selected.data.platform_account_login ?? '',
       githubAppType: selected.data.github_app_type ?? 'standard',
+      permissions: selected.data.permissions,
     };
   }
 

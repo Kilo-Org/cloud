@@ -7,6 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
+import type * as GitHubTokenServiceModule from './github-token-service.js';
 
 const mocks = vi.hoisted(() => ({
   installation: vi.fn(),
@@ -25,13 +26,20 @@ vi.mock('./installation-lookup-service.js', () => ({
     findManagedInstallationForRepo = mocks.installation;
   },
 }));
-vi.mock('./github-token-service.js', () => ({
-  GitHubTokenService: class {
-    async getTokenForRepo() {
-      return 'synthetic-installation-token';
-    }
-  },
-}));
+vi.mock('./github-token-service.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubTokenServiceModule>();
+  return {
+    ...actual,
+    GitHubTokenService: class extends actual.GitHubTokenService {
+      override async getTokenForRepo() {
+        return 'synthetic-installation-token';
+      }
+      override async getRepositoryOnlyToken() {
+        return 'synthetic-installation-token';
+      }
+    },
+  };
+});
 vi.mock('@cloudflare/sandbox', () => ({ Sandbox: class {}, ContainerProxy: class {} }));
 vi.mock('../../cloud-agent-next/node_modules/@cloudflare/sandbox/dist/index.js', () => ({
   Sandbox: class {},
@@ -254,7 +262,7 @@ describe.skipIf(!databaseUrl)(
       if (!issued.success) throw new Error('Expected legacy issuance');
       expect(issued.capability).toMatch(/^kgh2\./);
       expect((await proxyRequest(issued.capability)).status).toBe(200);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${token}`);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
     });
 
     it('injects the decrypted credential only into the admitted upstream request', async () => {
@@ -413,7 +421,7 @@ describe.skipIf(!databaseUrl)(
       expect(redemption).toMatchObject({
         success: true,
         source: 'user',
-        authorization: `Bearer ${nextToken}`,
+        authorization: `Bearer ${scopedToken}`,
       });
       expect(
         (
@@ -425,7 +433,7 @@ describe.skipIf(!databaseUrl)(
         ).ok
       ).toBe(true);
       expect(upstreamRequests).toHaveLength(1);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${nextToken}`);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
     });
 
     it('does not remove a replacement through a stale disconnect', async () => {

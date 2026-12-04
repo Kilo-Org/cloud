@@ -7,13 +7,15 @@ import type {
   GetCloudAgentAuthForRepoParams,
   GetCloudAgentAuthForRepoResult,
   GetCloudAgentAuthForRepoSuccess,
+  PinnedGitHubUserAuthorization,
+  RedeemGitHubSessionCapabilityFailureReason,
   RedeemGitHubSessionCapabilityParams,
   RedeemGitHubSessionCapabilityResult,
 } from './index.js';
+import { authorizeLegacyGitHubGraphql } from './github-legacy-graphql.js';
 import { validateLegacyGitHubRequest } from './github-legacy-policy.js';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
-
 const GITHUB_REPOSITORY_METADATA_MAX_BYTES = 64 * 1024;
 const GITHUB_REPOSITORY_METADATA_TIMEOUT_MS = 10_000;
 const GitHubRepositoryMetadataSchema = z.object({
@@ -65,12 +67,34 @@ export async function verifyLegacyGitHubRepositoryId(
   return null;
 }
 
+type ScopeLegacyUserTokenParams = {
+  token: string;
+  owner: string;
+  repo: string;
+  installationId: string;
+  appType: 'standard' | 'lite';
+  installationPermissions?: Record<string, unknown> | null;
+  expectedRepositoryId?: number;
+  expectedRepositoryNodeIds?: readonly string[];
+};
 type LegacyAuthorizationDeps = {
   resolveAuth: (params: GetCloudAgentAuthForRepoParams) => Promise<GetCloudAgentAuthForRepoResult>;
   resolveUserAuth: (
     params: GetCloudAgentAuthForRepoParams & { strictRepositoryLookup?: true }
-  ) => Promise<GetCloudAgentAuthForRepoResult | null>;
+  ) => Promise<PinnedGitHubUserAuthorization | null>;
   selectUserAuthorization: GitHubUserAuthorizationService['selectUserAuthorization'];
+  scopeUserToken: (
+    params: ScopeLegacyUserTokenParams
+  ) => Promise<
+    | { success: true; token: string }
+    | { success: false; reason: RedeemGitHubSessionCapabilityFailureReason }
+  >;
+  verifyRepositoryNodeIds: (params: {
+    token: string;
+    owner: string;
+    repo: string;
+    expectedRepositoryNodeIds: readonly string[];
+  }) => Promise<'source_unavailable' | 'repository_mismatch' | null>;
   matchesIdentity: (
     identity: GitHubSessionIdentity,
     auth: GetCloudAgentAuthForRepoSuccess
@@ -78,7 +102,7 @@ type LegacyAuthorizationDeps = {
   formatAuthorization: (url: string, token: string) => string;
 };
 
-/** Retains the authorization policy of existing container-bound workspaces. */
+/** Authorizes container-bound kgh2 capabilities with repository-scoped credentials and GraphQL filtering. */
 export async function redeemLegacyGitHubCapability(
   params: RedeemGitHubSessionCapabilityParams,
   claims: Extract<GitHubSessionCapabilityClaims, { version: 2 }>,
@@ -105,7 +129,7 @@ export async function redeemLegacyGitHubCapability(
     };
   }
 
-  let auth: GetCloudAgentAuthForRepoResult | null;
+  let auth: PinnedGitHubUserAuthorization | GetCloudAgentAuthForRepoResult | null;
   if (claims.source === 'user') {
     try {
       auth = await deps.resolveUserAuth({
@@ -138,6 +162,8 @@ export async function redeemLegacyGitHubCapability(
 
   let token = auth.githubToken;
   let source = auth.source;
+  let credentialSource: 'github_app' | 'provided_token' | undefined =
+    'credentialSource' in auth ? auth.credentialSource : undefined;
   // GitHub user attachments reject installation tokens, even with repository write access.
   if (upstream.credential === 'user' && source !== 'user') {
     try {
@@ -148,19 +174,70 @@ export async function redeemLegacyGitHubCapability(
       if (!selection.selected) return { success: false, reason: 'source_unavailable' };
       token = selection.token;
       source = 'user';
+      credentialSource = selection.credentialSource;
     } catch {
       return { success: false, reason: 'source_unavailable' };
     }
   }
-  if (upstream.repositoryId !== undefined) {
-    const repositoryFailure = await verifyLegacyGitHubRepositoryId(
-      claims.owner,
-      claims.repo,
-      upstream.repositoryId,
-      token
-    );
-    if (repositoryFailure !== null) return { success: false, reason: repositoryFailure };
+
+  // Provided tokens (ghp_/gho_/github_pat_) cannot be exchanged for a repository-scoped token.
+  // Deny every request that cannot rely on a single-repository URL fence.
+  if (
+    source === 'user' &&
+    credentialSource === 'provided_token' &&
+    upstream.requiresScopedExchange
+  ) {
+    return { success: false, reason: 'provided_token_not_supported' };
   }
+
+  let repositoryNodeIds: string[] = [];
+  if (upstream.isGraphql) {
+    const decision = authorizeLegacyGitHubGraphql(
+      { contentType: params.requestContentType, body: params.requestBody },
+      claims
+    );
+    if (!decision.allowed) return { success: false, reason: decision.reason };
+    repositoryNodeIds = decision.repositoryNodeIds;
+  }
+
+  if (source === 'user' && credentialSource !== 'provided_token') {
+    const installationPermissions =
+      'installationPermissions' in auth ? auth.installationPermissions : undefined;
+    const scoped = await deps.scopeUserToken({
+      token,
+      owner: claims.owner,
+      repo: claims.repo,
+      installationId: auth.installationId,
+      appType: auth.appType,
+      ...(installationPermissions !== undefined ? { installationPermissions } : {}),
+      ...(upstream.repositoryId !== undefined
+        ? { expectedRepositoryId: upstream.repositoryId }
+        : {}),
+      ...(repositoryNodeIds.length > 0 ? { expectedRepositoryNodeIds: repositoryNodeIds } : {}),
+    });
+    if (!scoped.success) return scoped;
+    token = scoped.token;
+  } else {
+    if (upstream.repositoryId !== undefined) {
+      const repositoryFailure = await verifyLegacyGitHubRepositoryId(
+        claims.owner,
+        claims.repo,
+        upstream.repositoryId,
+        token
+      );
+      if (repositoryFailure !== null) return { success: false, reason: repositoryFailure };
+    }
+    if (repositoryNodeIds.length > 0) {
+      const nodeFailure = await deps.verifyRepositoryNodeIds({
+        token,
+        owner: claims.owner,
+        repo: claims.repo,
+        expectedRepositoryNodeIds: repositoryNodeIds,
+      });
+      if (nodeFailure !== null) return { success: false, reason: nodeFailure };
+    }
+  }
+
   return {
     success: true,
     authorization: deps.formatAuthorization(params.requestUrl, token),

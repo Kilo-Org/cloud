@@ -19,7 +19,6 @@ export const POLICY_FILES = [
   'ci-deploy-cloud-mcp-catalog.yaml',
   'ci-deploy-community-dashboard.yaml',
   'ci-deploy-kilocode-landing.yaml',
-  'ci-deploy-pages-dev.yaml',
   'ci-cloud-catalog-merge.yaml',
   'ci-kilo-desktop-build.yaml',
   'ci-kilo-desktop-release-preview.yaml',

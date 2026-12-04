@@ -236,16 +236,29 @@ No secret is in this repository.
 | Secret | Where it is set | Description |
 |---|---|---|
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
-| `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Worker secret on `pages-dev` | Session keyring |
-| `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
+| `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Infisical `/shared`, read over the Worker's `STS` binding | Session keyring |
+| `PAGES_KILO_EXCHANGE_SECRET` | Infisical `/workloads/pages-dev`, read over the same binding | Sign-in handoff with the web app |
+| `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` | Worker secrets on `pages-dev` | Slack app credentials |
 | `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
-`wrangler deploy` keeps the secrets already on the Worker: secrets persist across deployments,
-unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatch`, GitHub
-environment `deploy-pages-dev`) reads the selected secrets from the `ci-deploy-pages-dev` STS
-bundle and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version);
-it never uploads code. Choose `all` to sync all four values or `session-keyring` to rotate only
-the session keyring. Secrets outside the selection remain bound to the Worker unchanged.
+The Worker binds `sts` at `SecretsBroker` with `props.caller` `pages-dev`, and
+`services/sts/policy/pages-dev.yaml` grants it the session keyring and the
+exchange secret in production, the one environment it deploys. STS reads a name
+from `/workloads/pages-dev` when it is there, else from `/shared`. A new value
+reaches running isolates within about nine minutes: STS refreshes the bundle
+within four minutes and the Worker caches it for five. Rotation needs no deploy.
+
+The two Slack secrets stay Worker secrets, the migration's Exception #2: their
+readable copies are the Infisical rows `sync-pages-secrets` reads, and no
+binding serves them to code. `wrangler deploy` keeps the secrets already on the
+Worker: secrets persist across deployments, unlike plain vars. The standalone
+`sync-pages-secrets` workflow (`workflow_dispatch`, GitHub environment
+`deploy-pages-dev`) reads the selected secrets from the `ci-deploy-pages-dev` STS
+bundle and writes them to the existing `pages-dev` Worker in one bulk PATCH (one
+new version); it never uploads code. Choose `all` to sync all four values or
+`session-keyring` to rotate only the session keyring. It still writes all four,
+though Pages reads only the two Slack values from them; a follow-up retires the
+other two. Secrets outside the selection remain bound to the Worker unchanged.
 The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
 nothing. The protected job uses GitHub OIDC to read its STS bundle, including
 `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
@@ -257,13 +270,11 @@ place, and the GitHub environment `deploy-pages-dev` exists. Configure its deplo
 policy to allow only `main` and verify that rule in the environment settings before enabling the
 workflow.
 
-To rotate the exchange secret, set a new value in both places. Until both
-match, sign-in fails and nothing else changes.
-
-Workers secrets are write-only. The only readable copy of the session keyring
-is on the machine that made the first deploy; it belongs in the team secret
-store before anyone else needs to rotate it. Losing it only signs browser
-sessions out: a new keyring can replace it.
+To rotate the exchange secret, set a new value in both `/workloads/pages-dev`
+and `PAGES_DEV_AUTH_SECRET` in `/workloads/web`. Until both match, sign-in fails
+and nothing else changes. Rotating the session keyring replaces it in
+`/shared`. Losing a valid keyring signs browser sessions out, and `/health`
+answers `500 server_misconfigured` until a valid keyring returns.
 
 ## Environment Variables
 

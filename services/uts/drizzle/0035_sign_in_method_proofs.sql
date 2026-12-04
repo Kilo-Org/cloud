@@ -62,25 +62,13 @@ BEGIN
       AND f.sso_connection_id IS NOT DISTINCT FROM NEW.sso_connection_id
       AND f.method_proof_hash = sha256(convert_to(jsonb_build_array(NEW.provider_subject, NEW.verified_email::text)::text, 'UTF8'))
       AND f.status = 'consumed' AND f.consumed_at = now() AND f.expires_at > now() AND f.xmin = pg_current_xact_id()::xid
-      AND (
-        (f.intent = 'link' AND EXISTS (
-          SELECT 1 FROM uts.gate_passes AS g JOIN uts.browser_sessions AS b ON b.id = g.browser_session_id
-          WHERE g.id = NEW.gate_pass_id AND g.id = f.gate_pass_id AND b.id = f.link_session_id
-            AND g.account_id = a.id AND b.account_id = a.id AND g.tier = 'a' AND g.action = 'method_add'
-            AND g.status = 'consumed' AND g.consumed_at = now() AND g.expires_at > now()
-            AND g.xmin = pg_current_xact_id()::xid
-            AND b.status = 'active' AND b.token_hash IS NOT NULL AND b.idle_expires_at > now() AND b.expires_at > now()
-        ))
-        OR (f.intent = 'sign_in' AND NEW.gate_pass_id IS NULL AND NEW.verified_email = a.primary_email AND (
-          (a.created_at = now() AND a.xmin = pg_current_xact_id()::xid)
-          OR (NEW.provider = 'workos' AND EXISTS (
-            SELECT 1 FROM uts.sso_connections AS sc
-            JOIN uts.sso_domains AS d ON d.org_id = sc.org_id AND d.status = 'verified'
-            JOIN uts.org_sso_policies AS policy ON policy.org_id = sc.org_id AND policy.enforcement = 'required'
-            WHERE sc.id = f.sso_connection_id AND sc.status = 'active'
-              AND d.domain = lower(split_part(NEW.verified_email::text, '@', 2))
-          ))
-        ))
+      AND f.intent = 'link' AND EXISTS (
+        SELECT 1 FROM uts.gate_passes AS g JOIN uts.browser_sessions AS b ON b.id = g.browser_session_id
+        WHERE g.id = NEW.gate_pass_id AND g.id = f.gate_pass_id AND b.id = f.link_session_id
+          AND g.account_id = a.id AND b.account_id = a.id AND g.tier = 'a' AND g.action = 'method_add'
+          AND g.status = 'consumed' AND g.consumed_at = now() AND g.expires_at > now()
+          AND g.xmin = pg_current_xact_id()::xid
+          AND b.status = 'active' AND b.token_hash IS NOT NULL AND b.idle_expires_at > now() AND b.expires_at > now()
       )
   ) THEN
     RETURN NEW;

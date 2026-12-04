@@ -129,7 +129,7 @@ async function admissionRefusal(request: NextRequest): Promise<Response | null> 
     });
   }
   const params = request.nextUrl.searchParams;
-  const admitted = startIsAdmitted(stage, {
+  const admitted = await startIsAdmitted(stage, {
     cookieHeader: request.headers.get('cookie'),
     bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
     optIn: single(params, 'entry') === 'internal',

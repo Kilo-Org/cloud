@@ -2,10 +2,14 @@ import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
 import {
-  hasUtsBrowserCookie,
+  hasScopedUtsBrowserCookie,
   hasUtsSessionCookie,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  readBrowserAuthority,
+  type BrowserAuthorityRead,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   isInSignInCohort,
   readSignInBucket,
@@ -82,10 +86,18 @@ export async function readBrowserSignInStage(): Promise<BrowserSignInStage> {
   return parseStage(await readFeatureFlagValue(BROWSER_SIGN_IN_FLAG));
 }
 
-/** The §6 cohort decision for this browser. */
-export function signInCohort(stage: BrowserSignInStage, input: StageInput): SignInCohortDecision {
-  // A UTS browser cookie outranks the stage: a rollback never forces a UTS browser onto NextAuth.
-  if (hasUtsBrowserCookie(input.cookieHeader)) {
+/**
+ * The §6 cohort decision for this browser. `utsBrowser` is the server-verified answer to "does
+ * this browser hold an established UTS browser session or a scoped UTS authority?"; the cookie
+ * name alone is shared with the legacy NextAuth publication, so it is never the decision.
+ */
+export function signInCohort(
+  stage: BrowserSignInStage,
+  input: StageInput,
+  utsBrowser: boolean
+): SignInCohortDecision {
+  // A verified UTS browser outranks the stage: a rollback never forces it onto NextAuth.
+  if (utsBrowser) {
     return { kind: 'in', reason: 'uts-cookie' };
   }
   switch (stage.kind) {
@@ -108,19 +120,58 @@ export function signInCohort(stage: BrowserSignInStage, input: StageInput): Sign
 }
 
 /**
- * Whether a new UTS start may be minted (design §4.1): the ramp decision, or an established UTS
- * session. A binding, a scoped authority or a `reauth` parameter is only a marker and never
- * admits; at `off` nobody without a live session starts a new UTS sign-in.
+ * Whether the scoped authority cookie resolves to the UTS family on the server. The cookie name
+ * (`kilo-web-authority-*`) is shared with the legacy NextAuth publication, so the family of the
+ * verified, current authority decides. An unavailable or unbound read is not UTS (fail toward the
+ * legacy path).
  */
-export function startIsAdmitted(stage: BrowserSignInStage, input: StageInput): boolean {
-  // Only the UTS-cookie precedence is suppressed; the bucket is still this browser's.
+async function verifiedScopedUtsBrowser(cookieHeader: string | null): Promise<boolean> {
+  if (!hasScopedUtsBrowserCookie(cookieHeader)) return false;
+  const environment = utsBrowserSessionEnvironment();
+  if (environment === null) return false;
+  const selected: BrowserAuthorityRead = await readBrowserAuthority(
+    cookieHeader,
+    environment !== 'development'
+  );
+  switch (selected.kind) {
+    case 'current':
+    case 'recoverable':
+    case 'missing_credential':
+    case 'ended':
+      return selected.authority.family === 'uts';
+    case 'unbound':
+    case 'initial':
+    case 'unavailable':
+      return false;
+  }
+}
+
+/** The verified answer: a bare UTS session cookie, or a scoped authority of the UTS family. */
+export async function hasVerifiedUtsBrowser(cookieHeader: string | null): Promise<boolean> {
+  return hasUtsSessionCookie(cookieHeader) || (await verifiedScopedUtsBrowser(cookieHeader));
+}
+
+/**
+ * Whether a new UTS start may be minted (design §4.1): the ramp decision, or an established UTS
+ * browser. The scoped authority's verified family counts (a scoped UTS reauth), a legacy NextAuth
+ * scoped marker does not; at `off` a marker alone starts nothing.
+ */
+export async function startIsAdmitted(
+  stage: BrowserSignInStage,
+  input: StageInput
+): Promise<boolean> {
+  // Only the UTS-browser precedence is suppressed; the bucket is still this browser's.
   const bucket = readSignInBucket(input.cookieHeader, input.bucketHeader ?? null);
-  const decision = signInCohort(stage, {
-    cookieHeader: null,
-    bucketHeader: bucket === null ? null : String(bucket),
-    optIn: input.optIn,
-  });
-  return decision.kind === 'in' || hasUtsSessionCookie(input.cookieHeader);
+  const decision = signInCohort(
+    stage,
+    {
+      cookieHeader: null,
+      bucketHeader: bucket === null ? null : String(bucket),
+      optIn: input.optIn,
+    },
+    false
+  );
+  return decision.kind === 'in' || (await hasVerifiedUtsBrowser(input.cookieHeader));
 }
 
 /** Which page this browser gets. Undecided and refused both keep the NextAuth sign-in. */
@@ -129,20 +180,24 @@ export async function utsSignInEntry(
   optIn: boolean,
   bucketHeader: string | null = null
 ): Promise<SignInEntry> {
-  const cohort = signInCohort(await readBrowserSignInStage(), {
-    cookieHeader,
-    bucketHeader,
-    optIn,
-  });
+  const utsBrowser = await hasVerifiedUtsBrowser(cookieHeader);
+  const cohort = signInCohort(
+    await readBrowserSignInStage(),
+    { cookieHeader, bucketHeader, optIn },
+    utsBrowser
+  );
   return cohort.kind === 'in'
     ? { surface: 'uts', internal: cohort.reason === 'internal' }
     : { surface: 'nextauth' };
 }
 
-/** Whether UTS owns this browser's sign-in now (cohort, complete, or holding a UTS cookie). */
+/** Whether UTS owns this browser's sign-in now (cohort, complete, or a verified UTS browser). */
 export async function servesUtsBrowserSignIn(cookieHeader: string | null): Promise<boolean> {
-  const stage = await readBrowserSignInStage();
-  return signInCohort(stage, { cookieHeader, optIn: false }).kind === 'in';
+  const [stage, utsBrowser] = await Promise.all([
+    readBrowserSignInStage(),
+    hasVerifiedUtsBrowser(cookieHeader),
+  ]);
+  return signInCohort(stage, { cookieHeader, optIn: false }, utsBrowser).kind === 'in';
 }
 
 /** Whether this browser's NextAuth session cookie is the retired browser credential. */

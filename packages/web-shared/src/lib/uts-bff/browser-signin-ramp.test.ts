@@ -2,11 +2,18 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
   readFeatureFlagPayload: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: jest.fn(),
+}));
 
 import {
   readFeatureFlagPayload,
   readFeatureFlagValue,
 } from '@kilocode/web-shared/lib/posthog-feature-flags';
+import {
+  readBrowserAuthority,
+  type BrowserAuthorityRead,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { User } from '@kilocode/db/schema';
 import {
   BROWSER_SIGN_IN_FLAG,
@@ -22,6 +29,12 @@ import {
 
 const flagValue = jest.mocked(readFeatureFlagValue);
 const flagPayload = jest.mocked(readFeatureFlagPayload);
+const readAuthority = jest.mocked(readBrowserAuthority);
+
+function authority(family: 'uts' | 'nextauth'): BrowserAuthorityRead {
+  // A test seam: the production read returns the full stored row.
+  return { kind: 'current', authority: { family }, credential: 'credential' } as BrowserAuthorityRead;
+}
 
 const saved = {
   UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
@@ -43,6 +56,8 @@ beforeEach(() => {
   flagValue.mockReset();
   flagPayload.mockReset();
   flagPayload.mockResolvedValue(undefined);
+  readAuthority.mockReset();
+  readAuthority.mockResolvedValue({ kind: 'unbound' });
 });
 
 afterEach(() => {
@@ -115,21 +130,30 @@ describe('signInCohort', () => {
 
   test('a percent stage admits a bucket below it and refuses one at or above it', () => {
     expect(
-      signInCohort({ kind: 'percent', percent: 10 }, { cookieHeader: bucket(9), optIn: false })
+      signInCohort(
+        { kind: 'percent', percent: 10 },
+        { cookieHeader: bucket(9), optIn: false },
+        false
+      )
     ).toEqual({ kind: 'in', reason: 'cohort' });
     expect(
-      signInCohort({ kind: 'percent', percent: 10 }, { cookieHeader: bucket(10), optIn: false })
+      signInCohort(
+        { kind: 'percent', percent: 10 },
+        { cookieHeader: bucket(10), optIn: false },
+        false
+      )
     ).toEqual({ kind: 'out', reason: 'out-of-cohort' });
   });
 
   test('a browser with no bucket is out, never in', () => {
     expect(
-      signInCohort({ kind: 'percent', percent: 50 }, { cookieHeader: null, optIn: false })
+      signInCohort({ kind: 'percent', percent: 50 }, { cookieHeader: null, optIn: false }, false)
     ).toEqual({ kind: 'out', reason: 'no-bucket' });
     expect(
       signInCohort(
         { kind: 'percent', percent: 50 },
-        { cookieHeader: 'kilo-signin-bucket=abc', optIn: false }
+        { cookieHeader: 'kilo-signin-bucket=abc', optIn: false },
+        false
       )
     ).toEqual({ kind: 'out', reason: 'no-bucket' });
   });
@@ -138,54 +162,45 @@ describe('signInCohort', () => {
     expect(
       signInCohort(
         { kind: 'percent', percent: 10 },
-        { cookieHeader: null, bucketHeader: '3', optIn: false }
+        { cookieHeader: null, bucketHeader: '3', optIn: false },
+        false
       )
     ).toEqual({ kind: 'in', reason: 'cohort' });
   });
 
   test('complete admits every browser and ignores the bucket', () => {
-    expect(signInCohort({ kind: 'complete' }, { cookieHeader: null, optIn: false })).toEqual({
-      kind: 'in',
-      reason: 'complete',
-    });
+    expect(
+      signInCohort({ kind: 'complete' }, { cookieHeader: null, optIn: false }, false)
+    ).toEqual({ kind: 'in', reason: 'complete' });
   });
 
   test('internal admits only the opt-in entry', () => {
-    expect(signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: true })).toEqual({
-      kind: 'in',
-      reason: 'internal',
-    });
-    expect(signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: false })).toEqual({
-      kind: 'out',
-      reason: 'ramp-off',
-    });
+    expect(
+      signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: true }, false)
+    ).toEqual({ kind: 'in', reason: 'internal' });
+    expect(
+      signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: false }, false)
+    ).toEqual({ kind: 'out', reason: 'ramp-off' });
   });
 
-  test('a UTS cookie outranks every stage, including off', () => {
-    const cookies = [
-      'a=b; kilo-web-session=handle; c=d',
-      'a=b; kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential; c=d',
-    ];
-    for (const cookie of cookies) {
-      for (const stage of [
-        { kind: 'off' } as const,
-        { kind: 'internal' } as const,
-        { kind: 'percent', percent: 0 } as const,
-        { kind: 'invalid' } as const,
-      ]) {
-        expect(signInCohort(stage, { cookieHeader: cookie, optIn: false })).toEqual({
-          kind: 'in',
-          reason: 'uts-cookie',
-        });
-      }
+  test('a verified UTS browser outranks every stage, including off', () => {
+    for (const stage of [
+      { kind: 'off' } as const,
+      { kind: 'internal' } as const,
+      { kind: 'percent', percent: 0 } as const,
+      { kind: 'invalid' } as const,
+    ]) {
+      expect(signInCohort(stage, { cookieHeader: null, optIn: false }, true)).toEqual({
+        kind: 'in',
+        reason: 'uts-cookie',
+      });
     }
   });
 
   test('an invalid stage is undecided', () => {
-    expect(signInCohort({ kind: 'invalid' }, { cookieHeader: null, optIn: false })).toEqual({
-      kind: 'undecided',
-      reason: 'ramp-invalid',
-    });
+    expect(
+      signInCohort({ kind: 'invalid' }, { cookieHeader: null, optIn: false }, false)
+    ).toEqual({ kind: 'undecided', reason: 'ramp-invalid' });
   });
 });
 
@@ -309,46 +324,92 @@ describe('utsPublicationAdmitsAccount', () => {
 });
 
 describe('startIsAdmitted', () => {
-  const session = (name: string) => `a=b; ${name}=credential; c=d`;
-  const marker =
+  const scoped =
+    'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding; ' +
+    'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
+  const bareSession = 'a=b; kilo-web-session=credential; c=d';
+
+  test('at off, a scoped UTS family or a bare session admits; a NextAuth scoped family does not', async () => {
+    const stage = { kind: 'off' } as const;
+    readAuthority.mockResolvedValue(authority('uts'));
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(true);
+    readAuthority.mockResolvedValue(authority('nextauth'));
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+      false
+    );
+    await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(false);
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })
+    ).resolves.toBe(true);
+  });
+
+  test('at internal, the opt-in, a scoped UTS family or a bare session admits', async () => {
+    const stage = { kind: 'internal' } as const;
+    readAuthority.mockResolvedValue(authority('nextauth'));
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+      false
+    );
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: true })).resolves.toBe(true);
+    await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(true);
+    readAuthority.mockResolvedValue(authority('uts'));
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(true);
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })
+    ).resolves.toBe(true);
+  });
+
+  test('at a percentage stage, the cohort or a verified UTS browser admits, nothing else', async () => {
+    const stage = { kind: 'percent', percent: 10 } as const;
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false })
+    ).resolves.toBe(true);
+    readAuthority.mockResolvedValue(authority('nextauth'));
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: `${scoped}; kilo-signin-bucket=50`, optIn: false })
+    ).resolves.toBe(false);
+    readAuthority.mockResolvedValue(authority('uts'));
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: `${scoped}; kilo-signin-bucket=50`, optIn: false })
+    ).resolves.toBe(true);
+  });
+
+  test('an unavailable authority read never admits a scoped marker', async () => {
+    readAuthority.mockResolvedValue({ kind: 'unavailable' });
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: scoped, optIn: false })
+    ).resolves.toBe(false);
+  });
+});
+
+describe('utsSignInEntry verified family', () => {
+  const scoped =
     'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding; ' +
     'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
 
-  test('at off, markers never admit and only an established session does', () => {
-    const stage = { kind: 'off' } as const;
-    expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
-    expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).toBe(false);
-    expect(
-      startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })
-    ).toBe(true);
+  test('a legacy NextAuth scoped browser stays on NextAuth at off and uses the opt-in at internal', async () => {
+    readAuthority.mockResolvedValue(authority('nextauth'));
+    flagValue.mockResolvedValue('off');
+    await expect(utsSignInEntry(scoped, false)).resolves.toEqual({ surface: 'nextauth' });
+    await expect(utsSignInEntry(scoped, true)).resolves.toEqual({ surface: 'nextauth' });
+    flagValue.mockResolvedValue('internal');
+    await expect(utsSignInEntry(scoped, false)).resolves.toEqual({ surface: 'nextauth' });
+    await expect(utsSignInEntry(scoped, true)).resolves.toEqual({
+      surface: 'uts',
+      internal: true,
+    });
   });
 
-  test('at internal, the opt-in or an established session admits', () => {
-    const stage = { kind: 'internal' } as const;
-    expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
-    expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).toBe(true);
-    expect(
-      startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })
-    ).toBe(true);
-  });
-
-  test('a percentage stage admits its cohort, not an out-of-cohort marker', () => {
-    const stage = { kind: 'percent', percent: 10 } as const;
-    expect(startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false })).toBe(
-      true
-    );
-    expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
-    expect(
-      startIsAdmitted(stage, {
-        cookieHeader: `${marker}; kilo-signin-bucket=50`,
-        optIn: false,
-      })
-    ).toBe(false);
-    expect(
-      startIsAdmitted(stage, {
-        cookieHeader: `${marker}; kilo-web-session=credential`,
-        optIn: false,
-      })
-    ).toBe(true);
+  test('a scoped UTS browser stays UTS at off and at internal without the opt-in', async () => {
+    readAuthority.mockResolvedValue(authority('uts'));
+    flagValue.mockResolvedValue('off');
+    await expect(utsSignInEntry(scoped, false)).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+    });
+    flagValue.mockResolvedValue('internal');
+    await expect(utsSignInEntry(scoped, false)).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+    });
   });
 });

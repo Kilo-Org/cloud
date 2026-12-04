@@ -1,12 +1,11 @@
 import {
-  SANDBOX_GRANT_DENIALS,
   type SandboxGrantDenial,
   type SandboxTokenDenial,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, orgMemberships, sandboxGrants } from '../db/schema';
+import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 
 export type SandboxGrantInput = {
@@ -55,50 +54,83 @@ export type SandboxGrantAccess = <Result>(
   work: (store: SandboxGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-const IssueRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum(['issued', 'existing']),
-    grant_id: z.uuid(),
-    expires_at: z.number().int().positive(),
-  }),
-  z.object({
-    outcome: z.enum([...SANDBOX_GRANT_DENIALS, 'scope_denied']),
-    grant_id: z.null(),
-    expires_at: z.null(),
-  }),
-]);
+const Scope = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+
+function scopeAllowed(scope: string, role: string | null): boolean {
+  return scope === 'kilo-api:profile.read' || scope === 'kilo-gateway:inference' ||
+    (scope === 'ai-attribution:identity.read' && (role === 'owner' || role === 'member'));
+}
+
+function invalidInput(): never {
+  throw new IdentityStoreError('permanent', {
+    sqlState: '22023', table: undefined, constraint: undefined, systemCode: undefined,
+  });
+}
 
 export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantStore {
   return {
-    async issue(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.issue_sandbox_grant($1, $2, $3, $4, $5, $6, $7, $8)',
-          values: [
-            input.accountId,
-            input.orgId,
-            input.sessionId,
-            input.authorizationId,
-            input.allocationId,
-            [...input.scopes],
-            input.ttlSeconds,
-            input.requestedAt,
-          ],
-        },
-        IssueRowSchema
-      );
-      if (row === null) throw new Error('uts.issue_sandbox_grant returned no row');
-      return row.outcome === 'issued' || row.outcome === 'existing'
-        ? { outcome: row.outcome, grantId: row.grant_id, expiresAt: row.expires_at }
-        : { outcome: row.outcome };
+    issue(input) {
+      return store.transaction<SandboxGrantResult>(async tx => {
+        if (
+          !Number.isInteger(input.ttlSeconds) || input.ttlSeconds < 60 || input.ttlSeconds > 86400 ||
+          input.scopes.length < 1 || input.scopes.length > 64 ||
+          input.scopes.some((scope, i) => !Scope.test(scope) || (i > 0 && input.scopes[i - 1] >= scope)) ||
+          !/^.+:(0|[1-9][0-9]*)$/s.test(input.sessionId) ||
+          [input.sessionId, input.authorizationId, input.allocationId].some(id => {
+            const length = [...id].length;
+            return length < 1 || length > 256;
+          })
+        ) invalidInput();
+        const { rows: [clock] } = await tx.execute<{ started: string }>(
+          sql`select statement_timestamp()::text as started`
+        );
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0))`);
+        const [retired] = await tx.select({ key: retiredSandboxSessions.sandboxSessionId })
+          .from(retiredSandboxSessions).where(eq(retiredSandboxSessions.sandboxSessionId, input.sessionId));
+        if (retired !== undefined) return { outcome: 'session_conflict' };
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${input.accountId}, 0))`);
+        const [account] = await tx.select({
+          status: accounts.status,
+          reset: sql<boolean>`${accounts.revokedBefore} >= least(${input.requestedAt.toISOString()}::timestamptz, now())`,
+        }).from(accounts).where(eq(accounts.id, input.accountId));
+        const membership = input.orgId === null ? undefined : (await tx.execute<{ status: string; role: string }>(
+          sql`select * from uts.lock_sandbox_mint_membership(${input.accountId}, ${input.orgId}::uuid)`
+        )).rows[0];
+        if (account?.status !== 'active') return { outcome: 'account_inactive' };
+        if (account.reset) return { outcome: 'subject_reset' };
+        if (input.orgId !== null && membership?.status !== 'active') return { outcome: 'membership_denied' };
+        if (input.scopes.some(scope => !scopeAllowed(scope, membership?.role ?? null))) return { outcome: 'scope_denied' };
+
+        const expiresAt = sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`;
+        const [created] = await tx.insert(sandboxGrants).values({
+          accountId: input.accountId,
+          sandboxSessionId: input.sessionId,
+          authorizationId: input.authorizationId,
+          allocationId: input.allocationId,
+          allowedScopes: [...input.scopes],
+          orgId: input.orgId,
+          expiresAt: sql`date_trunc('second', ${clock.started}::timestamptz) + make_interval(secs => ${input.ttlSeconds}::integer)`,
+        }).onConflictDoNothing({ target: sandboxGrants.sandboxSessionId })
+          .returning({ grantId: sandboxGrants.id, expiresAt });
+        if (created !== undefined) return { outcome: 'issued', ...created };
+
+        const [existing] = await tx.select({ grantId: sandboxGrants.id, expiresAt }).from(sandboxGrants)
+          .where(and(
+            eq(sandboxGrants.sandboxSessionId, input.sessionId),
+            eq(sandboxGrants.status, 'active'),
+            sql`${sandboxGrants.expiresAt} > clock_timestamp()`,
+            eq(sandboxGrants.accountId, input.accountId),
+            eq(sandboxGrants.authorizationId, input.authorizationId),
+            eq(sandboxGrants.allocationId, input.allocationId),
+            sql`${sandboxGrants.orgId} is not distinct from ${input.orgId}::uuid`,
+            eq(sandboxGrants.allowedScopes, [...input.scopes]),
+          ));
+        return existing === undefined ? { outcome: 'session_conflict' } : { outcome: 'existing', ...existing };
+      });
     },
     mint(input) {
       return store.transaction<SandboxTokenResult>(async tx => {
-        if (!/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope)) {
-          throw new IdentityStoreError('permanent', {
-            sqlState: '22023', table: undefined, constraint: undefined, systemCode: undefined,
-          });
-        }
+        if (!Scope.test(input.scope)) invalidInput();
         const key = eq(sandboxGrants.id, input.grantId);
         const [owner] = await tx.select({ accountId: sandboxGrants.accountId }).from(sandboxGrants)
           .where(key);
@@ -129,9 +161,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
           if (membership === undefined) return { outcome: 'membership_denied' };
           role = membership.role;
         }
-        if (input.scope !== 'kilo-api:profile.read' && input.scope !== 'kilo-gateway:inference' &&
-          !(input.scope === 'ai-attribution:identity.read' && (role === 'owner' || role === 'member'))
-        ) return { outcome: 'scope_not_granted' };
+        if (!scopeAllowed(input.scope, role)) return { outcome: 'scope_not_granted' };
 
         const timing = tx.select({
           issuedAt: sql<number>`floor(extract(epoch from clock_timestamp()))::integer`.as('issued_at'),

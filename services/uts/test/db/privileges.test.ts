@@ -42,6 +42,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'webauthn_challenges',
   'workflow_grants',
   'session_ingest_runtime_parents',
+  'retired_sandbox_sessions',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',
@@ -96,8 +97,6 @@ const FUNCTION_ONLY_TABLES = [
   'runtime_delegation_revoked_keys',
   'runtime_handles',
   'preview_sessions',
-  // Migration 0047: only the sandbox grant end and issue functions reach it.
-  'retired_sandbox_sessions',
   // Only the worktree runtime and workspace sidebar grant functions reach these.
   'worktree_runtime_grants',
   'worktree_runtime_grant_revocations',
@@ -127,6 +126,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
   session_ingest_runtime_parents: 'expires_at',
+  retired_sandbox_sessions: 'retired_at',
 };
 
 let db: TestDatabase;
@@ -791,6 +791,7 @@ describe('functions', () => {
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
       { routine: 'lock_session_ingest_mint_membership', grantee: 'uts_app' },
+      { routine: 'lock_sandbox_mint_membership', grantee: 'uts_app' },
       { routine: 'lock_session_ingest_mint_parent', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },

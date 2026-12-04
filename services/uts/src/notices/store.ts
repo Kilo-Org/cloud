@@ -8,7 +8,7 @@ import {
   withIdentityStore,
 } from '../db/client';
 import { NOTICE_ATTEMPT_OUTCOMES, NOTICE_CHANNELS, NOTICE_KINDS } from '../db/enums';
-import { accounts, noticeAttempts, notices } from '../db/schema';
+import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
 
@@ -86,7 +86,7 @@ const ClaimedRowSchema = z
     account_id: z.string(),
     kind: z.enum(NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
-    created_at: z.date(),
+    created_at: z.string().transform(value => new Date(value)).pipe(z.date()),
     round: z.number().int().min(1).max(3),
     recipient_email: z.string(),
     primary_email: z.string(),
@@ -111,6 +111,17 @@ const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
   AND created_at >= now() - interval '24 hours'`;
 const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
 const retry = sql`${expiredClaim} AND rounds < 3`;
+
+function requireBatchSize(size: number, maximum: number) {
+  if (!Number.isInteger(size) || size < 1 || size > maximum) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  }
+}
 
 async function claim(tx: UtsDb, ids: SQL) {
   // Keep the candidate limit ahead of SKIP LOCKED, as in the original claim. An
@@ -169,14 +180,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     },
 
     async claimDueNotices(limit) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
-      }
+      requireBatchSize(limit, 100);
       return store.transaction(async tx => {
         await tx.execute(sql`
           WITH given_up AS (
@@ -224,53 +228,90 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
         const [claim] = await tx
           .select({ round: notices.rounds })
           .from(notices)
-          .where(and(eq(notices.id, noticeId), eq(notices.claimId, claimId), eq(notices.delivery, 'sending')))
+          .where(
+            and(
+              eq(notices.id, noticeId),
+              eq(notices.claimId, claimId),
+              eq(notices.delivery, 'sending')
+            )
+          )
           .for('update');
         if (!claim) return { outcome: 'stale_claim' };
 
         if (roundAttempts.length) {
-          await tx.insert(noticeAttempts).values(
-            roundAttempts.map(attempt => ({ ...attempt, round: claim.round }))
-          );
+          await tx
+            .insert(noticeAttempts)
+            .values(roundAttempts.map(attempt => ({ ...attempt, round: claim.round })));
         }
 
         const history = await tx
           .select({ channel: noticeAttempts.channel, outcome: noticeAttempts.outcome })
           .from(noticeAttempts)
           .where(eq(noticeAttempts.noticeId, noticeId));
-        const unsettled = planned.some(channel =>
-          !history.some(attempt => attempt.channel === channel && attempt.outcome !== 'retryable_failure')
+        const unsettled = planned.some(
+          channel =>
+            !history.some(
+              attempt => attempt.channel === channel && attempt.outcome !== 'retryable_failure'
+            )
         );
-        const delivery = unsettled && claim.round < 3
-          ? 'pending'
-          : history.some(attempt => attempt.outcome === 'sent') ? 'delivered' : 'failed';
+        const sent = history.some(attempt => attempt.outcome === 'sent');
+        const delivery = unsettled && claim.round < 3 ? 'pending' : sent ? 'delivered' : 'failed';
 
-        await tx.update(notices).set({
-          delivery,
-          claimId: null,
-          claimedAt: null,
-          ...(delivery === 'pending'
-            ? {
-                nextAttemptAt: claim.round === 1
-                  ? sql`now() + interval '1 minute'`
-                  : sql`now() + interval '5 minutes'`,
-              }
-            : {
-                recipientEmail: null,
-                oldEmail: null,
-                deliveredAt: delivery === 'delivered' ? sql`now()` : null,
-                failedAt: delivery === 'failed' ? sql`now()` : null,
-              }),
-        }).where(eq(notices.id, noticeId));
+        await tx
+          .update(notices)
+          .set({
+            delivery,
+            claimId: null,
+            claimedAt: null,
+            ...(delivery === 'pending'
+              ? {
+                  nextAttemptAt:
+                    claim.round === 1
+                      ? sql`now() + interval '1 minute'`
+                      : sql`now() + interval '5 minutes'`,
+                }
+              : {
+                  recipientEmail: null,
+                  oldEmail: null,
+                  deliveredAt: delivery === 'delivered' ? sql`now()` : null,
+                  failedAt: delivery === 'failed' ? sql`now()` : null,
+                }),
+          })
+          .where(eq(notices.id, noticeId));
         return { outcome: 'finished', delivery };
       });
     },
 
     async maintainNoticeRows(batch) {
-      return await store.rows(
-        { text: 'SELECT kind, deleted FROM uts.maintain_notice_rows($1)', values: [batch] },
-        z.object({ kind: z.string(), deleted: z.number().int().nonnegative() })
-      );
+      requireBatchSize(batch, 5000);
+      return store.transaction(async tx => {
+        const devices = await tx.execute(sql`
+          DELETE FROM ${knownDevices}
+          WHERE (account_id, device_key) IN (
+            SELECT account_id, device_key FROM ${knownDevices}
+            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
+          ) AND last_seen_at < now() - interval '90 days'
+        `);
+        const networks = await tx.execute(sql`
+          DELETE FROM ${knownNetworks}
+          WHERE (account_id, network_key) IN (
+            SELECT account_id, network_key FROM ${knownNetworks}
+            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
+          ) AND last_seen_at < now() - interval '90 days'
+        `);
+        const finished = sql`delivery IN ('delivered', 'failed')
+          AND created_at < now() - interval '400 days'`;
+        const oldNotices = await tx.execute(sql`
+          DELETE FROM ${notices} WHERE id IN (
+            SELECT id FROM ${notices} WHERE ${finished} LIMIT ${batch}
+          ) AND ${finished}
+        `);
+        return [
+          { kind: 'known_devices', deleted: devices.rowCount ?? 0 },
+          { kind: 'known_networks', deleted: networks.rowCount ?? 0 },
+          { kind: 'notices', deleted: oldNotices.rowCount ?? 0 },
+        ];
+      });
     },
   };
 }

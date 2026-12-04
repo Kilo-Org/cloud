@@ -13,7 +13,7 @@ import {
   fakeTransports,
 } from '../../src/notices/fake-transports';
 import type { NoticeKind } from '../../src/notices/kinds';
-import { type NoticeStore, identityStoreNotices } from '../../src/notices/store';
+import { type NoticeStore, identityStoreNotices, noticesAccess } from '../../src/notices/store';
 import { readSecurityView } from '../../src/notices/security-view';
 import {
   TestDatabase,
@@ -149,7 +149,7 @@ async function insertNotice(
 
 function noticeDeps(answers: FakeAnswers, outbox: RecordedMessage[]): NoticeDeps {
   return {
-    notices: work => work(notices),
+    notices: noticesAccess(db.url('uts_app_a'), { waitUntil: () => undefined }),
     transports: fakeTransports(answers, outbox),
     now: () => new Date(),
   };

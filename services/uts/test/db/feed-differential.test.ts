@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
@@ -5,6 +6,7 @@ import { identityStoreOutbox } from '../../src/audit/outbox';
 import type { ShardWatermark } from '../../src/audit/relay';
 import { auditClientId, writeAuditEvent } from '../../src/audit/write';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
 import { identityStoreNotices, type FinishInput } from '../../src/notices/store';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../../src/revocation/store';
@@ -68,6 +70,9 @@ async function noticesFixture(db: TestDatabase, legacy: boolean) {
   } finally {
     await racer.query('ROLLBACK');
   }
+  expect(await sqlStateOf(() => racer.query(`UPDATE uts.notices
+    SET delivery = 'sending', rounds = 1, claim_id = gen_random_uuid(), claimed_at = now(),
+      recipient_email = 'other@example.test' WHERE id = $1`, [noticeId]))).toBe('23514');
   const claimed = await credentialClaim();
   expect(claimed).toMatchObject({ id: noticeId, round: 1, email: 'feed-test@example.test' });
   if (!claimed) throw new Error('fixture notice not claimed');
@@ -75,6 +80,9 @@ async function noticesFixture(db: TestDatabase, legacy: boolean) {
   const input = { noticeId, claimId: claimed.claim, planned: ['email'] as const, attempts: [emailAttempt] };
   const finished = await finish(input);
   const replay = await finish(input);
+  expect(await sqlStateOf(() => racer.query(`UPDATE uts.notices
+    SET delivery = 'pending', delivered_at = NULL, recipient_email = 'feed-test@example.test'
+    WHERE id = $1`, [noticeId]))).toBe('23514');
   const notices = await owner.query(`SELECT id, account_id, kind, details, delivery, rounds,
     claim_id, claimed_at, recipient_email, old_email, failed_at, read_at,
     delivered_at >= created_at AS delivered_after_creation FROM uts.notices ORDER BY id`);
@@ -126,11 +134,13 @@ async function watermarksFixture(db: TestDatabase, firstLegacy: boolean, secondL
   while (two.shard !== 0) two = await insertAudit(app);
   const early = await first(0n, { ...two, seq: 1n });
   expect(early).toBe('invalid');
+  const bypass = () => app.query(`UPDATE uts.audit_relay_watermarks
+    SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]);
+  expect(await sqlStateOf(bypass)).toBe('22023');
   await older.query('COMMIT');
   const skipped = await first(0n, { ...two, seq: 1n });
   expect(skipped).toBe('invalid');
-  const directInvalid = await sqlStateOf(() => app.query(`UPDATE uts.audit_relay_watermarks
-    SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]));
+  const directInvalid = await sqlStateOf(bypass);
   expect(directInvalid).toBe('22023');
 
   const port = identityStoreOutbox(new IdentityStore(app));
@@ -185,12 +195,17 @@ it('matches audit envelope, transaction time, default provenance and byte-bound 
   isolated(async db => {
     const owner = await db.connectAsOwner();
     await owner.query('SELECT uts.maintain_audit_partitions()');
-    const app = await db.connect('uts_app_a');
-    const input = { environment: 'development', type: 'ai.kilo.uts.token.minted', classUid: 6003,
-      activityId: 1, outcome: 'success', accountId, attributes: { tokenRef: 'fixture', omit: null } };
-    const old = await owner.query<{ id: string }>(`SELECT uts.write_audit_event($1, $2, $3, $4, $5, NULL, $6, $7) AS id`,
-      [input.environment, input.type, input.classUid, input.activityId, input.outcome, input.accountId, input.attributes]);
-    const newId = await new IdentityStore(app).transaction(tx => writeAuditEvent(tx, input));
+    const app = new IdentityStore(await db.connect('uts_app_a'));
+    const input = {
+      environment: 'development',
+      type: 'ai.kilo.uts.token.minted',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      accountId,
+      attributes: { tokenRef: 'fixture', omit: null },
+    };
+    const prefix = [input.environment, input.type, input.classUid, input.activityId];
     async function audit(id: string) {
       const { rows } = await owner.query(`SELECT event - 'id' - 'time' AS event, event_type, account_id,
         event->>'id' = event_id::text AS identity_match, shard = id % 8 AS shard_match,
@@ -200,7 +215,28 @@ it('matches audit envelope, transaction time, default provenance and byte-bound 
       expect(rows[0]).toMatchObject({ identity_match: true, shard_match: true, time_match: true, has_txid: true });
       return rows[0];
     }
-    expect(await audit(newId)).toEqual(await audit(old.rows[0].id));
+    for (const actor of [
+      undefined,
+      { kind: 'system', id: 'uts' },
+      { kind: 'workload', id: 'notice-fixture' },
+    ] as const) {
+      const { rows } = await (actor?.kind === 'system'
+        ? owner.query<{ id: string }>(
+            'SELECT uts.write_system_audit_event($1, $2, $3, $4, $5, $6) AS id',
+            [...prefix, accountId, input.attributes]
+          )
+        : actor?.kind === 'workload'
+          ? owner.query<{ id: string }>(
+              'SELECT uts.write_workload_audit_event($1, $2, $3, $4, $5, $6, $7) AS id',
+              [...prefix, accountId, actor.id, input.attributes]
+            )
+          : owner.query<{ id: string }>(
+              'SELECT uts.write_audit_event($1, $2, $3, $4, $5, NULL, $6, $7) AS id',
+              [...prefix, input.outcome, accountId, input.attributes]
+            ));
+      const newId = await app.transaction(tx => writeAuditEvent(tx, { ...input, actor }));
+      expect(await audit(newId)).toEqual(await audit(rows[0].id));
+    }
     for (const id of ['a'.repeat(512), 'é'.repeat(257)]) {
       const { rows } = await owner.query<{ label: string }>('SELECT uts.audit_client_id($1) AS label', [id]);
       expect(await auditClientId(id)).toBe(rows[0].label);
@@ -223,3 +259,73 @@ it('matches the ordered per-transaction feed and tenant-scoped live credential r
       expect(await liveFeedEntries(tx, 'pat', 'fixture-missing')).toEqual([]);
     });
   }));
+
+it('records the same browser and device history with either triggers or explicit sign-in writes', async () => {
+  const capture = (legacy: boolean) => isolated(async db => {
+    const owner = await db.connectAsOwner();
+    await owner.query(`INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'feed@example.test')`, [accountId]);
+    if (!legacy) {
+      await owner.query('DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions');
+      await owner.query('DROP TRIGGER refresh_grants_record_sign_in ON uts.refresh_grants');
+    }
+    const app = await db.connect('uts_app_a');
+    const store = new IdentityStore(app);
+    const browser = {
+      accountId,
+      tokenHash: Buffer.alloc(32, 1),
+      deviceKeyHash: Buffer.alloc(32, 2),
+      amr: ['oauth' as const],
+      userAgent: '🧪'.repeat(130),
+      clientIp: '198.51.100.12',
+      asn: null,
+      country: null,
+      city: null,
+    };
+    await store.transaction(async tx => {
+      const { rows: [{ id }] } = await tx.execute<{ id: string }>(sql`
+        INSERT INTO uts.browser_sessions (account_id, token_hash, device_key_hash, amr, user_agent,
+          client_ip, auth_time, idle_expires_at, expires_at)
+        VALUES (${accountId}, ${browser.tokenHash}, ${browser.deviceKeyHash}, '{oauth}',
+          ${browser.userAgent}, ${browser.clientIp}, now(), now() + interval '1 hour',
+          now() + interval '1 day') RETURNING id
+      `);
+      if (!legacy) await recordBrowserSignIn(tx, { ...browser, id });
+    });
+    await store.transaction(async tx => {
+      const { rows: [{ id }] } = await tx.execute<{ id: string }>(sql`
+        INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform,
+          auth_time, amr, client_ip)
+        VALUES (${accountId}, 'desktop', 'fixture CLI', 'linux', now(), '{passkey}', '2001:db8:1::2')
+        RETURNING id
+      `);
+      const dpopJkt = Buffer.alloc(32, 3);
+      await tx.execute(sql`
+        INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+          token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+        VALUES (${accountId}, ${id}, 'kilo-cli', 'desktop', ${Buffer.alloc(32, 4)}, ${dpopJkt},
+          '{gateway:models.read}', now() + interval '1 hour', now() + interval '1 day')
+      `);
+      if (!legacy) await recordDeviceSignIn(tx, { accountId, deviceSessionId: id, dpopJkt, parentGrantId: null });
+    });
+    for (const name of ['known_devices', 'known_networks', 'notices', 'sign_ins']) {
+      expect(await sqlStateOf(() => app.query(`DELETE FROM uts.${name}`))).toBe('23514');
+    }
+    const history = await owner.query(`SELECT session_kind, amr, device_label, platform,
+      client_ip, new_device, new_network, notice_id IS NOT NULL AS notified
+      FROM uts.sign_ins ORDER BY signed_in_at`);
+    const networks = await owner.query(`SELECT network_key, first_seen_at = last_seen_at AS first
+      FROM uts.known_networks ORDER BY network_key`);
+    const devices = await owner.query(`SELECT count(*)::int AS count,
+      bool_and(first_seen_at = last_seen_at) AS first FROM uts.known_devices`);
+    const notices = await owner.query(`SELECT kind, details, delivery FROM uts.notices`);
+    expect(history.rows).toHaveLength(2);
+    expect(networks.rows.map(row => row.network_key)).toEqual(['net:198.51.100.0/24', 'net:2001:db8:1::/48']);
+    expect(devices.rows).toEqual([{ count: 2, first: true }]);
+    expect(notices.rows).toHaveLength(1);
+    expect(history.rows.map(row => row.notified)).toEqual([false, true]);
+    return { history: history.rows, networks: networks.rows, devices: devices.rows, notices: notices.rows };
+  });
+  const expected = await capture(true);
+  expect(await capture(true)).toEqual(expected);
+  expect(await capture(false)).toEqual(expected);
+});

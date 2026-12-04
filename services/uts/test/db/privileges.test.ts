@@ -60,6 +60,15 @@ const FUNCTION_WRITTEN_TABLES = [
   'org_memberships',
 ];
 
+const CLIENT_METADATA_COLUMNS = [
+  'client_name',
+  'redirect_uris',
+  'document',
+  'etag',
+  'fetched_at',
+  'cache_expires_at',
+];
+
 /**
  * Tables the app login cannot even read: only the sign-in functions reach the flows and the
  * per-network wrong email code counts (migration 0018), and only the subject operation, import
@@ -441,7 +450,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES)(
+  it.each(FUNCTION_WRITTEN_TABLES.filter(table => table !== 'third_party_clients'))(
     'cannot insert, update or delete uts.%s directly, only read it',
     async table => {
       const app = await db.connect(login);
@@ -461,6 +470,17 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       }
     }
   );
+
+  it('cannot create blocked clients, change status, or delete clients directly', async () => {
+    const app = await db.connect(login);
+    for (const statement of [
+      `INSERT INTO uts.third_party_clients (status) VALUES ('blocked')`,
+      `UPDATE uts.third_party_clients SET status = 'active' WHERE false`,
+      `DELETE FROM uts.third_party_clients WHERE false`,
+    ]) {
+      expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
+    }
+  });
 
   it.each([
     [
@@ -688,6 +708,10 @@ describe('table privileges', () => {
         app(`uts.${table}`, 'SELECT'),
         ...columns.map(column => app(`uts.${table}(${column})`, 'UPDATE')),
       ]),
+      ...['client_id', ...CLIENT_METADATA_COLUMNS].map(column =>
+        app(`uts.third_party_clients(${column})`, 'INSERT')
+      ),
+      ...CLIENT_METADATA_COLUMNS.map(column => app(`uts.third_party_clients(${column})`, 'UPDATE')),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')

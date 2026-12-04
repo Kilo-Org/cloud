@@ -1,23 +1,22 @@
--- Freeze rows soon after insert, and throttle vacuums that would otherwise freeze a backlog all at
--- once. With the server default vacuum_freeze_min_age (50M XIDs), routine vacuums only mark new
--- pages all-visible. The pages are frozen later, by an aggressive vacuum (at vacuum_freeze_table_age)
--- or an anti-wraparound one (at autovacuum_freeze_max_age). That vacuum rewrites every unfrozen page
--- at once and WAL-logs a full image of each. A finished webhook_events_v2 partition reaches the
--- anti-wraparound age about a week after its day ends, and freezing its multi-GB TOAST table writes
--- WAL faster than the cross-region read replica receives it.
+-- Freeze webhook event payloads soon after insert, and throttle vacuums that would otherwise freeze
+-- a backlog all at once. With the server default vacuum_freeze_min_age (50M XIDs), routine vacuums
+-- only mark new pages all-visible. The pages are frozen later, by an anti-wraparound vacuum (at
+-- autovacuum_freeze_max_age) that rewrites every unfrozen page at once and WAL-logs a full image of
+-- each. A finished webhook_events_v2 partition reaches that age about a week after its day ends, and
+-- freezing its multi-GB TOAST table writes WAL faster than the cross-region read replica receives it.
 --
 -- autovacuum_freeze_min_age = 0 lets each routine vacuum freeze the pages it marks all-visible,
--- while they are recent and usually still in shared buffers. These tables are append-mostly, so
--- freezing early rarely wastes work. It shrinks the later aggressive pass rather than removing it:
--- that pass still freezes what routine vacuums could not.
+-- while they are recent and usually still in shared buffers. Payload rows are inserted and later
+-- dropped with their partition, never updated, so freezing early rarely wastes work. It shrinks the
+-- later anti-wraparound pass rather than removing it: that pass still freezes what routine vacuums
+-- could not.
 --
 -- autovacuum_vacuum_cost_delay = 20 (ms) limits a vacuum to about 4 MB/s of newly dirtied pages with
 -- the default cost limit. Each dirtied page costs at most one full-page image of WAL per checkpoint,
 -- so this roughly bounds the WAL a freeze pass writes. Workers with per-table cost settings are not
--- balanced against each other, so three at once could reach about 12 MB/s. It applies to the passes
--- that still have a backlog to freeze: the partitions filled before this migration, legacy
--- webhook_events, and the first vacuum of microdollar_usage_metadata, which is aggressive because the
--- table is already past vacuum_freeze_table_age.
+-- balanced against each other, so three at once could reach about 12 MB/s. It matters most for the
+-- passes that still have a backlog to freeze: the partitions filled before this migration, and
+-- legacy webhook_events.
 --
 -- webhook_events_v2 partitions: almost all of their size is TOAST (event payloads), so the TOAST
 -- table gets a fixed insert threshold to vacuum it in small steps through the partition's day. A
@@ -27,16 +26,14 @@
 -- lacks them, which covers a partition skipped here or created by the previous deployment after this
 -- ran.
 --
--- microdollar_usage_metadata gets the insert-triggered vacuum that 0384 gave microdollar_usage.
---
 -- Storage parameters take SHARE UPDATE EXCLUSIVE, which does not conflict with reads or writes but
 -- waits for a running vacuum of the table. A routine autovacuum cancels itself for the waiter; an
--- anti-wraparound one does not. Each attempt waits briefly. The required microdollar tables go
--- first and fail the migration if they stay locked, as in 0384. A partition or legacy webhook_events
--- that stays locked is skipped with a warning, and once optional_deadline passes the remaining
--- optional tables are skipped without trying, so the block stays well inside the server
--- statement_timeout even if something holds locks on every partition. The cron repairs skipped
--- partitions. Nothing repairs legacy webhook_events; check its TOAST reloptions after the deploy.
+-- anti-wraparound one does not. A table that stays locked is skipped with a warning instead of
+-- failing the deploy: the vacuum holding the lock is usually the freeze pass these options exist to
+-- spread out. Once optional_deadline passes, the remaining tables are skipped without trying, so the
+-- block stays well inside the server statement_timeout even if something holds locks on every
+-- partition. The cron repairs skipped partitions. Nothing repairs legacy webhook_events; check its
+-- TOAST reloptions after the deploy.
 --
 -- Drizzle runs all pending migrations in one transaction. This gets its own transaction, as in 0426,
 -- so it neither holds earlier migrations' locks while it waits nor keeps its own locks until later
@@ -53,37 +50,13 @@ DECLARE
 	current_toast text[];
 	assignments text[];
 	attempt int;
-	max_attempts int;
-	optional_deadline timestamptz := clock_timestamp() + interval '60 seconds';
+	deadline timestamptz := clock_timestamp() + interval '60 seconds';
 	skipped int := 0;
 BEGIN
 	FOR target IN
-		SELECT t.relname, t.heap_options, t.toast_options, t.required
-		FROM (VALUES
-			(
-				'microdollar_usage',
-				ARRAY['autovacuum_freeze_min_age=0', 'autovacuum_vacuum_cost_delay=20'],
-				ARRAY[]::text[],
-				true
-			),
-			(
-				'microdollar_usage_metadata',
-				ARRAY[
-					'autovacuum_vacuum_insert_scale_factor=0',
-					'autovacuum_vacuum_insert_threshold=500000',
-					'autovacuum_freeze_min_age=0',
-					'autovacuum_vacuum_cost_delay=20'
-				],
-				ARRAY[]::text[],
-				true
-			),
-			(
-				'webhook_events',
-				ARRAY[]::text[],
-				ARRAY['autovacuum_vacuum_cost_delay=20'],
-				false
-			)
-		) AS t(relname, heap_options, toast_options, required)
+		SELECT 'webhook_events' AS relname,
+			ARRAY[]::text[] AS heap_options,
+			ARRAY['autovacuum_vacuum_cost_delay=20'] AS toast_options
 		UNION ALL
 		SELECT
 			c.relname::text,
@@ -93,13 +66,12 @@ BEGIN
 				'autovacuum_vacuum_insert_scale_factor=0',
 				'autovacuum_vacuum_insert_threshold=20000',
 				'autovacuum_vacuum_cost_delay=20'
-			],
-			false
+			]
 		FROM pg_inherits i
 		JOIN pg_class c ON c.oid = i.inhrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
 		WHERE i.inhparent = to_regclass('public.webhook_events_v2') AND NOT i.inhdetachpending
-		ORDER BY required DESC, relname
+		ORDER BY relname
 	LOOP
 		-- Read by name: retention may drop a partition after the loop listed it.
 		SELECT coalesce(c.reloptions, '{}'), c.reltoastrelid, coalesce(tc.reloptions, '{}')
@@ -108,22 +80,15 @@ BEGIN
 		LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid
 		WHERE c.oid = to_regclass(format('public.%I', target.relname));
 
-		IF NOT FOUND THEN
-			IF target.required THEN
-				RAISE EXCEPTION 'public.% does not exist', target.relname;
-			END IF;
-			CONTINUE;
-		END IF;
+		CONTINUE WHEN NOT FOUND;
+		CONTINUE WHEN current_heap @> target.heap_options AND current_toast @> target.toast_options;
 
-		CONTINUE WHEN current_heap @> target.heap_options
-			AND (cardinality(target.toast_options) = 0 OR current_toast @> target.toast_options);
-
-		IF NOT target.required AND clock_timestamp() > optional_deadline THEN
+		IF clock_timestamp() > deadline THEN
 			skipped := skipped + 1;
 			CONTINUE;
 		END IF;
 
-		IF cardinality(target.toast_options) > 0 AND toast_oid = 0 THEN
+		IF toast_oid = 0 THEN
 			RAISE EXCEPTION 'public.% has no TOAST table', target.relname;
 		END IF;
 
@@ -135,7 +100,6 @@ BEGIN
 			SELECT 'toast.' || unnest(target.toast_options)
 		) AS options;
 
-		max_attempts := CASE WHEN target.required THEN 5 ELSE 2 END;
 		attempt := 0;
 		LOOP
 			BEGIN
@@ -147,16 +111,10 @@ BEGIN
 				EXIT;
 			EXCEPTION
 				WHEN undefined_table THEN
-					IF target.required THEN
-						RAISE;
-					END IF;
 					EXIT;
 				WHEN lock_not_available THEN
 					attempt := attempt + 1;
-					IF attempt >= max_attempts THEN
-						IF target.required THEN
-							RAISE;
-						END IF;
+					IF attempt >= 2 THEN
 						RAISE WARNING 'skipped vacuum options on public.%: still locked after % attempts',
 							target.relname, attempt;
 						EXIT;

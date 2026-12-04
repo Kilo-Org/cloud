@@ -15,7 +15,10 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_WIDE_USAGE_ROLES,
+  canViewOrganizationWideUsage,
+} from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
@@ -117,15 +120,16 @@ async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilter
   // must be owner/billing_manager of every org in the list. A parent owner has
   // inherited owner/billing access to children, so this passes for the parent
   // plus all of its children while rejecting any org they cannot administer.
+  // Admins are excluded on purpose; see ORGANIZATION_WIDE_USAGE_ROLES.
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
-    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
+    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_WIDE_USAGE_ROLES);
     return;
   }
 
   if (filters.organizationId) {
-    const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_BILLING_ROLES : undefined;
+    const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_WIDE_USAGE_ROLES : undefined;
     await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
 
     if (filters.viewAs === 'self') {
@@ -484,7 +488,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }): Promise<CoverageOutput> => {
       const organizationIds = input ? scopeOrganizationIds(input) : null;
       if (input?.organizationIds && input.organizationIds.length > 0) {
-        await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
+        await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_WIDE_USAGE_ROLES);
       } else if (input?.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -839,7 +843,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .input(ScopeOrganizationsInputSchema)
     .output(ScopeOrganizationsOutputSchema)
     .query(async ({ input, ctx }) => {
-      await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
+      await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_WIDE_USAGE_ROLES);
 
       const [org] = await readDb
         .select({ id: organizations.id, name: organizations.name })
@@ -906,10 +910,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       // Only owner/billing_manager of *every* requested org may resolve other
       // members; anyone else can resolve only their own id.
-      const canSeeAllMembers = input.organizationIds.every(orgId => {
-        const role = accessByOrg.get(orgId);
-        return role === 'owner' || role === 'billing_manager';
-      });
+      const canSeeAllMembers = input.organizationIds.every(orgId =>
+        canViewOrganizationWideUsage(accessByOrg.get(orgId))
+      );
       const allowedIds = canSeeAllMembers
         ? input.userIds
         : input.userIds.filter(id => id === ctx.user.id);

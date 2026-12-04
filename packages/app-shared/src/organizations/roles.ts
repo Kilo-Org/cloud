@@ -42,6 +42,17 @@ export const ORGANIZATION_BILLING_ROLES = [
   'billing_manager',
 ] as const satisfies readonly OrganizationRole[];
 
+/**
+ * Roles that may read organization-wide usage: every member's usage in the
+ * organization and, through an inherited parent role, in its direct children.
+ * Deliberately narrower than {@link ORGANIZATION_BILLING_ROLES}: an `admin` may
+ * edit billing settings but does not see other members' usage.
+ */
+export const ORGANIZATION_WIDE_USAGE_ROLES = [
+  'owner',
+  'billing_manager',
+] as const satisfies readonly OrganizationRole[];
+
 // Parent access is separate from billing scope so billing changes cannot widen child inheritance.
 export const ORGANIZATION_PARENT_ACCESS_ROLES = [
   'owner',
@@ -93,6 +104,11 @@ export function canManageOrganizationOwners(role: OrganizationRole | undefined):
  */
 export function canManageOrganizationBilling(role: OrganizationRole | undefined): boolean {
   return ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role);
+}
+
+/** Whether the role may read other members' usage; see {@link ORGANIZATION_WIDE_USAGE_ROLES}. */
+export function canViewOrganizationWideUsage(role: OrganizationRole | undefined): boolean {
+  return ORGANIZATION_WIDE_USAGE_ROLES.some(allowed => allowed === role);
 }
 
 // No shared role-label map: web's getRoleLabel (organization-shared-utils.tsx)

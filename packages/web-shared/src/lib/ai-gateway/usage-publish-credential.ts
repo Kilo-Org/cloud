@@ -6,7 +6,8 @@ import 'server-only';
  *   as before this switch existed;
  * - `sts`: only an `STS_USAGE_PUBLISH` service token, only to this deployment's own Usage Ingest
  *   origin; never the secret, and no return to it when the token or the send fails.
- * Any other value publishes nothing.
+ * Any other value publishes nothing. The confirmed Vercel production deployment is pinned to
+ * `sts`, whatever the value says; staging, previews and local development read the switch above.
  *
  * This module only validates the switch and the destination and imports nothing else, so a
  * `legacy` deployment never loads the STS token client, the Vercel OIDC exchange or the STS
@@ -14,7 +15,17 @@ import 'server-only';
  */
 export type UsagePublisherAuth = 'legacy' | 'sts';
 
-export function usagePublisherAuth(value: string | undefined): UsagePublisherAuth | null {
+/** Vercel's system variables of the deployment; `process.env` in production. */
+type VercelRuntime = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
+
+export function usagePublisherAuth(
+  value: string | undefined,
+  // `process.env` itself in production; a cast because its index signature shares no named keys.
+  runtime: VercelRuntime = process.env as VercelRuntime
+): UsagePublisherAuth | null {
+  if (runtime.VERCEL_ENV === 'production' && runtime.VERCEL_TARGET_ENV === 'production') {
+    return 'sts';
+  }
   if (value === undefined || value === 'legacy') return 'legacy';
   return value === 'sts' ? 'sts' : null;
 }
@@ -29,9 +40,6 @@ export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, strin
   production: 'https://usage-ingest.engineering-e11.workers.dev',
   staging: 'https://usage-ingest-staging.engineering-e11.workers.dev',
 };
-
-/** Vercel's system variables of the deployment; `process.env` in production. */
-type VercelRuntime = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
 
 /**
  * Vercel production publishes to production and the `staging` custom environment to staging.

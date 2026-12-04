@@ -411,10 +411,11 @@ async function syncMailboxRows(
       WHERE ${p.sourceVersion} < excluded.source_version
     `);
   } else if (
-    outcome === 'applied' ||
-    (outcome === 'no_subject' &&
-      !deleted &&
-      !facts.some(fact => fact.operation === operation && BigInt(fact.version) >= before))
+    pending &&
+    (outcome === 'applied' ||
+      (outcome === 'no_subject' &&
+        !deleted &&
+        !facts.some(fact => fact.operation === operation && BigInt(fact.version) >= before)))
   ) {
     await tx
       .delete(p)

@@ -163,3 +163,52 @@ BEGIN
   RAISE EXCEPTION 'credential deletion requires the matching authority operation' USING ERRCODE = '23514';
 END
 $$;
+--> statement-breakpoint
+
+CREATE OR REPLACE FUNCTION uts.guard_hold_progress() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  last_committed bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM uts.lock_subject(NEW.subject);
+    SELECT max(last_version) INTO last_committed FROM uts.authority_holds
+      WHERE subject = NEW.subject AND state = 'committed';
+    IF NEW.state <> 'prepared' OR NEW.subject ~ '^uts_' OR NEW.last_version - NEW.predecessor_version > 64
+      OR EXISTS (SELECT 1 FROM uts.accounts WHERE id = NEW.subject
+        AND greatest(status_version, email_version, credential_import_version) > NEW.predecessor_version)
+      OR last_committed > NEW.predecessor_version
+      OR (last_committed < NEW.predecessor_version AND NOT EXISTS (
+        SELECT 1 FROM uts.accounts WHERE id = NEW.subject
+          AND credential_import_version = NEW.predecessor_version))
+    THEN
+      RAISE EXCEPTION 'invalid authority hold predecessor or initial state' USING ERRCODE = '23514';
+    END IF;
+  ELSIF OLD.state <> 'prepared' OR (
+    NEW.state <> 'prepared' AND (NEW.resolved_at IS DISTINCT FROM now()
+      OR NEW.applied_count <> OLD.applied_count
+      OR NEW.saved_status IS NOT NULL OR NEW.saved_blocked_at IS NOT NULL
+      OR (NEW.state = 'committed' AND NEW.applied_count <> NEW.last_version - NEW.predecessor_version)
+      OR (NEW.state = 'aborted' AND NEW.applied_count <> 0)
+      OR EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
+        AND (account.status, account.blocked_at) IS DISTINCT FROM (OLD.saved_status, OLD.saved_blocked_at))
+      OR (NEW.state = 'committed' AND OLD.saved_status = 'active'
+        AND EXISTS (SELECT 1 FROM uts.accounts WHERE id = NEW.subject AND credential_import_version IS NOT NULL)
+        AND EXISTS (SELECT 1 FROM uts.authority_hold_effects WHERE intent_id = NEW.intent_id
+          AND effect_kind IN ('email', 'credential-removal'))
+        AND NOT EXISTS (SELECT 1 FROM uts.sign_in_methods WHERE account_id = NEW.subject
+          UNION ALL SELECT 1 FROM uts.passkey_credentials WHERE account_id = NEW.subject))
+    )
+  ) OR (NEW.state = 'prepared' AND (
+    (NEW.applied_count <> OLD.applied_count AND (NEW.applied_count <> OLD.applied_count + 1 OR NOT EXISTS (
+      SELECT 1 FROM uts.authority_hold_effects WHERE intent_id = NEW.intent_id
+        AND position = NEW.applied_count AND settled_result IS NOT NULL)))
+    OR ((NEW.saved_status, NEW.saved_blocked_at) IS DISTINCT FROM (OLD.saved_status, OLD.saved_blocked_at)
+      AND NOT EXISTS (SELECT 1 FROM uts.accounts AS account WHERE account.id = NEW.subject
+        AND (account.status, account.blocked_at) IS NOT DISTINCT FROM (NEW.saved_status, NEW.saved_blocked_at)))
+  )) THEN
+    RAISE EXCEPTION 'invalid authority hold transition' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;

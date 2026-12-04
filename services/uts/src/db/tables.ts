@@ -283,7 +283,7 @@ export const webAccountMirrors = uts.table('web_account_mirrors', {
   snapshotHash: bytea('snapshot_hash').notNull(),
   deleted: boolean().notNull(),
   feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
-}, table => [
+}, () => [
   check('web_account_mirrors_subject_check', sql`((length(subject) >= 1) AND (length(subject) <= 255))`),
   check('web_account_mirrors_version_check', sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`),
   check('web_account_mirrors_hash_check', sql`(octet_length(snapshot_hash) = 32)`),
@@ -293,7 +293,7 @@ export const webInvalidationFloors = uts.table('web_invalidation_floors', {
   subject: text().primaryKey(),
   sourceVersion: bigintString('source_version').notNull(),
   operationId: uuid('operation_id').notNull(),
-}, table => [
+}, () => [
   check('web_invalidation_floors_version_check', sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`),
 ]);
 

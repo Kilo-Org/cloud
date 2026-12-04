@@ -83,9 +83,10 @@ const GitHubTokenErrorSchema = z.object({
 });
 
 /**
- * Closed set of causes for a failed installation-token request. A 403 is
- * reported as `forbidden` unless the GitHub response identifies a narrower
- * cause. The GitHub response message is classified and then discarded.
+ * Closed set of causes for a failed installation-token request. A 403 or 429
+ * is checked for a secondary-limit message first. Any other 403 is reported as
+ * `forbidden` unless the response identifies a narrower cause, and any other
+ * 429 is `rate_limit`. The GitHub response message is classified and discarded.
  */
 type GitHubTokenFailureCause =
   | 'rate_limit'
@@ -99,12 +100,12 @@ function classifyGitHubTokenFailure(
   status: number | undefined,
   message: string | undefined
 ): GitHubTokenFailureCause {
-  if (status === 429) return 'rate_limit';
-  if (status !== 403) return 'other';
+  if (status !== 403 && status !== 429) return 'other';
   const text = message?.toLowerCase() ?? '';
   if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
     return 'secondary_rate_limit';
   }
+  if (status === 429) return 'rate_limit';
   if (text.includes('installation has been suspended')) return 'installation_suspended';
   if (text.includes('ip allow list')) return 'ip_allow_list';
   if (text.includes('rate limit exceeded')) return 'rate_limit';

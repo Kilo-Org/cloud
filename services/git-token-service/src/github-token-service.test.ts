@@ -568,6 +568,12 @@ describe('GitHubTokenService', () => {
     },
     { status: 429, message: 'Too Many Requests', causeCode: 'rate_limit' },
     {
+      status: 429,
+      message:
+        'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
       status: 403,
       message:
         'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',

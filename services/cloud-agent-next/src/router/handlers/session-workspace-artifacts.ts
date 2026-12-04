@@ -22,6 +22,8 @@ import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../../secrets.js';
 import { withDORetry } from '../../utils/do-retry.js';
+import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
+import { readSessionDO } from '../../session/session-read-rpc.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 
@@ -50,7 +52,8 @@ async function resolveWorkspaceArtifactSandboxId(
   env: Env,
   userId: string,
   cloudAgentSessionId: string,
-  expectedOrganizationId?: string | null
+  expectedOrganizationId?: string | null,
+  budget?: DOReplayBudget
 ): Promise<string> {
   const access = await requireCurrentSessionAccess({
     env,
@@ -59,11 +62,20 @@ async function resolveWorkspaceArtifactSandboxId(
     expectedOrganizationId,
   });
 
-  const metadata = await withDORetry(
-    () => getSandboxSessionStub(env, userId, cloudAgentSessionId),
-    (session): Promise<SessionMetadata | null> => session.getMetadata(),
-    'getMetadata'
-  );
+  const metadata = budget
+    ? await readSessionDO(
+        env,
+        userId,
+        cloudAgentSessionId,
+        'getMetadata',
+        async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
+        budget
+      )
+    : await withDORetry(
+        () => getSandboxSessionStub(env, userId, cloudAgentSessionId),
+        (session): Promise<SessionMetadata | null> => session.getMetadata(),
+        'getMetadata'
+      );
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
@@ -157,13 +169,14 @@ export function createSessionWorkspaceArtifactsHandlers() {
     listWorkspaceArtifacts: cloudAgentManagedProcedure
       .input(ListWorkspaceArtifactsInput)
       .output(listWorkspaceArtifactsOutputSchema)
-      .query(({ input, ctx }) =>
+      .query(({ input, ctx, signal }) =>
         withLogTags({ source: 'listWorkspaceArtifacts' }, async () => {
           const sandboxId = await resolveWorkspaceArtifactSandboxId(
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId,
-            ctx.cloudAgentAuthority?.organizationId
+            ctx.cloudAgentAuthority?.organizationId,
+            createDOReplayBudget(signal)
           );
           logger.setTags({
             userId: ctx.userId,

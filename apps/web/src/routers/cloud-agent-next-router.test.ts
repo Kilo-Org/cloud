@@ -652,6 +652,30 @@ describe('cloudAgentNextRouter session read failures', () => {
     });
   });
 
+  it('relays the safe session-summary failure as an HTTP 503', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const message = 'Session summary is temporarily unavailable';
+    mockGetSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+    const url = new URL('http://localhost/api/trpc/getSession');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+    expect(response.status).toBe(503);
+    expect(body.error.message).toBe(message);
+    expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
+  });
+
   it('keeps an unclassified Worker failure an internal error', async () => {
     mockGetSession.mockRejectedValueOnce(workerTrpcError('INTERNAL_SERVER_ERROR', 500, true));
 
@@ -2427,6 +2451,17 @@ describe('cloudAgentNextRouter Worker error codes', () => {
     expect(thrown).toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
     expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(403);
     expect(mockSendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the prepared message-result 503 without retrying initiation', async () => {
+    const message = 'Message result is temporarily unavailable';
+    const error = workerError('SERVICE_UNAVAILABLE', 503, message);
+    const thrown = await callWithWorkerError('initiateFromPreparedSession', error).catch(
+      (e: unknown) => e
+    );
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(503);
+    expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
   });
 
   describe.each(procedures)('%s', procedure => {

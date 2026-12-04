@@ -8,6 +8,7 @@
  * Returns the explicitly compatibility-projected public acknowledgment shape.
  */
 import { TRPCError } from '@trpc/server';
+import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 
 import type {
   QueueExecutionTurnCommand,
@@ -129,6 +130,7 @@ export type QueueMessageInput = {
 
 export type QueueMessageContext = {
   env: Env;
+  replayBudget?: DOReplayBudget;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
   userId: string;
@@ -284,6 +286,7 @@ export async function preflightAndAdmitPromptMessage<T>(
     userId: ctx.userId,
     cloudAgentSessionId: input.cloudAgentSessionId,
     procedure,
+    replayBudget: ctx.replayBudget,
   });
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
   if (!ctx.botModelAuthorized) {
@@ -294,6 +297,7 @@ export async function preflightAndAdmitPromptMessage<T>(
       cloudAgentSessionId: input.cloudAgentSessionId,
       requestedModel: input.agent?.model,
       procedure,
+      replayBudget: ctx.replayBudget,
     });
   }
   return admit(input, ctx);

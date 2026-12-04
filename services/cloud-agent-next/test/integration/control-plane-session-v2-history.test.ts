@@ -37,6 +37,8 @@ import { sessionDoName } from '../../src/session-identity.js';
 import type { SessionIngestBinding } from '../../src/session-ingest-binding.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { seedRegistration } from './helpers/seed-registration.js';
+import { readSessionDO } from '../../src/session/session-read-rpc.js';
+import { createDOReplayBudget } from '../../src/utils/do-replay-budget.js';
 
 const USER_ID = 'history-user';
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
@@ -213,6 +215,85 @@ describe('workspace DO history and mutation cursors', () => {
     });
     await expectIndexedEventReads(stub);
   });
+
+  it.each(['getSessionMetadataSummary', 'getSession', 'getMessageResult'] as const)(
+    'replays %s after a committed flush without rewriting the text row',
+    async method => {
+      const { stub, sessionId, kiloSessionId } = await fixture();
+      const messageId = 'msg_prompt';
+      const answerId = 'msg_answer';
+      const partId = 'prt_answer';
+      await runInDurableObject(stub, (_instance, state) => {
+        drizzle(state.storage)
+          .insert(controlPlaneMessages)
+          .values({
+            message_id: messageId,
+            intent: JSON.stringify({
+              messageId,
+              turn: { type: 'prompt', prompt: 'Example prompt' },
+              agent: { mode: 'code', model: 'test/model' },
+            }),
+            state: 'completed',
+            created_at: 1,
+            accepted_at: 2,
+            settled_at: 3,
+            settlement: JSON.stringify({ assistantMessageId: answerId }),
+          })
+          .run();
+      });
+      await evictAllDurableObjects();
+      await publish(stub, 'message.updated', {
+        info: { ...message(kiloSessionId, answerId, 1), role: 'assistant' },
+      });
+      await publish(stub, 'message.part.updated', {
+        part: part(kiloSessionId, answerId, partId, 'Stored'),
+      });
+      await publish(stub, 'message.part.delta', {
+        sessionID: kiloSessionId,
+        messageID: answerId,
+        partID: partId,
+        field: 'text',
+        delta: ' and streamed',
+      });
+      const readStored = () =>
+        runInDurableObject(stub, instance => ({
+          cursor: instance.eventQueries.getUpdateCursor(),
+          text: instance.eventQueries.getAssistantAnswerByMessageId(sessionId, answerId)?.text,
+        }));
+      const before = await readStored();
+      expect(before.text).toBe('Stored');
+      const committed = { cursor: before.cursor + 1, text: 'Stored and streamed' };
+      const attempts = [];
+      const replies = [];
+      const result = await readSessionDO(
+        { SANDBOX_SESSION: sessions },
+        USER_ID,
+        sessionId,
+        method,
+        async fresh => {
+          attempts.push(fresh);
+          const rpc =
+            method === 'getMessageResult'
+              ? fresh.getMessageResult(messageId)
+              : method === 'getSession'
+                ? fresh.getSession()
+                : fresh.getSessionMetadataSummary();
+          const reply = await rpc;
+          replies.push(reply);
+          if (replies.length === 1) {
+            expect(await readStored()).toEqual(committed);
+            throw new Error('Durable Object reset because its code was updated.');
+          }
+          return reply;
+        },
+        createDOReplayBudget()
+      );
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]).not.toBe(attempts[1]);
+      expect(result).toEqual(replies[0]);
+      expect(await readStored()).toEqual(committed);
+    }
+  );
 
   it('carries the stream rows on the first history page only', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();

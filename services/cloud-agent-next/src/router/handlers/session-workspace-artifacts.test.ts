@@ -98,6 +98,33 @@ describe('Worker workspace artifact procedures', () => {
   });
 
   describe('listWorkspaceArtifacts', () => {
+    it('replays only the metadata lookup after a confirmed internal error', async () => {
+      const harness = setup();
+      const stale = {
+        getMetadata: vi.fn().mockRejectedValue(new Error('internal error; reference = example')),
+      };
+      harness.session.get.mockReturnValueOnce(stale);
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).resolves.toEqual(list);
+      expect(stale.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.session.idFromName.mock.calls).toEqual([
+        [`user_owner:${sessionId}`],
+        [`user_owner:${sessionId}`],
+      ]);
+      expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledOnce();
+    });
+
+    it('does not give the artifact index RPC a new retry', async () => {
+      const harness = setup();
+      const failure = new Error('internal error; reference = example');
+      harness.controlStub.listWorkspaceArtifacts.mockRejectedValueOnce(failure);
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).rejects.toMatchObject({ cause: failure });
+      expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledOnce();
+    });
     it('resolves the session sandbox and returns the index without preparing a sandbox', async () => {
       const harness = setup();
 

@@ -41,7 +41,10 @@ test.each([
 
 test.each([
   { name: 'discovery is unset', env: { KILO_GATEWAY_OAUTH_DISCOVERY: undefined } },
-  { name: 'the gateway only accepts legacy tokens', env: { KILO_GATEWAY_BEARER_ACCEPT: 'legacy-only' } },
+  {
+    name: 'the gateway only accepts legacy tokens',
+    env: { KILO_GATEWAY_BEARER_ACCEPT: 'legacy-only' },
+  },
   { name: 'an unrecognized preview is serving', env: { VERCEL_TARGET_ENV: 'preview' } },
 ])('does not advertise OAuth when $name', ({ env }) => {
   jest.replaceProperty(process, 'env', {

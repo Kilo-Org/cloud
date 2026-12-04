@@ -19,6 +19,7 @@ vi.mock('@sentry/react-native', () => ({
   deeplinkIntegration: vi.fn(() => ({ name: 'Deeplink' })),
   mobileReplayIntegration: vi.fn(() => ({ name: 'MobileReplay' })),
   hermesProfilingIntegration,
+  dedupeIntegration: vi.fn(() => ({ name: 'Dedupe', processEvent: (event: unknown) => event })),
   setUser: vi.fn(),
   setTag: vi.fn(),
 }));

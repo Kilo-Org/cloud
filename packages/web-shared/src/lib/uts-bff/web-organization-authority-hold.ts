@@ -191,8 +191,11 @@ export function createOrganizationAuthorityHoldTransport(
 
 function configuredTransport() {
   const config = webAuthorityTransportConfig();
-  return config === null ? null
-    : createOrganizationAuthorityHoldTransport(config.issuer, () => config.mint(UTS_AUTHORITY_SCOPE));
+  return config === null
+    ? null
+    : createOrganizationAuthorityHoldTransport(config.issuer, () =>
+        config.mint(UTS_AUTHORITY_SCOPE)
+      );
 }
 
 function bindPlan(plan: Plan) {

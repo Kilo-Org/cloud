@@ -37,5 +37,8 @@ export async function sendUtsAuthorityHeartbeat(
 ) {
   const config = webAuthorityTransportConfig();
   if (!config) return 'refused' as const;
-  return createUtsAuthorityHeartbeat(config.issuer, ({ scope }) => config.mint(scope))(signal, request);
+  return createUtsAuthorityHeartbeat(config.issuer, ({ scope }) => config.mint(scope))(
+    signal,
+    request
+  );
 }

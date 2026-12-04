@@ -149,7 +149,6 @@
     { "binding": "IDENTITY_STORE", "id": "314ea5eee7314e09b59728ff5453e9d9" },
     { "binding": "IDENTITY_STORE_PAT", "id": "f041609cd77043d7b81bdd9265f46cec" },
     { "binding": "IDENTITY_STORE_REPLICA", "id": "4194e3ece2b442e381ec6d82f9bc0dcf" },
-    { "binding": "IDENTITY_STORE_IMPORT", "id": "REPLACE_WITH_UTS_IMPORT_HYPERDRIVE_PRODUCTION_ID" },
   ],
   "env": {
     "staging": {
@@ -209,7 +208,6 @@
         { "binding": "IDENTITY_STORE", "id": "5dd523ea0fa447ebaf442a0300d8f848" },
         { "binding": "IDENTITY_STORE_PAT", "id": "48227f1c669742618bb7bc6adf9a416c" },
         { "binding": "IDENTITY_STORE_REPLICA", "id": "5fa4d303a52e4274a9750b20e2f507f0" },
-        { "binding": "IDENTITY_STORE_IMPORT", "id": "REPLACE_WITH_UTS_IMPORT_HYPERDRIVE_STAGING_ID" },
       ],
     },
   },

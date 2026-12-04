@@ -69,10 +69,12 @@ function storeError(failure: 'retryable' | 'permanent') {
 it('requires a scoped Web caller and returns only the primary email existence boolean', async () => {
   const emailExists = vi.fn(async () => true);
   const options = { ...deps(null), emailExists };
-  const request = (bearer: string) => new Request(`${ISSUER}${UTS_ACCOUNT_EMAIL_EXISTS_PATH}`, {
-    method: 'POST', headers: { Authorization: `Bearer ${bearer}` },
-    body: JSON.stringify({ email: 'account@example.test' }),
-  });
+  const request = (bearer: string) =>
+    new Request(`${ISSUER}${UTS_ACCOUNT_EMAIL_EXISTS_PATH}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify({ email: 'account@example.test' }),
+    });
   expect((await call(request('other uts:accounts.read'), options)).status).toBe(403);
   expect(emailExists).not.toHaveBeenCalled();
   const response = await call(request(VERIFIED), options);

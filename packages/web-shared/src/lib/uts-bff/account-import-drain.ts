@@ -1,6 +1,10 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { AccountImportDelivery, AccountImportRequest, WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import type {
+  AccountImportDelivery,
+  AccountImportRequest,
+  WebMirrorImportRequest,
+} from '@kilocode/uts-contracts';
 import { webAccountCopyEnabled, type UtsImportScope } from './account-import-config';
 import {
   acquireUtsImportDrain,
@@ -41,7 +45,9 @@ function decideDelivery(
   switch (result.outcome) {
     case 'imported':
     case 'already_imported':
-      return { settlement: { status: 'completed', reason: result.outcome, version: result.source_version } };
+      return {
+        settlement: { status: 'completed', reason: result.outcome, version: result.source_version },
+      };
     case 'retry_later':
       return {
         settlement: {
@@ -153,13 +159,19 @@ export async function drainUtsAccounts(
                 };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
-        } else if (claim.sourceVersion !== null && source.snapshot.source_version < claim.sourceVersion) {
+        } else if (
+          claim.sourceVersion !== null &&
+          source.snapshot.source_version < claim.sourceVersion
+        ) {
           decision = { settlement: { status: 'pending', reason: 'stale', retryMs: backoff } };
         } else {
           const delivery = await send(source.snapshot, deadline);
           const { result } = delivery;
-          if (mirror && (result.outcome === 'imported' || result.outcome === 'already_imported') &&
-            result.source_version !== source.snapshot.source_version) {
+          if (
+            mirror &&
+            (result.outcome === 'imported' || result.outcome === 'already_imported') &&
+            result.source_version !== source.snapshot.source_version
+          ) {
             decision = {
               settlement: { status: 'pending', reason: 'unexpected_reply', retryMs: backoff },
               invariantFailure: true,
@@ -168,8 +180,11 @@ export async function drainUtsAccounts(
           } else {
             decision = decideDelivery(delivery, backoff);
           }
-          if (decision.settlement.status === 'completed' && 'mode' in source.snapshot &&
-            source.snapshot.status === 'deleted') {
+          if (
+            decision.settlement.status === 'completed' &&
+            'mode' in source.snapshot &&
+            source.snapshot.status === 'deleted'
+          ) {
             decision = { settlement: { status: 'deleted', reason: 'account_deleted' } };
           }
         }

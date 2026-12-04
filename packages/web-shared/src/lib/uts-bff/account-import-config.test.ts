@@ -80,7 +80,12 @@ it('cannot serve the production browser cutover without enabling copy, but can c
   expect(webAccountCopyEnabled(production)).toBe(false);
   expect(webAccountCopyEnabled({ ...production, UTS_WEB_ACCOUNT_COPY: 'on' })).toBe(true);
   expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'on' })).toBe(true);
-  expect(webAccountCopyEnabled({
-    ...production, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview', UTS_BROWSER_SESSIONS: 'on',
-  })).toBe(false);
+  expect(
+    webAccountCopyEnabled({
+      ...production,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+      UTS_BROWSER_SESSIONS: 'on',
+    })
+  ).toBe(false);
 });

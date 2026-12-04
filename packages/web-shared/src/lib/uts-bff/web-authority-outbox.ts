@@ -16,7 +16,7 @@ import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
-  ssoAuthorityIntentSchema,
+  type ssoAuthorityIntentSchema,
   webAuthorityEnabled,
   type WebAuthorityEvent,
 } from './web-authority-events';

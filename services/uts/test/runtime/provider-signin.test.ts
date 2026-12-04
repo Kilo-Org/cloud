@@ -6,7 +6,12 @@ import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
-import { type SignInMethods, finishFlow, flowCookieName, lazyImportRefusal } from '../../src/signin/flows';
+import {
+  type SignInMethods,
+  finishFlow,
+  flowCookieName,
+  lazyImportRefusal,
+} from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -43,7 +48,9 @@ it('opens Web signup only after a known-new mailbox and masks a collision', asyn
   const html = await collision.text();
   expect(html).toContain('an email link to m…@example.test');
   expect(html).not.toContain(email);
-  expect(lazyImportRefusal(config, 'missing', destination).headers.get('Location')).toBe(signup.headers.get('Location'));
+  expect(lazyImportRefusal(config, 'missing', destination).headers.get('Location')).toBe(
+    signup.headers.get('Location')
+  );
 });
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
@@ -75,11 +82,15 @@ function methodsWith(
     startFlow: record('startFlow', implementation.startFlow),
     readFlow:
       implementation.readFlow ??
-      (async () => { throw new Error('unexpected readFlow call'); }),
+      (async () => {
+        throw new Error('unexpected readFlow call');
+      }),
     completeFlow: record('completeFlow', implementation.completeFlow),
     localSignInOwner:
       implementation.localSignInOwner ??
-      (async () => { throw new Error('unexpected localSignInOwner call'); }),
+      (async () => {
+        throw new Error('unexpected localSignInOwner call');
+      }),
     startEmail: record('startEmail', implementation.startEmail),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
@@ -286,38 +297,66 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(['google', 'workos'] as const)('leaves unknown %s subjects to Web even with browser cutover off', async provider => {
-    const state = 'S'.repeat(43);
-    const flowCookie = flowCookieName(await sha256(state));
-    const email = 'matched-user@example.test';
-    const connection = provider === 'workos' ? 'conn_test' : null;
-    const organization = provider === 'workos' ? 'org_test' : null;
-    const appOrganizationId = provider === 'workos' ? crypto.randomUUID() : null;
-    const { methods, calls } = methodsWith({
-      readFlow: async () => ({ intent: 'sign_in', returnTo: webReturnTo(), connection, organization, appOrganizationId }),
-      localSignInOwner: async () => undefined,
-    });
-    const resolve = vi.fn(async () => ({ outcome: 'email_in_use' as const }));
-    const response = await finishFlow(
-      new Request(`${ISSUER}/signin/oauth/${provider}/callback`, {
-        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
-      }),
-      { ...methods, config: { ...methods.config, webBrowserSignIn: undefined }, resolve },
-      provider,
-      state,
-      async () => ({ status: 'ok', identity: { subject: 'unknown-subject', email,
-        emailProven: true, workosConnectionId: connection, workosOrganizationId: organization } })
-    );
-    expect(response.status).toBe(409);
-    const html = await response.text();
-    expect(html).toContain('an email link to m…@example.test');
-    expect(html).not.toContain(email);
-    expect(calls).toEqual([]);
-    expect(resolve).toHaveBeenCalledExactlyOnceWith(provider === 'workos'
-      ? { provider, subject: 'unknown-subject', connection, organization, domain: 'example.test', email,
-          appOrganizationId, clientId: 'client_workos', clientIp: undefined }
-      : { provider, subject: 'unknown-subject', emailHint: email });
-  });
+  it.each(['google', 'workos'] as const)(
+    'leaves unknown %s subjects to Web even with browser cutover off',
+    async provider => {
+      const state = 'S'.repeat(43);
+      const flowCookie = flowCookieName(await sha256(state));
+      const email = 'matched-user@example.test';
+      const connection = provider === 'workos' ? 'conn_test' : null;
+      const organization = provider === 'workos' ? 'org_test' : null;
+      const appOrganizationId = provider === 'workos' ? crypto.randomUUID() : null;
+      const { methods, calls } = methodsWith({
+        readFlow: async () => ({
+          intent: 'sign_in',
+          returnTo: webReturnTo(),
+          connection,
+          organization,
+          appOrganizationId,
+        }),
+        localSignInOwner: async () => undefined,
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'email_in_use' as const }));
+      const response = await finishFlow(
+        new Request(`${ISSUER}/signin/oauth/${provider}/callback`, {
+          headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+        }),
+        { ...methods, config: { ...methods.config, webBrowserSignIn: undefined }, resolve },
+        provider,
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'unknown-subject',
+            email,
+            emailProven: true,
+            workosConnectionId: connection,
+            workosOrganizationId: organization,
+          },
+        })
+      );
+      expect(response.status).toBe(409);
+      const html = await response.text();
+      expect(html).toContain('an email link to m…@example.test');
+      expect(html).not.toContain(email);
+      expect(calls).toEqual([]);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(
+        provider === 'workos'
+          ? {
+              provider,
+              subject: 'unknown-subject',
+              connection,
+              organization,
+              domain: 'example.test',
+              email,
+              appOrganizationId,
+              clientId: 'client_workos',
+              clientIp: undefined,
+            }
+          : { provider, subject: 'unknown-subject', emailHint: email }
+      );
+    }
+  );
 
   it('settles a redeemed email code to the same account copied by Web, not a local account', async () => {
     const email = 'matched-user@example.test';
@@ -331,16 +370,28 @@ describe('provider routes', () => {
       localSignInOwner: async () => undefined,
       finishResolvedEmail: async input => {
         expect(input.expectedAccount).toBe(id);
-        return { outcome: 'signed_in', returnTo, signedIn: {
-          sessionId: crypto.randomUUID(), accountId: id, accountCreated: false, methodLinked: false,
-        } };
+        return {
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: id,
+            accountCreated: false,
+            methodLinked: false,
+          },
+        };
       },
     });
     const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: id }));
-    const response = await handleEmailRequest(new Request(`${ISSUER}/signin/email/code`, {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
-      body: new URLSearchParams({ email, code: '123456' }),
-    }), '/signin/email/code', { ...methods, resolve });
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
+        body: new URLSearchParams({ email, code: '123456' }),
+      }),
+      '/signin/email/code',
+      { ...methods, resolve }
+    );
     expect(resolve).toHaveBeenCalledExactlyOnceWith({ provider: 'email', subject: email });
     expect(response?.headers.get('Location')).toBe(returnTo);
     expect(response?.headers.get('Set-Cookie')).toBeTruthy();

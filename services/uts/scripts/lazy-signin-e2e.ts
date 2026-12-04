@@ -40,7 +40,13 @@ const email = (label: string) => `${label}-${runId}@example.test`;
 const children: { name: string; process: ChildProcess }[] = [];
 const scratch = await mkdtemp(join(tmpdir(), 'uts-lazy-signin-'));
 
-function launch(name: string, dir: string, bin: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+function launch(
+  name: string,
+  dir: string,
+  bin: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = {}
+) {
   const child = spawn(bin, args, {
     cwd: dir,
     env: { ...process.env, ...env, WRANGLER_SEND_METRICS: 'false' },
@@ -51,7 +57,9 @@ function launch(name: string, dir: string, bin: string, args: string[], env: Nod
   const trace = (chunk: Buffer) => {
     const text = stripVTControlCharacters(chunk.toString());
     for (const line of text.split('\n')) {
-      const request = line.match(/\b(?:GET|POST) (\/(?:api\/internal\/uts\/sign-in\/resolve|internal\/accounts\/import|api\/auth\/uts\/(?:callback|session)|users\/(?:after-sign-in|continue)|organizations\/new))(?:\?\S*)? (\d{3})\b/);
+      const request = line.match(
+        /\b(?:GET|POST) (\/(?:api\/internal\/uts\/sign-in\/resolve|internal\/accounts\/import|api\/auth\/uts\/(?:callback|session)|users\/(?:after-sign-in|continue)|organizations\/new))(?:\?\S*)? (\d{3})\b/
+      );
       if (request) console.log(`${name} ${request[1]} ${request[2]}`);
       if (/"event":"uts\.(signin|subjects|internal)\./.test(line)) {
         const fields = line.match(/"(event|outcome|reason|failure|sqlState)":"[A-Za-z0-9_.-]+"/g);
@@ -66,7 +74,8 @@ function launch(name: string, dir: string, bin: string, args: string[], env: Nod
 async function ready(name: string, url: string) {
   const child = children.find(entry => entry.name === name)?.process;
   for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (child?.exitCode !== null) throw new Error(`${name} exited before readiness: ${child?.exitCode}`);
+    if (child?.exitCode !== null)
+      throw new Error(`${name} exited before readiness: ${child?.exitCode}`);
     const response = await fetch(url, { signal: AbortSignal.timeout(2000) }).catch(() => null);
     if (response?.ok) return;
     await sleep(500);
@@ -105,8 +114,10 @@ const provider = createServer(async (request, response) => {
         grant.redirect !== `${uts}/signin/oauth/${grant.provider}/callback` ||
         (grant.provider === 'google' &&
           (url.searchParams.get('code_challenge_method') !== 'S256' || !grant.challenge)) ||
-        !grant.nonce || !state
-      ) return json(400, { error: 'invalid_authorize' });
+        !grant.nonce ||
+        !state
+      )
+        return json(400, { error: 'invalid_authorize' });
       const code = randomUUID();
       grants.set(code, grant);
       const back = new URL(grant.redirect);
@@ -123,9 +134,14 @@ const provider = createServer(async (request, response) => {
     const code = params.get('code') ?? '';
     const grant = grants.get(code);
     grants.delete(code);
-    const challenge = createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url');
-    if (!grant || (grant.challenge && challenge !== grant.challenge) ||
-      params.get('redirect_uri') !== grant.redirect)
+    const challenge = createHash('sha256')
+      .update(params.get('code_verifier') ?? '')
+      .digest('base64url');
+    if (
+      !grant ||
+      (grant.challenge && challenge !== grant.challenge) ||
+      params.get('redirect_uri') !== grant.redirect
+    )
       return json(400, { error: 'invalid_grant' });
     const idToken = await new SignJWT({
       nonce: grant.nonce,
@@ -199,11 +215,19 @@ async function open(page: Page, identity: Identity) {
 async function signedInAs(context: BrowserContext, id: string) {
   const response = await context.request.get(`${web}/api/auth/uts/session`);
   assert.equal(response.status(), 200, 'the real Web session is active');
-  assert.equal(z.object({ status: z.literal('signed_in'), family: z.string() }).parse(await response.json()).family, 'uts');
-  const published = await webDb.query(
-    `SELECT user_id FROM web_browser_authorities WHERE user_id = $1 AND family = 'uts'`, [id]
+  assert.equal(
+    z.object({ status: z.literal('signed_in'), family: z.string() }).parse(await response.json())
+      .family,
+    'uts'
   );
-  const issued = await utsDb.query(`SELECT account_id FROM uts.browser_sessions WHERE account_id = $1`, [id]);
+  const published = await webDb.query(
+    `SELECT user_id FROM web_browser_authorities WHERE user_id = $1 AND family = 'uts'`,
+    [id]
+  );
+  const issued = await utsDb.query(
+    `SELECT account_id FROM uts.browser_sessions WHERE account_id = $1`,
+    [id]
+  );
   assert.equal(published.rowCount, 1, 'Web authority published the original Kilo user');
   assert.equal(issued.rowCount, 1, 'UTS session belongs to the original Kilo user');
 }
@@ -215,10 +239,13 @@ async function openProtectedPage(
   signIn: () => Promise<void>
 ) {
   const [callback] = await Promise.all([
-    page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return url.origin === web && url.pathname === '/api/auth/uts/callback';
-    }, { timeout: 60_000 }),
+    page.waitForResponse(
+      response => {
+        const url = new URL(response.url());
+        return url.origin === web && url.pathname === '/api/auth/uts/callback';
+      },
+      { timeout: 60_000 }
+    ),
     signIn(),
   ]);
   assert.equal(callback.status(), 303, 'the BFF completed the issuer authorization');
@@ -228,22 +255,42 @@ async function openProtectedPage(
     waitUntil: 'commit',
     timeout: 60_000,
   });
-  assert.equal(protectedPage?.status(), 200, 'the authenticated browser reached the protected page');
+  assert.equal(
+    protectedPage?.status(),
+    200,
+    'the authenticated browser reached the protected page'
+  );
   assert.equal(new URL(accountTab.url()).pathname, protectedPath);
 }
 
-async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number, storedWebLink = 0) {
+async function noLink(
+  context: BrowserContext,
+  identity: Identity,
+  expectedOwners: number,
+  storedWebLink = 0
+) {
   assert.equal((await context.request.get(`${web}/api/auth/uts/session`)).status(), 401);
-  const webOwners = await webDb.query(`SELECT id FROM kilocode_users WHERE google_user_email = $1`, [identity.email]);
-  const webLinks = await webDb.query(`SELECT kilo_user_id FROM user_auth_provider WHERE provider = $1 AND provider_account_id = $2`, [identity.provider, identity.subject]);
-  const utsLinks = await utsDb.query(`SELECT account_id FROM uts.sign_in_methods WHERE provider = $1 AND provider_subject = $2`, [identity.provider, identity.subject]);
+  const webOwners = await webDb.query(
+    `SELECT id FROM kilocode_users WHERE google_user_email = $1`,
+    [identity.email]
+  );
+  const webLinks = await webDb.query(
+    `SELECT kilo_user_id FROM user_auth_provider WHERE provider = $1 AND provider_account_id = $2`,
+    [identity.provider, identity.subject]
+  );
+  const utsLinks = await utsDb.query(
+    `SELECT account_id FROM uts.sign_in_methods WHERE provider = $1 AND provider_subject = $2`,
+    [identity.provider, identity.subject]
+  );
   assert.equal(webOwners.rowCount, expectedOwners, 'no second Web account');
   assert.equal(webLinks.rowCount, storedWebLink, 'Web did not attach another provider subject');
   assert.equal(utsLinks.rowCount, 0, 'new subject did not attach in UTS');
 }
 
 async function existingAccountPrompt(page: Page, identity: Identity) {
-  const alert = page.getByRole('alert').filter({ hasText: /You already have a Kilo account with this email/ });
+  const alert = page
+    .getByRole('alert')
+    .filter({ hasText: /You already have a Kilo account with this email/ });
   await alert.waitFor();
   const notice = await alert.textContent();
   assert(notice?.includes(`${identity.email[0]}…@example.test`), 'the prompt masks the email');
@@ -255,26 +302,35 @@ try {
   await utsDb.connect();
   await utsDb.query('SET ROLE uts_owner');
   const webIdentityPath = localIdentityFiles().web;
-  const secretEnv = { STS_URL: sts, STS_LOCAL_IDENTITY_FILE: webIdentityPath, STS_LOCAL_WORKLOAD: 'web' };
+  const secretEnv = {
+    STS_URL: sts,
+    STS_LOCAL_IDENTITY_FILE: webIdentityPath,
+    STS_LOCAL_WORKLOAD: 'web',
+  };
   const tsx = join(root, 'node_modules/.bin/tsx');
   launch('manager', root, tsx, ['dev/local/auth/manager.ts']);
   launch('STS', join(root, 'services/sts'), tsx, [join(root, 'dev/local/auth/worker.ts')]);
   await ready('manager', 'http://localhost:8826/health');
   await ready('STS', `${sts}/.well-known/jwks.json`);
 
-  const config = z.looseObject({ vars: z.record(z.string(), z.unknown()) }).parse(renderLocalWorker(service, 0, 'uts'));
+  const config = z
+    .looseObject({ vars: z.record(z.string(), z.unknown()) })
+    .parse(renderLocalWorker(service, 0, 'uts'));
   const workerConfig = join(scratch, 'wrangler.json');
-  await writeFile(workerConfig, JSON.stringify({
-    ...config,
-    vars: {
-      ...config.vars,
-      UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_ACCOUNT_COPY: 'on',
-      SIGNIN_GOOGLE_CLIENT_ID: clients.google,
-      SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
-      SIGNIN_DEV_ENDPOINTS: JSON.stringify({ oidc: { google: endpoints, linkedin: endpoints } }),
-    },
-  }));
+  await writeFile(
+    workerConfig,
+    JSON.stringify({
+      ...config,
+      vars: {
+        ...config.vars,
+        UTS_BROWSER_SESSIONS: 'on',
+        UTS_WEB_ACCOUNT_COPY: 'on',
+        SIGNIN_GOOGLE_CLIENT_ID: clients.google,
+        SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
+        SIGNIN_DEV_ENDPOINTS: JSON.stringify({ oidc: { google: endpoints, linkedin: endpoints } }),
+      },
+    })
+  );
   const database = (role: 'app' | 'import' | 'pat' | 'reader') => {
     const url = new URL(utsDatabase);
     url.username = role === 'import' ? 'uts_import' : `uts_${role}_a`;
@@ -284,16 +340,30 @@ try {
   const mailFixtureKey = randomBytes(32).toString('base64url');
   const workerEnvFile = join(scratch, '.dev.vars');
   await writeFile(workerEnvFile, `UTS_DEV_FIXTURE_HANDOFF=${mailFixtureKey}\n`, { mode: 0o600 });
-  launch('UTS', service, './node_modules/.bin/wrangler', [
-    'dev', '--local', '--ip', '127.0.0.1', '--config', workerConfig,
-    '--persist-to', join(scratch, 'worker'), '--env-file', workerEnvFile,
-  ], {
-    WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
-  });
+  launch(
+    'UTS',
+    service,
+    './node_modules/.bin/wrangler',
+    [
+      'dev',
+      '--local',
+      '--ip',
+      '127.0.0.1',
+      '--config',
+      workerConfig,
+      '--persist-to',
+      join(scratch, 'worker'),
+      '--env-file',
+      workerEnvFile,
+    ],
+    {
+      WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
+    }
+  );
   await ready('UTS', `${uts}/.well-known/oauth-authorization-server`);
 
   const fonts = join(scratch, 'fonts.cjs');
@@ -302,33 +372,45 @@ try {
     `module.exports = new Proxy({}, { get: () => '@font-face { font-family: Fixture; font-style: normal; font-weight: 100 900; src: local("Arial"); }' });\n`
   );
   const webEnv = parseEnv(await readFile(join(root, '.env.local'), 'utf8'));
-  launch('Web', app, process.execPath, [
-    './node_modules/next/dist/bin/next', 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', '3000',
-  ], {
-    ...webEnv,
-    ...secretEnv,
-    VERCEL: undefined,
-    VERCEL_ENV: undefined,
-    VERCEL_TARGET_ENV: undefined,
-    NODE_OPTIONS: '--dns-result-order=ipv4first',
-    APP_URL_OVERRIDE: web,
-    PORT: '3000',
-    NEXTAUTH_URL: web,
-    POSTGRES_URL: webDatabase.href,
-    POSTGRES_SCRIPT_URL: webDatabase.href,
-    UTS_BROWSER_SESSIONS: 'on',
-    UTS_WEB_ACCOUNT_COPY: 'on',
-    UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
-    UTS_ACCOUNT_IMPORT_DRAIN: 'all',
-    KILO_API_BASE: web,
-    KILO_API_BASE_URL: web,
-    NEXT_PUBLIC_KILO_API_BASE_URL: web,
-    AI_GATEWAY_BASE_URL: gateway,
-    OPENROUTER_BASE_URL: gateway,
-    SKIP_STRIPE_API: 'true',
-    NEXT_FONT_GOOGLE_MOCKED_RESPONSES: fonts,
-    NEXT_TELEMETRY_DISABLED: '1',
-  });
+  launch(
+    'Web',
+    app,
+    process.execPath,
+    [
+      './node_modules/next/dist/bin/next',
+      'dev',
+      '--webpack',
+      '--hostname',
+      '127.0.0.1',
+      '--port',
+      '3000',
+    ],
+    {
+      ...webEnv,
+      ...secretEnv,
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      NODE_OPTIONS: '--dns-result-order=ipv4first',
+      APP_URL_OVERRIDE: web,
+      PORT: '3000',
+      NEXTAUTH_URL: web,
+      POSTGRES_URL: webDatabase.href,
+      POSTGRES_SCRIPT_URL: webDatabase.href,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_ACCOUNT_COPY: 'on',
+      UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
+      UTS_ACCOUNT_IMPORT_DRAIN: 'all',
+      KILO_API_BASE: web,
+      KILO_API_BASE_URL: web,
+      NEXT_PUBLIC_KILO_API_BASE_URL: web,
+      AI_GATEWAY_BASE_URL: gateway,
+      OPENROUTER_BASE_URL: gateway,
+      SKIP_STRIPE_API: 'true',
+      NEXT_FONT_GOOGLE_MOCKED_RESPONSES: fonts,
+      NEXT_TELEMETRY_DISABLED: '1',
+    }
+  );
   await ready('Web', `${web}/api/auth/providers`);
   const resolver = await fetch(`${web}${UTS_SIGN_IN_RESOLVE_PATH}`, {
     method: 'POST',
@@ -342,19 +424,29 @@ try {
   });
   assert.equal(start.status, 403, 'the local sign-in entry refuses an unapproved origin');
   await Promise.all([
-    fetch(`${web}/users/sign_in?signup=true`, { signal: AbortSignal.timeout(90_000) })
-      .then(response => assert.equal(response.status, 200)),
-    fetch(`${web}/api/auth/uts/session`, { signal: AbortSignal.timeout(90_000) })
-      .then(response => assert.equal(response.status, 401)),
-    fetch(`${web}${protectedPath}`, { redirect: 'manual', signal: AbortSignal.timeout(90_000) })
-      .then(response => assert(response.status < 500, 'the protected page compiled')),
+    fetch(`${web}/users/sign_in?signup=true`, { signal: AbortSignal.timeout(90_000) }).then(
+      response => assert.equal(response.status, 200)
+    ),
+    fetch(`${web}/api/auth/uts/session`, { signal: AbortSignal.timeout(90_000) }).then(response =>
+      assert.equal(response.status, 401)
+    ),
+    fetch(`${web}${protectedPath}`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(90_000),
+    }).then(response => assert(response.status < 500, 'the protected page compiled')),
   ]);
 
   const google = { provider: 'google', subject: randomUUID(), email: email('google') } as const;
   const googleId = await seed(google);
-  const linkedin = { provider: 'linkedin', subject: randomUUID(), email: email('linkedin') } as const;
+  const linkedin = {
+    provider: 'linkedin',
+    subject: randomUUID(),
+    email: email('linkedin'),
+  } as const;
   const linkedinId = await seed(linkedin);
-  const preexisting = await utsDb.query(`SELECT id FROM uts.accounts WHERE id = ANY($1)`, [[googleId, linkedinId]]);
+  const preexisting = await utsDb.query(`SELECT id FROM uts.accounts WHERE id = ANY($1)`, [
+    [googleId, linkedinId],
+  ]);
   assert.equal(preexisting.rowCount, 0, 'the accounts must be imported on demand, not preseeded');
 
   const browser = await chromium.launch({
@@ -363,7 +455,10 @@ try {
   });
   try {
     let failed = 0;
-    async function scenario(label: string, run: (page: Page, context: BrowserContext) => Promise<void>) {
+    async function scenario(
+      label: string,
+      run: (page: Page, context: BrowserContext) => Promise<void>
+    ) {
       const context = await browser.newContext({ serviceWorkers: 'block' });
       const seen = new Set<string>();
       await context.route('**/*', route => {
@@ -384,14 +479,20 @@ try {
       page.setDefaultTimeout(20_000);
       try {
         await run(page, context);
-        assert(![...seen].some(path => path.startsWith('/users/move-account') || path.startsWith('/signin/guided')));
+        assert(
+          ![...seen].some(
+            path => path.startsWith('/users/move-account') || path.startsWith('/signin/guided')
+          )
+        );
         console.log(`PASS ${label}`);
       } catch (error) {
         const operation =
           error instanceof Error ? error.message.match(/^[a-zA-Z]+\.[a-zA-Z]+:/)?.[0] : undefined;
         const kind = error instanceof Error ? error.name : 'Error';
         failed += 1;
-        console.error(`FAIL ${label} (${kind}${operation ? ` ${operation}` : ''}); ${responses.join(', ')}`);
+        console.error(
+          `FAIL ${label} (${kind}${operation ? ` ${operation}` : ''}); ${responses.join(', ')}`
+        );
       } finally {
         await context.close();
       }
@@ -405,7 +506,12 @@ try {
     await scenario('unknown Google identity reaches normal signup', async (page, context) => {
       const identity = { ...google, subject: randomUUID(), email: email('new') };
       assert.equal(await open(page, identity), 303);
-      await page.waitForURL(url => url.origin === web && url.pathname === '/users/sign_in' && url.searchParams.get('signup') === 'true');
+      await page.waitForURL(
+        url =>
+          url.origin === web &&
+          url.pathname === '/users/sign_in' &&
+          url.searchParams.get('signup') === 'true'
+      );
       await page.getByRole('heading', { name: 'Create your account' }).waitFor();
       await noLink(context, identity, 0);
     });
@@ -415,25 +521,31 @@ try {
       await existingAccountPrompt(page, identity);
       await noLink(context, identity, 1);
     });
-    await scenario('LinkedIn-only account signs in as the same user by fresh email link', async (page, context) => {
-      assert.equal(await open(page, linkedin), 409);
-      await existingAccountPrompt(page, linkedin);
-      await noLink(context, linkedin, 1, 1);
-      await page.getByRole('link', { name: 'Back' }).click();
-      await page.getByLabel('Email address').fill(linkedin.email);
-      await page.getByRole('button', { name: 'Email me a sign-in link and code' }).click();
-      await page.getByRole('heading', { name: 'Check your email' }).waitFor();
-      const outbox = await fetch(`${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`, {
-        headers: { authorization: `Bearer ${mailFixtureKey}` },
-      });
-      assert.equal(outbox.status, 200);
-      const message = z.object({ link: z.url() }).parse(await outbox.json());
-      assert.equal(new URL(message.link).origin, uts);
-      await page.goto(message.link);
-      await openProtectedPage(page, context, linkedinId, () =>
-        page.getByRole('button', { name: /^Sign in as / }).click({ noWaitAfter: true })
-      );
-    });
+    await scenario(
+      'LinkedIn-only account signs in as the same user by fresh email link',
+      async (page, context) => {
+        assert.equal(await open(page, linkedin), 409);
+        await existingAccountPrompt(page, linkedin);
+        await noLink(context, linkedin, 1, 1);
+        await page.getByRole('link', { name: 'Back' }).click();
+        await page.getByLabel('Email address').fill(linkedin.email);
+        await page.getByRole('button', { name: 'Email me a sign-in link and code' }).click();
+        await page.getByRole('heading', { name: 'Check your email' }).waitFor();
+        const outbox = await fetch(
+          `${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`,
+          {
+            headers: { authorization: `Bearer ${mailFixtureKey}` },
+          }
+        );
+        assert.equal(outbox.status, 200);
+        const message = z.object({ link: z.url() }).parse(await outbox.json());
+        assert.equal(new URL(message.link).origin, uts);
+        await page.goto(message.link);
+        await openProtectedPage(page, context, linkedinId, () =>
+          page.getByRole('button', { name: /^Sign in as / }).click({ noWaitAfter: true })
+        );
+      }
+    );
     assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {
     await browser.close();

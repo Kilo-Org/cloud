@@ -1005,7 +1005,9 @@ describe('User', () => {
 
     it('checks UTS and commits the first-link copy marker without synchronously importing', async () => {
       jest.replaceProperty(process, 'env', {
-        ...process.env, UTS_WEB_ACCOUNT_COPY: 'on', UTS_BROWSER_SESSIONS: 'off',
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'off',
       });
       const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
       const email = 'copy-new-account@example.test';
@@ -1045,41 +1047,61 @@ describe('User', () => {
       [true, 'EMAIL-ALREADY-USED', 'off', 'on'],
       [null, 'SIGNUP-UNAVAILABLE', 'on', 'off'],
       [null, 'SIGNUP-UNAVAILABLE', 'off', 'on'],
-    ] as const)('does not create an account when the issuer email lookup returns %p (%s, copy %s, browser %s)', async (exists, error, copy, browser) => {
-      jest.replaceProperty(process, 'env', {
-        ...process.env, UTS_WEB_ACCOUNT_COPY: copy, UTS_BROWSER_SESSIONS: browser,
-      });
-      mockUtsEmailExists.mockResolvedValue(exists);
-      const email = `copy-conflict-${exists}@example.test`;
-      const result = await createOrUpdateUser({
-        google_user_email: email.toUpperCase(),
-        google_user_name: 'Copy Fixture',
-        google_user_image_url: '',
-        hosted_domain: null,
-        provider: 'email',
-        provider_account_id: email,
-      }, undefined, true, new Headers({ 'x-forwarded-for': '203.0.113.91' }));
-      expect(result).toEqual({ success: false, error });
-      expect(mockUtsEmailExists).toHaveBeenCalledWith(email);
-      expect(createStripeCustomer).not.toHaveBeenCalled();
-      expect(await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.normalized_email, email) }))
-        .toBeUndefined();
-    });
+    ] as const)(
+      'does not create an account when the issuer email lookup returns %p (%s, copy %s, browser %s)',
+      async (exists, error, copy, browser) => {
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          UTS_WEB_ACCOUNT_COPY: copy,
+          UTS_BROWSER_SESSIONS: browser,
+        });
+        mockUtsEmailExists.mockResolvedValue(exists);
+        const email = `copy-conflict-${exists}@example.test`;
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email.toUpperCase(),
+            google_user_name: 'Copy Fixture',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'email',
+            provider_account_id: email,
+          },
+          undefined,
+          true,
+          new Headers({ 'x-forwarded-for': '203.0.113.91' })
+        );
+        expect(result).toEqual({ success: false, error });
+        expect(mockUtsEmailExists).toHaveBeenCalledWith(email);
+        expect(createStripeCustomer).not.toHaveBeenCalled();
+        expect(
+          await db.query.kilocode_users.findFirst({
+            where: eq(kilocode_users.normalized_email, email),
+          })
+        ).toBeUndefined();
+      }
+    );
 
     it('does not ask UTS about signup when both copy flags are off', async () => {
       jest.replaceProperty(process, 'env', {
-        ...process.env, UTS_WEB_ACCOUNT_COPY: 'off', UTS_BROWSER_SESSIONS: 'off',
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'off',
+        UTS_BROWSER_SESSIONS: 'off',
       });
       mockUtsEmailExists.mockResolvedValue(null);
       const email = 'copy-lookup-off@example.test';
-      const result = await createOrUpdateUser({
-        google_user_email: email,
-        google_user_name: 'Copy Fixture',
-        google_user_image_url: '',
-        hosted_domain: null,
-        provider: 'email',
-        provider_account_id: email,
-      }, undefined, true, new Headers({ 'x-forwarded-for': '203.0.113.91' }));
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Copy Fixture',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        true,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' })
+      );
       expect(result).toMatchObject({ success: true, isNew: true });
       expect(mockUtsEmailExists).not.toHaveBeenCalled();
     });

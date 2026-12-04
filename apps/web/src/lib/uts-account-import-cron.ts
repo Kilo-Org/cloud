@@ -59,7 +59,8 @@ export function createUtsAccountImportCron({
           metadata[`scan_refusal_${reason}`] = count;
       }
       if (drain !== null) {
-        const allowed = drain.mode === 'canary' ||
+        const allowed =
+          drain.mode === 'canary' ||
           (webAccountCopyEnabled() && !legacyWebAuthorityEnabled()) ||
           (await authorityReady(deadline));
         if (drain.mode === 'all') metadata.drain_authority_ready = allowed;

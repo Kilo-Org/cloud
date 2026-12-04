@@ -1525,8 +1525,12 @@ describe('relation privileges', () => {
       grantable?: boolean;
     }) =>
       `${grant.grantee} ${grant.relation} ${grant.privilege}${grant.grantable ? ' WITH GRANT OPTION' : ''}`;
-    expect(result.rows.filter(grant => grant.grantee !== 'uts_import').map(key).sort())
-      .toEqual(expected.map(key).sort());
+    expect(
+      result.rows
+        .filter(grant => grant.grantee !== 'uts_import')
+        .map(key)
+        .sort()
+    ).toEqual(expected.map(key).sort());
   });
 });
 

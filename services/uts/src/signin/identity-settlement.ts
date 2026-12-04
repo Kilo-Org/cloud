@@ -219,16 +219,22 @@ export async function signInWithMethod(
   if (expectedAccount !== undefined && accountId !== expectedAccount)
     return { outcome: 'link_required' };
   await lockAccount(tx, accountId);
-  const [known] = await tx.select({
-    status: accounts.status,
-    email: accounts.primaryEmail,
-    ssoConnectionId: m.ssoConnectionId,
-    verifiedEmail: m.verifiedEmail,
-    importedAt: accounts.importedAt,
-  }).from(m).innerJoin(accounts, eq(accounts.id, m.accountId))
+  const [known] = await tx
+    .select({
+      status: accounts.status,
+      email: accounts.primaryEmail,
+      ssoConnectionId: m.ssoConnectionId,
+      verifiedEmail: m.verifiedEmail,
+      importedAt: accounts.importedAt,
+    })
+    .from(m)
+    .innerJoin(accounts, eq(accounts.id, m.accountId))
     .where(and(eq(m.id, located.id), eq(m.accountId, accountId), matchingMethod));
-  if (!known || (identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
-    (identity.provider === 'email' && known.verifiedEmail !== identity.subject))
+  if (
+    !known ||
+    (identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
+    (identity.provider === 'email' && known.verifiedEmail !== identity.subject)
+  )
     return { outcome: 'link_required' };
   const attributes = { method, provider: identity.provider };
   if (known.status !== 'active') {
@@ -238,20 +244,38 @@ export async function signInWithMethod(
   if (known.importedAt !== null && identity.provider === 'workos') {
     const membership = orgMemberships;
     const connection = ssoConnections;
-    const [current] = await tx.select({ orgId: membership.orgId }).from(membership)
+    const [current] = await tx
+      .select({ orgId: membership.orgId })
+      .from(membership)
       .innerJoin(connection, eq(membership.orgId, connection.orgId))
-      .where(and(eq(membership.accountId, accountId), eq(membership.status, 'active'),
-        eq(connection.id, sql`${identity.connectionId}`), eq(connection.status, 'active')));
-    if (!current || identity.email === null || mailboxDomain(known.email) !== mailboxDomain(identity.email))
+      .where(
+        and(
+          eq(membership.accountId, accountId),
+          eq(membership.status, 'active'),
+          eq(connection.id, sql`${identity.connectionId}`),
+          eq(connection.status, 'active')
+        )
+      );
+    if (
+      !current ||
+      identity.email === null ||
+      mailboxDomain(known.email) !== mailboxDomain(identity.email)
+    )
       return { outcome: 'sso_required' };
   }
   if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {
     await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
     return { outcome: 'sso_required' };
   }
-  await tx.update(m).set({ lastUsedAt: now }).where(and(
-    eq(m.id, located.id), or(isNull(m.lastUsedAt), lt(m.lastUsedAt, sql`now() - interval '1 hour'`))
-  ));
+  await tx
+    .update(m)
+    .set({ lastUsedAt: now })
+    .where(
+      and(
+        eq(m.id, located.id),
+        or(isNull(m.lastUsedAt), lt(m.lastUsedAt, sql`now() - interval '1 hour'`))
+      )
+    );
   const accountCreated = false;
   const methodLinked = false;
   const session = await openBrowserSession(tx, input, accountId, method, {

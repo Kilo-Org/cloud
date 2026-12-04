@@ -26,7 +26,11 @@ async function capture(arm: 'old' | 'new') {
   const fixture = await TestDatabase.create();
   try {
     const owner = await fixture.connectAsOwner();
-    const store = identityStoreSubjects(new IdentityStore(await fixture.connect('uts_import')), undefined, []);
+    const store = identityStoreSubjects(
+      new IdentityStore(await fixture.connect('uts_import')),
+      undefined,
+      []
+    );
     const run = async (request: AccountImportRequest) => {
       if (arm === 'new')
         return await store.importAccount({

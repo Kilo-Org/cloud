@@ -32,8 +32,7 @@ export function utsAccountImportConfig(
     env.VERCEL === '1' &&
     env.VERCEL_ENV === 'production' &&
     env.VERCEL_TARGET_ENV === 'production';
-  if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env)))
-    return off;
+  if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env))) return off;
 
   const backfill = env.UTS_ACCOUNT_IMPORT_BACKFILL ?? 'off';
   const sender = env.UTS_ACCOUNT_IMPORT_DRAIN ?? 'off';

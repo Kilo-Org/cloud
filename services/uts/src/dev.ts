@@ -208,8 +208,12 @@ function hasFixtureKey(request: Request, key: string | undefined): boolean {
   const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
     request.headers.get('authorization') ?? ''
   )?.[1];
-  return Boolean(token && key && /^[A-Za-z0-9_-]{43}$/.test(key) &&
-    timingSafeEqual(Buffer.from(token), Buffer.from(key)));
+  return Boolean(
+    token &&
+    key &&
+    /^[A-Za-z0-9_-]{43}$/.test(key) &&
+    timingSafeEqual(Buffer.from(token), Buffer.from(key))
+  );
 }
 
 function recordedMail(searchParams: URLSearchParams): Response {

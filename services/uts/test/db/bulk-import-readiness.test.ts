@@ -1,9 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
-import {
-  type AccountImportRequest,
-  UTS_ENDPOINTS,
-} from '@kilocode/uts-contracts';
+import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';

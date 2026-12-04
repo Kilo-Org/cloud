@@ -235,7 +235,14 @@ export async function revokeForMirrorNarrowing(
   const counts = await revokeEverything(tx, input.subject, operation.reason, 70);
   await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
   const entries = await feedEntriesOfTransaction(tx);
-  await recordOperation(tx, input.operationId, operation.operation, input.subject, input.sourceVersion, entries);
+  await recordOperation(
+    tx,
+    input.operationId,
+    operation.operation,
+    input.subject,
+    input.sourceVersion,
+    entries
+  );
 }
 
 export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
@@ -310,7 +317,8 @@ async function applyUnheld(
   const r = revocations;
   const stale =
     BigInt(account.version) > BigInt(version) ||
-    (input.workload === 'web' && account.importVersion !== null &&
+    (input.workload === 'web' &&
+      account.importVersion !== null &&
       BigInt(account.importVersion) > BigInt(version));
   let changed: boolean;
   let event: string;

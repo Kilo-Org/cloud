@@ -55,8 +55,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (!ownsBrowserReservation(authority, operation, 'issue')) {
       const consumed = await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', {
         pending: operation,
-        onClaim: row =>
-          row.facts === null && row.user_id === reauthSubject ? operation : null,
+        onClaim: row => (row.facts === null && row.user_id === reauthSubject ? operation : null),
       });
       if (!consumed) {
         const pending = await readBrowserContinuation(state, 'uts_start');

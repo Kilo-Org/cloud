@@ -933,7 +933,9 @@ export async function createOrUpdateUser(
     });
   }
   if (webAccountCopyEnabled()) {
-    const exists = await webMirrorAccountOperator()?.emailExists(getDeliveredEmailAddress(args.google_user_email));
+    const exists = await webMirrorAccountOperator()?.emailExists(
+      getDeliveredEmailAddress(args.google_user_email)
+    );
     if (exists === true) return failureResult('EMAIL-ALREADY-USED');
     if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');
   }
@@ -985,7 +987,10 @@ export async function createOrUpdateUser(
       const sso = options.ssoSignup;
       if (sso) {
         const authority = await resolveSsoAuthorityForDomain(sso.domain, tx);
-        if (authority.status !== 'required' || authority.sourceOrganizationId !== sso.organizationId)
+        if (
+          authority.status !== 'required' ||
+          authority.sourceOrganizationId !== sso.organizationId
+        )
           return failureResult('SYSTEM_ERROR');
       }
       const dedupResult = await checkNormalizedEmailUnique(
@@ -1017,7 +1022,10 @@ export async function createOrUpdateUser(
         hosted_domain: args.hosted_domain,
         ...(sso ? { uts_import_proof: sso.proof } : {}),
       });
-      if (sso && !(await addSsoUserToOrganization(sso.organizationId, inserted.id, { isNewUser: true, tx })))
+      if (
+        sso &&
+        !(await addSsoUserToOrganization(sso.organizationId, inserted.id, { isNewUser: true, tx }))
+      )
         tx.rollback();
 
       if (webAccountCopyEnabled() && args.provider !== 'fake-login') {

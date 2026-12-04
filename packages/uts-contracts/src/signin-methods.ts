@@ -26,8 +26,12 @@ export function providerSubjectKeys(
   subject: string,
   anthropicIssuer = 'https://identity.anthropic.com/users'
 ): readonly [bare: string] | readonly [bare: string, qualified: string] {
-  const issuer = provider === 'anthropic' ? anthropicIssuer
-    : provider === 'openai' ? 'https://auth.openai.com' : null;
+  const issuer =
+    provider === 'anthropic'
+      ? anthropicIssuer
+      : provider === 'openai'
+        ? 'https://auth.openai.com'
+        : null;
   if (!issuer) return [subject];
   const prefix = `${issuer}#`;
   if (subject.startsWith(prefix) && subject.length > prefix.length)

@@ -167,6 +167,7 @@ describe('organization SSO router', () => {
         expect(getOrganizationByExternalId).not.toHaveBeenCalled();
         expect(mockWorkOSInstance.adminPortal.generateLink).not.toHaveBeenCalled();
         delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         await expect(
           caller.organizations.sso.generateAdminPortalLink({
             organizationId: enrolled.id,

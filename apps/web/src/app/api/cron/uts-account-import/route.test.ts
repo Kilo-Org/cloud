@@ -12,7 +12,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
 }));
 
-const originalSecret = process.env.CRON_SECRET;
+const originalEnv = process.env;
 const syntheticSecret = 'synthetic-cron-secret';
 const validAuthorization = `Bearer ${syntheticSecret}`;
 const canary = { mode: 'canary', userId: 'fixture' } as const;
@@ -25,13 +25,12 @@ const request = (authorization?: string) =>
   });
 
 beforeEach(() => {
-  process.env.CRON_SECRET = syntheticSecret;
+  process.env = { ...originalEnv, CRON_SECRET: syntheticSecret, UTS_BROWSER_SESSIONS: 'off' };
   jest.clearAllMocks();
   config.mockReturnValue({ scan: null, drain: canary });
 });
 afterEach(() => {
-  if (originalSecret === undefined) delete process.env.CRON_SECRET;
-  else process.env.CRON_SECRET = originalSecret;
+  process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 

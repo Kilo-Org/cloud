@@ -43,7 +43,10 @@ it.each([
       }
 
       const [live, held] = [randomUUID(), randomUUID()].sort();
-      for (const [id, expiry] of [[live, '1 minute'], [held, '-1 minute']] as const) {
+      for (const [id, expiry] of [
+        [live, '1 minute'],
+        [held, '-1 minute'],
+      ] as const) {
         await owner.query(
           `INSERT INTO uts.guided_provider_attempts
             (environment, intent_id, provider, registration, launch_hash, expires_at)

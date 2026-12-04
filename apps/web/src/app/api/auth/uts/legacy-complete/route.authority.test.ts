@@ -346,7 +346,11 @@ test('create-only signup returns to UTS sign-in without publishing a legacy sess
   const signupProof = {
     ...proof,
     user_id: null,
-    facts: { ...proof.facts, signup: true, returnPath: '/users/after-sign-in?signup=true&callbackPath=%2Fprofile' },
+    facts: {
+      ...proof.facts,
+      signup: true,
+      returnPath: '/users/after-sign-in?signup=true&callbackPath=%2Fprofile',
+    },
   };
   jest.mocked(readBrowserContinuation).mockResolvedValue(signupProof);
   jest.mocked(consumeBrowserContinuation).mockResolvedValue(signupProof);

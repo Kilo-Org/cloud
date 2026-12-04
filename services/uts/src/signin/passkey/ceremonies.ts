@@ -284,14 +284,19 @@ async function verifySignIn(
     sessionTokenHash,
   };
   let local = await store.readAssertion(assertion);
-  const resolve = body.ceremony === 'sign_in' && local.outcome === 'unknown_passkey'
-    ? deps.methods.resolve : undefined;
+  const resolve =
+    body.ceremony === 'sign_in' && local.outcome === 'unknown_passkey'
+      ? deps.methods.resolve
+      : undefined;
   const exact = {
     provider: 'passkey' as const,
     subject: body.response.rawId,
     rpId: deps.config.relyingParty.rpId,
   };
-  let proof: Pick<StoredPasskey, 'accountId' | 'publicKey' | 'signCount' | 'userHandle' | 'transports'>;
+  let proof: Pick<
+    StoredPasskey,
+    'accountId' | 'publicKey' | 'signCount' | 'userHandle' | 'transports'
+  >;
   if (local.outcome === 'ok') {
     proof = local;
   } else {
@@ -307,21 +312,37 @@ async function verifySignIn(
       transports: [],
     };
   }
-  const result = await verifyAssertion(body.response, challenge.challenge, proof, deps, body.ceremony);
+  const result = await verifyAssertion(
+    body.response,
+    challenge.challenge,
+    proof,
+    deps,
+    body.ceremony
+  );
   if (result === null) {
     if (local.outcome === 'ok') {
-      await store.recordPasskeyFailure(deps.config.environment, local.passkeyId, body.ceremony, 'assertion invalid');
+      await store.recordPasskeyFailure(
+        deps.config.environment,
+        local.passkeyId,
+        body.ceremony,
+        'assertion invalid'
+      );
     }
     return refused('passkey_refused');
   }
   if (resolve !== undefined) {
     const settled = await resolve({ ...exact, phase: 'settle' });
     if (settled.outcome === 'retry') return jsonResponse({ error: 'temporarily_unavailable' }, 503);
-    if (settled.outcome !== 'ready' || settled.accountId !== proof.accountId) return refused('passkey_refused');
+    if (settled.outcome !== 'ready' || settled.accountId !== proof.accountId)
+      return refused('passkey_refused');
     local = await store.readAssertion(assertion);
-    if (local.outcome !== 'ok' || local.accountId !== proof.accountId ||
-      !Buffer.from(local.publicKey).equals(proof.publicKey) || !Buffer.from(local.userHandle).equals(proof.userHandle) ||
-      (result.newCount <= local.signCount && (result.newCount !== 0n || local.signCount !== 0n)))
+    if (
+      local.outcome !== 'ok' ||
+      local.accountId !== proof.accountId ||
+      !Buffer.from(local.publicKey).equals(proof.publicKey) ||
+      !Buffer.from(local.userHandle).equals(proof.userHandle) ||
+      (result.newCount <= local.signCount && (result.newCount !== 0n || local.signCount !== 0n))
+    )
       return refused('passkey_refused');
   }
   if (local.outcome !== 'ok') return refused(local.outcome);

@@ -13,6 +13,7 @@ export function webAuthorityTransportConfig() {
   if (environment === null) return null;
   return {
     issuer: UTS_ENDPOINTS[environment].issuer,
-    mint: (scope: string) => stsServiceToken(environment, { audience: UTS_INTERNAL_AUDIENCE, scope }),
+    mint: (scope: string) =>
+      stsServiceToken(environment, { audience: UTS_INTERNAL_AUDIENCE, scope }),
   };
 }

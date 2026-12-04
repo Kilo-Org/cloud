@@ -490,7 +490,8 @@ export async function handleInternalRequest(
     if (snapshot === undefined) return invalidRequest();
     let replayMode: ImportReplayMode | undefined;
     if (requestedMode !== null) {
-      if (requestedMode !== UTS_EXACT_PORTABLE_REPLAY || !canAttestPortableImport(snapshot)) return invalidRequest();
+      if (requestedMode !== UTS_EXACT_PORTABLE_REPLAY || !canAttestPortableImport(snapshot))
+        return invalidRequest();
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
       if (!deps.exactReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       replayMode = requestedMode;

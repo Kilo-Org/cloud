@@ -3,9 +3,18 @@ import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
-  accounts, authorityHolds, credentialRemovalFences, orgMemberships,
-  passkeyCredentials, pendingMailboxMoves, signInMethods, ssoConnections, ssoDomains,
-  subjectTombstones, webOrganizationAuthorityDomains, webOrganizationAuthorityHolds,
+  accounts,
+  authorityHolds,
+  credentialRemovalFences,
+  orgMemberships,
+  passkeyCredentials,
+  pendingMailboxMoves,
+  signInMethods,
+  ssoConnections,
+  ssoDomains,
+  subjectTombstones,
+  webOrganizationAuthorityDomains,
+  webOrganizationAuthorityHolds,
 } from '../db/schema';
 import { ssoConnection } from '../signin/sso/connection';
 import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from './authority-locks';
@@ -128,7 +137,11 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
         .where(eq(t.subject, subject))
         .orderBy(desc(t.sourceVersion), desc(t.id));
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
-  if (!existing && !deleted && (bulk || enforceSsoPolicy || replayMode === UTS_EXACT_PORTABLE_REPLAY)) {
+  if (
+    !existing &&
+    !deleted &&
+    (bulk || enforceSsoPolicy || replayMode === UTS_EXACT_PORTABLE_REPLAY)
+  ) {
     await lockSsoDomain(tx, domain, 'shared');
     const required = await requiredSsoOrganization(tx, email);
     if (
@@ -294,8 +307,13 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
   const blocked = request.status === 'blocked' || blockedBy?.reason === 'access_block';
   const status = blocked ? 'blocked' : 'active';
   if (blocked && replayMode === UTS_EXACT_PORTABLE_REPLAY) return stale;
-  const cutoff = tombstones.reduce<string | null>((latest, row) =>
-    row.operation === 'revoke' && (latest === null || row.createdAt > latest) ? row.createdAt : latest, null);
+  const cutoff = tombstones.reduce<string | null>(
+    (latest, row) =>
+      row.operation === 'revoke' && (latest === null || row.createdAt > latest)
+        ? row.createdAt
+        : latest,
+    null
+  );
   await tx.execute(sql`
     INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version, email_version, imported_at, revoked_before, credential_import_version)
     VALUES (${subject}, ${email}, ${status}, ${blocked ? sql`coalesce(${blockedBy?.reason === 'access_block' ? blockedBy.createdAt : null}::timestamptz, now())` : null},
@@ -313,10 +331,14 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
       sql`, `
     )}
   `);
-  await recordImportReceipts(tx, subject, aliases.map(identity => ({
-    provider: identity.provider,
-    providerSubject: identity.provider_subject,
-  })));
+  await recordImportReceipts(
+    tx,
+    subject,
+    aliases.map(identity => ({
+      provider: identity.provider,
+      providerSubject: identity.provider_subject,
+    }))
+  );
   if (passkeys.length !== 0)
     await tx.execute(sql`
     INSERT INTO ${k} (account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible,
@@ -358,14 +380,47 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
 
 async function exactCredentials(tx: UtsDb, input: ImportInput) {
   const { app_user_id: subject, verified_identities: identities, passkeys } = input.request;
-  const methods = identities.length === 0 ? [] : await tx.select({ provider: m.provider, key: m.providerSubject,
-    email: m.verifiedEmail, ref: m.legacyCredentialRef,
-  }).from(m).where(and(eq(m.accountId, subject), or(...identities.map(identity =>
-    and(eq(m.provider, identity.provider), eq(m.providerSubject, identity.provider_subject))
-  ))));
-  if (!identities.every(identity => methods.some(method => method.provider === identity.provider &&
-    method.key === identity.provider_subject && method.email === identity.verified_email &&
-    method.ref?.equals(identityRef(identity.provider, identity.legacy_provider_subject ?? identity.provider_subject))))) return false;
+  const methods =
+    identities.length === 0
+      ? []
+      : await tx
+          .select({
+            provider: m.provider,
+            key: m.providerSubject,
+            email: m.verifiedEmail,
+            ref: m.legacyCredentialRef,
+          })
+          .from(m)
+          .where(
+            and(
+              eq(m.accountId, subject),
+              or(
+                ...identities.map(identity =>
+                  and(
+                    eq(m.provider, identity.provider),
+                    eq(m.providerSubject, identity.provider_subject)
+                  )
+                )
+              )
+            )
+          );
+  if (
+    !identities.every(identity =>
+      methods.some(
+        method =>
+          method.provider === identity.provider &&
+          method.key === identity.provider_subject &&
+          method.email === identity.verified_email &&
+          method.ref?.equals(
+            identityRef(
+              identity.provider,
+              identity.legacy_provider_subject ?? identity.provider_subject
+            )
+          )
+      )
+    )
+  )
+    return false;
   if (passkeys.length === 0) return true;
   const requested = passkeys.map(key => ({
     id: importBytes(key.credential_id),
@@ -397,7 +452,11 @@ async function exactCredentials(tx: UtsDb, input: ImportInput) {
 }
 
 async function exactSso(tx: UtsDb, input: ImportInput, email: string) {
-  const { sso_authority: sso, app_user_id: subject, verified_identities: identities } = input.request;
+  const {
+    sso_authority: sso,
+    app_user_id: subject,
+    verified_identities: identities,
+  } = input.request;
   const required = await requiredSsoOrganization(tx, email);
   if (
     required !== undefined &&
@@ -416,11 +475,29 @@ async function exactSso(tx: UtsDb, input: ImportInput, email: string) {
   );
   if (selected.connection !== sso.workos_connection_id) return false;
   const memberships = orgMemberships;
-  const methods = await tx.select({ subject: m.providerSubject }).from(m)
-    .innerJoin(c, eq(c.id, m.ssoConnectionId)).innerJoin(memberships, and(eq(memberships.orgId, c.orgId), eq(memberships.accountId, m.accountId)))
-    .where(and(eq(m.accountId, subject), eq(m.provider, 'workos'), eq(c.orgId, org), eq(c.workosConnectionId, selected.connection),
-      eq(memberships.status, 'active'), eq(memberships.role, sso.role)));
-  return workos.every(identity => identity.workos_connection_id === selected.connection && methods.some(method => method.subject === identity.provider_subject));
+  const methods = await tx
+    .select({ subject: m.providerSubject })
+    .from(m)
+    .innerJoin(c, eq(c.id, m.ssoConnectionId))
+    .innerJoin(
+      memberships,
+      and(eq(memberships.orgId, c.orgId), eq(memberships.accountId, m.accountId))
+    )
+    .where(
+      and(
+        eq(m.accountId, subject),
+        eq(m.provider, 'workos'),
+        eq(c.orgId, org),
+        eq(c.workosConnectionId, selected.connection),
+        eq(memberships.status, 'active'),
+        eq(memberships.role, sso.role)
+      )
+    );
+  return workos.every(
+    identity =>
+      identity.workos_connection_id === selected.connection &&
+      methods.some(method => method.subject === identity.provider_subject)
+  );
 }
 
 export async function importAccountRows(
@@ -429,20 +506,39 @@ export async function importAccountRows(
   bulk: boolean
 ): Promise<ImportRow> {
   const { request, environment, workload, replayMode } = input;
-  const { app_user_id: subject, primary_email: email, source_version: version,
-    verified_identities: identities } = request;
+  const {
+    app_user_id: subject,
+    primary_email: email,
+    source_version: version,
+    verified_identities: identities,
+  } = request;
   const portable = replayMode === UTS_EXACT_PORTABLE_REPLAY;
-  if (subject.startsWith('uts_') || ((bulk || replayMode !== undefined) && workload !== 'web')) rejectAuthorityEffect('22023');
-  if (portable && (request.status !== 'active' || identities.some(identity => identity.legacy_provider_subject !== undefined) ||
-    !identities.some(identity => identity.verified_email === email))) rejectAuthorityEffect('22023');
+  if (subject.startsWith('uts_') || ((bulk || replayMode !== undefined) && workload !== 'web'))
+    rejectAuthorityEffect('22023');
+  if (
+    portable &&
+    (request.status !== 'active' ||
+      identities.some(identity => identity.legacy_provider_subject !== undefined) ||
+      !identities.some(identity => identity.verified_email === email))
+  )
+    rejectAuthorityEffect('22023');
   await lockSubject(tx, subject);
   if (bulk && (await freshReadiness(tx, environment)).length === 0) return notReady;
   const result = await coreImport(tx, input, bulk);
   if (result.outcome === 'imported') {
     if (bulk && (await freshReadiness(tx, environment)).length === 0) throw READINESS_EXPIRED;
     if (portable) {
-      const [current] = await tx.select({ version: a.emailVersion }).from(a).where(and(eq(a.id, subject),
-        eq(a.status, 'active'), eq(a.primaryEmail, email), isNotNull(a.importedAt)));
+      const [current] = await tx
+        .select({ version: a.emailVersion })
+        .from(a)
+        .where(
+          and(
+            eq(a.id, subject),
+            eq(a.status, 'active'),
+            eq(a.primaryEmail, email),
+            isNotNull(a.importedAt)
+          )
+        );
       if (!current) throw INACTIVE_IMPORT;
     }
     return result;
@@ -456,8 +552,12 @@ export async function importAccountRows(
   if (!current || request.status !== 'active') return stale;
   if (bulk && (await freshReadiness(tx, environment)).length === 0) return notReady;
   if (BigInt(version) < BigInt(current.emailVersion)) return stale;
-  if (current.email !== email || BigInt(version) < BigInt(current.statusVersion) ||
-    (await tx.select({ subject: p.subject }).from(p).where(eq(p.subject, subject))).length !== 0) return stale;
+  if (
+    current.email !== email ||
+    BigInt(version) < BigInt(current.statusVersion) ||
+    (await tx.select({ subject: p.subject }).from(p).where(eq(p.subject, subject))).length !== 0
+  )
+    return stale;
   if (!(await exactSso(tx, input, current.email))) return ssoMismatch;
   if (!(await exactCredentials(tx, input))) return stale;
   return { outcome: 'replayed_exact' };

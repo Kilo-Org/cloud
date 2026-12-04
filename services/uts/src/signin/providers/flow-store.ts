@@ -97,18 +97,26 @@ export async function readFlow(
 ) {
   const [flow] = await db
     .select({
-      intent: f.intent, returnTo: f.returnTo, connection: ssoConnections.workosConnectionId,
-      organization: ssoConnections.workosOrganizationId, appOrganizationId: ssoConnections.orgId,
+      intent: f.intent,
+      returnTo: f.returnTo,
+      connection: ssoConnections.workosConnectionId,
+      organization: ssoConnections.workosOrganizationId,
+      appOrganizationId: ssoConnections.orgId,
     })
     .from(f)
-    .leftJoin(ssoConnections, and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active')))
-    .where(and(
-      eq(f.stateHash, bytes(state)),
-      eq(f.binderHash, bytes(binder)),
-      eq(f.provider, provider),
-      eq(f.status, 'issued'),
-      gt(f.expiresAt, now)
-    ));
+    .leftJoin(
+      ssoConnections,
+      and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active'))
+    )
+    .where(
+      and(
+        eq(f.stateHash, bytes(state)),
+        eq(f.binderHash, bytes(binder)),
+        eq(f.provider, provider),
+        eq(f.status, 'issued'),
+        gt(f.expiresAt, now)
+      )
+    );
   return flow ?? null;
 }
 
@@ -137,9 +145,7 @@ export async function completeFlow(
       methodProofHash: sql`case when ${f.intent} = 'link' and ${f.provider} = ${provider} and ${f.binderHash} = ${binderHash}
         then sha256(convert_to(jsonb_build_array(${identity.subject}::text, ${verifiedEmail}::text)::text, 'UTF8')) end`,
     })
-    .where(
-      and(eq(f.stateHash, stateHash), eq(f.status, 'issued'), gt(f.expiresAt, now))
-    )
+    .where(and(eq(f.stateHash, stateHash), eq(f.status, 'issued'), gt(f.expiresAt, now)))
     .returning({
       provider: f.provider,
       binderHash: f.binderHash,

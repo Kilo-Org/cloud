@@ -369,13 +369,13 @@ describe('startIsAdmitted', () => {
   test('at off/invalid a UTS-bound browser admits; a legacy marker does not', async () => {
     for (const stage of [{ kind: 'off' } as const, { kind: 'invalid' } as const]) {
       readAuthority.mockResolvedValue(authority('uts'));
-      await expect(
-        startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })
-      ).resolves.toBe(true);
+      await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+        true
+      );
       readAuthority.mockResolvedValue(authority('nextauth'));
-      await expect(
-        startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })
-      ).resolves.toBe(false);
+      await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+        false
+      );
       await expect(
         startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })
       ).resolves.toBe(true);
@@ -388,18 +388,18 @@ describe('startIsAdmitted', () => {
   test('at internal, the opt-in or any UTS-bound browser admits', async () => {
     const stage = { kind: 'internal' } as const;
     readAuthority.mockResolvedValue(authority('nextauth'));
-    await expect(
-      startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })
-    ).resolves.toBe(false);
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+      false
+    );
     await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: true })).resolves.toBe(true);
     await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(true);
     readAuthority.mockResolvedValue(authority('uts'));
-    await expect(
-      startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })
-    ).resolves.toBe(true);
-    await expect(
-      startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })
-    ).resolves.toBe(true);
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+      true
+    );
+    await expect(startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })).resolves.toBe(
+      true
+    );
   });
 
   test('at a percentage stage, the cohort or a UTS-bound browser admits, nothing else', async () => {

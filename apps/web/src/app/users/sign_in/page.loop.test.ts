@@ -62,11 +62,14 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
     }
   );
 
-  it.each(['signed_out', 'refused'] as const)('renders the UTS entry for a %s read', async status => {
-    mockEntry.mockResolvedValue(boundHint);
-    mockBrowserState.mockResolvedValue({ status });
-    await expectUtsEntry();
-  });
+  it.each(['signed_out', 'refused'] as const)(
+    'renders the UTS entry for a %s read',
+    async status => {
+      mockEntry.mockResolvedValue(boundHint);
+      mockBrowserState.mockResolvedValue({ status });
+      await expectUtsEntry();
+    }
+  );
 
   it('redirects only a live UTS session into the app', async () => {
     mockEntry.mockResolvedValue(boundHint);
@@ -83,9 +86,7 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
 
   it('renders the NextAuth form for an unbound browser at off', async () => {
     mockEntry.mockResolvedValue({ surface: 'nextauth' });
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({}) })
-    );
+    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('<h1>Welcome.</h1>');
     expect(mockBrowserState).not.toHaveBeenCalled();
     expect(mockRedirect).not.toHaveBeenCalled();

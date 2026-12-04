@@ -191,10 +191,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   return startSignIn(request, setup);
 }
 
-async function startSignIn(
-  request: NextRequest,
-  setup: BrowserSessionSetup
-): Promise<Response> {
+async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Promise<Response> {
   const params = request.nextUrl.searchParams;
   const reauth = params.getAll('reauth');
   const hint = requestedHint(params) ?? undefined;

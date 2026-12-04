@@ -13,7 +13,7 @@ import {
   BULK_READINESS_PATH,
   bulkReadinessDeps,
 } from '../../src/subjects/bulk-readiness';
-import { subjectDeps } from '../../src/subjects/deps';
+import { accountImportDeps, subjectDeps } from '../../src/subjects/deps';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
@@ -46,6 +46,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     UTS_AUTHORITY_SYNC_MODE: 'on',
     UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
     UTS_AUTHORITY_HOLD_MODE: 'on',
@@ -114,6 +115,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       serviceTokens,
       canary: { environment: 'production', appUserId: null },
       subjects,
+      importSubjects: accountImportDeps(env, context, config, undefined),
     });
     if (response === null) throw new Error('The fixture route did not respond');
     return { status: response.status, body: await response.json() };
@@ -390,6 +392,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     UTS_AUTHORITY_SYNC_MODE: 'on',
     UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
     UTS_AUTHORITY_HOLD_MODE: 'on',
@@ -413,7 +416,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     id = randomUUID()
   ) {
     const bulk = bulkReadinessDeps(env, config, context, reader);
-    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    if (!bulk?.subjects) throw new Error('bulk receiver was not admitted');
     expect(await bulk.renew(heartbeat())).toBe('accepted');
     const email = `bulk-continuity-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
@@ -485,6 +488,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
   const env = (qualified: boolean) =>
     ({
       IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+      IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
       UTS_AUTHORITY_SYNC_MODE: 'on',
       UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
       UTS_AUTHORITY_HOLD_MODE: 'on',
@@ -508,7 +512,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
     }));
   async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
     const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
-    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    if (!bulk?.subjects) throw new Error('bulk receiver was not admitted');
     expect(await bulk.renew(heartbeat())).toBe('accepted');
     const id = randomUUID();
     const email = `bulk-gitlab-${id}@example.test`;
@@ -583,6 +587,7 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     SIGNIN_ANTHROPIC_CLIENT_ID: 'fixture-anthropic-uts',
     SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE: 'https://auth.claude.com/v1/oauth/token',
     SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'fixture-anthropic-uts',
@@ -603,12 +608,13 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     return { status: 'unavailable' };
   });
   const bulk = bulkReadinessDeps(env, config, context, continuity);
-  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  const importer = bulk?.subjects;
+  if (!bulk || !importer) throw new Error('bulk receiver was not admitted');
   const owner = await database.connectAsOwner();
   const importTagged = async () => {
     const id = randomUUID();
     const email = `bulk-excluded-${id}@example.test`;
-    const result = await bulk.subjects.subjects(store =>
+    const result = await importer.subjects(store =>
       store.importAccount({
         environment: 'production',
         workload: 'web',

@@ -156,3 +156,14 @@ ALTER POLICY pending_mailbox_clear ON uts.pending_mailbox_moves TO uts_app, uts_
 ALTER POLICY operation_read ON uts.subject_operations TO uts_app, uts_import;
 --> statement-breakpoint
 ALTER POLICY operation_insert ON uts.subject_operations TO uts_app, uts_import;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION uts.is_audit_event(jsonb) TO uts_import;
+--> statement-breakpoint
+REVOKE EXECUTE ON FUNCTION
+  uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint),
+  uts.import_account_guarded(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint),
+  uts.import_bulk_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint, text[]),
+  uts.import_account_attested(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint, boolean, text[], text),
+  uts.import_bound_guided_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint, boolean, text[], text, jsonb),
+  uts.import_portable_account_attested(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint, text[])
+FROM uts_app;

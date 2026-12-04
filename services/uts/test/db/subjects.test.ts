@@ -35,6 +35,8 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
   subjects = identityStoreSubjects(store);
+  const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects.importAccount = importer.importAccount;
   signIn = identityStoreSignIn(store);
   grants = identityStoreGrants(store);
 });

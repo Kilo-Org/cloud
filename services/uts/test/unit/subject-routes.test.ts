@@ -567,10 +567,12 @@ describe('import, authority sync and app events', () => {
       ...deps(),
       canary: { environment: 'production', appUserId: canaryId },
     };
+    const importer = canaryDeps.importSubjects;
+    if (!importer) throw new Error('Canary import fixture missing');
     const unopened: InternalDeps = {
       ...canaryDeps,
-      subjects: {
-        ...(canaryDeps.subjects as SubjectDeps),
+      importSubjects: {
+        ...importer,
         subjects: () => {
           throw new Error('the store must not open for a refused import');
         },

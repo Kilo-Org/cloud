@@ -34,7 +34,7 @@ afterAll(async () => {
 
 it('imports exact Web subjects, refuses collisions and rechecks live provider pairs before SQL', async () => {
   const owner = await database.connectAsOwner();
-  const identityStore = new IdentityStore(await database.connect('uts_app_a'));
+  const identityStore = new IdentityStore(await database.connect('uts_import'));
   const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
   const kid = 'local-import-test';
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
@@ -144,6 +144,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         serviceTokens,
         canary,
         subjects,
+        importSubjects: subjects,
         readImportContinuity: continuity.read,
       });
       if (imported === null) throw new Error('No UTS test route matched');

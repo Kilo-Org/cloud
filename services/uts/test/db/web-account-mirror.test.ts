@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { runWebMirrorImport } from '../../src/subjects/operations';
-import { insertBrowserSession, sqlStateOf, TestDatabase } from './harness';
+import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from './harness';
 
 type Snapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const linkedAt = '2024-01-01T00:00:00.000Z';
@@ -205,9 +205,10 @@ it('keeps a native passkey through an exact lazy replay', async () => {
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
   const key = randomBytes(32);
   await owner.query(`insert into uts.passkey_credentials
-    (account_id,credential_id,public_key,backup_eligible,backed_up,rp_id,name,user_handle)
-    values ($1,$2,$3,false,false,$4,'Native key',$5)`,
-    [snapshot.app_user_id, key, Buffer.from([1, 2, 3]), rpId, Buffer.alloc(32, 1)]);
+    (account_id,credential_id,public_key,backup_eligible,backed_up,rp_id,name,user_handle,gate_pass_id)
+    values ($1,$2,$3,false,false,$4,'Native key',$5,$6)`,
+    [snapshot.app_user_id, key, Buffer.from([1, 2, 3]), rpId, Buffer.alloc(32, 1),
+      await insertGatePass(owner, snapshot.app_user_id, 'passkey_add')]);
   expect(await write(snapshot)).toMatchObject({ outcome: 'already_imported' });
   expect((await owner.query(`select name, imported_at from uts.passkey_credentials where credential_id=$1`, [key])).rows)
     .toEqual([{ name: 'Native key', imported_at: null }]);

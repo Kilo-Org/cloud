@@ -19,7 +19,7 @@ let app: pg.Client;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  app = await db.connect('uts_app_a');
+  app = await db.connect('uts_import');
 });
 afterAll(() => db.drop());
 

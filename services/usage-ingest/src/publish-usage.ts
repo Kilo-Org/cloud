@@ -29,7 +29,6 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_MODE'
   | 'USAGE_INGEST_HEDGE_DELAY_MS'
   | 'USAGE_INGEST_HEDGE_PERCENT'
-  | 'USAGE_WRITER_AUTH'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
   | 'STS'
   | 'STS_CANARY_ENABLED'
@@ -47,10 +46,7 @@ export type Env = Omit<
     USAGE_INGEST_HEDGE_DELAY_MS?: string;
     USAGE_INGEST_HEDGE_PERCENT?: string;
     USAGE_WRITER_URL?: string;
-    USAGE_WRITER_SECRET?: string;
     USAGE_WRITER_PROTECTION_BYPASS?: string;
-    /** `legacy` (default) or `sts`: the writer credential, `writerAuthMode` in writer-auth.ts. */
-    USAGE_WRITER_AUTH?: string;
   };
 
 // Queues allow 128,000 bytes including internal metadata; leave 8,000 bytes of headroom.

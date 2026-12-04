@@ -138,6 +138,14 @@ async function watermarksFixture(db: TestDatabase, firstLegacy: boolean, secondL
     SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]);
   expect(await sqlStateOf(bypass)).toBe('22023');
   await older.query('COMMIT');
+  // Another test database on this cluster can still pin PostgreSQL's snapshot horizon.
+  await vi.waitFor(async () => {
+    const { rows } = await app.query<{ final: boolean }>(
+      'SELECT $1::xid8 < pg_snapshot_xmin(pg_current_snapshot()) AS final',
+      [String(two.txid)]
+    );
+    expect(rows[0].final).toBe(true);
+  }, { timeout: 2_000, interval: 20 });
   const skipped = await first(0n, { ...two, seq: 1n });
   expect(skipped).toBe('invalid');
   const directInvalid = await sqlStateOf(bypass);
@@ -189,7 +197,7 @@ it('numbers every final audit row once under old, new and mixed watermark races'
   expect(await capture(false, false)).toEqual(expected);
   expect(await capture(true, false)).toEqual(expected);
   expect(await capture(false, true)).toEqual(expected);
-});
+}, 12_000);
 
 it('matches audit envelope, transaction time, default provenance and byte-bound client label', () =>
   isolated(async db => {
@@ -264,19 +272,11 @@ it('matches sign-in history, new-network notices and bounded retention against t
   const capture = (legacy: boolean) => isolated(async db => {
     const owner = await db.connectAsOwner();
     await owner.query(`INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'feed@example.test')`, [accountId]);
-    await owner.query(`GRANT INSERT (account_id, token_hash, device_key_hash, amr, user_agent,
-        client_ip, auth_time, idle_expires_at, expires_at) ON uts.browser_sessions TO uts_app;
-      GRANT INSERT (account_id, client_class, device_label, platform, auth_time, amr, client_ip)
-        ON uts.device_sessions TO uts_app;
-      GRANT INSERT (account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-        allowed_scopes, idle_expires_at, expires_at) ON uts.refresh_grants TO uts_app;
-      GRANT USAGE ON SEQUENCE uts.refresh_grants_widget_revision_seq TO uts_app`);
-    if (!legacy) {
-      await owner.query('DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions');
-      await owner.query('DROP TRIGGER refresh_grants_record_sign_in ON uts.refresh_grants');
-    }
+    await owner.query('GRANT INSERT (device_key_hash) ON uts.browser_sessions TO uts_app');
     const app = await db.connect('uts_app_a');
     const store = new IdentityStore(app);
+    // The cutover keeps the legacy triggers on owner writes only.
+    const sessionWriter = legacy ? new IdentityStore(owner) : store;
     const browser = {
       accountId,
       tokenHash: Buffer.alloc(32, 1),
@@ -288,7 +288,7 @@ it('matches sign-in history, new-network notices and bounded retention against t
       country: null,
       city: null,
     };
-    await store.transaction(async tx => {
+    await sessionWriter.transaction(async tx => {
       const { rows: [{ id }] } = await tx.execute<{ id: string }>(sql`
         INSERT INTO uts.browser_sessions (account_id, token_hash, device_key_hash, amr, user_agent,
           client_ip, auth_time, idle_expires_at, expires_at)
@@ -298,7 +298,7 @@ it('matches sign-in history, new-network notices and bounded retention against t
       `);
       if (!legacy) await recordBrowserSignIn(tx, { ...browser, id });
     });
-    await store.transaction(async tx => {
+    await sessionWriter.transaction(async tx => {
       const { rows: [{ id }] } = await tx.execute<{ id: string }>(sql`
         INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform,
           auth_time, amr, client_ip)

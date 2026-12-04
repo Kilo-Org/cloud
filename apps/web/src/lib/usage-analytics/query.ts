@@ -84,6 +84,10 @@ export function resolveHourWindow(
 
 const HOUR_MS = 60 * 60 * 1000;
 
+function ceilUtcHourMs(ms: number): number {
+  return Math.ceil(ms / HOUR_MS) * HOUR_MS;
+}
+
 /**
  * The window a sales demo organization's live usage is read over: built history
  * starts at `USAGE_HOURLY_START`, and live usage has no build lag, so it ends
@@ -162,9 +166,9 @@ export function planRollupSegments(
  * built, as `YYYY-MM-DD`: recorded in `usage_daily_days`, with all 24 hours
  * recorded, and built after the latest build of any of those hours. A day whose
  * hour was rebuilt since is left out until the daily rollup rebuilds it, so a
- * daily read always sums the same rows as the hourly one. Read on the
- * connection the rows are read on, since a day's rows and its record commit
- * together.
+ * daily read sums the same rows as the hourly one. Read it in the snapshot
+ * the rows are read in, since a day's rows and its record commit together and
+ * a later rebuild of one of its hours would make the day stale.
  */
 export async function loadDailyDays(db: DrizzleDatabase, window: HourWindow): Promise<Set<string>> {
   const firstDayMs = ceilUtcDayMs(Date.parse(window.start));
@@ -256,7 +260,11 @@ function rollupSegmentSql(segment: RollupSegment, conditions: SQL[]): SQL {
  * organization, so no other organization's usage is ever read raw.
  */
 function liveRowsSql(window: HourWindow, organizationIds: readonly string[]): SQL {
-  const requests = usageHourlyRequestSource(window.start, window.end, { metadataById: true });
+  // A rollup read counts the hours that start in its window, so an hour read
+  // with a bound inside an hour counts the usage of `[ceil(start), ceil(end))`.
+  const start = new Date(ceilUtcHourMs(Date.parse(window.start))).toISOString();
+  const end = new Date(ceilUtcHourMs(Date.parse(window.end))).toISOString();
+  const requests = usageHourlyRequestSource(start, end, { metadataById: true });
   return sql`
     SELECT
       r.created_at AS hour,
@@ -450,7 +458,7 @@ type LookupDimension = {
 
 /**
  * How each API dimension maps onto `usage_hourly`. `model` is the requested
- * model, or the served one for routed models (see `responseModelIdSql`), and `provider` the
+ * model, or the served one for routed models (see `responseModelSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
  * missing values to.
  */

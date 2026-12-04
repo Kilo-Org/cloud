@@ -305,9 +305,8 @@ async function rollupSegments(
 /**
  * Runs one read of a plan's rows on a replica under the scope's statement
  * timeout. Text ids in the scope and filters are mapped to numeric ids, and the
- * built `usage_daily` days are found, first, in the same transaction, so the
- * main statement filters on indexed integers and reads days built on this
- * replica.
+ * built `usage_daily` days are found, first, in the same snapshot, so the main
+ * statement filters on indexed integers and reads each day as it was built.
  */
 async function queryUsage(
   {
@@ -333,6 +332,7 @@ async function queryUsage(
       scope: isOrgScope(filters) ? 'org' : 'user',
       period: `${filters.startDate}/${filters.endDate}`,
       omitErrorMessage: true,
+      snapshot: true,
     },
     async tx => {
       const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));

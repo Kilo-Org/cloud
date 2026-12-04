@@ -879,6 +879,33 @@ describe('sales demo organizations', () => {
     await expect(breakdownOf('mode', input)).resolves.toEqual({ architect: 1 });
   });
 
+  test('count the hours that start in an hour window, as the rollup does', async () => {
+    const demo = await createTestOrganization('Demo unaligned', user.id, 0);
+    const rows = ['10:15', '10:45', '11:15', '11:45'].map(time => ({
+      createdAt: `2026-11-10T${time}:00.000Z`,
+      userId: user.id,
+      organizationId: demo.id,
+    }));
+    for (const row of rows) await insertRawUsage(row);
+    await buildHoursOf(rows);
+    const input = {
+      organizationId: demo.id,
+      viewAs: 'org-wide',
+      granularity: 'hour',
+      startDate: '2026-11-10T10:30:00.000Z',
+      endDate: '2026-11-10T11:30:00.000Z',
+    } as const;
+    const timeseries = () => callerFor().getTimeseries({ ...input, metric: 'requests' });
+    const rollup = { requests: await requestCount(input), timeseries: await timeseries() };
+    expect(rollup.requests).toBe(2);
+
+    await makeDemo(demo);
+    await db.execute(sql`DELETE FROM usage_hourly`);
+
+    await expect(requestCount(input)).resolves.toBe(rollup.requests);
+    await expect(timeseries()).resolves.toEqual(rollup.timeseries);
+  });
+
   test('include usage of the current hour, which is not built yet', async () => {
     const demo = await createTestOrganization(
       'Demo now',

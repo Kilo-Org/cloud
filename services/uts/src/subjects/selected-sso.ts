@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { authorityHolds, webOrganizationAuthorityHolds } from '../db/schema';
+import { authorityHolds, browserSessions, webOrganizationAuthorityHolds } from '../db/schema';
 import { tryLockOrganizationAuthorityShared } from './authority-locks';
 
 export async function organizationAuthorityUnheld(tx: UtsDb, orgId: string | null) {
@@ -53,4 +53,28 @@ export function orgRequirementMet(
 ) {
   return orgId === null ||
     (membership === 'active' && (enforcement !== 'required' || amr?.includes('sso') === true));
+}
+
+export async function selectedOrgSsoFromBrowser(
+  tx: UtsDb, browserSessionId: string, subject: string, orgId: string, authTime: string
+) {
+  const [proof] = await tx.select({
+    connection: browserSessions.ssoConnectionId,
+    organization: browserSessions.ssoOrganizationId,
+    activation: browserSessions.selectedSsoActivation,
+  }).from(browserSessions)
+    .where(and(
+      eq(browserSessions.id, browserSessionId),
+      eq(browserSessions.accountId, subject),
+      eq(browserSessions.status, 'active'),
+      sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`,
+      sql`date_trunc('milliseconds', ${browserSessions.authTime}) = ${authTime}::timestamptz`,
+      sql`'sso' = any(${browserSessions.amr})`
+    ))
+    .for('share', { noWait: true });
+  if (!proof || proof.connection === null || proof.organization === null || proof.activation === null) return null;
+  const { connection, organization, activation } = proof;
+  return await selectedOrgSsoIsCurrent(tx, subject, orgId, connection, organization, activation)
+    ? { connection, organization, activation }
+    : null;
 }

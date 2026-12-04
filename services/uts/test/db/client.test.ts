@@ -298,12 +298,12 @@ describe('PAT and bot key lookups', () => {
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [blockedAccountId]
     );
-    const web = { audience: KILO_API_AUDIENCE, scope: KILO_API_PROFILE_READ_SCOPE };
+    const gateway = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
     const insertPat = async (
       status: 'active' | 'revoked',
       holder = accountId,
       createdDaysAgo = 0,
-      target: { audience: string; scope: string } = web
+      target: { audience: string; scope: string } = gateway
     ) => {
       const tokenHash = randomHash();
       await fixtures.query(
@@ -353,12 +353,12 @@ describe('PAT and bot key lookups', () => {
     const expiredPat = await insertPat('active', accountId, 91);
     const blockedPat = await insertPat('active', blockedAccountId);
     const otherAudience = await insertPat('active', accountId, 0, {
-      audience: KILO_GATEWAY_AUDIENCE,
-      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      audience: KILO_API_AUDIENCE,
+      scope: KILO_API_PROFILE_READ_SCOPE,
     });
     const otherScope = await insertPat('active', accountId, 0, {
-      ...web,
-      scope: 'kilo-api:organizations.read',
+      ...gateway,
+      scope: 'kilo-gateway:benchmark-catalog.read',
     });
     const misses = [
       { kind: 'unknown', hash: randomHash(), ms: [] as number[] },
@@ -376,11 +376,11 @@ describe('PAT and bot key lookups', () => {
     await run('uts_pat_a', async store => {
       expect(await lookupPat(store, activePat)).toMatchObject({
         account_id: accountId,
-        ...web,
+        ...gateway,
         org_id: null,
       });
       for (const miss of misses) {
-        expect(await lookupPat(store, miss.hash, web), miss.kind).toBeNull();
+        expect(await lookupPat(store, miss.hash, gateway), miss.kind).toBeNull();
       }
       expect(await lookupPat(store, otherAudience)).not.toBeNull();
       expect(await lookupPat(store, otherScope)).not.toBeNull();
@@ -402,7 +402,7 @@ describe('PAT and bot key lookups', () => {
       });
       const response = await handlePatLookup(request, {
         environment: 'production',
-        callers: async () => ({ status: 'verified', workload: 'web' }),
+        callers: async () => ({ status: 'verified', workload: 'ai-gateway' }),
         lookup: (key, target) =>
           lookupPatHash(
             key,
@@ -421,7 +421,7 @@ describe('PAT and bot key lookups', () => {
       expect(active.status).toBe(200);
       expect(JSON.parse(active.body)).toMatchObject({
         status: 'found',
-        record: { subject: accountId, ...web },
+        record: { subject: accountId, ...gateway },
       });
       for (let sample = 0; sample < 9; sample += 1) {
         for (const miss of misses) {

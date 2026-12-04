@@ -1460,9 +1460,9 @@ secrets: [APP_TWO_SECRET]
     environment => {
       const granted = policyIndex
         .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes('uts:pats.lookup'));
+        .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
       expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
-      expect(granted[0]?.audiences).toContain('uts');
+      expect(granted[0]?.audiences).toContain(STS_UTS_PAT_LOOKUP.audience);
     }
   );
 });
@@ -1694,6 +1694,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:sts.canary': 'canary',
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
+    [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -1756,7 +1757,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'receiver contract only; the Web grant is separate',
     'git-token-service:bitbucket.webhooks.delete':
       'receiver contract only; the Web grant is separate',
-    [STS_UTS_PAT_LOOKUP.scope]: 'UTS PAT lookup; grant requires rollout approval',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
@@ -1812,7 +1812,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       for (const policy of policyIndex.forEnvironment(environment)) {
         expect(policy.scopes.filter(scope => Object.hasOwn(SENDERS, scope))).toEqual(
           environment === 'staging' && policy.workload === 'ai-gateway'
-            ? GATEWAY_STAGING_SCOPES.slice(GATEWAY_BASE_SCOPES.length)
+            ? ['web:usage.region-handoff.record', 'web:claude-billing.payer-state.read']
             : []
         );
       }

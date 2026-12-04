@@ -149,7 +149,7 @@ async function withWebGatewayRewrite(
   handle: (request: NextRequest) => Promise<Response>,
   check: (webOrigin: string, arrivals: { path: string; clientIp: string | null }[]) => Promise<void>
 ) {
-  const distDir = await mkdtemp(resolve('.tmp/gateway-rewrite-'));
+  const projectDir = await mkdtemp(resolve('.tmp/gateway-rewrite-'));
   const arrivals: { path: string; clientIp: string | null }[] = [];
   const gateway = createServer(async (req, res) => {
     try {
@@ -176,9 +176,9 @@ async function withWebGatewayRewrite(
     await once(gateway, 'listening');
     const address = gateway.address();
     if (address === null || typeof address === 'string') throw new Error('missing Gateway port');
-    const child = fork(resolve('src/tests/setup/gateway-rewrite-server.mjs'), [distDir], {
+    const child = fork(resolve('src/tests/setup/gateway-rewrite-server.mjs'), [projectDir], {
       env: {
-        ...process.env,
+        PATH: process.env.PATH,
         NODE_ENV: 'development',
         NEXT_TELEMETRY_DISABLED: '1',
         AI_GATEWAY_URL: `http://127.0.0.1:${address.port}`,
@@ -202,7 +202,7 @@ async function withWebGatewayRewrite(
   } finally {
     gateway.close();
     gateway.closeAllConnections();
-    await rm(distDir, { recursive: true, force: true });
+    await rm(projectDir, { recursive: true, force: true });
   }
 }
 

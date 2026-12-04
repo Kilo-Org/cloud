@@ -506,13 +506,16 @@ async function main() {
   const unpublished = await outbox('revoke-api-credentials', ACCOUNT, 'staff_api_reset', {
     retries: 10,
   });
+  const recoveryPatRevoked = (await lookupInferencePatId(admin, recoveryPat.token)) === null;
   log(
     '503 until a vouching feed object takes the entries',
     {
       answers: unpublished.map(answer => [answer.status, answer.retryAfter, outcomeOf(answer)]),
-      probe: await probe(recoveryPat.token),
+      recoveryPatRevoked,
     },
-    unpublished[0]?.status === 503 && outcomeOf(unpublished.at(-1)) === 'already_applied'
+    unpublished[0]?.status === 503 &&
+      outcomeOf(unpublished.at(-1)) === 'already_applied' &&
+      recoveryPatRevoked
   );
 
   // account_recovery: revoked_before moves, the account stays active.

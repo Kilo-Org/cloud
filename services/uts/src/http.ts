@@ -518,11 +518,9 @@ export async function handleRequest(
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
-    return jsonResponse(
-      protectedResourceMetadata(config),
-      200,
-      { 'Cache-Control': 'public, max-age=300' }
-    );
+    return jsonResponse(protectedResourceMetadata(config), 200, {
+      'Cache-Control': 'public, max-age=300',
+    });
   }
   if (oauth.kind === 'ready') {
     const response = await handleOAuthRequest(request, pathname, oauth.deps);

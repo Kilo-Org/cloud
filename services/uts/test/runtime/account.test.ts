@@ -222,7 +222,7 @@ describe('account API authentication', () => {
   });
 
   it('serves only scopes the registry marks as session-bound', async () => {
-    const token = await accessToken({ scope: 'kilo-api:profile.read' });
+    const token = await accessToken();
     for (const scope of [
       'kilo-api:profile.read',
       KILO_GATEWAY_INFERENCE_SCOPE,

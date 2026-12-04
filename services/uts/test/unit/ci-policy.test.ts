@@ -111,7 +111,10 @@ describe('CI trust policies', () => {
       [[{ ...policy, scopes: ['gateway:unknown'] }], 'a scope is not registered'],
       [[{ ...policy, scopes: ['kilo-api:sessions.write'] }], 'not eligible for CI access tokens'],
       [[{ ...policy, scopes: ['uts:pats.manage'] }], 'not eligible for CI access tokens'],
-      [[{ ...policy, scopes: ['kilo-api:notifications.read'] }], 'not eligible for CI access tokens'],
+      [
+        [{ ...policy, scopes: ['kilo-api:notifications.read'] }],
+        'not eligible for CI access tokens',
+      ],
       [[policy, policy], 'two policies share a name'],
       [
         [policy, { ...policy, name: 'ci-example-other' }],

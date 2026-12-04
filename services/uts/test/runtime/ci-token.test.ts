@@ -371,7 +371,10 @@ describe('the CI token exchange', () => {
   it('refuses a scope the policy does not grant with invalid_scope and a denied row', async () => {
     const store = recordingStore();
     const response = await call(
-      ciRequest(await githubToken(), { scope: 'kilo-api:notifications.read', resource: PROFILE_API }),
+      ciRequest(await githubToken(), {
+        scope: 'kilo-api:notifications.read',
+        resource: PROFILE_API,
+      }),
       ciService({ store: store.access })
     );
     expect(await errorOf(response)).toBe('invalid_scope');

@@ -341,7 +341,9 @@ type BatchItem = {
   };
 };
 
-const procedureKinds = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf.type]));
+const procedureKinds = new Map(
+  collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf.type])
+);
 
 test.each(UTS_SCOPE_SAMPLES)(
   '%s admits its procedure and rejects another scope',

@@ -20,9 +20,9 @@ jobs:
       contains(github.event.comment.body, '<!-- meta-janitor-approve:v1 head=')
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
-    # The App key lives in this environment's policy: the policy pins this
-    # workflow file, refs/heads/main, this environment and the issue_comment
-    # event, and grants only KILOCODE_MAINTAINER_APP_KEY.
+    # The STS policy pins this workflow file, refs/heads/main, this environment
+    # and the issue_comment event, and grants only a Kilo-Org/cloud pull_requests:
+    # write installation token.
     environment: meta-janitor-approve
     permissions:
       contents: read
@@ -152,29 +152,18 @@ jobs:
             core.setOutput('signal', signal.html_url);
             core.info(`Noted PR #${issue.number} at ${sha} for approval; no merge command was issued.`);
 
-      # Only a validated signal reads the key and mints: a comment that fails
-      # eligibility touches neither. The checkout above and every read in the
-      # script use GITHUB_TOKEN; no repository code runs here.
-      - name: Read the App key from STS
-        id: sts
-        if: steps.validate.outputs.approve == 'true'
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-meta-janitor-approve
-          secrets: KILOCODE_MAINTAINER_APP_KEY
-
-      # Pull requests: write is the whole write scope: the approve posts one
-      # review. The action revokes the token when the job ends.
+      # Only a validated signal mints an approval token: a comment that fails
+      # eligibility never calls STS. The checkout above and every read in the
+      # script use GITHUB_TOKEN; no repository code runs here. Pull requests:
+      # write is the whole write scope: the approve posts one review.
       - name: Mint the approval token
         id: token
         if: steps.validate.outputs.approve == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: ./.github/actions/sts-github-app-token
         with:
-          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
-          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY }}
-          repositories: cloud
-          permission-pull-requests: write
-
+          repositories: Kilo-Org/cloud
+          permissions: |
+            pull_requests: write
       # The one write. gh sends it with the App token, so the approver is
       # kilo-maintainer[bot], never the PR author (kilo-code-bot[bot]) and never
       # github-actions[bot]; GitHub auto-merge remains responsible for merging.

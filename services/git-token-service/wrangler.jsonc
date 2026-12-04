@@ -20,6 +20,9 @@
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
+    // Public Ed25519 keys only. The matching private key is the Web workload secret
+    // GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY, delivered to Web by STS.
+    "GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"kilo-web-gts-20261204\",\"x\":\"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs\"}]}",
     // Roll back the Web sender to legacy before dropping dual acceptance.
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",

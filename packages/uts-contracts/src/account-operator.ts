@@ -20,6 +20,8 @@ import {
   UTS_INTERNAL_AUDIENCE,
   type AccountImportRequest,
   type AccountImportAnswer,
+  WebMirrorImportRequestSchema,
+  type WebMirrorImportRequest,
   type ImportReplayMode,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
@@ -95,24 +97,30 @@ export function createUtsAccountOperator({
   }
 
   async function deliverImport(
-    snapshot: AccountImportRequest,
+    snapshot: AccountImportRequest | WebMirrorImportRequest,
     deadline?: AbortSignal,
     exactReplay?: ImportReplayMode,
     guidedImport?: GuidedImportEvidence
   ): Promise<AccountImportDelivery> {
-    const request =
-      exactReplay !== undefined && guidedImport !== undefined
+    const mirror = 'mode' in snapshot;
+    const request = mirror
+      ? WebMirrorImportRequestSchema.safeParse(snapshot)
+      : exactReplay !== undefined && guidedImport !== undefined
         ? GuidedAccountImportRequestSchema.safeParse({ ...snapshot, guided_import: guidedImport })
         : AccountImportRequestSchema.safeParse(snapshot);
     if (
       (guidedImport !== undefined && exactReplay === undefined) ||
+      (mirror && exactReplay !== undefined) ||
       !request.success ||
       (exactReplay === UTS_EXACT_PORTABLE_REPLAY &&
-        (guidedImport !== undefined || !canAttestPortableImport(request.data))) ||
+        (guidedImport !== undefined ||
+          request.data.status === 'deleted' ||
+          !canAttestPortableImport(request.data))) ||
       (exactReplay === UTS_EXACT_IMPORT_REPLAY &&
-        !request.data.verified_identities.some(
-          identity => identity.legacy_provider_subject !== undefined
-        ))
+        (request.data.status === 'deleted' ||
+          !request.data.verified_identities.some(
+            identity => identity.legacy_provider_subject !== undefined
+          )))
     ) {
       return { result: { outcome: 'unsupported_snapshot' }, status: null, retryAfterMs: 0 };
     }
@@ -126,7 +134,11 @@ export function createUtsAccountOperator({
     const answer = AccountImportAnswerSchema.safeParse(response?.body).data;
     let result: AccountImportResult = { outcome: 'unavailable' };
     if (answer?.outcome === 'imported' || answer?.outcome === 'already_imported') {
-      if (response?.status === 200 && answer.account_id === request.data.app_user_id) {
+      if (
+        response?.status === 200 &&
+        answer.account_id === request.data.app_user_id &&
+        answer.source_version === (mirror ? request.data.source_version : undefined)
+      ) {
         const { account_id: _accountId, ...receipt } = answer;
         if (!receipt.replay_attestation || receipt.replay_attestation === exactReplay) {
           result = receipt;
@@ -139,7 +151,10 @@ export function createUtsAccountOperator({
   }
 
   return {
-    deliverAccountImport(snapshot: AccountImportRequest, deadline?: AbortSignal) {
+    deliverAccountImport(
+      snapshot: AccountImportRequest | WebMirrorImportRequest,
+      deadline?: AbortSignal
+    ) {
       return deliverImport(snapshot, deadline);
     },
     async readImportContinuity(

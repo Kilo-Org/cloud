@@ -108,9 +108,11 @@ function emitClientFailure(
   logSafely(log, line);
 }
 
-/** The caller's abort reason, with a fallback for a runtime that leaves it unset. */
+/** The caller's abort reason, with a fallback only when the runtime leaves it unset. */
 function abortReason(signal: AbortSignal): unknown {
-  return signal.reason ?? new DOMException('The caller aborted the request', 'AbortError');
+  return signal.reason === undefined
+    ? new DOMException('The caller aborted the request', 'AbortError')
+    : signal.reason;
 }
 
 /**
@@ -277,16 +279,33 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
     const callerSignal = request.signal;
     if (callerSignal.aborted) throw abortReason(callerSignal);
 
+    let tokenRead: Promise<string> | null = null;
     let token: string;
     try {
-      token = await untilAborted(
-        options.serviceTokens.get(
-          { audience, scope: `${audience}:${options.caller}` },
-          waitUntil === undefined ? undefined : { waitUntil }
-        ),
-        callerSignal
+      tokenRead = options.serviceTokens.get(
+        { audience, scope: `${audience}:${options.caller}` },
+        waitUntil === undefined ? undefined : { waitUntil }
       );
+      token = await untilAborted(tokenRead, callerSignal);
     } catch (error) {
+      if (tokenRead !== null && callerSignal.aborted) {
+        // The caller stops waiting, but the read is shared with other callers. Keep it alive
+        // after this request ends and count a late failure once.
+        const settled = tokenRead.then(
+          () => undefined,
+          () => {
+            emitClientFailure(log, 'egress_token_unavailable', {
+              caller: options.caller,
+              host,
+              method: request.method,
+              egress_request_id: egressRequestId,
+              duration_ms: Math.max(0, now() - startedAt),
+            });
+          }
+        );
+        waitUntil?.(settled);
+        throw abortReason(callerSignal);
+      }
       if (callerSignal.aborted) throw abortReason(callerSignal);
       emitClientFailure(log, 'egress_token_unavailable', {
         caller: options.caller,

@@ -282,6 +282,63 @@ describe('token acquisition', () => {
     tokenRead.resolve(STS_TOKEN);
     await tokenRead.promise;
   });
+
+  it('registers the pending token read with waitUntil before returning the abort reason', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled during token');
+    const tokenRead = Promise.withResolvers<string>();
+    const serviceTokens: ServiceTokens = { get: vi.fn(() => tokenRead.promise) };
+    const waitUntil = vi.fn();
+    const { client } = setup(() => egressResponse(200), { serviceTokens, waitUntil });
+
+    const pending = client(REST_PATH, { signal: controller.signal });
+    const assertion = expect(pending).rejects.toBe(reason);
+    controller.abort(reason);
+    await assertion;
+
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    tokenRead.resolve(STS_TOKEN);
+    await waitUntil.mock.calls[0][0];
+  });
+
+  it('logs one token failure when the shared read rejects after the caller aborted', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled during token');
+    const tokenRead = Promise.withResolvers<string>();
+    const serviceTokens: ServiceTokens = { get: vi.fn(() => tokenRead.promise) };
+    const waitUntil = vi.fn();
+    const { client, lines } = setup(() => egressResponse(200), { serviceTokens, waitUntil });
+
+    const pending = client(REST_PATH, { signal: controller.signal });
+    const assertion = expect(pending).rejects.toBe(reason);
+    controller.abort(reason);
+    await assertion;
+
+    tokenRead.reject(new Error('STS is unavailable'));
+    await waitUntil.mock.calls[0][0];
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      event: GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+      code: 'egress_token_unavailable',
+      caller: CALLER,
+      host: 'api.github.com',
+      method: 'GET',
+      egress_request_id: REQUEST_ID,
+    });
+    expect(JSON.stringify(lines)).not.toContain('STS is unavailable');
+  });
+
+  it('keeps a null abort reason instead of the fallback', async () => {
+    const controller = new AbortController();
+    const { client } = setup(() => egressResponse(200));
+
+    const pending = client(REST_PATH, { signal: controller.signal });
+    const caught = pending.catch((error: unknown) => error);
+    controller.abort(null);
+
+    await expect(caught).resolves.toBeNull();
+  });
 });
 
 describe('refusals', () => {

@@ -1,7 +1,4 @@
-import {
-  canManageOrganizationBilling,
-  type OrganizationRole,
-} from '@kilocode/app-shared/organizations';
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import { type Href } from 'expo-router';
 import { z } from 'zod';
 
@@ -40,7 +37,7 @@ export function providerKeyScopeInput(scope: ProviderKeyScope): { organizationId
 export type ProviderKeyPermissions = Readonly<{
   /**
    * Adding, replacing, toggling, testing and deleting an organization key all
-   * take `ORGANIZATION_BILLING_ROLES` on the server; a personal key is always
+   * take `ORGANIZATION_MANAGE_ROLES` on the server; a personal key is always
    * the caller's own.
    */
   canEdit: boolean;
@@ -58,7 +55,7 @@ export function providerKeyPermissions(
   if (scope.kind === 'personal') {
     return { canEdit: true };
   }
-  return { canEdit: canManageOrganizationBilling(role) };
+  return { canEdit: canManageOrganization(role) };
 }
 
 /** The rows-and-definitions screen for this scope. */

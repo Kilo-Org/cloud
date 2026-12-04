@@ -1,7 +1,6 @@
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   canManageOrganization,
   type OrganizationRole,
@@ -287,10 +286,7 @@ function canChangeCatalogMode(organizationRole: OrganizationRole | null) {
 
 /** The private provider definition names the organization's upstream, so only the roles that manage keys see it. */
 function canReadPrivateProviderDefinition(organizationRole: OrganizationRole | null) {
-  return (
-    organizationRole === null ||
-    (ORGANIZATION_BILLING_ROLES as readonly OrganizationRole[]).includes(organizationRole)
-  );
+  return organizationRole === null || canManageOrganization(organizationRole);
 }
 
 async function supportsCatalogMode(providerId: string) {
@@ -717,10 +713,10 @@ export const byokRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, provider_id, api_key } = input;
 
-      // Storing an organization credential needs a real owner or billing-manager
+      // Storing an organization credential needs a real owner or admin
       // membership: no staff admission or support grant stands in.
       const organizationRole = organizationId
-        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
 
       if (isByokPrivateProviderId(provider_id)) {
@@ -830,10 +826,10 @@ export const byokRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, api_key } = input;
 
-      // Replacing an organization credential needs a real owner or billing-manager
+      // Replacing an organization credential needs a real owner or admin
       // membership: no staff admission or support grant stands in.
       const organizationRole = organizationId
-        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
 
       // Verify key exists and belongs to the organization or user
@@ -939,7 +935,7 @@ export const byokRouter = createTRPCRouter({
       const { organizationId, id, is_enabled } = input;
 
       const organizationRole = organizationId
-        ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
 
       const [existingKey] = await db
@@ -1077,7 +1073,7 @@ export const byokRouter = createTRPCRouter({
       const { organizationId, id, modelId } = input;
 
       if (organizationId) {
-        await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+        await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
       }
 
       const [existingKey] = await db
@@ -1292,7 +1288,7 @@ export const byokRouter = createTRPCRouter({
     )
     .output(z.array(z.string()))
     .query(async ({ input, ctx }) => {
-      await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
+      await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       const modelIds = [...new Set(input.modelIds)];
       const served = await Promise.all(modelIds.map(isByokServableCatalogModelId));
       return modelIds.filter((_, index) => served[index]);
@@ -1307,7 +1303,7 @@ export const byokRouter = createTRPCRouter({
     .output(ListModelsDevProvidersForPrivateProviderResponseSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId } = input;
-      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
       return listModelsDevProvidersForPrivateProvider(await loadModelsDevCatalog());
@@ -1323,7 +1319,7 @@ export const byokRouter = createTRPCRouter({
     .output(ByokPrivateProviderModelsDevProposalSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, modelsDevProviderId } = input;
-      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
       const proposal = await proposeByokPrivateProviderFromModelsDev(
@@ -1349,7 +1345,7 @@ export const byokRouter = createTRPCRouter({
       const organizationRole = await ensureOrganizationAccess(
         ctx,
         organizationId,
-        ORGANIZATION_BILLING_ROLES
+        ORGANIZATION_MANAGE_ROLES
       );
       await rejectUnavailablePrivateProviders(organizationId);
       rejectModelCatalogModeChanges(organizationRole, null, definition);
@@ -1401,7 +1397,7 @@ export const byokRouter = createTRPCRouter({
       const organizationRole = await ensureOrganizationAccess(
         ctx,
         organizationId,
-        ORGANIZATION_BILLING_ROLES
+        ORGANIZATION_MANAGE_ROLES
       );
       await rejectUnavailablePrivateProviders(organizationId);
       const existingKey = await findOrganizationPrivateProviderKey(organizationId, id);
@@ -1473,7 +1469,7 @@ export const byokRouter = createTRPCRouter({
     .output(ListByokPrivateProviderModelsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, base_url, id } = input;
-      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
       let credentials = input.credentials;
@@ -1521,10 +1517,10 @@ export const byokRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, id } = input;
 
-      // Removing an organization credential needs a real owner or billing-manager
+      // Removing an organization credential needs a real owner or admin
       // membership: no staff admission or support grant stands in.
       if (organizationId) {
-        await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES);
+        await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_MANAGE_ROLES);
       }
 
       // Verify key exists and belongs to the organization or user

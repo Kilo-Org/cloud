@@ -33,6 +33,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import type { Organization } from '@kilocode/db/schema';
+import { kiloRoutesExhaustedFor } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   getEnkryptBenchmarks,
   publishEnkryptModels,
@@ -129,14 +132,39 @@ export async function getAvailableModelsForOrganization(
     ))
   );
 
+  // Which route makes each model BYOK-available, since a connection is policy-checked as the
+  // provider it stands for (see `DELEGATED_ROUTE_POLICY_PROVIDER_ID`).
+  const byokServingProviders = new Map<string, string | null>();
+  const recordByokServing = (
+    models: readonly OpenRouterCatalogModel[],
+    provider: string | null
+  ) => {
+    for (const model of models) {
+      if (model.hasUserByokAvailable === true && !byokServingProviders.has(model.id)) {
+        byokServingProviders.set(model.id, provider);
+      }
+    }
+  };
+  recordByokServing(availableModels, null);
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
   if (chatGptOwner) {
     availableModels = await tagOpenAiChatGptByokModels(chatGptOwner, availableModels);
+    recordByokServing(availableModels, 'openai');
   }
   availableModels = await tagClaudeBillingByokModels(
     { kind: 'organization', organizationId },
     availableModels
   );
+  recordByokServing(availableModels, 'anthropic');
+  availableModels = await withoutModelsOnlyKeysServe(availableModels, organization, modelId => {
+    const allowedProviders = allowedProvidersByModel.get(modelId);
+    if (!allowedProviders || !byokServingProviders.has(modelId)) return allowedProviders;
+    const connectionProvider = byokServingProviders.get(modelId);
+    // A key serves the model under the policy; a connection only through a provider it allows.
+    return connectionProvider === null || allowedProviders.has(connectionProvider ?? '')
+      ? undefined
+      : allowedProviders;
+  });
 
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
@@ -146,6 +174,34 @@ export async function getAvailableModelsForOrganization(
       snapshot
     ),
   };
+}
+
+/**
+ * Leaves out a model whose policy-allowed providers are all providers Kilo does not route it to on
+ * its own accounts (see `getByokOnlyProviders`), as auto routing does (see
+ * `deniedAutoRoutingCandidates`). `kiloRestrictedProviders` returns those allowed providers, or
+ * undefined when the policy does not restrict them or one of the caller's keys or connections
+ * serves the model.
+ */
+async function withoutModelsOnlyKeysServe<T extends { id: string }>(
+  models: T[],
+  organization: Pick<Organization, 'id' | 'plan'>,
+  kiloRestrictedProviders: (modelId: string) => ReadonlySet<string> | undefined
+): Promise<T[]> {
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  const kiloRoutesExhausted = kiloRoutesExhaustedFor(
+    () =>
+      (isNonTrialEnterprise ??=
+        organization.plan === 'enterprise'
+          ? isNonTrialEnterpriseOrganization(organization.id, readDb)
+          : Promise.resolve(false))
+  );
+  const keep = await Promise.all(
+    models.map(
+      async model => !(await kiloRoutesExhausted(model.id, kiloRestrictedProviders(model.id)))
+    )
+  );
+  return models.filter((_model, index) => keep[index]);
 }
 
 /**

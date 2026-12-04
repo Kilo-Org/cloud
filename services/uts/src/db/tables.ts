@@ -251,8 +251,8 @@ export const accounts = uts.table(
   table => [
     index('accounts_primary_email_idx').using('btree', table.primaryEmail),
     uniqueIndex('accounts_normalized_primary_email_key')
-      .on(sql`lower(btrim(${table.primaryEmail}))`)
-      .where(sql`${table.status} IN ('active', 'blocked')`),
+      .on(sql`lower(btrim((primary_email)::text))`)
+      .where(sql`(status = ANY (ARRAY['active'::uts.account_status, 'blocked'::uts.account_status]))`),
     check('accounts_event_version_check', sql`(event_version >= 0)`),
     check(
       'accounts_status_shape',
@@ -284,9 +284,9 @@ export const webAccountMirrors = uts.table('web_account_mirrors', {
   deleted: boolean().notNull(),
   feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
 }, table => [
-  check('web_account_mirrors_subject_check', sql`length(${table.subject}) BETWEEN 1 AND 255`),
-  check('web_account_mirrors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
-  check('web_account_mirrors_hash_check', sql`octet_length(${table.snapshotHash}) = 32`),
+  check('web_account_mirrors_subject_check', sql`((length(subject) >= 1) AND (length(subject) <= 255))`),
+  check('web_account_mirrors_version_check', sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`),
+  check('web_account_mirrors_hash_check', sql`(octet_length(snapshot_hash) = 32)`),
 ]);
 
 export const webInvalidationFloors = uts.table('web_invalidation_floors', {
@@ -294,7 +294,7 @@ export const webInvalidationFloors = uts.table('web_invalidation_floors', {
   sourceVersion: bigintString('source_version').notNull(),
   operationId: uuid('operation_id').notNull(),
 }, table => [
-  check('web_invalidation_floors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
+  check('web_invalidation_floors_version_check', sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`),
 ]);
 
 export const ssoDomains = uts.table(
@@ -1224,7 +1224,7 @@ export const revocations = uts.table(
     index('revocations_feed_expires_idx').using('btree', table.feedExpiresAt),
     index('revocations_revoked_at_idx').using('btree', table.revokedAt),
     unique('revocations_kind_subject_key').on(table.kind, table.subjectId),
-    check('revocations_not_in_future', sql`${table.revokedAt} <= now()`),
+    check('revocations_not_in_future', sql`(revoked_at <= now())`),
     check(
       'revocations_subject_id_check',
       sql`((length(subject_id) >= 1) AND (length(subject_id) <= 255))`

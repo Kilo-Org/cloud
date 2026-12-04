@@ -697,8 +697,12 @@ describe('WorkOS SSO', () => {
        VALUES ($1, $2, $3, 'verified', now())`,
       [orgId, verifiedDomain, randomBytes(32)]
     );
+    const email = `member@${verifiedDomain}`;
+    const subject = randomUUID();
+    await seedMethod(await accountWithEmail(email), 'workos', subject, email, workosConnection);
     const signedIn = await complete(await ssoFlow(verifiedDomain, workosConnection), {
-      email: `member@${verifiedDomain}`,
+      subject,
+      email,
       workosConnectionId: workosConnection,
       workosOrganizationId: workosOrg,
     });
@@ -724,7 +728,11 @@ describe('WorkOS SSO', () => {
     const email = `member-${randomUUID()}@${domain}`;
     const ssoSubject = randomUUID();
     await seedMethod(await accountWithEmail(email), 'workos', ssoSubject, email, connection);
-    const sso = await complete(await ssoFlow(), { subject: ssoSubject, email, workosConnectionId: connection });
+    const sso = await complete(await ssoFlow(), {
+      subject: ssoSubject,
+      email: email.replace(domain, domain.toUpperCase()),
+      workosConnectionId: connection,
+    });
     expect(await sessionSso(sso.sessionToken)).toMatchObject({
       sso_connection_id: connection,
       sso_organization_id: null,

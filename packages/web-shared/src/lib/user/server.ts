@@ -514,7 +514,7 @@ type ScopedBrowserSession = {
   authProvider?: string;
 };
 
-const ScopedLegacyClaims = z.object({
+const ScopedLegacyClaims = z.strictObject({
   webBridgeGeneration: z.uuid(),
   webBridgePepperBinding: z.string().regex(/^(?:none|[A-Za-z0-9_-]{43})$/),
   webSessionId: z.uuid(),

@@ -17,7 +17,7 @@ import { syncCredentialRemoval } from './credential-removal';
 import { syncPrimaryEmail } from './mailbox-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
-import { applySubjectOperation, revokeEverything } from './revoke-store';
+import { applySubjectOperation } from './revoke-store';
 
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
@@ -263,7 +263,7 @@ export async function reconcileWebAccount(
   if ((account?.statusVersion === version && account.status !== request.status) ||
     (lastStatus?.sourceVersion === version && (lastStatus.operation === 'unblock' ? 'active' : 'blocked') !== request.status) ||
     (account?.emailVersion === version && account.primaryEmail !== email)) return conflict;
-  if (account && account.status !== request.status) {
+  if (account && (account.status !== request.status || account.statusVersion !== version)) {
     const result = await applySubjectOperation(tx, request.status === 'blocked'
       ? { ...operation, operation: 'revoke', reason: 'access_block' }
       : { ...operation, operation: 'unblock', reason: 'access_unblock' });
@@ -285,8 +285,14 @@ export async function reconcileWebAccount(
       return desired && (row.ssoConnectionId !== desired.ssoConnectionId ||
         (row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail));
     });
-    if (methodNarrowed && account.status === 'active' && request.status === 'active')
-      await revokeEverything(tx, subject, 'account_recovery', 70);
+    if (methodNarrowed && account.status === 'active' && request.status === 'active') {
+      await applySubjectOperation(tx, {
+        ...operation,
+        operationId: randomUUID(),
+        operation: 'revoke',
+        reason: 'account_recovery',
+      });
+    }
   }
   await mark([]);
   await adoptMethods();
@@ -351,7 +357,7 @@ export async function reconcileWebAccount(
     }
   }
   if (account) {
-    await tx.update(a).set({ statusVersion: version, credentialImportVersion: version, updatedAt: now })
+    await tx.update(a).set({ credentialImportVersion: version, updatedAt: now })
       .where(eq(a.id, subject));
   }
   let recovery = false;

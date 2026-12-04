@@ -5923,13 +5923,17 @@ describe('User', () => {
 
     describe('UTS import erasure', () => {
       const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+      const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
       beforeEach(() => {
         process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+        process.env.UTS_BROWSER_SESSIONS = 'off';
       });
       afterEach(() => {
         if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
         else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
+        if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+        else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
       it('does not read the import relation when scrubbing is unset', async () => {

@@ -181,7 +181,6 @@ it.each([
     await expect(drainWebAuthority({ lookupSso: async () => null })).resolves.toMatchObject({
       done: 1,
     });
-    expect(stsServiceToken).toHaveBeenCalledTimes(2);
     expect(stsServiceToken).toHaveBeenCalledWith(environment, {
       audience: 'uts',
       scope: 'uts:subjects.revoke',

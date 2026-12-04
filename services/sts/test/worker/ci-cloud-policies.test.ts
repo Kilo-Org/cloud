@@ -134,6 +134,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-mcp-release.yml',
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    callers: ['deploy-production.yml'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -526,6 +527,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         'workflow_run',
         'production-vercel-decision',
       ],
+      ['ci-kilo-mcp-release', 'kilo-mcp-release.yml', 'workflow_run', 'release-kilo-mcp'],
     ] as const) {
       const base = claims(environment, file, event);
       expect(base.workflow_ref).not.toBe(pinned(file));

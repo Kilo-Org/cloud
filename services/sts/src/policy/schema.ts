@@ -347,7 +347,7 @@ const KILO_MCP_RELEASE_APP_GRANT = {
   permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
 } as const;
 
-/** M64: only the protected Cloud MCP release workflow may use this App-token exception. */
+/** M64: only the protected Cloud MCP release workflow called by deploy-production may use this exception. */
 function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
   const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
   const holdsLegacyKey =
@@ -367,6 +367,10 @@ function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdent
     identity.jobWorkflowRefs.length === 1 &&
     identity.jobWorkflowRefs[0] ===
       'Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main' &&
+    identity.callerWorkflowRefs !== undefined &&
+    sameList(identity.callerWorkflowRefs, [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+    ]) &&
     sameList(identity.events, CARVE_OUT_EVENTS) &&
     identity.jobWorkflowEvents === undefined &&
     policy.environments.length === 1 &&
@@ -613,7 +617,8 @@ export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 /** The most mints a grant may allow per hour, and per GitHub run attempt under `maxPerRun`. */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
 export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
-
+/** The most disjoint `github-app-token` entries one policy may list. */
+export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
 /** The GitHub App installations STS signs for, by the name a policy uses. */
 export const GITHUB_APP_INSTALLATION_NAMES = ['kilo-maintainer'] as const;
 export type GithubAppInstallationName = (typeof GITHUB_APP_INSTALLATION_NAMES)[number];
@@ -699,11 +704,16 @@ export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | u
   );
 }
 
-/** The policy's GitHub App installation-token entry, or undefined when it lists none. */
-export function githubAppTokenGrant(policy: Policy): GithubAppTokenGrant | undefined {
-  return policy.dynamic.find(
+/** Every GitHub App installation-token entry of the policy, in declaration order. */
+export function githubAppTokenGrants(policy: Policy): GithubAppTokenGrant[] {
+  return policy.dynamic.filter(
     (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
   );
+}
+
+/** The policy's first GitHub App installation-token entry, or undefined when it lists none. */
+export function githubAppTokenGrant(policy: Policy): GithubAppTokenGrant | undefined {
+  return githubAppTokenGrants(policy)[0];
 }
 
 export type SecretAliases = Readonly<Record<string, string>>;
@@ -732,7 +742,7 @@ export const PolicySchema = z.strictObject({
    */
   dynamic: z
     .array(DynamicGrantSchema)
-    .max(LeaseGrantSchema.options.length + 3)
+    .max(LeaseGrantSchema.options.length + GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
     .default([]),
   environmentGrants: z
     .partialRecord(
@@ -837,8 +847,31 @@ export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
  */
 function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   const problems: string[] = [];
-  if (hasDuplicates(policy.dynamic.map(entry => entry.grant))) {
+  const singleGrants = policy.dynamic
+    .filter(entry => entry.grant !== GITHUB_APP_TOKEN_GRANT)
+    .map(entry => entry.grant);
+  if (hasDuplicates(singleGrants)) {
     problems.push('dynamic lists a grant twice');
+  }
+  const appGrants = githubAppTokenGrants(policy);
+  if (appGrants.length > GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: at most ${GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY} entries per policy`
+    );
+  }
+  const seenAppRepos = new Set<string>();
+  for (const entry of appGrants) {
+    const entryRepos = new Set(entry.repositories.map(repository => repository.toLowerCase()));
+    for (const lower of entryRepos) {
+      if (seenAppRepos.has(lower)) {
+        const repository =
+          entry.repositories.find(candidate => candidate.toLowerCase() === lower) ?? lower;
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository ${repository} appears in more than one grant`
+        );
+      }
+      seenAppRepos.add(lower);
+    }
   }
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {

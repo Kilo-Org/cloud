@@ -290,7 +290,9 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       authority !== undefined &&
       (recover
         ? isAppOriginSubmission(setup, request)
-        : missingCredential || conversion !== null || endedSession ||
+        : missingCredential ||
+          conversion !== null ||
+          endedSession ||
           !browserReservationIsLive(authority))
     ) {
       const returnTo = params.getAll('callbackPath');

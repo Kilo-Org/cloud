@@ -39,8 +39,10 @@ vi.mock('../logger.js', () => {
     warn: vi.fn(),
     error: vi.fn(),
     withFields: vi.fn(),
+    withTags: vi.fn(),
   };
   logger.withFields.mockReturnValue(logger);
+  logger.withTags.mockReturnValue(logger);
   return {
     logger,
     withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),
@@ -421,6 +423,40 @@ describe('UTS session-reader admission', () => {
       expect(internalToken).toBeUndefined();
     }
     expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('logs a fixed label for a refused unknown path that carries an id', async () => {
+    const token = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const id = `ses_${crypto.randomUUID()}`;
+    const app = new Hono<HonoContext>();
+    app.all('*', async c => {
+      const hosted = await hostedCliAuth(c, new URL(c.req.url));
+      return hosted instanceof Response ? hosted : c.notFound();
+    });
+    const response = await app.request(
+      `/kilo/session/${id}/unknown`,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` } },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'uts-only',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env
+    );
+    expect(response.status).toBe(403);
+    expect(logger.withTags).toHaveBeenCalledWith({ path: 'unknown' });
+    expect(logger.withFields).toHaveBeenCalledWith({
+      event: 'cloud_agent_next_hosted_cli_refused',
+      operation: 'unknown',
+      reason: 'operation_not_permitted',
+    });
+    const logged = JSON.stringify([
+      vi.mocked(logger.withTags).mock.calls,
+      vi.mocked(logger.withFields).mock.calls,
+      vi.mocked(logger.warn).mock.calls,
+    ]);
+    expect(logged).not.toContain(id);
+    expect(logged).not.toContain('/kilo/session');
   });
 
   it('keeps a lookup outage retryable and admits the next request without changing credentials', async () => {

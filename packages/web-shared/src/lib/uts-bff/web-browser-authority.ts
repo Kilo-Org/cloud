@@ -962,7 +962,9 @@ export async function consumeBrowserContinuation(
         eq(web_browser_continuations.generation, expected.generation),
         eq(web_browser_continuations.kind, kind),
         gt(web_browser_continuations.expires_at, sql`now()`),
-        conversionOwner === undefined ? undefined : eq(web_browser_continuations.user_id, conversionOwner),
+        conversionOwner === undefined
+          ? undefined
+          : eq(web_browser_continuations.user_id, conversionOwner),
         ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
           ? [eq(web_browser_continuations.user_id, expected.user_id)]
           : [])
@@ -1174,7 +1176,8 @@ export async function publishBrowserAuthority(
         expires_at: new Date(authorityExpiry).toISOString(),
         ...(firstPublication ? { binding_expires_at: bindingExpiry.toISOString() } : {}),
         ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED ||
-        isBrowserStartRecovery(expected) || isUtsRolloutRefusal(expected)
+        isBrowserStartRecovery(expected) ||
+        isUtsRolloutRefusal(expected)
           ? { last_end_hash: null }
           : {}),
         ...idleReservation,
@@ -1364,10 +1367,11 @@ export async function deleteUserBrowserAuthorities(
   await connection
     .update(web_browser_authorities)
     .set(idleReservation)
-    .where(and(
-      eq(web_browser_authorities.reservation_action, 'issue'),
-      eq(web_browser_authorities.reservation_rotated, false),
-      sql`exists (
+    .where(
+      and(
+        eq(web_browser_authorities.reservation_action, 'issue'),
+        eq(web_browser_authorities.reservation_rotated, false),
+        sql`exists (
         select 1 from ${web_browser_continuations}
         where ${web_browser_continuations.user_id} = ${userId}
           and ${web_browser_continuations.kind} = 'conversion'
@@ -1375,7 +1379,8 @@ export async function deleteUserBrowserAuthorities(
           and ${web_browser_continuations.generation} = ${web_browser_authorities.generation}
           and ${web_browser_continuations.facts}->>'claim_hash' = ${web_browser_authorities.reservation_hash}
       )`
-    ));
+      )
+    );
   await connection.delete(web_browser_continuations).where(
     or(
       eq(web_browser_continuations.user_id, userId),

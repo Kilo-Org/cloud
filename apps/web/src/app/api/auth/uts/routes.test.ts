@@ -617,7 +617,9 @@ describe('UTS browser session routes', () => {
     expect(fallback.searchParams.get('entry')).toBe('legacy');
     expect(await readBrowserAuthority(binding, false)).toMatchObject({ kind: 'ended' });
     const callsBefore = uts.calls.length;
-    const legacy = await start(navigation(`${APP}/api/auth/uts/start?${fallback.searchParams}`, { cookie: binding }));
+    const legacy = await start(
+      navigation(`${APP}/api/auth/uts/start?${fallback.searchParams}`, { cookie: binding })
+    );
     expect(legacy.status).toBe(303);
     expect(legacy.headers.get('location')).toBe(fallback.href);
     expect(legacy.headers.getSetCookie()).toEqual([]);
@@ -804,9 +806,11 @@ describe('UTS browser session routes', () => {
       createHash('sha256').update(verifier).digest('base64url')
     );
     uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
-    const retry = await callback(new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
-      headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-    }));
+    const retry = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
     expect(retry.status).toBe(503);
     const selected = await readBrowserAuthority(cookie, false);
     if (selected.kind !== 'initial') throw new Error('Expected initial authority');
@@ -817,11 +821,19 @@ describe('UTS browser session routes', () => {
         .select()
         .from(web_browser_continuations)
         .where(eq(web_browser_continuations.binding_hash, selected.authority.binding_hash));
-    expect(await proofs()).toMatchObject([{
-      kind: 'conversion', user_id: owner.id, facts: { claim_hash: selected.authority.reservation_hash },
-    }]);
+    expect(await proofs()).toMatchObject([
+      {
+        kind: 'conversion',
+        user_id: owner.id,
+        facts: { claim_hash: selected.authority.reservation_hash },
+      },
+    ]);
     await db.transaction(async tx => {
-      await tx.select({ id: kilocode_users.id }).from(kilocode_users).where(eq(kilocode_users.id, owner.id)).for('update');
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, owner.id))
+        .for('update');
       await deleteUserBrowserAuthorities(tx, owner.id);
     });
     expect(await proofs()).toEqual([]);

@@ -132,7 +132,10 @@ function legacyEntry(setup: BrowserSessionSetup, params: URLSearchParams): Respo
   const query = new URLSearchParams({ entry: 'legacy' });
   const path = safeReturnPath(single(params, 'callbackPath') ?? '');
   if (path !== null) query.set('callbackPath', path);
-  return browserSessionResponse({ status: 303, location: `${setup.appOrigin}/users/sign_in?${query}` });
+  return browserSessionResponse({
+    status: 303,
+    location: `${setup.appOrigin}/users/sign_in?${query}`,
+  });
 }
 
 /**

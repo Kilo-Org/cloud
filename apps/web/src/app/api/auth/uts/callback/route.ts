@@ -242,7 +242,11 @@ export async function GET(request: NextRequest): Promise<Response> {
           await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
         } else {
           const retired = await retireBrowserAuthority(
-            claim.authority, claim.operation, secure, cookieHeader, 'rollout_refusal'
+            claim.authority,
+            claim.operation,
+            secure,
+            cookieHeader,
+            'rollout_refusal'
           ).catch(() => null);
           if (retired === null) {
             return browserSessionResponse({ status: 503, text: 'Could not check your sign-in.' });

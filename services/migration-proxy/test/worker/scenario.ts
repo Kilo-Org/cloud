@@ -5,7 +5,7 @@ import { attested } from './harness';
 
 export const MIGRATIONS = 'packages/db/src/migrations';
 export const CODEOWNERS =
-  '# Database migrations\n/packages/db/src/migrations/  @iscekic @eshurakov @intentionally-left-nil @chrarnoldus\n';
+  '# Database migrations\n/packages/db/src/migrations/  @Kilo-Org/cloud-codeowners\n';
 export const PR_AUTHOR = 99_001;
 
 export function journalText(tags: readonly string[]): string {

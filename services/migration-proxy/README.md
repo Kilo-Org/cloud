@@ -132,8 +132,8 @@ Before the container starts, every path under `packages/db/src/migrations/` that
 review base (the newest succeeded run's sha, or `MIGRATION_REVIEW_BASELINE_SHA` for the first run)
 must be the exact blob a pinned code owner (`src/owners.ts`, by GitHub user id), other than the
 PR's author, approved in the merged PR that last changed it. The CODEOWNERS migrations line must
-name exactly the pinned logins. Passes are cached per `(path, blob)`; a PR's reviews are re-read by
-each run.
+name exactly `@Kilo-Org/cloud-codeowners` (the team whose members hold those ids). Passes are
+cached per `(path, blob)`; a PR's reviews are re-read by each run.
 
 ## Costs
 

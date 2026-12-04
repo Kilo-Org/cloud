@@ -352,13 +352,13 @@ describe('sign-in recording and new-device-and-network detection', () => {
     expect(await signIns(accountId)).toHaveLength(50);
   });
 
-  it('lets only the session triggers write sign-in rows, not the app login', async () => {
+  it('does not let the app login backdate a sign-in record', async () => {
     const accountId = await insertAccount(owner);
     expect(
       await sqlStateOf(() =>
         app.query(
-          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network)
-           VALUES ($1, 'device', '{passkey}', true, true)`,
+          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network, signed_in_at)
+           VALUES ($1, 'device', '{passkey}', true, true, now() - interval '90 days')`,
           [accountId]
         )
       )

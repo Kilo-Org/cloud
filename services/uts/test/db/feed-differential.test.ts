@@ -269,7 +269,8 @@ it('records the same browser and device history with either triggers or explicit
       GRANT INSERT (account_id, client_class, device_label, platform, auth_time, amr, client_ip)
         ON uts.device_sessions TO uts_app;
       GRANT INSERT (account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-        allowed_scopes, idle_expires_at, expires_at) ON uts.refresh_grants TO uts_app`);
+        allowed_scopes, idle_expires_at, expires_at) ON uts.refresh_grants TO uts_app;
+      GRANT USAGE ON SEQUENCE uts.refresh_grants_widget_revision_seq TO uts_app`);
     if (!legacy) {
       await owner.query('DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions');
       await owner.query('DROP TRIGGER refresh_grants_record_sign_in ON uts.refresh_grants');

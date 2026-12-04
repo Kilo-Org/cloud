@@ -69,7 +69,11 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
-import { execFileSync } from 'node:child_process';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
@@ -140,6 +144,67 @@ const INFERENCE_SCOPE = 'kilo-gateway:inference';
 const BENCHMARK_GATEWAY_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 const BENCHMARK_API_SCOPE = 'kilo-api:benchmark-catalog.read';
 let fixture: UtsFixture;
+
+async function withWebGatewayRewrite(
+  handle: (request: NextRequest) => Promise<Response>,
+  check: (webOrigin: string, arrivals: { path: string; clientIp: string | null }[]) => Promise<void>
+) {
+  const distDir = await mkdtemp(resolve('.tmp/gateway-rewrite-'));
+  const arrivals: { path: string; clientIp: string | null }[] = [];
+  const gateway = createServer(async (req, res) => {
+    try {
+      const path = req.url ?? '/';
+      const headers = new Headers();
+      for (const [name, values] of Object.entries(req.headersDistinct)) {
+        for (const value of values ?? []) headers.append(name, value);
+      }
+      arrivals.push({ path, clientIp: headers.get('x-real-ip') });
+      let body = '';
+      req.setEncoding('utf8');
+      for await (const chunk of req) body += chunk;
+      const response = await handle(
+        new NextRequest(new URL(path, 'http://127.0.0.1'), { method: req.method, headers, body })
+      );
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(await response.text());
+    } catch (error) {
+      res.destroy(error instanceof Error ? error : undefined);
+    }
+  });
+  gateway.listen(0, '127.0.0.1');
+  try {
+    await once(gateway, 'listening');
+    const address = gateway.address();
+    if (address === null || typeof address === 'string') throw new Error('missing Gateway port');
+    const child = fork(resolve('src/tests/setup/gateway-rewrite-server.mjs'), [distDir], {
+      env: {
+        ...process.env,
+        NODE_ENV: 'development',
+        NEXT_TELEMETRY_DISABLED: '1',
+        AI_GATEWAY_URL: `http://127.0.0.1:${address.port}`,
+      },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    const exited = once(child, 'exit');
+    try {
+      const [origin] = await Promise.race([
+        once(child, 'message', { signal: AbortSignal.timeout(12_000) }),
+        exited.then(() => {
+          throw new Error('Web rewrite server exited before listening');
+        }),
+      ]);
+      if (typeof origin !== 'string') throw new Error('missing Web origin');
+      await check(origin, arrivals);
+    } finally {
+      child.kill();
+      await exited;
+    }
+  } finally {
+    gateway.close();
+    gateway.closeAllConnections();
+    await rm(distDir, { recursive: true, force: true });
+  }
+}
 
 function modelsRequest(token?: string, org?: string) {
   currentHeaders = new Headers({ cookie: 'next-auth.session-token=valid-cookie' });
@@ -614,21 +679,6 @@ describe('gateway models audience authentication', () => {
     const held = new Map<string, PatRecord>();
     mockPatLookup.mockImplementation(fixturePatLookup(held).lookup);
 
-    // Load the Web app's native ESM rewrite configuration outside the Jest transform.
-    const rewritten = execFileSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
-          const rewrites = buildAiGatewayRewrites({ AI_GATEWAY_URL: 'http://localhost:3010' });
-          const rewrite = rewrites.find(({ source }) => source === '/api/openrouter/v1/:path*');
-          process.stdout.write(rewrite.destination.replace(':path*', 'models/validate'));`,
-      ],
-      { encoding: 'utf8' }
-    );
-    expect(rewritten).toBe('http://localhost:3010/api/v1/models/validate');
-
     // Unsupported model choices stop inference after auth and before any upstream call.
     const privateModel = 'private-a1b2c3d4e5/test';
     // Load the route modules inside the isolate so they share a fresh Gateway verifier.
@@ -669,13 +719,6 @@ describe('gateway models audience authentication', () => {
           200,
           { valid: true },
         ],
-        [
-          rewritten,
-          (await import('./models/validate/route')).POST,
-          { modelId: 'private/byok' },
-          200,
-          { valid: true },
-        ],
       ] as const;
       for (const [url, handle, body, status, expected] of routes) {
         const { pat, hash } = await newFixturePat();
@@ -709,8 +752,42 @@ describe('gateway models audience authentication', () => {
         expect(mockPatLookup).toHaveBeenCalledWith(hash, expect.any(AbortSignal));
         expect(await addressed.json()).toMatchObject(expected);
       }
+      const { POST: validate } = await import('./models/validate/route');
+      const { pat, hash } = await newFixturePat();
+      held.set(hash, {
+        patId: crypto.randomUUID(),
+        subject: user.id,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: INFERENCE_SCOPE,
+        org: null,
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      });
+      mockPatLookup.mockClear();
+      await withWebGatewayRewrite(validate, async (origin, arrivals) => {
+        const request = (edge: boolean) =>
+          fetch(`${origin}/api/openrouter/v1/models/validate`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${pat}`,
+              'content-type': 'application/json',
+              'x-forwarded-for': '198.51.100.27',
+              ...(edge && { 'x-real-ip': '203.0.113.7' }),
+            },
+            body: JSON.stringify({ modelId: 'private/byok' }),
+          });
+        expect((await request(false)).status).toBe(400);
+        expect(mockPatLookup).not.toHaveBeenCalled();
+        const addressed = await request(true);
+        expect(addressed.status).toBe(200);
+        expect(await addressed.json()).toEqual({ valid: true });
+        expect(mockPatLookup).toHaveBeenCalledWith(hash, expect.any(AbortSignal));
+        expect(arrivals).toEqual([
+          { path: '/api/v1/models/validate', clientIp: null },
+          { path: '/api/v1/models/validate', clientIp: '203.0.113.7' },
+        ]);
+      });
     });
-  });
+  }, 20_000);
 
   test('a PAT port that is disabled, unaddressed or malformed never admits a PAT', async () => {
     process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';

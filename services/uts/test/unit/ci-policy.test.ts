@@ -44,7 +44,7 @@ describe('CI trust policies', () => {
     expect(load([])).toEqual({ status: 'off' });
   });
 
-  it('load a valid list in every environment', () => {
+  it('loads a profile access-token policy in every environment without PAT eligibility', () => {
     for (const environment of ['production', 'staging', 'development'] as const) {
       const loaded = load([policy], environment);
       expect(loaded.status).toBe('on');
@@ -109,11 +109,12 @@ describe('CI trust policies', () => {
       ],
       [[{ ...policy, legacySubject: true }], 'legacySubject is allowed only for Kilo-Org/kilocode'],
       [[{ ...policy, scopes: ['gateway:unknown'] }], 'a scope is not registered'],
-      [[{ ...policy, scopes: ['kilo-api:sessions.write'] }], 'not PAT-eligible'],
-      [[{ ...policy, scopes: ['uts:pats.manage'] }], 'not PAT-eligible'],
+      [[{ ...policy, scopes: ['kilo-api:sessions.write'] }], 'not eligible for CI access tokens'],
+      [[{ ...policy, scopes: ['uts:pats.manage'] }], 'not eligible for CI access tokens'],
+      [[{ ...policy, scopes: ['kilo-api:notifications.read'] }], 'not eligible for CI access tokens'],
       [[policy, policy], 'two policies share a name'],
       [
-        [policy, { ...policy, name: 'ci-example-other', scopes: ['uts:probe.read'] }],
+        [policy, { ...policy, name: 'ci-example-other' }],
         'share a repository, GitHub environment and workflow file',
       ],
     ];

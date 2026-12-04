@@ -7,7 +7,6 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
   UTS_PAT_LOOKUP_PATH,
-  UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
@@ -46,7 +45,6 @@ import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import type { AddressWindows } from './pat/address-limit';
 import { handlePatLookup } from './pat/http';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -54,7 +52,6 @@ import {
   lookupPatHash,
   patStoreBinding,
 } from './pat/lookup';
-import { type PatProbeDeps, handlePatProbe } from './pat/probe';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
 import type { ScopeRegistry } from './scopes/policy';
@@ -164,9 +161,6 @@ export function deployedScopeRegistry(env: Env): ScopeRegistry {
   if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
   return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
 }
-
-/** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
-const probeWindows: AddressWindows = new Map();
 
 const delegationWindows = {
   issue: newExchangeWindows(),
@@ -340,20 +334,6 @@ function accountDeps(
   };
 }
 
-/** The PAT probe route is served once the PAT lookup config is bound. */
-function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbeDeps | null {
-  const binding = patStoreBinding(env);
-  if (binding.kind === 'unprovisioned') return null;
-  const store = identityStorePatLookup(binding.connectionString, ctx);
-  const inFlightCap = patLookupsInFlight(env);
-  return {
-    config,
-    lookup: hash => lookupPatHash(hash, store, inFlightCap),
-    windows: probeWindows,
-    now: Date.now,
-  };
-}
-
 /**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
@@ -361,8 +341,8 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
  * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
  * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
  * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
- * account API and PAT probe once their identity-store configs are bound. External PAT verifiers
- * use the scoped HTTPS lookup; Worker verifiers can instead use the `PatLookup` entrypoint.
+ * account API once its identity-store config is bound. The Gateway uses the scoped HTTPS PAT
+ * lookup; local Worker verifiers use the `PatLookup` entrypoint.
  * `SignerKeys` and `SubjectRevocation` are available only as Worker entrypoints.
  */
 export async function handleRequest(
@@ -534,13 +514,12 @@ export async function handleRequest(
     );
   }
   const account = accountDeps(env, ctx, config, secrets);
-  const probe = probeDeps(env, ctx, config);
-  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && (account !== null || probe !== null)) {
+  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && account !== null) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
     return jsonResponse(
-      protectedResourceMetadata(config, { account: account !== null, probe: probe !== null }),
+      protectedResourceMetadata(config),
       200,
       { 'Cache-Control': 'public, max-age=300' }
     );
@@ -691,9 +670,6 @@ export async function handleRequest(
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);
     if (response !== null) return response;
-  }
-  if (probe !== null && pathname === UTS_PAT_PROBE_PATH) {
-    return await handlePatProbe(request, probe);
   }
   return jsonResponse({ error: 'not_found' }, 404);
 }

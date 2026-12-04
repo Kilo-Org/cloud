@@ -3,6 +3,8 @@ import {
   BotKeyListSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   PatListSchema,
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
@@ -220,8 +222,12 @@ describe('account API authentication', () => {
   });
 
   it('serves only scopes the registry marks as session-bound', async () => {
-    const token = await accessToken({ scope: 'uts:probe.read' });
-    for (const scope of ['uts:probe.read', 'kilo-api:profile.read', 'gateway:unknown.read']) {
+    const token = await accessToken({ scope: 'kilo-api:profile.read' });
+    for (const scope of [
+      'kilo-api:profile.read',
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      'gateway:unknown.read',
+    ]) {
       await expect(
         checkAccountBearer(`Bearer ${token}`, scope, config, async () => ({ status: 'unknown' }), 0)
       ).rejects.toThrow('is not registered as session-bound');
@@ -288,7 +294,7 @@ describe('account API authentication', () => {
       request('/account/pats', {
         method: 'POST',
         token,
-        json: { name: 'ci', scope: 'uts:probe.read' },
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(store.access)
     );
@@ -376,7 +382,7 @@ describe('PAT routes', () => {
       request('/account/pats', {
         method: 'POST',
         token: await accessToken(),
-        json: { name: 'ci deploy', scope: 'uts:probe.read', expires_in_days: 30 },
+        json: { name: 'ci deploy', scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in_days: 30 },
       }),
       accountDeps
     );
@@ -386,7 +392,7 @@ describe('PAT routes', () => {
     expect(isWellFormedSecret('pat', body.token)).toBe(true);
     expect(body).toMatchObject({
       id: created.id,
-      audience: 'uts',
+      audience: KILO_GATEWAY_AUDIENCE,
       last_four: lastFour(body.token),
     });
     const [stored] = fake.calls;
@@ -396,7 +402,7 @@ describe('PAT routes', () => {
     expect(stored.input).toMatchObject({
       accountId: ACCOUNT,
       grantId: GRANT,
-      scope: 'uts:probe.read',
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
       orgId: null,
       lifetimeDays: 30,
       tokenHash: expectedHash,
@@ -414,7 +420,7 @@ describe('PAT routes', () => {
       request('/account/pats', {
         method: 'POST',
         token: await accessToken(),
-        json: { name: 'ci', scope: 'uts:probe.read' },
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(fake.access)
     );
@@ -427,7 +433,7 @@ describe('PAT routes', () => {
       request('/account/pats', {
         method: 'POST',
         token: await accessToken(),
-        json: { name: 'ci', scope: 'uts:probe.read' },
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(fake.access)
     );
@@ -443,7 +449,7 @@ describe('PAT routes', () => {
       request('/account/pats', {
         method: 'POST',
         token: await accessToken(),
-        json: { name: 'ci', scope: 'uts:probe.read' },
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(fake.access)
     );
@@ -479,16 +485,18 @@ describe('PAT routes', () => {
   it.each([
     ['an unknown scope', { name: 'ci', scope: 'gateway:unknown.read' }, 400, 'invalid_scope'],
     ['a credential scope', { name: 'ci', scope: UTS_PATS_MANAGE_SCOPE }, 400, 'invalid_scope'],
+    ['a profile scope', { name: 'ci', scope: 'kilo-api:profile.read' }, 400, 'invalid_scope'],
+    ['the retired probe scope', { name: 'ci', scope: 'uts:probe.read' }, 400, 'invalid_scope'],
     [
       'a lifetime over a year',
-      { name: 'ci', scope: 'uts:probe.read', expires_in_days: 366 },
+      { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in_days: 366 },
       400,
       'invalid_request',
     ],
-    ['an empty name', { name: '  ', scope: 'uts:probe.read' }, 400, 'invalid_request'],
+    ['an empty name', { name: '  ', scope: KILO_GATEWAY_INFERENCE_SCOPE }, 400, 'invalid_request'],
     [
       'an extra field',
-      { name: 'ci', scope: 'uts:probe.read', audience: 'gateway' },
+      { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE, audience: 'gateway' },
       400,
       'invalid_request',
     ],
@@ -509,7 +517,7 @@ describe('PAT routes', () => {
       request('/account/pats', {
         method: 'POST',
         token: await accessToken({ org: ORG }),
-        json: { name: 'ci', scope: 'uts:probe.read', org: crypto.randomUUID() },
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE, org: crypto.randomUUID() },
       }),
       deps(fake.access)
     );
@@ -527,7 +535,7 @@ describe('PAT routes', () => {
       request('/account/pats', {
         method: 'POST',
         token: await accessToken(),
-        json: { name: 'ci', scope: 'uts:probe.read' },
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(fake.access)
     );
@@ -538,8 +546,8 @@ describe('PAT routes', () => {
     const pat = {
       id: crypto.randomUUID(),
       name: 'ci',
-      audience: 'uts',
-      scope: 'uts:probe.read',
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
       org: null,
       last_four: 'abcd',
       created_at: new Date().toISOString(),
@@ -636,7 +644,7 @@ describe('org bot key routes', () => {
       request(`/account/orgs/${ORG}/bot-keys`, {
         method: 'POST',
         token: await botToken(),
-        json: { name: 'deploy bot', scope: 'uts:probe.read' },
+        json: { name: 'deploy bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(fake.access)
     );
@@ -653,7 +661,7 @@ describe('org bot key routes', () => {
       request(`/account/orgs/${ORG}/bot-keys`, {
         method: 'POST',
         token: await botToken(),
-        json: { name: 'deploy bot', scope: 'uts:probe.read' },
+        json: { name: 'deploy bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
       }),
       deps(fake.access)
     );
@@ -687,8 +695,8 @@ describe('org bot key routes', () => {
     const fields = {
       org: ORG,
       name: 'bot',
-      audience: 'uts',
-      scope: 'uts:probe.read',
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
       last_four: 'wxyz',
       created_by: ACCOUNT,
       created_at: now,

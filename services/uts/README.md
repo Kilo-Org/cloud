@@ -35,10 +35,9 @@ The issuer, key set URL and local ports of each environment live in
   not used: it places only after it has seen traffic from several locations, and it can leave a
   request where it arrived. Placement does not apply to RPC methods or named entrypoints, so token
   minting stays a fetch handler.
-- The account API for PATs and org bot keys and the PAT probe route (`src/account/`, `src/pat/`,
-  see "Account API, PATs and org bot keys") run in this fetch handler too, with RFC 9728
-  protected-resource metadata at `/.well-known/oauth-protected-resource`; PAT lookups for verifiers
-  run in the named entrypoint `PatLookup`.
+- The account API for PATs and org bot keys runs in the fetch handler, with RFC 9728 metadata
+  at `/.well-known/oauth-protected-resource`. The Gateway uses the scoped HTTPS PAT lookup;
+  local Worker verifiers use the named entrypoint `PatLookup`.
 - Traces stay off in every block: a trace records Durable Object storage calls, and the signer
   objects hold private keys. Logs stay on.
 
@@ -308,8 +307,8 @@ development fixture scope (`src/scopes/development-fixtures.ts`) that only the d
 adds on top of the registry, since the registry holds no third-party-safe scope yet. `test/repo`
 checks that the deployed entry's imports never reach the fixtures and that `UTS_SCOPE_REGISTRY`
 holds no `fixture:*` scope. `scripts/pat-e2e.ts` (`UTS_E2E_BASE_URL`,
-`UTS_E2E_ADMIN_URL`) signs the CLI in, creates a PAT, uses it on the probe route, lists and
-revokes it and times until the probe refuses it, creates, lists and revokes an org bot key, shows
+`UTS_E2E_ADMIN_URL`) signs the CLI in, creates, lists and revokes an inference PAT, checks
+the local hash lookup before and after revocation, creates, lists and revokes an org bot key, shows
 the tier B refusal once the sign-in is 11 minutes old, refuses a web-app-only scope to the CLI at
 `/authorize`, refuses an owner-or-member scope to an org admin at `/authorize`, mints it for a
 member with the `org` claim and refuses its refresh once the member is an admin again (neither
@@ -746,8 +745,8 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   workflow entries of the policy's own repository, each on a listed ref; events from `push`,
   `schedule`, `workflow_dispatch` and `workflow_run` only, `workflow_run` alone and never in
   production; production accepts only `refs/heads/main`; `legacySubject` only for
-  Kilo-Org/kilocode (decision Q62a). Every scope must be registered, PAT-eligible and need no
-  organization claim, so a CI token never holds more than a PAT of the same account could.
+  Kilo-Org/kilocode (decision Q62a). CI access tokens may carry `kilo-api:profile.read` or
+  `kilo-gateway:inference` (the latter only under the exact approved Gateway workflows).
 - **Subject.** Each policy names a dedicated UTS account, not an org bot. The token carries `sub`,
   `client_id` (the policy name), `scope`, `aud`, `env`, `jti` and expiry; no `sid`, `org`, `act` or
   refresh token is issued. Gateway CI inference has a separate admission rule below.
@@ -1015,7 +1014,6 @@ organization a request names against the subject itself.
 | `GET /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | The live keys; a flagged key shows when it stops | `uts.list_bot_keys` |
 | `DELETE /account/orgs/<org>/bot-keys/<id>` | `uts:bot-keys.manage` | Revokes; 15-minute feed entry | `uts.revoke_bot_key` |
 | `POST /account/orgs/<org>/bot-keys/<id>/keep` | `uts:bot-keys.manage` | Keeps a flagged key before its 7-day cutoff; tier B gate, since keeping restores long-lived access | `uts.keep_bot_key` |
-| `GET /probe/pat` | `uts:probe.read` on the PAT | Answers whose PAT it is: the offline format check, a client address, 20 lookups per second per client (an IPv4 address or an IPv6 /64) per isolate, then the lookup with no cache, so a revoked PAT fails on its next use | `uts.lookup_pat` (PAT config) |
 
 - The CLI and the web BFF `kilo-web` hold `uts:pats.manage` and `uts:bot-keys.manage` (design
   5.5). A `kilo-web` token names its browser session in `sid`: `uts.account_session` (migration
@@ -1067,19 +1065,18 @@ organization a request names against the subject itself.
   isolate (see "Deploys"), and sends one statement through the PAT config. A lookup that has not
   answered in 5 seconds, connecting included, answers `unavailable` (`pg`'s connect timeout cannot
   end a hung connect on a Workers socket), and a lookup's slot lapses after 10 seconds even if its
-  promise never settles, as when Workers cancels a request whose client went away. The probe route
-  uses the same cap.
+  promise never settles, as when Workers cancels a request whose client went away.
 - The scope registry is `UTS_SCOPE_REGISTRY` in `@kilocode/uts-contracts`; `test/repo` checks every
   entry against the rules of design 5.3 (no PAT carries a privileged, step-up, staff,
   credential-changing or session-bound scope; a privileged scope needs a step-up and lives at most
   5 minutes; a scope needs the `org` claim exactly when its subjects are organization members, in
   any role or in listed roles; no delegated token carries a privileged, step-up, staff or
   credential-changing scope; a scope limited to listed roles is neither third-party-safe nor
-  PAT-eligible). It lists the account API scopes (`uts:pats.manage`, `uts:bot-keys.manage`,
-  session-bound, for the CLI and the web BFF), `uts:probe.read` (PATs, and the CLI),
+  PAT-eligible). Only `kilo-gateway:inference` is PAT-eligible. The account API scopes
+  (`uts:pats.manage`, `uts:bot-keys.manage`) require a CLI or web BFF session. Other scopes include
   `uts:security.read` (the web app's security view,
   session-bound), `uts:browser-session.read` (the web app's bootstrap at its code exchange,
-  session-bound, no account change), `kilo-api:profile.read` (CLI and PATs), the CLI's Kilo API
+  session-bound, no account change), `kilo-api:profile.read` (access tokens only), the CLI's Kilo API
   route scopes
   (`kilo-api:notifications.read`, `organizations.read`, `auto-routing.read`; session-bound
   `organizations.write` for organization members, `auto-routing.write`, `sessions.write`,
@@ -1809,7 +1806,7 @@ feed object answers, terminal deletion, the user-created event and the audit row
   endpoint against a recording grant store and feed publisher, the feed objects (keys kept across
   restarts, no head without a good backfill, refused names), the publisher and the `FeedReads`
   caller check, the PAT and bot key format against fixed vectors, every account route against a
-  recording account store with tokens from the real signers, the probe route, the PAT lookup and
+  recording account store with tokens from the real signers, the PAT lookup and
   its entrypoint over real service bindings, and the runtime secrets of both sources (a stand-in
   STS binding: delivered, missing, refused, unavailable and stale bundles, and the routes that must
   not wait for it); unit tests cover feed entries, list serialization and

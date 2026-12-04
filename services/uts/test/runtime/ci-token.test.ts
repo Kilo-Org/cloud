@@ -297,7 +297,7 @@ describe('the CI token exchange', () => {
     const ci = ciService({ fetcher: keys.fetcher });
     const subject = await githubToken();
     const malformed: Record<string, string>[] = [
-      { scope: `${KILO_API_PROFILE_READ_SCOPE} uts:probe.read` },
+      { scope: `${KILO_API_PROFILE_READ_SCOPE} kilo-api:notifications.read` },
       { requested_token_type: 'urn:ietf:params:oauth:token-type:refresh_token' },
       { client_id: 'kilo-cli' },
       { audience: 'kilo-gateway' },
@@ -371,12 +371,12 @@ describe('the CI token exchange', () => {
   it('refuses a scope the policy does not grant with invalid_scope and a denied row', async () => {
     const store = recordingStore();
     const response = await call(
-      ciRequest(await githubToken(), { scope: 'uts:probe.read', resource: 'urn:kilo:service:uts' }),
+      ciRequest(await githubToken(), { scope: 'kilo-api:notifications.read', resource: PROFILE_API }),
       ciService({ store: store.access })
     );
     expect(await errorOf(response)).toBe('invalid_scope');
     expect(store.calls.map(input => [input.refusal, input.scope])).toEqual([
-      ['scope_not_granted', 'uts:probe.read'],
+      ['scope_not_granted', 'kilo-api:notifications.read'],
     ]);
   });
 

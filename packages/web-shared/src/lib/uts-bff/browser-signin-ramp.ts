@@ -190,10 +190,7 @@ export async function utsStartLiveness(cookieHeader: string | null): Promise<Uts
       return 'start';
     if (selected.authority.family !== 'uts') return 'start';
     if (selected.kind === 'missing_credential' || selected.kind === 'ended') return 'start';
-    const read = await readBrowserSession(
-      setup,
-      `${setup.cookies.session}=${selected.credential}`
-    );
+    const read = await readBrowserSession(setup, `${setup.cookies.session}=${selected.credential}`);
     if (read.status === 'active') return 'live';
     if (read.status === 'ended') return 'start';
     return 'unavailable';

@@ -972,9 +972,8 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
-    it.each([false, true])(
-      'routes and bills CIMD Organization Auto to the signed payer (header present: %s)',
-      async withHeader => runWithDualMode(async () => {
+    it.each([false, true])('uses the signed CIMD org (header: %s)', async withHeader => {
+      await runWithDualMode(async () => {
         const organizationId = randomUUID();
         const pick = 'openai/gpt-4o';
         const router: CustomRouterDefinition = {
@@ -1040,8 +1039,8 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           });
           expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
         });
-      })
-    );
+      });
+    });
 
     it.each([false, true])(
       'refuses a CIMD request that names another payer (org-bound token: %s)',

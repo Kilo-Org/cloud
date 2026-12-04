@@ -1305,7 +1305,16 @@ export async function retireBrowserAuthority(
           : undefined,
         settlement === 'rollout_refusal'
           ? and(
-              eq(web_browser_authorities.family, 'uts'),
+              or(
+                and(
+                  eq(web_browser_authorities.state, 'live'),
+                  eq(web_browser_authorities.family, 'uts')
+                ),
+                and(
+                  eq(web_browser_authorities.state, 'ended'),
+                  eq(web_browser_authorities.last_end_hash, UTS_BROWSER_START_RECOVERY)
+                )
+              ),
               eq(web_browser_authorities.reservation_action, 'issue'),
               gt(web_browser_authorities.reservation_expires_at, sql`now()`)
             )

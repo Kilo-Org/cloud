@@ -19,6 +19,7 @@ import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-c
 import {
   consumeBrowserContinuation,
   deleteBrowserContinuation,
+  isBrowserStartRecovery,
   ownsBrowserReservation,
   publishBrowserAuthority,
   readBrowserAuthority,
@@ -232,9 +233,10 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (claim !== undefined) {
         const owner = claim.authority.family === 'uts' ? claim.authority.user_id : null;
         const stillEligible =
-          owner === null ||
-          (owner !== outcome.userId &&
-            (await utsBrowserSessionServesAccount(stage, (await findUserById(owner)) ?? null)));
+          !isBrowserStartRecovery(claim.authority, 'uts') &&
+          (owner === null ||
+            (owner !== outcome.userId &&
+              (await utsBrowserSessionServesAccount(stage, (await findUserById(owner)) ?? null))));
         if (stillEligible === null) {
           return browserSessionResponse({ status: 503, text: 'Could not check your sign-in.' });
         }

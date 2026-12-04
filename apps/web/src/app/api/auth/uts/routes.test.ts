@@ -75,6 +75,8 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import {
   createBrowserBinding,
   deleteUserBrowserAuthorities,
+  isBrowserStartRecovery,
+  isUtsRolloutRefusal,
   publishBrowserAuthority,
   readBrowserAuthority,
   reserveBrowserAuthority,
@@ -577,9 +579,17 @@ describe('UTS browser session routes', () => {
     expect(completed.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a stage refusal preserves the original return path and the existing issuer session', async () => {
+  test.each([false, true])('safe rollout refusal after committed recovery=%s', async committed => {
     const user = await insertTestUser({ google_user_email: 'outside-ramp@example.test' });
-    const { binding } = await signIn(user.id);
+    const { binding, cookie } = await signIn(user.id);
+    if (committed) {
+      const selected = await readBrowserAuthority(cookie, false);
+      if (selected.kind !== 'current') throw new Error('Expected the original authority');
+      await db
+        .update(web_browser_authorities)
+        .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+        .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    }
     const [sessionHandle] = uts.sessions.keys();
     const returnTo = '/organizations/new?from=resume';
     browserSends(binding);
@@ -589,6 +599,10 @@ describe('UTS browser session routes', () => {
       })
     );
     expect(started.status).toBe(303);
+    if (committed) {
+      const settled = await readBrowserAuthority(binding, false);
+      expect(settled.kind === 'ended' && isBrowserStartRecovery(settled.authority, 'uts')).toBe(true);
+    }
     const transaction = firstPair(started.headers.getSetCookie()[0]);
     const { verifier } = JSON.parse(
       Buffer.from(transaction.split('=')[1], 'base64url').toString('utf8')
@@ -615,7 +629,8 @@ describe('UTS browser session routes', () => {
     expect(fallback.pathname).toBe('/users/sign_in');
     expect(fallback.searchParams.get('callbackPath')).toBe(returnTo);
     expect(fallback.searchParams.get('entry')).toBe('legacy');
-    expect(await readBrowserAuthority(binding, false)).toMatchObject({ kind: 'ended' });
+    const settled = await readBrowserAuthority(binding, false);
+    expect(settled.kind === 'ended' && isUtsRolloutRefusal(settled.authority)).toBe(true);
     const callsBefore = uts.calls.length;
     const legacy = await start(
       navigation(`${APP}/api/auth/uts/start?${fallback.searchParams}`, { cookie: binding })

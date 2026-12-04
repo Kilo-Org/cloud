@@ -422,16 +422,8 @@ describe('UTS browser session routes', () => {
 
   test('a failed reauth publication keeps the old session usable', async () => {
     const user = await insertTestUser();
-    const { cookie, completed, authority } = await signIn(user.id);
-    const sessionPair = completed.headers
-      .getSetCookie()
-      .map(firstPair)
-      .find(pair => pair.startsWith('kilo-web-session='));
-    if (sessionPair === undefined) throw new Error('Expected an issued session cookie');
-    const generation = authority.slice(
-      'kilo-web-authority-'.length,
-      authority.indexOf('=')
-    );
+    const { cookie, authority } = await signIn(user.id);
+    const generation = authority.slice('kilo-web-authority-'.length, authority.indexOf('='));
     const recovery = await start(
       navigation(
         `${APP}/api/auth/uts/start?callbackPath=/profile&reauth=${encodeURIComponent(
@@ -461,14 +453,14 @@ describe('UTS browser session routes', () => {
         })}`,
         {
           headers: {
-            cookie: `${cookie}; ${sessionPair}; ${transaction}`,
+            cookie: `${cookie}; ${transaction}`,
             'sec-fetch-site': 'cross-site',
           },
         }
       )
     );
     expect(failed.status).toBe(503);
-    browserSends(sessionPair);
+    browserSends(cookie);
     const old = await session();
     expect(old.status).toBe(200);
   });

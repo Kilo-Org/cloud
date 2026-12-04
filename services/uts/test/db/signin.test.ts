@@ -1482,6 +1482,10 @@ describe.each(['legacy', 'drizzle'])('sign-in row maintenance (%s)', arm => {
     );
     const app = await db.connect('uts_app_a');
     if (arm === 'drizzle') {
+      expect(await sqlStateOf(() => app.query(
+        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now() - interval '2 days',
+          revoke_reason = 'sign_out' WHERE id = $1`, [live.id]
+      ))).toBe('23514');
       for (const id of [live.id, endedWithPasskey.id]) {
         expect(await sqlStateOf(() => app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [id]))).toBe('23514');
       }

@@ -26,7 +26,7 @@ END;
 $$;
 
 CREATE TRIGGER tickets_guard_retention BEFORE DELETE ON uts.tickets
-FOR EACH ROW WHEN (pg_trigger_depth() = 0 AND pg_has_role(current_user, 'uts_app', 'USAGE'))
+FOR EACH ROW WHEN (pg_trigger_depth() = 0 AND current_user <> 'uts_owner' AND pg_has_role(current_user, 'uts_app', 'USAGE'))
 EXECUTE FUNCTION uts.guard_ticket_retention();
 
 CREATE FUNCTION uts.guard_browser_session_retention() RETURNS trigger
@@ -53,7 +53,7 @@ END;
 $$;
 
 CREATE TRIGGER browser_sessions_guard_retention BEFORE DELETE ON uts.browser_sessions
-FOR EACH ROW WHEN (pg_trigger_depth() = 0 AND pg_has_role(current_user, 'uts_app', 'USAGE'))
+FOR EACH ROW WHEN (pg_trigger_depth() = 0 AND current_user <> 'uts_owner' AND pg_has_role(current_user, 'uts_app', 'USAGE'))
 EXECUTE FUNCTION uts.guard_browser_session_retention();
 
 REVOKE ALL ON FUNCTION uts.guard_ticket_retention(), uts.guard_browser_session_retention() FROM PUBLIC;
@@ -74,7 +74,7 @@ $$;
 
 CREATE TRIGGER browser_sessions_guard_retention_clock
 BEFORE UPDATE OF idle_expires_at, status, revoked_at, revoke_reason, cleanup_kept_at ON uts.browser_sessions
-FOR EACH ROW WHEN (pg_has_role(current_user, 'uts_app', 'USAGE'))
+FOR EACH ROW WHEN (current_user <> 'uts_owner' AND pg_has_role(current_user, 'uts_app', 'USAGE'))
 EXECUTE FUNCTION uts.guard_browser_session_retention_clock();
 
 REVOKE ALL ON FUNCTION uts.guard_browser_session_retention_clock() FROM PUBLIC;

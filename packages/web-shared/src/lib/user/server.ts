@@ -387,7 +387,10 @@ async function resolveUtsBrowserSession(
       fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
     const email = user.google_user_email;
-    const sso = ssoRead?.email === email ? ssoRead.decision : await bff.browserSessionSsoDecision(user, session);
+    const sso =
+      ssoRead?.email === email
+        ? ssoRead.decision
+        : await bff.browserSessionSsoDecision(user, session);
     if (sso.decision === 'refuse') {
       if (fromDb !== db) {
         ssoRead = { email, decision: sso };

@@ -23,7 +23,9 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
-  const actual = jest.requireActual<typeof UserLookup>('@kilocode/web-shared/lib/user/find-user-by-id');
+  const actual = jest.requireActual<typeof UserLookup>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
   return { findUserById: jest.fn(actual.findUserById) };
 });
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
@@ -45,7 +47,10 @@ import {
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { readFeatureFlagPayload, readFeatureFlagValue } from '@kilocode/web-shared/lib/posthog-feature-flags';
+import {
+  readFeatureFlagPayload,
+  readFeatureFlagValue,
+} from '@kilocode/web-shared/lib/posthog-feature-flags';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -701,7 +706,10 @@ test('a verified UTS session retries a replica account miss without a second iss
   fetchSpy.mockClear();
   const auth = await getUserFromAuth({ adminOnly: false });
   expect(auth.user?.id).toBe(user.id);
-  expect(lookup.mock.calls).toEqual([[user.id, readDb], [user.id, db]]);
+  expect(lookup.mock.calls).toEqual([
+    [user.id, readDb],
+    [user.id, db],
+  ]);
   expect(uts.calls.filter(call => call.path === READ_PATH)).toHaveLength(1);
 });
 
@@ -712,7 +720,10 @@ test('an unavailable allow-list leaves an active UTS session retryable', async (
   jest.mocked(readFeatureFlagValue).mockResolvedValue('internal');
   const payload = jest.mocked(readFeatureFlagPayload);
   payload.mockResolvedValueOnce({ status: 'unavailable' });
-  expect(await getBrowserSessionState()).toMatchObject({ status: 'unavailable', retryAfterSeconds: expect.any(Number) });
+  expect(await getBrowserSessionState()).toMatchObject({
+    status: 'unavailable',
+    retryAfterSeconds: expect.any(Number),
+  });
   payload.mockResolvedValueOnce({ status: 'ok', payload: null });
   expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
   payload.mockResolvedValueOnce({ status: 'ok', payload: { allowUserIds: [user.id] } });

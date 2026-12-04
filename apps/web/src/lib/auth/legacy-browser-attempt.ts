@@ -608,7 +608,8 @@ async function runLegacyBrowserAttempt(
         const name = oauthCookieName(oauthAttempt, secure, kind);
         const values = cookieValues(cookieHeader, name);
         const required =
-          kind === 'state' || ((openai || oauth.data === 'apple') && kind === 'pkce') ||
+          kind === 'state' ||
+          ((openai || oauth.data === 'apple') && kind === 'pkce') ||
           (openai && kind === 'nonce');
         if (values.length > 1 || (required && values.length !== 1)) return unavailable();
       }

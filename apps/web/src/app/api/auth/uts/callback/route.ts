@@ -145,7 +145,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     undefined,
     reserve,
     stage.kind === 'internal'
-      ? async subject => utsBrowserSessionServesAccount(stage, (await findUserById(subject)) ?? null)
+      ? async subject =>
+          utsBrowserSessionServesAccount(stage, (await findUserById(subject)) ?? null)
       : undefined
   ).catch(() => ({
     kind: 'retry' as const,

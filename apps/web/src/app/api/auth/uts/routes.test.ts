@@ -583,16 +583,33 @@ describe('UTS browser session routes', () => {
     const [sessionHandle] = uts.sessions.keys();
     const returnTo = '/organizations/new?from=resume';
     browserSends(binding);
-    const started = await start(navigation(`${APP}/api/auth/uts/start?${new URLSearchParams({ callbackPath: returnTo })}`, { cookie: binding }));
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?${new URLSearchParams({ callbackPath: returnTo })}`, {
+        cookie: binding,
+      })
+    );
     expect(started.status).toBe(303);
     const transaction = firstPair(started.headers.getSetCookie()[0]);
-    const { verifier } = JSON.parse(Buffer.from(transaction.split('=')[1], 'base64url').toString('utf8')) as { verifier: string };
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.split('=')[1], 'base64url').toString('utf8')
+    ) as { verifier: string };
     const target = new URL(started.headers.get('location') ?? '');
-    const code = uts.issueCode(user.id, REDIRECT_URI, createHash('sha256').update(verifier).digest('base64url'), undefined, { sessionHandle });
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url'),
+      undefined,
+      { sessionHandle }
+    );
     stage.mockResolvedValue({ kind: 'internal' });
-    const refused = await callback(new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state: target.searchParams.get('state') ?? '', iss: uts.issuer })}`, {
-      headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-    }));
+    const refused = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({ code, state: target.searchParams.get('state') ?? '', iss: uts.issuer })}`,
+        {
+          headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
     expect(refused.status).toBe(303);
     const fallback = new URL(refused.headers.get('location') ?? '');
     expect(fallback.pathname).toBe('/users/sign_in');
@@ -769,8 +786,11 @@ describe('UTS browser session routes', () => {
     expect((await start(navigation(url, { cookie }))).status).toBe(303);
     const selected = await readBrowserAuthority(cookie, false);
     if (selected.kind !== 'initial') throw new Error('Expected initial authority');
-    const proofs = () => db.select().from(web_browser_continuations)
-      .where(eq(web_browser_continuations.binding_hash, selected.authority.binding_hash));
+    const proofs = () =>
+      db
+        .select()
+        .from(web_browser_continuations)
+        .where(eq(web_browser_continuations.binding_hash, selected.authority.binding_hash));
     expect(await proofs()).toMatchObject([{ kind: 'conversion', user_id: owner.id }]);
     await db.transaction(tx => deleteUserBrowserAuthorities(tx, owner.id));
     expect(await proofs()).toEqual([]);

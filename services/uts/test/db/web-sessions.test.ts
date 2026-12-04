@@ -249,10 +249,13 @@ describe('kilo-web code exchange', () => {
       outcome: 'invalid_grant',
     });
     expect(await exchange(code, replacement, { inspect: true })).toEqual({
-      outcome: 'inspected', subject: prior.accountId,
+      outcome: 'inspected',
+      subject: prior.accountId,
     });
     expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'invalid_session' });
+    expect(await sessions.read(handleInput(replacement))).toMatchObject({
+      outcome: 'invalid_session',
+    });
     expect(await exchange(code, replacement)).toMatchObject({ outcome: 'issued' });
     expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
   });

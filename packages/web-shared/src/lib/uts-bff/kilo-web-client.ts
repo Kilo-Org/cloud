@@ -199,7 +199,11 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
-  inspectCode(input: { code: string; codeVerifier: string; redirectUri: string }): Promise<KiloWebOutcome<{ subject: string }>>;
+  inspectCode(input: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;

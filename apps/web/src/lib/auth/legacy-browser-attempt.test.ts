@@ -336,12 +336,19 @@ test('Apple dispatches a saved link without the original rollout cookie or Web s
     return Response.redirect(app);
   });
   const cookies = started.headers.getSetCookie().map(pair);
-  const invoke = (cookie: string) => nextAuthCallback(
-    request('callback/apple', { cookie, origin: 'https://issuer.example.test', 'sec-fetch-site': 'cross-site' }, new URLSearchParams({ state, code: 'synthetic-code' })),
-    { params: Promise.resolve({ nextauth: ['callback', 'apple'] }) }
-  );
+  const invoke = (cookie: string) =>
+    nextAuthCallback(
+      request(
+        'callback/apple',
+        { cookie, origin: 'https://issuer.example.test', 'sec-fetch-site': 'cross-site' },
+        new URLSearchParams({ state, code: 'synthetic-code' })
+      ),
+      { params: Promise.resolve({ nextauth: ['callback', 'apple'] }) }
+    );
   expect((await invoke(cookies.join('; '))).status).toBe(302);
-  expect((await invoke(cookies.filter(value => value.includes('-state=')).join('; '))).status).toBe(503);
+  expect((await invoke(cookies.filter(value => value.includes('-state=')).join('; '))).status).toBe(
+    503
+  );
   expect(nextAuthHttpHandler).toHaveBeenCalledTimes(1);
 });
 

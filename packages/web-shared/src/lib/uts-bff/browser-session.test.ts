@@ -350,7 +350,9 @@ describe('completeBrowserSignIn', () => {
       async subject => subject !== SUBJECT
     );
     expect(outcome).toMatchObject({
-      kind: 'stage_refused', userId: SUBJECT, returnTo: '/profile?tab=account',
+      kind: 'stage_refused',
+      userId: SUBJECT,
+      returnTo: '/profile?tab=account',
     });
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });

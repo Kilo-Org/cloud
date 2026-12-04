@@ -179,7 +179,7 @@ async function exchangeWebCode(
     })
   );
   if (result.outcome === 'assertion_replay') return invalidClient();
-  if (result.outcome === 'inspected') return jsonResponse({ subject: result.subject });
+  if (result.outcome === 'inspected') return jsonResponse({ subject: result.subject }, 200);
   if (result.outcome !== 'issued') return grantError(result.outcome);
   return await sessionGrant(deps, result, result.session, handle, {});
 }

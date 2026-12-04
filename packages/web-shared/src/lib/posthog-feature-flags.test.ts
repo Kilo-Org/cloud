@@ -57,7 +57,10 @@ beforeEach(() => {
 test('an unavailable payload is distinct from an evaluated flag with no payload', async () => {
   mockGetFeatureFlagPayload.mockResolvedValueOnce(undefined).mockResolvedValueOnce(null);
   await expect(readFeatureFlagPayload('unavailable')).resolves.toEqual({ status: 'unavailable' });
-  await expect(readFeatureFlagPayload('no-payload')).resolves.toEqual({ status: 'ok', payload: null });
+  await expect(readFeatureFlagPayload('no-payload')).resolves.toEqual({
+    status: 'ok',
+    payload: null,
+  });
 });
 
 describe('isFeatureFlagEnabledOrDevelopment', () => {

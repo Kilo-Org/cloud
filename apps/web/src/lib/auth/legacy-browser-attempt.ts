@@ -590,7 +590,11 @@ async function runLegacyBrowserAttempt(
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
       if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
-      if (facts.data.mode !== mode && !(mode === 'link' && facts.data.mode === 'signup'))
+      const savedAppleReauth = oauth.data === 'apple' && facts.data.mode === 'reauth';
+      if (
+        facts.data.mode !== mode &&
+        !(mode === 'link' && (facts.data.mode === 'signup' || savedAppleReauth))
+      )
         return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
       if (
@@ -603,7 +607,10 @@ async function runLegacyBrowserAttempt(
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {
         const name = oauthCookieName(oauthAttempt, secure, kind);
         const values = cookieValues(cookieHeader, name);
-        const required = kind === 'state' || (openai && (kind === 'pkce' || kind === 'nonce'));
+        const required =
+          kind === 'state' ||
+          ((openai || oauth.data === 'apple') && kind === 'pkce') ||
+          (openai && kind === 'nonce');
         if (values.length > 1 || (required && values.length !== 1)) return unavailable();
       }
       savedStart = { binding_hash: row.binding_hash, generation: row.generation, correlation };
@@ -621,17 +628,19 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'signup') {
-        if (provider !== 'email') return unavailable();
+      if (mode === 'signup' && provider !== 'email') return unavailable();
+      if (mode === 'signup' || mode === 'reauth') {
         const form = await request
           .clone()
           .formData()
           .catch(() => null);
-        returnPath = legacyBrowserReturnPath(
-          form === null ? undefined : onlyString(form.getAll('callbackUrl')),
-          setup.appOrigin
-        );
-        if (!isBrowserSignupReturn(returnPath)) return unavailable();
+        const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
+        if (callbackUrl !== undefined || mode === 'signup') {
+          returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
+        }
+        if (mode === 'signup' && (returnPath === undefined || !isBrowserSignupReturn(returnPath))) {
+          return unavailable();
+        }
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);

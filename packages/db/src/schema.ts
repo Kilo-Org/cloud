@@ -6277,6 +6277,7 @@ export const web_browser_continuations = pgTable(
       enum: [
         'oauth_start',
         'uts_start',
+        'conversion',
         'legacy_sign_in',
         'passkey_start',
         'passkey_current',

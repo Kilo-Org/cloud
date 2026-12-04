@@ -88,7 +88,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           ),
         };
       }
-      const choices = signInChoices(deps.methods, returnTo);
+      const choices = signInChoices(deps.methods, returnTo, pending.signInHint);
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {

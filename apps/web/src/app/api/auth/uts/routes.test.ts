@@ -36,6 +36,14 @@ jest.mock('@/lib/auth/uts-internal-connection', () => ({
   }),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp');
+  return {
+    ...actual,
+    readBrowserSignInStage: jest.fn(actual.readBrowserSignInStage),
+    nextAuthCookieIsRetired: jest.fn(actual.nextAuthCookieIsRetired),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<{ publishBrowserAuthority: typeof publishBrowserAuthority }>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -43,7 +51,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   return { ...actual, publishBrowserAuthority: jest.fn(actual.publishBrowserAuthority) };
 });
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -51,6 +59,7 @@ import {
   organization_memberships,
   organizations,
   web_browser_authorities,
+  web_browser_continuations,
 } from '@kilocode/db/schema';
 import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -65,10 +74,19 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
-  type publishBrowserAuthority,
+  deleteUserBrowserAuthorities,
+  isBrowserStartRecovery,
+  isUtsRolloutRefusal,
+  publishBrowserAuthority,
   readBrowserAuthority,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import {
+  nextAuthCookieIsRetired,
+  readBrowserSignInStage,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import type * as BrowserSignInRamp from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
@@ -84,7 +102,7 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
-import { GET as start } from './start/route';
+import { GET as start, POST as startSubmission } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
 import { POST as end } from './end/route';
@@ -93,7 +111,18 @@ import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route
 import { POST as mintOrganizationToken } from '../../organizations/[id]/user-tokens/route';
 
 const APP = 'http://localhost:3000';
+const publishBrowserAuthorityActual = jest.requireActual<{
+  publishBrowserAuthority: typeof publishBrowserAuthority;
+}>('@kilocode/web-shared/lib/uts-bff/web-browser-authority').publishBrowserAuthority;
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
+const stageActual = jest.requireActual<typeof BrowserSignInRamp>(
+  '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
+).readBrowserSignInStage;
+const stage = jest.mocked(readBrowserSignInStage);
+const retired = jest.mocked(nextAuthCookieIsRetired);
+const retiredActual = jest.requireActual<typeof BrowserSignInRamp>(
+  '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
+).nextAuthCookieIsRetired;
 
 let uts: FakeUts;
 
@@ -103,6 +132,11 @@ beforeEach(async () => {
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
   mockHeaders.mockReset();
+  mockHeaders.mockResolvedValue(new Headers());
+  stage.mockReset();
+  stage.mockImplementation(stageActual);
+  retired.mockReset();
+  retired.mockImplementation(retiredActual);
 });
 
 afterEach(() => {
@@ -188,6 +222,22 @@ async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies
     binding: issuedBinding,
     cookie: `${issuedBinding}; ${authority}`,
   };
+}
+
+/** A bare NextAuth session cookie, under both the HTTP and the HTTPS cookie names. */
+async function bareNextAuthCookie(
+  user: { id: string },
+  options: { webSessionId?: string | null } = {}
+): Promise<string> {
+  const webSessionId = options.webSessionId === undefined ? randomUUID() : options.webSessionId;
+  const token = {
+    sub: user.id,
+    kiloUserId: user.id,
+    webSessionPepper: await readWebSessionPepper(user.id),
+    ...(webSessionId === null ? {} : { webSessionId }),
+  };
+  const encoded = await encode({ token, secret: getEnvVariable('NEXTAUTH_SECRET') });
+  return `next-auth.session-token=${encoded}; __Secure-next-auth.session-token=${encoded}`;
 }
 
 function pairName(pair: string): string {
@@ -347,17 +397,930 @@ describe('UTS browser session routes', () => {
     expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
   });
 
-  test('start refuses another origin and a navigation from another site', async () => {
+  test('start refuses another origin and a conflicting forwarded host', async () => {
     expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);
-    expect(
-      (await start(navigation(`${APP}/api/auth/uts/start`, { 'sec-fetch-site': 'cross-site' })))
-        .status
-    ).toBe(403);
     const conflicting = await start(
       navigation(`${APP}/api/auth/uts/start`, { 'x-forwarded-host': 'other.test' })
     );
     expect(conflicting.status).toBe(403);
     expect(conflicting.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a HEAD or speculative start is state-free', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    const head = await start(
+      new NextRequest(url, { method: 'HEAD', headers: { host: 'localhost:3000' } })
+    );
+    expect(head.status).toBe(204);
+    expect(head.headers.getSetCookie()).toEqual([]);
+    expect(head.headers.get('location')).toBeNull();
+    const speculativeHeaders: Record<string, string>[] = [
+      { 'next-router-prefetch': '1' },
+      { 'sec-purpose': 'prefetch' },
+      { purpose: 'prerender' },
+    ];
+    for (const headers of speculativeHeaders) {
+      const speculative = await start(navigation(url, headers));
+      expect(speculative.status).toBe(204);
+      expect(speculative.headers.getSetCookie()).toEqual([]);
+      expect(speculative.headers.get('location')).toBeNull();
+    }
+  });
+
+  test('a cross-site or headerless arrival gets a state-free Continue page', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&domain=ACME.com`;
+    for (const request of [
+      navigation(url, { 'sec-fetch-site': 'cross-site' }),
+      navigation(url, { 'sec-fetch-site': 'same-site' }),
+      new NextRequest(url, { headers: { host: 'localhost:3000' } }),
+    ]) {
+      const response = await start(request);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(response.headers.get('location')).toBeNull();
+      const html = await response.text();
+      expect(html).toContain('<form method="post"');
+      expect(html).toContain(`action="${APP}/api/auth/uts/start?`);
+      expect(html).toContain('callbackPath=%2Fprofile');
+      expect(html).toContain('domain=acme.com');
+      expect(html).not.toContain('ACME.com');
+    }
+  });
+
+  test('the Continue page submits a fresh admitted start', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile`;
+    const response = await startSubmission(
+      new NextRequest(url, {
+        method: 'POST',
+        headers: { origin: APP, host: 'localhost:3000', 'sec-fetch-site': 'same-origin' },
+      })
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(url);
+    expect(response.headers.getSetCookie()).toHaveLength(1);
+    expect(firstPair(response.headers.getSetCookie()[0])).toMatch(/^kilo-web-binding-/);
+  });
+
+  test('a Continue submission from another origin is refused without state', async () => {
+    const response = await startSubmission(
+      new NextRequest(`${APP}/api/auth/uts/start`, {
+        method: 'POST',
+        headers: { origin: 'http://other.test', host: 'localhost:3000' },
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('carries the validated SSO hint to the UTS authorization request', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&domain=Acme.COM`;
+    const bootstrap = await start(navigation(url));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const started = await start(navigation(url, { cookie: binding }));
+    const location = new URL(started.headers.get('Location') ?? '');
+    expect(location.searchParams.get('sso')).toBe('true');
+    expect(location.searchParams.get('domain')).toBe('acme.com');
+  });
+
+  test('drops a malformed domain hint instead of forwarding it', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&domain=not%20a%20domain`;
+    const bootstrap = await start(navigation(url));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const started = await start(navigation(url, { cookie: binding }));
+    const location = new URL(started.headers.get('Location') ?? '');
+    expect(location.searchParams.get('sso')).toBe('true');
+    expect(location.searchParams.get('domain')).toBeNull();
+  });
+
+  test('an ordinary start never replaces a live session', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    browserSends(cookie);
+    const response = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie })
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/profile`);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a missing credential cookie lets the same account recover', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    browserSends(binding);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const completed = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code,
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(completed.status).toBe(303);
+    expect(
+      completed.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('a missing credential cookie cannot publish another account', async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const { binding } = await signIn(owner.id);
+    browserSends(binding);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      other.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const completed = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code,
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(completed.status).toBe(503);
+    expect(completed.headers.getSetCookie()).toEqual([]);
+  });
+
+  test.each([false, true])('safe rollout refusal after committed recovery=%s', async committed => {
+    const user = await insertTestUser({
+      google_user_email: `outside-ramp-${randomUUID()}@example.test`,
+    });
+    const { binding, cookie } = await signIn(user.id);
+    if (committed) {
+      const selected = await readBrowserAuthority(cookie, false);
+      if (selected.kind !== 'current') throw new Error('Expected the original authority');
+      await db
+        .update(web_browser_authorities)
+        .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+        .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    }
+    const [sessionHandle] = uts.sessions.keys();
+    const returnTo = '/organizations/new?from=resume';
+    browserSends(binding);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?${new URLSearchParams({ callbackPath: returnTo })}`, {
+        cookie: binding,
+      })
+    );
+    expect(started.status).toBe(303);
+    if (committed) {
+      const settled = await readBrowserAuthority(binding, false);
+      expect(settled.kind === 'ended' && isBrowserStartRecovery(settled.authority, 'uts')).toBe(
+        true
+      );
+    }
+    const transaction = firstPair(started.headers.getSetCookie()[0]);
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.split('=')[1], 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const target = new URL(started.headers.get('location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url'),
+      undefined,
+      { sessionHandle }
+    );
+    stage.mockResolvedValue({ kind: 'internal' });
+    const refused = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({ code, state: target.searchParams.get('state') ?? '', iss: uts.issuer })}`,
+        {
+          headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(refused.status).toBe(303);
+    const fallback = new URL(refused.headers.get('location') ?? '');
+    expect(fallback.pathname).toBe('/users/sign_in');
+    expect(fallback.searchParams.get('callbackPath')).toBe(returnTo);
+    expect(fallback.searchParams.get('entry')).toBe('legacy');
+    const settled = await readBrowserAuthority(binding, false);
+    expect(settled.kind === 'ended' && isUtsRolloutRefusal(settled.authority)).toBe(true);
+    const callsBefore = uts.calls.length;
+    const legacy = await start(
+      navigation(`${APP}/api/auth/uts/start?${fallback.searchParams}`, { cookie: binding })
+    );
+    expect(legacy.status).toBe(303);
+    expect(legacy.headers.get('location')).toBe(fallback.href);
+    expect(legacy.headers.getSetCookie()).toEqual([]);
+    expect(uts.calls).toHaveLength(callsBefore);
+    expect(uts.sessions.get(sessionHandle)?.ended).toBe(false);
+  });
+
+  test('a NextAuth-signed-in browser cannot convert into another account', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const other = await insertTestUser();
+    const cookie = await scopedNextAuthSessionCookie(owner);
+    browserSends(cookie);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    expect(pairName(transaction)).toMatch(/^kilo-web-tx-/);
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const refused = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            other.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(refused.status).toBe(403);
+    expect(refused.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    browserSends(cookie);
+    const still = await session();
+    expect(still.status).toBe(200);
+    expect(await still.json()).toMatchObject({ status: 'signed_in', family: 'nextauth' });
+  });
+
+  test('the stage-0 opt-in converts the same account to UTS', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const cookie = await scopedNextAuthSessionCookie(owner);
+    browserSends(cookie);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const completed = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(completed.status).toBe(303);
+    expect(
+      completed.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('an ID-less legacy NextAuth cookie does not convert, even with a bearer', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner, { webSessionId: null });
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const withoutId = await start(navigation(url, { cookie: bare }));
+    expect(withoutId.status).toBe(303);
+    expect(withoutId.headers.get('Location')).toBe(`${APP}/profile`);
+    const withBearer = await start(
+      new NextRequest(url, {
+        headers: {
+          host: 'localhost:3000',
+          'sec-fetch-site': 'same-origin',
+          cookie: bare,
+          authorization: 'Bearer fixture-token',
+        },
+      })
+    );
+    expect(withBearer.status).toBe(303);
+    expect(withBearer.headers.get('Location')).toBe(`${APP}/profile`);
+  });
+
+  test('a bare NextAuth browser converts to UTS end to end', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    expect(bootstrap.status).toBe(303);
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    expect(pairName(binding)).toMatch(/^kilo-web-binding-/);
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    const started = await start(navigation(url, { cookie }));
+    expect(started.status).toBe(303);
+    expect(new URL(started.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const completed = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(completed.status).toBe(303);
+    expect(
+      completed.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('account deletion releases a claimed bare conversion so a fresh start can proceed', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({ google_user_email: `tester-${randomUUID()}@kilocode.ai` });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0]);
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    const pending = await start(navigation(url, { cookie }));
+    expect(pending.status).toBe(303);
+    const transaction = firstPair(pending.headers.getSetCookie()[0]);
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.split('=')[1], 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const state = new URL(pending.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retry = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(retry.status).toBe(503);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'initial') throw new Error('Expected initial authority');
+    expect(selected.authority.reservation_action).toBe('issue');
+    expect(selected.authority.reservation_hash).not.toBeNull();
+    const proofs = () =>
+      db
+        .select()
+        .from(web_browser_continuations)
+        .where(eq(web_browser_continuations.binding_hash, selected.authority.binding_hash));
+    expect(await proofs()).toMatchObject([
+      {
+        kind: 'conversion',
+        user_id: owner.id,
+        facts: { claim_hash: selected.authority.reservation_hash },
+      },
+    ]);
+    await db.transaction(async tx => {
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, owner.id))
+        .for('update');
+      await deleteUserBrowserAuthorities(tx, owner.id);
+    });
+    expect(await proofs()).toEqual([]);
+    browserSends(binding);
+    const fresh = await start(navigation(url, { cookie: binding }));
+    expect(fresh.status).toBe(303);
+    expect(new URL(fresh.headers.get('location') ?? '').origin).toBe(uts.issuer);
+  });
+
+  test('a bare NextAuth conversion is refused after a sign-out', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    const started = await start(navigation(url, { cookie }));
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const state = location.searchParams.get('state') ?? '';
+    await revokeWebSessions(owner.id);
+    browserSends(cookie);
+    const refused = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(refused.status).toBe(400);
+    expect(
+      refused.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(false);
+  });
+
+  test('a conversion retry re-checks the NextAuth session after a sign-out', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    const started = await start(navigation(url, { cookie }));
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const state = location.searchParams.get('state') ?? '';
+    const request = () =>
+      callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
+          {
+            headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retryable = await request();
+    expect(retryable.status).toBe(503);
+    // A newer unclaimed conversion must not hide the claimed one from a fresh start.
+    browserSends(cookie);
+    const newer = await start(navigation(url, { cookie }));
+    expect(newer.status).toBe(303);
+    await revokeWebSessions(owner.id);
+    browserSends(cookie);
+    const refused = await request();
+    expect(refused.status).toBe(400);
+    expect(
+      refused.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(false);
+    // The refusal released the reservation: a fresh start and sign-in complete immediately.
+    const restarted = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(restarted.status).toBe(303);
+    expect(new URL(restarted.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    const restartedTransaction = firstPair(restarted.headers.getSetCookie()[0] ?? '');
+    const { verifier: restartedVerifier } = JSON.parse(
+      Buffer.from(
+        restartedTransaction.slice(restartedTransaction.indexOf('=') + 1),
+        'base64url'
+      ).toString('utf8')
+    ) as { verifier: string };
+    const restartedLocation = new URL(restarted.headers.get('Location') ?? '');
+    const published = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(restartedVerifier).digest('base64url')
+          ),
+          state: restartedLocation.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: {
+            cookie: `${cookie}; ${restartedTransaction}`,
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('a fresh start keeps an unrelated ordinary reservation', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    // A conversion proof is stored but never claimed: it carries no claim of its own.
+    browserSends(`${binding}; ${bare}`);
+    const conversion = await start(navigation(url, { cookie: `${binding}; ${bare}` }));
+    expect(conversion.status).toBe(303);
+    // A later ordinary flow starts while signed out and binds the account from its callback.
+    browserSends(binding);
+    const ordinary = await start(navigation(url, { cookie: binding }));
+    expect(ordinary.status).toBe(303);
+    const transaction = firstPair(ordinary.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const state = new URL(ordinary.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retryable = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: {
+          cookie: `${binding}; ${bare}; ${transaction}`,
+          'sec-fetch-site': 'cross-site',
+        },
+      })
+    );
+    expect(retryable.status).toBe(503);
+    // The fresh start sees the stale conversion but must not release the ordinary reservation.
+    browserSends(binding);
+    const blocked = await start(navigation(url, { cookie: binding }));
+    expect(blocked.status).toBe(503);
+    const published = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: {
+          cookie: `${binding}; ${bare}; ${transaction}`,
+          'sec-fetch-site': 'cross-site',
+        },
+      })
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('a fresh start releases an abandoned conversion reservation', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    const started = await start(navigation(url, { cookie }));
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const state = location.searchParams.get('state') ?? '';
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retryable = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(retryable.status).toBe(503);
+    // A newer unclaimed conversion must not hide the claimed one from a fresh start.
+    browserSends(cookie);
+    const newer = await start(navigation(url, { cookie }));
+    expect(newer.status).toBe(303);
+    await revokeWebSessions(owner.id);
+    browserSends(cookie);
+    // The abandoned callback is never called: the fresh start supersedes its reservation.
+    const restarted = await start(navigation(url, { cookie }));
+    expect(restarted.status).toBe(303);
+    expect(new URL(restarted.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    const restartedTransaction = firstPair(restarted.headers.getSetCookie()[0] ?? '');
+    const { verifier: restartedVerifier } = JSON.parse(
+      Buffer.from(
+        restartedTransaction.slice(restartedTransaction.indexOf('=') + 1),
+        'base64url'
+      ).toString('utf8')
+    ) as { verifier: string };
+    const restartedLocation = new URL(restarted.headers.get('Location') ?? '');
+    const published = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(restartedVerifier).digest('base64url')
+          ),
+          state: restartedLocation.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: {
+            cookie: `${cookie}; ${restartedTransaction}`,
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('an in-flight conversion cannot publish after a NextAuth sign-out', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const cookie = await scopedNextAuthSessionCookie(owner);
+    browserSends(cookie);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    await revokeWebSessions(owner.id);
+    const refused = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(refused.status).toBe(400);
+    expect(
+      refused.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(false);
+    browserSends(cookie);
+    const ended = await session();
+    expect(ended.status).toBe(401);
+  });
+
+  test('a failed recovery publication answers 503 and the user can sign in again', async () => {
+    const user = await insertTestUser();
+    const { cookie, binding } = await signIn(user.id);
+    const [sessionHandle] = [...uts.sessions.keys()];
+    if (sessionHandle === undefined) throw new Error('Expected the sign-in session');
+    browserSends(binding);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url'),
+      undefined,
+      { sessionHandle }
+    );
+    jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+    let failed: Response;
+    try {
+      failed = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code,
+            state: location.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
+    } finally {
+      jest.mocked(publishBrowserAuthority).mockReset();
+      jest.mocked(publishBrowserAuthority).mockImplementation(publishBrowserAuthorityActual);
+    }
+    expect(failed.status).toBe(503);
+    // The exchange rotated the approved session; the other tab's credential ends cleanly, and a
+    // fresh start on the same binding begins a new flow instead of hanging on the dead handle.
+    expect(uts.sessions.has(sessionHandle)).toBe(false);
+    browserSends(cookie);
+    const ended = await session();
+    expect(ended.status).toBe(401);
+    expect(await ended.json()).toEqual({ status: 'ended' });
+    const retry = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie })
+    );
+    expect(retry.status).toBe(303);
+    expect(new URL(retry.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    // The released reservation lets the second callback finish the sign-in it just started.
+    const retryTransaction = firstPair(retry.headers.getSetCookie()[0] ?? '');
+    const { verifier: retryVerifier } = JSON.parse(
+      Buffer.from(retryTransaction.slice(retryTransaction.indexOf('=') + 1), 'base64url').toString(
+        'utf8'
+      )
+    ) as { verifier: string };
+    const retryLocation = new URL(retry.headers.get('Location') ?? '');
+    // Publication of the retry carries the predecessor handles into a retirement receipt.
+    const previousCohortKey = process.env.UTS_BROWSER_COHORT_KEY;
+    process.env.UTS_BROWSER_COHORT_KEY = 'test-cohort-key';
+    let published: Response;
+    try {
+      published = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code: uts.issueCode(
+              user.id,
+              REDIRECT_URI,
+              createHash('sha256').update(retryVerifier).digest('base64url')
+            ),
+            state: retryLocation.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: { cookie: `${cookie}; ${retryTransaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
+    } finally {
+      if (previousCohortKey === undefined) delete process.env.UTS_BROWSER_COHORT_KEY;
+      else process.env.UTS_BROWSER_COHORT_KEY = previousCohortKey;
+    }
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('a failed reauth publication keeps the old session usable', async () => {
+    const user = await insertTestUser();
+    const { cookie, authority } = await signIn(user.id);
+    const generation = authority.slice('kilo-web-authority-'.length, authority.indexOf('='));
+    const recovery = await start(
+      navigation(
+        `${APP}/api/auth/uts/start?callbackPath=/profile&reauth=${encodeURIComponent(
+          credentialSessionRef(generation)
+        )}`,
+        { cookie }
+      )
+    );
+    expect(recovery.status).toBe(303);
+    const transaction = firstPair(recovery.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(recovery.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+    let failed: Response;
+    try {
+      failed = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code,
+            state: location.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: {
+              cookie: `${cookie}; ${transaction}`,
+              'sec-fetch-site': 'cross-site',
+            },
+          }
+        )
+      );
+    } finally {
+      // The once must not leak into the next test when this callback refuses before publication.
+      jest.mocked(publishBrowserAuthority).mockReset();
+      jest.mocked(publishBrowserAuthority).mockImplementation(publishBrowserAuthorityActual);
+    }
+    expect(failed.status).toBe(503);
+    browserSends(cookie);
+    const old = await session();
+    expect(old.status).toBe(200);
   });
 
   test('the callback publishes the scoped session and retires legacy cookies only on success', async () => {
@@ -439,7 +1402,7 @@ describe('UTS browser session routes', () => {
     expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
   });
 
-  test('a cancelled recovery restarts on its own recovery binding', async () => {
+  test('a cancelled recovery can restart after rollback, on the same UTS binding', async () => {
     const owner = await insertTestUser();
     const recovered = await signIn(owner.id);
     const before = await readBrowserAuthority(recovered.cookie, false);
@@ -466,6 +1429,7 @@ describe('UTS browser session routes', () => {
     );
     expect(cancelled.status).toBe(400);
     expect(cancelled.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    stage.mockResolvedValue({ kind: 'off' });
     const restarted = await launch(recovered.binding);
     expect(restarted.status).toBe(303);
     const restartUrl = new URL(restarted.headers.get('location') ?? '');

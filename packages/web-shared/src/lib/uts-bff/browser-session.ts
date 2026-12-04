@@ -37,6 +37,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -332,7 +333,11 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
   return `${setup.cookies.transaction}-${state}`;
 }
 
-function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
+function prepareBrowserSignIn(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint
+) {
   const startedAt = Date.now();
   const transaction: Transaction = {
     v: 1,
@@ -355,6 +360,10 @@ function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | nul
   // The local issuer approves a synthetic account with no browser session; `kilo-web` needs a
   // real one, so development asks it for the sign-in pages (services/uts/src/dev.ts).
   if (setup.environment === 'development') query.set('dev_handoff', 'signin');
+  // Routing context only: UTS re-validates it and shows its SSO form first. It cannot change the
+  // issuer, audience, organization, callback or return host.
+  if (hint?.sso) query.set('sso', 'true');
+  if (hint?.domain) query.set('domain', hint.domain);
   return { transaction, query, codeChallenge, startedAt };
 }
 
@@ -375,14 +384,26 @@ function browserSignInRedirect(
 }
 
 /** Redirect to the UTS authorization endpoint with a new transaction cookie. */
-export function startBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
-  const { transaction, query } = prepareBrowserSignIn(setup, returnTo);
+export function startBrowserSignIn(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint
+) {
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint);
   return browserSignInRedirect(setup, transaction, query);
 }
 
 /** Recovery fails before setting any transaction cookie if the BFF cannot sign its request. */
-export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo: string | null) {
-  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(setup, returnTo);
+export async function startBrowserRecovery(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint
+) {
+  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
+    setup,
+    returnTo,
+    hint
+  );
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,
     codeChallenge,
@@ -448,6 +469,7 @@ export type BrowserCallbackOutcome =
       location: string;
       userId: string;
       expiresAt: string;
+      priorHandlesToEnd?: string[];
       setCookies: string[];
     }
   | {
@@ -472,6 +494,13 @@ export type BrowserCallbackOutcome =
       reason: 'authorization_refused' | 'exchange_failed' | 'account_refused';
       code: string | null;
       /** The refused account, when the app has one. */
+      userId?: string;
+      setCookies: string[];
+    }
+  | {
+      /** The rollout refused the subject before the code could rotate its UTS session. */
+      kind: 'stage_refused';
+      returnTo: string;
       userId?: string;
       setCookies: string[];
     };
@@ -528,10 +557,12 @@ export async function completeBrowserSignIn(
         priorCookieHeader: string | null;
         scoped?: boolean;
         reauthSubject?: string;
+        expectedSubject?: string;
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
-  >
+  >,
+  admitStage?: (subject: string) => Promise<boolean | null>
 ): Promise<BrowserCallbackOutcome> {
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
@@ -598,6 +629,46 @@ export async function completeBrowserSignIn(
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
+  const { expectedSubject } = reservation ?? {};
+  let subject = reauthSubject;
+  if (subject === undefined && (admitStage !== undefined || expectedSubject !== undefined)) {
+    const inspected = await setup.client.inspectCode({
+      code,
+      codeVerifier: transaction.verifier,
+      redirectUri: setup.redirectUri,
+    });
+    if (inspected.kind === 'retryable') return retry(inspected.reason, inspected.retryAfterSeconds);
+    if (inspected.kind !== 'ok') {
+      return {
+        kind: 'failed',
+        reason: 'exchange_failed',
+        code: failureCode(inspected),
+        setCookies: [clearTransaction],
+      };
+    }
+    subject = inspected.value.subject;
+  }
+  if (expectedSubject !== undefined && subject !== expectedSubject) {
+    return {
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'conversion_subject_mismatch',
+      setCookies: [clearTransaction],
+    };
+  }
+  if (admitStage !== undefined && subject !== undefined) {
+    const eligible = await admitStage(subject);
+    if (eligible === null) return retry('rollout_check_unavailable', null);
+    if (!eligible) {
+      return {
+        kind: 'stage_refused',
+        returnTo: transaction.return_to,
+        userId: subject,
+        setCookies: [clearTransaction],
+      };
+    }
+  }
+
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,
@@ -630,7 +701,7 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
-  if (reauthSubject !== undefined && session.subject !== reauthSubject) {
+  if (subject !== undefined && session.subject !== subject) {
     return {
       kind: 'failed',
       reason: 'account_refused',
@@ -664,7 +735,9 @@ export async function completeBrowserSignIn(
   }
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a
-  // repeated callback). A handle UTS already replaced answers `invalid_session`, which is fine.
+  // repeated callback). The end is always deferred to the caller after it publishes the
+  // replacement, so a refused or failed publication never retires the session the browser still
+  // holds. A handle UTS already replaced answers `invalid_session` during that reconciliation.
   const prior = requestSessionCookies(
     setup,
     reservation === undefined ? cookieHeader : reservation.priorCookieHeader
@@ -673,15 +746,6 @@ export async function completeBrowserSignIn(
   const priorHandles = (
     prior.status === 'one' ? [prior.cookie.handle] : prior.status === 'invalid' ? prior.handles : []
   ).filter(priorHandle => !sameValue(priorHandle, handle));
-  for (const priorHandle of priorHandles) {
-    const ended = await setup.client.endSession(priorHandle);
-    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-      return retry(
-        'prior_session_unresolved',
-        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-      );
-    }
-  }
 
   const maxAge = session.expires_at - Math.floor(Date.now() / 1000);
   if (maxAge <= 0) {
@@ -697,6 +761,7 @@ export async function completeBrowserSignIn(
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
+    ...(priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
     setCookies: [
       cookie(
         setup,

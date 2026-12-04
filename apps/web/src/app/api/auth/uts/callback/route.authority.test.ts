@@ -92,7 +92,9 @@ beforeEach(() => {
         ? { kind: 'initial', authority }
         : { kind: 'current', authority, credential: 'synthetic-session' }
     );
-  jest.mocked(readBrowserContinuation).mockImplementation(async () => proof);
+  jest
+    .mocked(readBrowserContinuation)
+    .mockImplementation(async (_value, kind) => (kind === 'uts_start' ? proof : undefined));
   jest
     .mocked(consumeBrowserContinuation)
     .mockImplementation(async (value, expected, _kind, _action, operation) => {

@@ -75,6 +75,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   endBrowserSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   hasBrowserBinding: (header: string | null) => header?.includes('binding-marker=') ?? false,
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
@@ -173,6 +174,23 @@ beforeEach(() => {
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
   jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: false });
   jest.mocked(publishBrowserAuthority).mockResolvedValue(publishedCookies);
+});
+
+test.each([
+  ['uts-rollout-refused', 200],
+  ['account-deleted', 409],
+] as const)('scoped fallback proof on an ended binding (%s)', async (marker, status) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'ended',
+    authority: { ...authority, state: 'ended', last_end_hash: marker },
+  });
+  const fallbackProof = { ...proof, facts: { ...proof.facts, scopedReauth: true } };
+  jest.mocked(readBrowserContinuation).mockResolvedValue(fallbackProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(fallbackProof);
+  const response = await complete();
+  expect(response.status).toBe(status);
+  expect(response.headers.getSetCookie()).toEqual(status === 200 ? publishedCookies : []);
+  expect(endBrowserSession).not.toHaveBeenCalled();
 });
 
 test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(

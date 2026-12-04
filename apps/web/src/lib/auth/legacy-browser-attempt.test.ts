@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import AppleProvider from 'next-auth/providers/apple';
 import { decode, encode } from 'next-auth/jwt';
+import { POST as nextAuthCallback } from '@/app/api/auth/[...nextauth]/route';
+import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import {
   LEGACY_BROWSER_CONFIRM_PATH,
   LEGACY_OAUTH_PKCE_COOKIE,
@@ -24,6 +26,10 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+jest.mock('@/lib/user/next-auth-options', () => ({ nextAuthHttpHandler: jest.fn() }));
+jest.mock('@/lib/auth/web-sign-in-device', () => ({
+  withWebSignInDevice: (_request: NextRequest, run: () => Promise<Response>) => run(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
@@ -317,6 +323,35 @@ test.each(['old first', 'old last'])(
   }
 );
 
+test('Apple dispatches a saved link without the original rollout cookie or Web session', async () => {
+  const state = 'cross-site-link-state';
+  const started = await start('apple', state);
+  for (const row of stored.values()) {
+    row.facts = { ...(row.facts as object), mode: 'link', linkFingerprint: 'a'.repeat(64) };
+  }
+  jest.mocked(nextAuthHttpHandler).mockImplementation(async (_request, _context, options) => {
+    const attempt = legacyBrowserAttempt();
+    expect(attempt).toMatchObject({ mode: 'link', linkFingerprint: 'a'.repeat(64) });
+    expect(options).toBeDefined();
+    return Response.redirect(app);
+  });
+  const cookies = started.headers.getSetCookie().map(pair);
+  const invoke = (cookie: string) =>
+    nextAuthCallback(
+      request(
+        'callback/apple',
+        { cookie, origin: 'https://issuer.example.test', 'sec-fetch-site': 'cross-site' },
+        new URLSearchParams({ state, code: 'synthetic-code' })
+      ),
+      { params: Promise.resolve({ nextauth: ['callback', 'apple'] }) }
+    );
+  expect((await invoke(cookies.join('; '))).status).toBe(302);
+  expect((await invoke(cookies.filter(value => value.includes('-state=')).join('; '))).status).toBe(
+    503
+  );
+  expect(nextAuthHttpHandler).toHaveBeenCalledTimes(1);
+});
+
 test('Apple refuses expired, mismatched and duplicated state without parking', async () => {
   const first = await start('apple', 'first-synthetic-state');
   const second = await start('apple', 'second-synthetic-state');
@@ -400,6 +435,36 @@ test('an inconsistent reservation refuses the provider start before calling the 
   expect(handle).not.toHaveBeenCalled();
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
+
+test.each([
+  ['/organizations/new?from=fallback', '/organizations/new?from=fallback'],
+  ['https://other.example/signed-in', '/users/after-sign-in'],
+])(
+  'a scoped credentials fallback parks a safe return path (%s)',
+  async (callbackUrl, returnPath) => {
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'ended',
+      authority: { ...authority, state: 'ended' },
+    });
+    jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+    const facts = verifiedFacts('apple');
+    const response = await withLegacyBrowserAttempt(
+      request('callback/fake-login', {}, new URLSearchParams({ callbackUrl })),
+      ['callback', 'fake-login'],
+      async () => {
+        const location = await parkLegacyBrowserVerification(
+          { ...facts, account: { ...facts.account, provider: 'fake-login' } },
+          null,
+          null
+        );
+        return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+      },
+      'reauth'
+    );
+    expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+    expect([...stored.values()][0]?.facts).toMatchObject({ scopedReauth: true, returnPath });
+  }
+);
 
 test('switch-off accepts only an ended generation and its own Apple attempt', async () => {
   const handle = jest.fn(async () => Response.redirect(authorization));

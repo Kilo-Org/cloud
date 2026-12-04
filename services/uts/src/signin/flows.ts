@@ -51,8 +51,13 @@ const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
 };
 
 /** What the sign-in page offers: every configured method, returning to `returnTo`. */
-export function signInChoices(methods: SignInMethods, returnTo: string): SignInChoices {
+export function signInChoices(
+  methods: SignInMethods,
+  returnTo: string,
+  hint?: { domain: string | null }
+): SignInChoices {
   const { settings, config } = methods;
+  const ssoOn = settings.sso.status === 'on';
   return {
     returnTo,
     clientOrigin: clientReturnOrigin(returnTo, config.environment),
@@ -67,7 +72,8 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
             turnstileSiteKey:
               methods.email.delivery.kind === 'mailgun' ? methods.email.delivery.siteKey : null,
           },
-    sso: settings.sso.status === 'on',
+    sso: ssoOn,
+    ...(hint !== undefined && ssoOn ? { ssoHint: { domain: hint.domain } } : {}),
     device: null,
   };
 }

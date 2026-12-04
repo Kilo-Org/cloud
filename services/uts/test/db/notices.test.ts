@@ -384,7 +384,7 @@ describe('sign-in recording and new-device-and-network detection', () => {
       )
     ).rejects.toThrow('known device or network requires its matching current sign-in');
     await expect(
-      app.query("UPDATE uts.known_networks SET last_seen_at = now() WHERE account_id = $1", [
+      app.query('UPDATE uts.known_networks SET last_seen_at = now() WHERE account_id = $1', [
         accountId,
       ])
     ).rejects.toThrow('known device or network requires its matching current sign-in');

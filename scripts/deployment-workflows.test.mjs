@@ -45,7 +45,9 @@ test('either manual Worker deploy refuses UTS without the exact SHA migration re
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
   const fixture = mkdtempSync(join(tmpdir(), 'uts-deploy-gate-'));
   try {
-    writeFileSync(join(fixture, 'gh'), `#!/usr/bin/env bash
+    writeFileSync(
+      join(fixture, 'gh'),
+      `#!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == api && "$GH_TOKEN" == fixture ]]
 case " $* " in
@@ -61,8 +63,17 @@ case " $* " in
 esac
 while [[ "$1" != --jq ]]; do shift; done
 jq -r "$2" <<< "$response"
-`, { mode: 0o700 });
-    const run = { id: 12, run_attempt: 2, head_sha: sha, head_branch: 'main', event: 'push', conclusion: 'success' };
+`,
+      { mode: 0o700 }
+    );
+    const run = {
+      id: 12,
+      run_attempt: 2,
+      head_sha: sha,
+      head_branch: 'main',
+      event: 'push',
+      conclusion: 'success',
+    };
     const migration = { name: 'uts-migrations / migrate', conclusion: 'success', head_sha: sha };
 
     for (const [jobName, worker] of [
@@ -71,24 +82,27 @@ jq -r "$2" <<< "$response"
     ]) {
       const { steps, permissions } = workers.jobs[jobName];
       assert.equal(permissions.actions, 'read');
-      const step = steps.find(item => item.name === 'Require UTS migrations for the checked-out SHA');
+      const step = steps.find(
+        item => item.name === 'Require UTS migrations for the checked-out SHA'
+      );
       assert.ok(step);
       assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
-      const dispatch = (runs, jobs, selectedWorker = worker) => spawnSync('bash', ['-e', '-c', step.run], {
-        cwd,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${fixture}:${process.env.PATH}`,
-          GH_TOKEN: 'fixture',
-          GITHUB_REPOSITORY: 'fixture/repo',
-          GITHUB_WORKSPACE: cwd,
-          WORKER: selectedWorker,
-          FIXTURE_SHA: sha,
-          RUNS: JSON.stringify({ workflow_runs: runs }),
-          JOBS: JSON.stringify({ jobs }),
-        },
-      });
+      const dispatch = (runs, jobs, selectedWorker = worker) =>
+        spawnSync('bash', ['-e', '-c', step.run], {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${fixture}:${process.env.PATH}`,
+            GH_TOKEN: 'fixture',
+            GITHUB_REPOSITORY: 'fixture/repo',
+            GITHUB_WORKSPACE: cwd,
+            WORKER: selectedWorker,
+            FIXTURE_SHA: sha,
+            RUNS: JSON.stringify({ workflow_runs: runs }),
+            JOBS: JSON.stringify({ jobs }),
+          },
+        });
 
       for (const [runs, jobs] of [
         [[], [migration]],

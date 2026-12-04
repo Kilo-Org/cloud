@@ -285,7 +285,8 @@ async function openTierA(tx: UtsDb, input: TierAInput, caller: GateCaller): Prom
   const newCode = changingEmail
     ? await useTierACode(tx, accountId, 'new', input.newEmailHash, input.newCodeHash)
     : null;
-  if (!currentCode || (changingEmail && !newCode)) return deny('code_invalid', 'email code invalid');
+  if (!currentCode || (changingEmail && !newCode))
+    return deny('code_invalid', 'email code invalid');
   await tx
     .update(emailCodes)
     .set({ status: 'consumed', consumedAt: now })

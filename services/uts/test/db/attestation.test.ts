@@ -242,11 +242,13 @@ describe('settle_code_attestation', () => {
     const { keyId, point } = appAttestKey();
     const { claimId, result } = await claimAs(fixture, { type: 'app_attest_key', keyId });
     expect(result.outcome).toBe('claimed');
-    await expect(app.query(
-      `UPDATE uts.code_attestations SET claim_id = $2, state = 'attested', settled_at = now()
+    await expect(
+      app.query(
+        `UPDATE uts.code_attestations SET claim_id = $2, state = 'attested', settled_at = now()
        WHERE code_hash = $1`,
-      [fixture.codeHash, randomUUID()]
-    )).rejects.toMatchObject({ code: '23514', constraint: 'attestation_claim' });
+        [fixture.codeHash, randomUUID()]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'attestation_claim' });
     const settle = (hash: Buffer) =>
       app.query(
         `UPDATE uts.code_attestations SET state = 'attested', settled_at = now() WHERE code_hash = $1`,
@@ -256,12 +258,14 @@ describe('settle_code_attestation', () => {
       code: '23514',
       constraint: 'attestation_key_use',
     });
-    expect(await attestations.settle({
-      environment,
-      codeHash: fixture.codeHash,
-      claimId,
-      result: { kind: 'attested', publicKey: point, signCount: null },
-    })).toBe('attested');
+    expect(
+      await attestations.settle({
+        environment,
+        codeHash: fixture.codeHash,
+        claimId,
+        result: { kind: 'attested', publicKey: point, signCount: null },
+      })
+    ).toBe('attested');
 
     const assertion = await mobileCode();
     const claimed = await claimAs(assertion, { type: 'app_attest_assertion', keyId });
@@ -270,12 +274,14 @@ describe('settle_code_attestation', () => {
       code: '23514',
       constraint: 'attestation_key_use',
     });
-    expect(await attestations.settle({
-      environment,
-      codeHash: assertion.codeHash,
-      claimId: claimed.claimId,
-      result: { kind: 'attested', publicKey: null, signCount: 1 },
-    })).toBe('attested');
+    expect(
+      await attestations.settle({
+        environment,
+        codeHash: assertion.codeHash,
+        claimId: claimed.claimId,
+        result: { kind: 'attested', publicKey: null, signCount: 1 },
+      })
+    ).toBe('attested');
   });
 
   it('stores a new App Attest key, then accepts only growing assertion counters', async () => {

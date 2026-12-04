@@ -1973,7 +1973,9 @@ describe('createPreparationManager', () => {
     await harness.manager.prepare(spec);
 
     const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
-    expect(failureLog).toContain('matcher=git_rate_limited http=429 operation=clone route=managed');
+    expect(failureLog).toContain(
+      'matcher=git_rate_limited http=429 operation=clone route=managed termination=nonzero_exit'
+    );
     expect(failureLog).not.toContain('github.com');
     // Classification, retry count and the wire frame are unchanged.
     expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(3);
@@ -1983,6 +1985,29 @@ describe('createPreparationManager', () => {
       reason: 'workspace_setup_failed',
       step: 'clone',
       subtype: 'git_rate_limited',
+    });
+  });
+
+  it('names the inactivity timeout class on the failure line for a silent git process', async () => {
+    const harness = createHarness();
+    harness.setClone({
+      stdout: '',
+      stderr: '',
+      exitCode: 124,
+      terminationReason: 'inactivity_timeout',
+    });
+    const spec = routeSpec({ git: { url: 'https://github.com/acme/repo.git' } });
+
+    await harness.manager.prepare(spec);
+
+    const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
+    expect(failureLog).toContain(
+      'matcher=timeout http=none operation=clone route=direct termination=inactivity_timeout'
+    );
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'clone',
+      subtype: 'git_clone_timeout',
     });
   });
 

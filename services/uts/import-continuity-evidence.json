@@ -30,13 +30,18 @@
     "evidence": "cloud-pr-13939"
   },
   "anaconda": {
-    "basis": "same_registration",
-    "registration": {
+    "basis": "public_oidc_subject",
+    "legacy": {
       "issuer": "https://auth.anaconda.com/api/auth",
       "clientId": "8272288e-e862-4a1d-b31f-f06974b24c3f",
       "teamId": null
     },
-    "subjectNamespace": "Web and UTS sign in through the same Anaconda client and issuer, so the ID token sub is the same.",
-    "evidence": "cloud-pr-13939"
+    "uts": {
+      "issuer": "https://auth.anaconda.com/api/auth",
+      "clientId": "e71c4d81-129a-483b-aacc-706bfa923035",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS use distinct Anaconda clients of one issuer. The issuer's discovery document lists only the public subject type (subject_types_supported [\"public\"]), so it gives a user the same sub at every client (OpenID Connect Core 1.0, section 8).",
+    "evidence": "cloud-uts-anaconda-own-client"
   }
 }

@@ -1107,7 +1107,7 @@ describe('the UTS configs themselves', () => {
     expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
-  it('attests the four shared registrations for account copy, each at its evidence digest', async () => {
+  it('attests the four registrations for account copy, each at its evidence digest', async () => {
     const vars = Object.fromEntries(
       Object.entries(
         z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars)
@@ -1142,15 +1142,34 @@ describe('the UTS configs themselves', () => {
       })
     );
     const read = await continuity.read();
-    for (const provider of ['apple', 'anthropic', 'openai', 'anaconda'] as const) {
+    const shared = ['apple', 'anthropic', 'openai'] as const;
+    for (const provider of [...shared, 'anaconda'] as const) {
       const digest = createHash('sha256').update(JSON.stringify(evidence[provider])).digest('hex');
-      const result = read[provider];
-      expect(result).toMatchObject({
+      expect(read[provider]).toMatchObject({
         status: 'attested',
-        pair: { basis: 'same_registration', utsRegistrationVersion: `sha256:${digest}` },
+        pair: { utsRegistrationVersion: `sha256:${digest}` },
       });
+    }
+    for (const provider of shared) {
+      const result = read[provider];
+      expect(result).toMatchObject({ pair: { basis: 'same_registration' } });
       if (result?.status === 'attested') expect(result.pair.legacy).toEqual(result.pair.uts);
     }
+    // UTS has its own Anaconda client; the issuer's public subjects carry over from Web's client.
+    expect(read.anaconda).toMatchObject({
+      pair: {
+        basis: 'public_oidc_subject',
+        legacy: {
+          issuer: 'https://auth.anaconda.com/api/auth',
+          clientId: '8272288e-e862-4a1d-b31f-f06974b24c3f',
+        },
+        uts: {
+          issuer: 'https://auth.anaconda.com/api/auth',
+          clientId: vars.SIGNIN_ANACONDA_CLIENT_ID,
+        },
+      },
+    });
+    expect(vars.SIGNIN_ANACONDA_CLIENT_ID).not.toBe('8272288e-e862-4a1d-b31f-f06974b24c3f');
     expect(read.gitlab).toEqual({ status: 'unattested' });
   });
 

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
@@ -61,14 +62,27 @@ type SnapshotOutcome = { status: number } & (
       reason: 'authorization_failed' | 'scope_denied' | 'scope_check_failed';
     }
   | { stage: 'request_body'; reason: 'invalid_request' }
-  | { stage: 'snapshot'; reason: 'complete' | 'unexpected_failure' }
+  | {
+      stage: 'snapshot';
+      reason: 'complete' | 'unexpected_failure' | 'active_sessions_budget_exhausted';
+    }
 );
+
+/**
+ * Failures the worker retries: the answer did not arrive in time and the next
+ * attempt may succeed. They are warnings, not defect-level errors, so a burst
+ * of slow reads does not page anyone.
+ */
+const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
+  'read_deadline',
+  'active_sessions_budget_exhausted',
+]);
 
 function logOutcome(outcome: SnapshotOutcome): void {
   const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
   if (
     outcome.status >= 500 &&
-    outcome.reason !== 'read_deadline' &&
+    !RETRYABLE_REASONS.has(outcome.reason) &&
     !('classification' in outcome && outcome.classification === 'account_blocked')
   )
     console.error(line);
@@ -180,6 +194,12 @@ export async function POST(req: NextRequest) {
         }
       }
       logOutcome({ ...failure, status: 500 });
+    } else if (isAnswerBudgetError(error)) {
+      // The active-sessions answer spent its budget before the cloud-agent
+      // candidates answered, so the snapshot did not arrive. That is an
+      // overload signal the worker retries, not a defect in this route.
+      logOutcome({ reason: 'active_sessions_budget_exhausted', stage: 'snapshot', status: 503 });
+      return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
     } else {
       logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
     }

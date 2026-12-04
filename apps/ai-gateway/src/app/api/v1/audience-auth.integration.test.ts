@@ -19,6 +19,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/uts-environment-transport'),
   utsEnvironmentTransport: () => mockUtsTransport(),
 }));
 
@@ -265,6 +266,76 @@ describe('gateway models audience authentication', () => {
     getUserByokProviderIds.mockResolvedValue([]);
     addUserByokAvailability.mockImplementation(async (models: unknown[]) => models);
     getAvailableModelsForOrganization.mockResolvedValue({ data: [{ id: 'organization/model' }] });
+  });
+
+  test('FIM OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+    });
+    try {
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      mockUtsTransport.mockReturnValue({
+        status: 'configured',
+        transport: fixture.transport({ list: emptyRevocationList(), available: true }),
+      });
+      const claims = { sub: user.id, aud: KILO_GATEWAY_AUDIENCE, scope: INFERENCE_SCOPE };
+      const tokenCases = [
+        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 400],
+        [signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE), 401],
+        [await fixture.token(claims), 400],
+        [await fixture.foreignToken(claims), 401],
+        ['anonymous', 401],
+      ] as const;
+      // Isolate the route so its cached verifier uses this test's issuer and feed.
+      await jest.isolateModulesAsync(async () => {
+        const { POST } = await import('./fim/completions/route');
+        const request = (token?: string) => {
+          currentHeaders = new Headers({
+            host: 'untrusted.example.test',
+            'x-forwarded-host': 'untrusted.example.test',
+            ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+          });
+          return new NextRequest('https://untrusted.example.test/api/v1/fim/completions', {
+            method: 'POST',
+            headers: currentHeaders,
+            body: JSON.stringify({ model: 'unsupported', prompt: 'test' }),
+          });
+        };
+        const responses = async () => {
+          const result = [];
+          for (const [token, expectedStatus] of tokenCases) {
+            const response = await POST(request(token));
+            expect(response.status).toBe(expectedStatus);
+            result.push({
+              headers: Object.fromEntries(response.headers),
+              body: await response.json(),
+            });
+          }
+          return result;
+        };
+
+        delete process.env.KILO_GATEWAY_OAUTH_DISCOVERY;
+        const legacyAnonymous = await POST(request());
+        expect(legacyAnonymous.status).toBe(401);
+        expect(legacyAnonymous.headers.get('www-authenticate')).toBeNull();
+        const existingTokenResponses = await responses();
+
+        process.env.KILO_GATEWAY_OAUTH_DISCOVERY = 'true';
+        const challenged = await POST(request());
+        expect(challenged.status).toBe(401);
+        expect(challenged.headers.get('www-authenticate')).toBe(
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource"'
+        );
+        await expect(challenged.json()).resolves.toEqual(await legacyAnonymous.json());
+        expect(await responses()).toEqual(existingTokenResponses);
+      });
+    } finally {
+      env.restore();
+    }
   });
 
   test.each([

@@ -15,6 +15,7 @@ import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gate
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
@@ -423,9 +424,11 @@ export async function handleLlmProxyRequest(
 
   if (isPubliclyFreeModel) {
     const freeModelCaller = await callerPromise;
-    if (freeModelCaller.kind === 'rejected') return freeModelCaller.response;
+    if (freeModelCaller.kind === 'rejected') {
+      return withGatewayOAuthChallenge(request, freeModelCaller.response);
+    }
     if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
-      return paidModelAuthRequiredResponse();
+      return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
     }
     const rateLimited = await freeModelRateLimitRejection({
       request,
@@ -439,8 +442,10 @@ export async function handleLlmProxyRequest(
   const authSpan = startInactiveSpan({ name: 'auth-check' });
   const caller = await callerPromise;
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
-  if (caller.kind === 'anonymous' && !allowsAnonymousCaller) return paidModelAuthRequiredResponse();
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
+  if (caller.kind === 'anonymous' && !allowsAnonymousCaller) {
+    return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
+  }
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;

@@ -230,6 +230,7 @@ jest.mock('@sentry/nextjs', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/uts-environment-transport'),
   utsEnvironmentTransport: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
@@ -3854,6 +3855,29 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     }
   );
+
+  it('advertises OAuth for paid inference without interrupting anonymous free inference', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'staging',
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      setAnonymousAuth();
+      const paid = await handleLlmProxyRequest(makeRequest(makeBody()));
+      expect(paid.status).toBe(401);
+      expect(paid.headers.get('www-authenticate')).toBe(
+        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource"'
+      );
+      const free = await handleLlmProxyRequest(makeRequest(makeBody('test/free-model:free')));
+      expect(free.status).toBe(200);
+      expect(free.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
 
   it('applies free-model rate limiting to a latest alias by the free model it serves', async () => {
     setAnonymousAuth();

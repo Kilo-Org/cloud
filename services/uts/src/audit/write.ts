@@ -39,14 +39,14 @@ export async function writeAuditEvent(tx: UtsDb, input: AuditWrite): Promise<str
       ...(input.outcomeDetail != null ? { outcomeDetail: input.outcomeDetail } : {}),
     },
   };
-  await tx.insert(auditEvents).values({
-    eventId,
-    eventType: input.type,
-    accountId: input.accountId,
-    event: sql`jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
-      jsonb_strip_nulls(${JSON.stringify(input.attributes)}::jsonb)) || jsonb_build_object(
-        'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-      )`,
-  });
+  await tx.execute(sql`
+    INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
+    VALUES (${eventId}, ${input.type}, ${input.accountId},
+      jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
+        jsonb_strip_nulls(${JSON.stringify(input.attributes)}::jsonb)) || jsonb_build_object(
+          'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        )
+    )
+  `);
   return eventId;
 }

@@ -37,8 +37,9 @@ export async function registerDiscordStreamRun(tx: UtsDb, environment: string, i
 }) {
   await lockRun(tx, environment, input.runId);
   const live = await liveRun(tx, environment, input.runId);
-  if (!live || live.subject !== input.subject || live.organization_id !== input.organizationId ||
-      live.root_id !== input.rootId || live.subject !== input.payerId || live.organization_id !== input.payerOrganizationId) return null;
+  if (!live || live.subject !== input.subject || live.organization_id !== (input.organizationId?.toLowerCase() ?? null) ||
+      live.root_id !== input.rootId.toLowerCase() || live.subject !== input.payerId ||
+      live.organization_id !== (input.payerOrganizationId?.toLowerCase() ?? null)) return null;
   const { rows: [deadline] } = await tx.execute<{ same: boolean }>(sql`SELECT ${live.deadline}::timestamptz = to_timestamp(${input.deadline}::double precision) AS same`);
   if (!deadline.same) return null;
   await tx.insert(runs).values({ runId: input.runId, kiloSessionId: input.kiloSessionId,
@@ -67,7 +68,7 @@ export async function issueDiscordStreamTicket(tx: UtsDb, environment: string, r
   if (!target) return false;
   await lockRun(tx, environment, target.runId);
   const live = await liveRun(tx, environment, target.runId);
-  if (!live || live.root_id !== rootId) return false;
+  if (!live || live.root_id !== rootId.toLowerCase()) return false;
   const inserted = await tx.execute(sql`INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
     SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, clock_timestamp() + interval '60 seconds')
     FROM ${runs} WHERE ${runs.runId} = ${target.runId}::uuid AND ${runs.payerId} = ${live.subject}
@@ -80,7 +81,7 @@ export async function issueDiscordStreamTicket(tx: UtsDb, environment: string, r
 export async function redeemDiscordStreamTicket(tx: UtsDb, environment: string, hash: Buffer, runId: string, rootId: string) {
   await lockRun(tx, environment, runId);
   const live = await liveRun(tx, environment, runId);
-  if (!live || live.root_id !== rootId) return null;
+  if (!live || live.root_id !== rootId.toLowerCase()) return null;
   const [stream] = await tx.select({ kiloSessionId: runs.kiloSessionId }).from(runs).where(and(eq(runs.runId, runId),
     eq(runs.payerId, live.subject), sql`${runs.payerOrg} IS NOT DISTINCT FROM ${live.organization_id}::uuid`));
   if (!stream) return null;

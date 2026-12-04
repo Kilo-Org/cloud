@@ -453,7 +453,9 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         for (const statement of [
           ...(table === 'tickets'
             ? ['INSERT INTO uts.tickets (consumed_at) VALUES (now())']
-            : table === 'dpop_proofs' ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
+            : table === 'browser_sessions'
+              ? ["INSERT INTO uts.browser_sessions (status) VALUES ('active')"]
+              : table === 'dpop_proofs' ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
           `DELETE FROM uts.${table} WHERE false`,
         ]) {
@@ -671,6 +673,8 @@ describe('table privileges', () => {
         !(table in gatedUpdates) &&
         table !== 'runtime_handles' &&
         table !== 'preview_sessions' &&
+        table !== 'discord_run_streams' &&
+        table !== 'discord_run_stream_tickets' &&
         !FUNCTION_ONLY_TABLES.includes(table)
     );
     const views = await admin.query<{ relname: string }>(
@@ -715,6 +719,8 @@ describe('table privileges', () => {
       ...['credential_hash', 'binding', 'expires_at'].map(column =>
         app(`uts.runtime_handles(${column})`, 'UPDATE')
       ),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.discord_run_streams', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.discord_run_stream_tickets', privilege)),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')
@@ -814,6 +820,7 @@ describe('functions', () => {
       { routine: 'list_bot_keys', grantee: 'uts_app' },
       { routine: 'list_pats', grantee: 'uts_app' },
       { routine: 'list_third_party_consents', grantee: 'uts_app' },
+      { routine: 'live_discord_stream_run', grantee: 'uts_app' },
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },

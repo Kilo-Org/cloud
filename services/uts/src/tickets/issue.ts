@@ -61,8 +61,9 @@ async function issue(tx: UtsDb, input: IssueTicketInput, scoped: IssueScopeTicke
   let orgId = grant.orgId;
   if (scoped) {
     if (!grant.allowedScopes.includes(scoped.scope)) return { outcome: 'invalid_target' };
-    if (orgId !== null && scoped.orgId !== null && scoped.orgId !== orgId) return { outcome: 'org_denied' };
-    orgId ??= scoped.orgId;
+    const requestedOrgId = scoped.orgId?.toLowerCase() ?? null;
+    if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId) return { outcome: 'org_denied' };
+    orgId ??= requestedOrgId;
     const [authority] = await tx.select({ allowed: sql<boolean>`
       uts.org_requirement_met(${orgId}::uuid, ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${sql.param(row.amr)}::uts.auth_method[]) IS TRUE
       AND uts.role_allows_scopes(ARRAY[${scoped.scope}::text], ${orgMemberships.role})` }).from(accounts)

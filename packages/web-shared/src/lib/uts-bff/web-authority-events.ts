@@ -21,8 +21,18 @@ const ssoAuthorityIntentShape = z.strictObject({
   workosOrganizationId: z.string().optional(),
 });
 
+const legacySsoAuthorityIntentShape = z.strictObject({
+  actor: OperationActorSchema,
+  domain: z.string().nullable(),
+  released: z.boolean(),
+  organizationDeleted: z.literal(true).optional(),
+  workosOrganizationId: z.string().optional(),
+});
+
 export type SsoAuthorityIntent = z.infer<typeof ssoAuthorityIntentShape>;
-export type SsoAuthorityIntentInput = z.input<typeof ssoAuthorityIntentShape>;
+export type SsoAuthorityIntentInput =
+  | z.input<typeof ssoAuthorityIntentShape>
+  | z.input<typeof legacySsoAuthorityIntentShape>;
 
 /**
  * Reads the intent shape this deployment enqueues and the single-domain shape
@@ -67,6 +77,7 @@ export const webAuthorityPayloads = {
       app_organization_id: true,
     }),
     ssoAuthorityIntentShape,
+    legacySsoAuthorityIntentShape,
   ]),
 };
 

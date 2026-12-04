@@ -252,13 +252,19 @@ try {
   await ready('UTS', `${uts}/.well-known/oauth-authorization-server`);
 
   const fonts = join(scratch, 'fonts.cjs');
-  await writeFile(fonts, "module.exports = new Proxy({}, { get: () => '/* offline fonts */' });\n");
+  await writeFile(
+    fonts,
+    `module.exports = new Proxy({}, { get: () => '@font-face { font-family: Fixture; font-style: normal; font-weight: 100 900; src: local("Arial"); }' });\n`
+  );
   const webEnv = parseEnv(await readFile(join(root, '.env.local'), 'utf8'));
   launch('Web', app, process.execPath, [
-    './node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', '3000',
+    './node_modules/next/dist/bin/next', 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', '3000',
   ], {
     ...webEnv,
     ...secretEnv,
+    VERCEL: undefined,
+    VERCEL_ENV: undefined,
+    VERCEL_TARGET_ENV: undefined,
     NODE_OPTIONS: '--dns-result-order=ipv4first',
     APP_URL_OVERRIDE: web,
     PORT: '3000',
@@ -269,6 +275,7 @@ try {
     UTS_WEB_ACCOUNT_COPY: 'on',
     UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
     UTS_ACCOUNT_IMPORT_DRAIN: 'all',
+    KILO_API_BASE: web,
     KILO_API_BASE_URL: web,
     NEXT_PUBLIC_KILO_API_BASE_URL: web,
     AI_GATEWAY_BASE_URL: gateway,
@@ -295,17 +302,24 @@ try {
       const seen = new Set<string>();
       await context.route('**/*', route => {
         const url = new URL(route.request().url());
-        if (route.request().isNavigationRequest()) seen.add(url.pathname);
         return [web, uts, providerOrigin].includes(url.origin) ? route.continue() : route.abort();
       });
       const page = await context.newPage();
+      const responses: string[] = [];
+      page.on('response', response => {
+        if (!response.request().isNavigationRequest()) return;
+        const path = new URL(response.url()).pathname;
+        seen.add(path);
+        responses.push(`${response.status()} ${path}`);
+      });
       page.setDefaultTimeout(20_000);
       try {
         await run(page, context);
         assert(![...seen].some(path => path.startsWith('/users/move-account') || path.startsWith('/signin/guided')));
         console.log(`PASS ${label}`);
-      } catch {
-        throw new Error(`${label} failed; reached ${[...seen].join(', ')}`);
+      } catch (error) {
+        const kind = error instanceof Error ? error.name : 'Error';
+        throw new Error(`${label} failed (${kind}); ${responses.join(', ')}`);
       } finally {
         await context.close();
       }

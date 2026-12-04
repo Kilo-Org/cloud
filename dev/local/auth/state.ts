@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
@@ -90,10 +90,9 @@ function syntheticValue(name: string): string {
     return generateEnvelopeKeypair().privateKey;
   if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
   if (name.endsWith('_PRIVATE_KEY')) {
-    return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
-      format: 'pem',
-      type: 'pkcs8',
-    });
+    return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
+      .export({ format: 'pem', type: 'pkcs8' })
+      .toString();
   }
   if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';
   if (name === 'UTS_RUNTIME_DELEGATION_PEPPER') return `1:${randomBytes(32).toString('base64url')}`;

@@ -6,7 +6,7 @@ import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
-import { type SignInMethods, finishFlow, flowCookieName } from '../../src/signin/flows';
+import { type SignInMethods, finishFlow, flowCookieName, lazyImportRefusal } from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -28,6 +28,23 @@ import { config, env } from './test-env';
 
 const ISSUER = config.endpoints.issuer;
 const HASH_KEY = 'A'.repeat(43);
+
+it('opens Web signup only after a known-new mailbox and masks a collision', async () => {
+  const destination = `/authorize?${new URLSearchParams({
+    client_id: 'kilo-web',
+    redirect_uri: 'http://localhost:3201/api/auth/uts/callback',
+  })}`;
+  const email = 'matched-user@example.test';
+  const signup = lazyImportRefusal(config, 'missing', destination, email);
+  expect(signup.status).toBe(303);
+  expect(signup.headers.get('Location')).toBe('http://localhost:3201/users/sign_in?signup=true');
+  const collision = lazyImportRefusal(config, 'email_in_use', destination, email);
+  expect(collision.status).toBe(409);
+  const html = await collision.text();
+  expect(html).toContain('an email link to m…@example.test');
+  expect(html).not.toContain(email);
+  expect(lazyImportRefusal(config, 'missing', destination).headers.get('Location')).toBeNull();
+});
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
 

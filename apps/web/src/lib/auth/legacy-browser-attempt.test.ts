@@ -239,7 +239,7 @@ function finish(
 
 test('a signup callback retains create-only intent without issuing a session', async () => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
-  const state = 'signup-state';
+  const state = 'signed-out-signup-state';
   const path = '/users/after-sign-in?signup=true';
   const started = await start('github', state, path, 'signup');
   const callback = await finish(

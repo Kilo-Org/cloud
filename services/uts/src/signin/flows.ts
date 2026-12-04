@@ -329,9 +329,9 @@ export function lazyImportRefusal(
   email?: string | null
 ): Response {
   const back = plainReturnPath(returnTo);
+  const address = mailAddress(email ?? null);
   if (outcome === 'retry') return unavailablePage(true);
   if (outcome === 'email_in_use') {
-    const address = mailAddress(email ?? null);
     return messagePage(
       'Sign in to Kilo',
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
@@ -340,7 +340,7 @@ export function lazyImportRefusal(
       back
     );
   }
-  if (outcome !== 'missing') return refusalPage('link_required', back);
+  if (outcome !== 'missing' || address === null) return refusalPage('link_required', back);
   const origin =
     clientReturnOrigin(back, config.environment) ??
     resourceOriginOf(config.environment, KILO_API_AUDIENCE);

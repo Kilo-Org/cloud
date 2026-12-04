@@ -30,7 +30,7 @@ import {
 } from './web-authority-events';
 import { z } from 'zod';
 
-const batchSize = 16;
+export const WEB_AUTHORITY_BATCH_SIZE = 16;
 const claimedRow = z.object({
   operation_id: z.uuid(),
   subject: z.string(),
@@ -54,7 +54,7 @@ export type WebAuthorityScope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
 type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
-type SsoLookup = (organization: string) => Promise<WorkosAuthority | null>;
+export type SsoLookup = (organization: string) => Promise<WorkosAuthority | null>;
 const ssoBody = SsoOrganizationSyncRequestSchema.omit({
   operation_id: true,
   source_version: true,
@@ -378,7 +378,7 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       WHERE candidate.due_at <= now()
       ${targets}
       ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${batchSize} FOR UPDATE OF v SKIP LOCKED
+      LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
     `);
     if (locked.rows.length === 0) return [];
     const ids = sql.join(

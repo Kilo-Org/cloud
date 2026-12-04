@@ -332,6 +332,17 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(403, result.error, legacyBrowserReturnPath(failure, setup.appOrigin));
     }
     if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
+    if (signup) {
+      await releaseBrowserAuthority(authority, receipt);
+      claim = undefined;
+      await recordAcceptedUtsAccountImport(result.user.id, account, handoffId);
+      const returnUrl = new URL(location, setup.appOrigin);
+      returnUrl.searchParams.delete('signup');
+      return browserSessionResponse({
+        status: 201,
+        json: { outcome: 'account_created', location: `/users/sign_in${returnUrl.search}` },
+      });
+    }
     const response = await publishLegacyBrowserSignIn(
       request,
       authority,

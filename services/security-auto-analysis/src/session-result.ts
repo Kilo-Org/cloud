@@ -82,6 +82,22 @@ const scopedResultSchema = z.strictObject({
 
 export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
 
+type ResultReadSelectorEnv = {
+  ENVIRONMENT?: string;
+  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
+};
+
+/**
+ * The selector a new analysis attempt pins to `resultReadAuth`. `ENVIRONMENT=production` always
+ * reads the STS result, so no deployment value can move a production attempt back to the legacy
+ * session export. Everywhere else the deployment's switch decides, which keeps local development
+ * (no STS binding, no production Session Ingest origin) on the legacy export.
+ */
+export function resultReadSelector(env: ResultReadSelectorEnv): string | undefined {
+  if (env.ENVIRONMENT === 'production') return 'sts';
+  return env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+}
+
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
   target: AnalysisResultTarget,

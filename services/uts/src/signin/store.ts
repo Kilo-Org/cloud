@@ -1,10 +1,11 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession } from '../bff/issuer-session';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
+import type { ScopeRegistry } from '../scopes/policy';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
 import {
@@ -162,6 +163,7 @@ export type PendingDevice = {
 
 export type DeviceCodeRead =
   | ({ outcome: 'pending' } & PendingDevice)
+  | ({ outcome: 'pending_third_party'; accountId: string } & PendingDevice)
   | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
 
 /**
@@ -182,6 +184,11 @@ export type DeviceDecisionInput = UserCodeEntry & {
   environment: UtsEnvironment;
   source: UserCodeSource;
   approve: boolean;
+  thirdParty?: {
+    orgId: string | null;
+    consent: readonly string[];
+    scopes: ScopeRegistry;
+  };
 };
 
 export type DeviceDecision =
@@ -190,18 +197,22 @@ export type DeviceDecision =
   | 'no_session'
   | 'unknown_code'
   | 'too_many_attempts'
+  | 'consent_required'
+  | 'org_denied'
+  | 'client_denied'
   | 'gate_required';
 
 export type DeviceExchangeInput = {
   environment: UtsEnvironment;
   deviceCodeHash: Uint8Array;
   clientId: string;
-  clientClass: 'desktop' | 'mobile';
-  proof: ProofBinding;
-  /** Derived from the device code (`grantIdOfCode`), so every attempt names one grant. */
-  grantId: string;
+  firstParty?: {
+    clientClass: 'desktop' | 'mobile';
+    proof: ProofBinding;
+    grantId: string;
+    device: DeviceContext;
+  };
   refreshTokenHash: Uint8Array;
-  device: DeviceContext;
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
 };
@@ -210,6 +221,8 @@ export type DeviceExchangeResult =
   | {
       outcome: 'issued';
       subjectId: string;
+      grantId: string;
+      orgRole: UtsOrgRole | null;
       orgId: string | null;
       authTime: Date;
       amr: string[];
@@ -227,6 +240,7 @@ export type DeviceExchangeResult =
         | 'invalid_scope'
         | 'invalid_target'
         | 'dpop_replay';
+      feedEntries?: FeedEntry[];
     };
 
 export type SignInStore = {

@@ -1,10 +1,11 @@
-import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
+import { UTS_DEVICE_VERIFICATION_PATH, UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
 import { classifyFailure } from '../../oauth/errors';
 import { readForm } from '../../oauth/params';
 import type { FeedPublish } from '../../revocation/publish';
 import { jsonResponse } from '../../responses';
+import { consentLines, consentOrganizationPicker } from '../../third-party/consent';
 import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { signInChoices } from '../flows';
@@ -20,7 +21,7 @@ import {
 import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { endSessionCookie, sessionCookieValue } from '../session';
 import type { UserCodeSource } from '../store';
-import type { DeviceDeps } from './authorization';
+import { type DeviceDeps, resolveDeviceClient } from './authorization';
 import { continuationOf, newContinuation } from './continuation';
 import { formatUserCode, importUserCodeKey, normalizeUserCode, userCodeHash } from './user-code';
 
@@ -43,6 +44,11 @@ const DecisionSchema = z.strictObject({
   source: z.enum(['typed', 'link']),
   approval_session: z.string().length(43),
   approve: z.boolean(),
+  third_party: z.strictObject({
+    binding: z.string().length(43),
+    organization: z.uuid().nullable(),
+    consent: z.array(z.string()).max(UTS_MAX_TOKENS_PER_CALL),
+  }).optional(),
 });
 
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
@@ -51,6 +57,10 @@ const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 // Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
 async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
+async function approvalBinding(cookie: string, code: string, source: UserCodeSource): Promise<string> {
+  return base64url(await sha256(JSON.stringify(['uts-third-party-device-approval', cookie, code, source])));
 }
 
 /** GET /device shows the code entry page; POST /device, from that page, looks the code up. */
@@ -159,6 +169,23 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           await approvalSession(cookie)
         );
       }
+      case 'pending_third_party': {
+        if (deps.thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+        const client = await resolveDeviceClient(deps.thirdParty.clients, read.clientId, entry.clientIp);
+        if (client instanceof Response) {
+          return client.status === 503 || client.status === 429
+            ? unavailablePage(true)
+            : deviceCodeEntryPage(UNKNOWN_CODE, null);
+        }
+        const lines = consentLines(read.scopes, deps.scopes);
+        if (lines === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+        const picker = await consentOrganizationPicker(deps.thirdParty.store, read.accountId, read.clientId, read.scopes, deps.scopes, null);
+        return deviceApprovalPage(
+          formatUserCode(normalized), source, client.name, read, deps.config.relyingParty.rpId,
+          await approvalSession(cookie),
+          { binding: await approvalBinding(cookie, normalized, source), lines, picker }
+        );
+      }
       case 'no_session':
         return Response.redirect(entryPage, 303);
       case 'unknown_code':
@@ -210,11 +237,14 @@ const DECISION_STATUS = {
   unknown_code: 404,
   too_many_attempts: 429,
   gate_required: 403,
+  consent_required: 400,
+  org_denied: 403,
+  client_denied: 404,
 } as const;
 
 /** POST /device/decision from the approval page. */
 export async function handleDeviceDecision(request: Request, deps: DeviceDeps): Promise<Response> {
-  const body = await readSameOriginJson(request, DecisionSchema, 1024);
+  const body = await readSameOriginJson(request, DecisionSchema, 4096);
   if (body instanceof Response) return body;
   const cookie = sessionCookieValue(request);
   if (cookie === null) return jsonResponse({ error: 'no_session' }, 401);
@@ -223,6 +253,10 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
   try {
     if (body.approval_session !== (await approvalSession(cookie))) {
       return jsonResponse({ error: 'session_changed' }, 409);
+    }
+    const consent = body.third_party;
+    if (consent !== undefined && (deps.thirdParty === undefined || consent.binding !== await approvalBinding(cookie, normalized, body.source))) {
+      return jsonResponse({ error: 'client_denied' }, 404);
     }
     const key = await importUserCodeKey(deps.userCodeSecret);
     const codeHash = await userCodeHash(key, normalized);
@@ -235,6 +269,7 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         clientIp: requestNetwork(request).clientIp,
         source: body.source,
         approve: body.approve,
+        ...(consent !== undefined && { thirdParty: { orgId: consent.organization, consent: consent.consent, scopes: deps.scopes } }),
       })
     );
     const status = DECISION_STATUS[outcome];

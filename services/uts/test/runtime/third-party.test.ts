@@ -3,9 +3,12 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
 } from '@kilocode/uts-contracts';
+import { DeviceAuthorizationResponseSchema, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import type { FeedEntry } from '../../src/revocation/entries';
+import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
+import { handleDevicePage } from '../../src/signin/device/verification';
 import type { BrowserSession } from '../../src/signin/store';
 import {
   type ClientResolution,
@@ -16,7 +19,7 @@ import { consentStep, handleAppsPage } from '../../src/third-party/consent';
 import type { MetadataFetcher } from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
 import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
-import { ORIGIN } from './signin-support';
+import { ORIGIN, deviceDeps, fakeSignIn, pageForm } from './signin-support';
 import { config, noSignInMethods } from './test-env';
 
 /**
@@ -57,6 +60,7 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     readClient: recorded('readClient', calls, implementation.readClient),
     saveClient: recorded('saveClient', calls, implementation.saveClient),
     extendClient: recorded('extendClient', calls, implementation.extendClient),
+    consentOrganizations: recorded('consentOrganizations', calls, implementation.consentOrganizations),
     findConsent: recorded('findConsent', calls, implementation.findConsent),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
@@ -66,9 +70,9 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
   return { access, calls };
 }
 
-const activeClient = (fresh: boolean): CachedClient => ({
+const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' }> => ({
   status: 'active',
-  record: { clientId: CLIENT_ID, name: 'Example', redirectUris: [REDIRECT] },
+  record: { clientId: CLIENT_ID, name: 'Example', redirectUris: [REDIRECT], authorizationCode: true, deviceGrant: false },
   etag: '"v1"',
   fresh,
 });
@@ -102,7 +106,7 @@ describe('the third-party client resolver', () => {
       await thirdPartyClients(resolverDeps(fresh.access, unusedFetch))(CLIENT_ID, ADDRESS)
     ).toEqual({
       kind: 'client',
-      client: { clientId: CLIENT_ID, name: 'Example', redirectUris: [REDIRECT] },
+      client: { clientId: CLIENT_ID, name: 'Example', redirectUris: [REDIRECT], authorizationCode: true, deviceGrant: false },
     });
     const blocked = fakeStore({ readClient: async () => ({ status: 'blocked' }) });
     expect(
@@ -259,6 +263,43 @@ describe('the third-party client resolver', () => {
   });
 });
 
+
+it('allows device authorization only for declared clients when enabled and discloses the application', async () => {
+  const deviceClient = { ...metadataDocument, client_name: 'Terminal <app>', grant_types: [UTS_GRANT_TYPES.deviceCode], redirect_uris: [] };
+  const signIn = fakeSignIn({
+    createDeviceCode: async () => ({ outcome: 'created', expiresAt: new Date(Date.now() + 600_000), interval: 5 }),
+    readDeviceCode: async () => ({
+      outcome: 'pending_third_party', accountId: session.accountId, accountEmail: 'device-user@example.test',
+      clientId: CLIENT_ID, scopes: [KILO_MCP_CATALOG_READ_SCOPE], createdAt: new Date(), expiresAt: new Date(), userAgent: null, country: null, city: null,
+    }),
+  });
+  const store = fakeStore({
+    readClient: async () => null,
+    saveClient: async ({ metadata }) => ({ ...activeClient(true), record: {
+      ...activeClient(true).record,
+      name: metadata.client_name,
+      deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+    } }),
+    consentOrganizations: async () => [],
+  });
+  const base = deviceDeps(signIn.deps);
+  const fixture = (metadata: typeof deviceClient | typeof metadataDocument) => ({ ...base, thirdParty: {
+    clients: thirdPartyClients(resolverDeps(store.access, async () => Response.json(metadata))), store: store.access,
+  } });
+  const start = () => pageForm('/device_authorization', { client_id: CLIENT_ID, scope: KILO_MCP_CATALOG_READ_SCOPE });
+  expect((await handleDeviceAuthorization(start(), base)).status).toBe(401);
+  expect(await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()).toMatchObject({ error: 'unauthorized_client' });
+  const deps = fixture(deviceClient);
+  const issued = DeviceAuthorizationResponseSchema.parse(await (await handleDeviceAuthorization(start(), deps)).json());
+  const page = await handleDevicePage(pageForm('/device', { user_code: issued.user_code }, { cookie: COOKIE }), deps);
+  const html = await page.text();
+  expect(page.status).toBe(200);
+  expect(html).toContain('Terminal &lt;app&gt;');
+  expect(html).toContain(CLIENT_ID);
+  expect(html).toContain('Only approve if you started this sign-in yourself on another device');
+  expect(html).toContain(KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;'));
+  expect(html).not.toContain('id="consent-organization"');
+});
 const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;
 
 const pending: PendingAuthorization = {
@@ -396,6 +437,29 @@ describe('the consent screen', () => {
     expect(result.response.headers.get('Cache-Control')).toBe('no-store');
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
   });
+  it('hides the organization picker without memberships and preselects the last consent otherwise', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const alternate = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const handoffFor = (ids: { id: string; lastConsented: boolean }[]) => {
+      const store = fakeStore({
+        findConsent: async () => null,
+        consentOrganizations: async () => ids,
+        grantConsent: async input => input.orgId === alternate ? { outcome: 'granted', consentId: CONSENT_ID } : { outcome: 'org_denied' },
+      });
+      return consentStep({ config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true }, noSignInMethods);
+    };
+    const without = await handoffFor([])(new Request(authorizeUrl), pending, session);
+    if (without.status !== 'interaction') throw new Error('expected the consent page');
+    expect(await without.response.text()).not.toContain('id="consent-organization"');
+    const handoff = handoffFor([{ id: alternate, lastConsented: false }, { id: prior, lastConsented: true }]);
+    const result = await handoff(new Request(authorizeUrl), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await result.response.text();
+    expect(html).toContain('<option value="' + prior + '" selected>');
+    expect(html).toContain('<option value="' + alternate + '">');
+    expect(await handoff(consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE, organization: alternate }), pending, session)).toMatchObject({ status: 'approved', approval: { orgId: alternate } });
+  });
+
 
   it('discloses catalog writes and only approves them with the invoke box selected', async () => {
     const store = fakeStore({

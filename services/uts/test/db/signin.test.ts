@@ -775,20 +775,22 @@ async function enterWrongCodes(sessionHash: Buffer, clientIp: string, count: num
 
 function exchangeInput(
   code: string,
-  overrides: Partial<DeviceExchangeInput> = {}
+  overrides: Partial<NonNullable<DeviceExchangeInput['firstParty']>> = {}
 ): DeviceExchangeInput {
   return {
     environment,
     deviceCodeHash: sha256(code),
     clientId: 'kilo-cli',
-    clientClass: 'desktop',
-    proof: { jkt: randomBytes(32), jti: randomUUID() },
-    grantId: randomUUID(),
+    firstParty: {
+      clientClass: 'desktop',
+      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      grantId: randomUUID(),
+      device,
+      ...overrides,
+    },
     refreshTokenHash: sha256(token()),
-    device,
     scopes: null,
     resources: null,
-    ...overrides,
   };
 }
 
@@ -1909,10 +1911,10 @@ describe('required inputs (migration 0020)', () => {
             environment,
             input.deviceCodeHash,
             null,
-            input.clientClass,
-            input.proof.jkt,
-            input.proof.jti,
-            input.grantId,
+            input.firstParty?.clientClass,
+            input.firstParty?.proof.jkt,
+            input.firstParty?.proof.jti,
+            input.firstParty?.grantId,
             input.refreshTokenHash,
             device.label,
             device.platform,

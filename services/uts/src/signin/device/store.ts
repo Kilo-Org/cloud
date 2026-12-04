@@ -1,7 +1,13 @@
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
-import { accounts, browserSessions, deviceCodes, gatePasses, stepUps } from '../../db/schema';
+import { accounts, browserSessions, deviceCodes, gatePasses, stepUps, thirdPartyClients } from '../../db/schema';
+import { grantAuthority } from '../../grants/refresh-queries';
+import { createThirdPartyFamily } from '../../grants/third-party-family';
+import { identifyClient } from '../../oauth/clients';
+import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
+import { grantConsent } from '../../third-party/consent-store';
+import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { clientNetwork, countUserCodeFailure, userCodeEntriesLeft } from '../rate-store';
@@ -81,13 +87,15 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
     return { outcome: 'unknown_code' };
   }
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
-  return {
-    outcome: 'pending',
+  const view = {
     ...code,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
   };
+  return identifyClient(code.clientId).kind === 'third_party'
+    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
+    : { ...view, outcome: 'pending' };
 }
 
 export async function decideDeviceCode(
@@ -129,6 +137,8 @@ export async function decideDeviceCode(
     await countUserCodeFailure(tx, live.accountId, clientIp);
     return 'unknown_code';
   }
+  const thirdParty = identifyClient(code.clientId).kind === 'third_party';
+  if (thirdParty && input.thirdParty === undefined) return 'client_denied';
   const accountId = live.accountId;
   const clientId = await auditClientId(code.clientId);
   const attributes = { clientId, deviceCodeId: code.id, sessionId: live.id };
@@ -177,6 +187,29 @@ export async function decideDeviceCode(
     );
     return 'gate_required';
   }
+  let consent: GrantConsentResult | undefined;
+  if (thirdParty && input.thirdParty !== undefined) {
+    const { orgId, consent: ticked, scopes } = input.thirdParty;
+    const [client] = await tx.select({ id: thirdPartyClients.clientId })
+      .from(thirdPartyClients)
+      .where(and(eq(thirdPartyClients.clientId, code.clientId), eq(thirdPartyClients.status, 'active'), declaresDeviceGrant))
+      .for('share', { of: thirdPartyClients });
+    if (!client || clientScopeRefusal(code.scopes, { kind: 'third_party', clientId: code.clientId }, scopes) !== null) {
+      return 'client_denied';
+    }
+    if (ticked.length !== code.scopes.length || !code.scopes.every(scope => ticked.includes(scope))) {
+      return 'consent_required';
+    }
+    const { active, role } = await grantAuthority(tx, accountId, orgId, live.amr);
+    if (!active || orgScopeRefusal(code.scopes, orgId, role, scopes) !== null || accountOnlyRefusal(code.scopes, orgId, scopes) !== null) {
+      return 'org_denied';
+    }
+    consent = await grantConsent(tx, { environment, sessionTokenHash, clientId: code.clientId, orgId, scopes: code.scopes });
+    if (consent.outcome !== 'granted') {
+      return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;
+    }
+  }
+
   const g = gatePasses;
   const {
     rows: [pass],
@@ -187,7 +220,7 @@ export async function decideDeviceCode(
       now() + interval '10 minutes', 'consumed', now()) returning ${g.id}
   `);
   const amr = [...live.amr, ...(step ? ['passkey'] : []), 'device_grant'];
-  await tx
+  const [approved] = await tx
     .update(c)
     .set({
       status: 'approved',
@@ -198,7 +231,23 @@ export async function decideDeviceCode(
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
     })
-    .where(eq(c.id, code.id));
+    .where(eq(c.id, code.id))
+    .returning({ authTime: sql<string>`${c.authTime}` });
+  if (consent?.outcome === 'granted' && input.thirdParty !== undefined) {
+    await createThirdPartyFamily(tx, {
+      id: code.id,
+      accountId,
+      clientId: code.clientId,
+      consentId: consent.consentId,
+      scopes: code.scopes,
+      orgId: input.thirdParty.orgId,
+      authTime: consent.selectedSso === undefined ? approved.authTime : live.authTime,
+      amr,
+      selectedSsoBrowserSessionId: consent.selectedSso === undefined ? null : live.id,
+      selectedSsoConnection: consent.selectedSso?.connection ?? null,
+      selectedSsoOrganization: consent.selectedSso?.organization ?? null,
+    });
+  }
   const auditId = await writeSignInAudit(
     tx,
     environment,
@@ -212,6 +261,7 @@ export async function decideDeviceCode(
       ...attributes,
       gatePassId: pass.id,
       gateChecks: checks,
+      ...(consent?.outcome === 'granted' && { consentId: consent.consentId, grantId: code.id }),
       scopes: code.scopes,
       deviceCountry: code.country,
     }

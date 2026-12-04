@@ -1068,7 +1068,7 @@ describe('device grant at the token endpoint', () => {
     return {
       store,
       grant: deviceCodeGrant(
-        { config, sign: signerAccess(env, config), scopes: testScopes },
+        { config, sign: signerAccess(env, config), scopes: testScopes, publish: recordingPublisher().publish },
         store.deps.signIn
       ),
     };
@@ -1115,6 +1115,8 @@ describe('device grant at the token endpoint', () => {
     const response = await call(await tokenRequest(), {
       outcome: 'issued',
       subjectId: 'oauth/runtime-user',
+      grantId: crypto.randomUUID(),
+      orgRole: null,
       orgId: null,
       authTime: new Date(Date.now() - 60_000),
       amr: ['passkey', 'device_grant'],

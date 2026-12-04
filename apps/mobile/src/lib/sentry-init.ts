@@ -131,12 +131,9 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
   // The default Dedupe integration runs before `beforeSend` and drops a
   // consecutive event with the same message, fingerprint and stack. The storm
   // diagnostic keeps all three fixed on purpose, so its second report would be
-  // lost. Keep one Dedupe for every other event and exempt this diagnostic:
-  // the default is filtered out below and this wrapper takes its place.
-  const stormDedupe = stormAwareDedupe(
-    Sentry.dedupeIntegration() as DedupeIntegrationLike
-  ) as SentryIntegration;
-  userIntegrations.push(stormDedupe);
+  // lost. The default instance is wrapped in place below, so its position
+  // before the screenshot processor is kept and a duplicate error still never
+  // takes a screenshot.
 
   Sentry.init({
     dsn: SENTRY_DSN,
@@ -176,13 +173,11 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
       // the native SDK writes the scope to disk on each change (MetricKit
       // MXDiskWriteException, 1 GB in 24 h, KILO-APP-PT).
       ...defaults.flatMap(integration => {
-        if (
-          integration.name === 'HermesProfiling' ||
-          integration.name === 'TurboModuleContext' ||
-          // Replaced by the storm-aware Dedupe in `userIntegrations`.
-          integration.name === 'Dedupe'
-        ) {
+        if (integration.name === 'HermesProfiling' || integration.name === 'TurboModuleContext') {
           return [];
+        }
+        if (integration.name === 'Dedupe') {
+          return [stormAwareDedupe(integration as DedupeIntegrationLike) as SentryIntegration];
         }
         // The same default tracing integration, limited to Kilo request spans.
         return integration.name === 'ReactNativeTracing'

@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one live-sync fixture owns the storm, backpressure and status-ordering cases */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { onlineManager } from '@tanstack/react-query';
 
@@ -236,8 +237,14 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
     }
   });
 
-  it('applies a write after the bound when the replacement never settles', async () => {
+  it('applies a write after the bound and keeps it over a stale replacement', async () => {
     vi.useFakeTimers();
+    const staleRow = makeCached({
+      id: 'a1',
+      status: 'idle',
+      createdAt: '2026-07-20T00:00:00.000Z',
+      statusUpdatedAt: '2026-12-03T20:55:26.000Z',
+    });
     const { qc, connection, owner } = makeOwner();
     await acceptScope(qc, owner, { sessions: [enriched] });
     const settledCalls = qc.fetchQueryCalls;
@@ -258,6 +265,60 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
 
     // The bound expired: the write applied and no other read started.
     expect(qc.__getCached()?.sessions[0]?.status).toBe('running');
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+
+    // The replacement was sent before the write, so its snapshot is stale.
+    // It must not erase the newer write.
+    qc.__triggerFetchResolve({ sessions: [staleRow] });
+    await owner.getFetchCompletion();
+
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('running');
+    expect(qc.__getCached()?.sessions[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:26.001Z');
+    expect(
+      getActiveSessionsQueryMetadata(qc.getQueryCache().find({ queryKey: QUERY_KEY, exact: true }))
+        .acceptedRevision
+    ).toBe(2);
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+  });
+
+  it('keeps a roster write over a replacement snapshot that predates it', async () => {
+    vi.useFakeTimers();
+    const rosterWrite: SystemEvent = {
+      event: 'sessions.list',
+      data: {
+        sessions: [
+          { id: 'a1', status: 'running', title: 'test', connectionId: 'c1' },
+          { id: 'extra', status: 'running', title: 'Added live', connectionId: 'c1' },
+        ],
+      },
+    };
+    const { qc, connection, owner } = makeOwner();
+    await acceptScope(qc, owner, { sessions: [enriched] });
+    const settledCalls = qc.fetchQueryCalls;
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+    connection.__fireSystem(statusEvent(0));
+    await owner.getWriteQueue();
+    await owner.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+
+    connection.__fireSystem(rosterWrite);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await owner.getWriteQueue();
+    expect(qc.__getCached()?.sessions.map(row => row.id)).toEqual(['a1', 'extra']);
+
+    // The replacement was sent before the roster write and does not list the
+    // new row. The replay must keep the row the live write added.
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+
+    expect(qc.__getCached()?.sessions.map(row => row.id)).toEqual(['a1', 'extra']);
+    expect(qc.__getCached()?.sessions[1]?.title).toBe('Added live');
+    expect(
+      getActiveSessionsQueryMetadata(qc.getQueryCache().find({ queryKey: QUERY_KEY, exact: true }))
+        .acceptedRevision
+    ).toBe(2);
     expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
   });
 

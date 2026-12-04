@@ -451,17 +451,22 @@ describe.each(['the declined module-scope init', 'the consented re-init'])(
       expect(hasAttachment).toBe(initPath === 'the consented re-init');
     });
 
-    it('replaces the default dedupe and refuses the screen for the storm diagnostic', () => {
+    it('replaces the default dedupe in place and refuses the screen for the storm diagnostic', () => {
       const options = captured.options as {
         integrations: (defaults: Record<string, unknown>[]) => Record<string, unknown>[];
         beforeScreenshot: (event: unknown, hint: unknown) => boolean;
       };
       const defaultDedupe = { name: 'Dedupe', processEvent: () => null };
+      const defaultScreenshot = { name: 'Screenshot', processEvent: () => null };
 
-      const integrations = options.integrations([defaultDedupe]);
-      const dedupes = integrations.filter(integration => integration.name === 'Dedupe');
-      expect(dedupes).toHaveLength(1);
-      expect(dedupes[0]).not.toBe(defaultDedupe);
+      const integrations = options.integrations([defaultDedupe, defaultScreenshot]);
+      const names = integrations.map(integration => integration.name);
+      expect(names.filter(name => name === 'Dedupe')).toHaveLength(1);
+      // Dedupe must stay before the screenshot processor in the default order.
+      expect(names.indexOf('Dedupe')).toBeLessThan(names.indexOf('Screenshot'));
+      expect(integrations.find(integration => integration.name === 'Dedupe')).not.toBe(
+        defaultDedupe
+      );
       expect(options.beforeScreenshot(stormEvent(1), {})).toBe(false);
       expect(options.beforeScreenshot({ message: 'boom' }, {})).toBe(true);
     });

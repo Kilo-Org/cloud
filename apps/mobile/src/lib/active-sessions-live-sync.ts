@@ -95,6 +95,8 @@ export class ActiveSessionsLiveSync {
   private writeCanceledReplacementInFlight = false;
   /** A write gave up waiting for this flight; later writes apply directly. */
   private writeYieldStalled = false;
+  /** Writes applied while the read was already sent, to replay on its result. */
+  private readonly deferredWrites: WriteUpdater[] = [];
   /** Reason counts since the last read start; the storm line's fixed schema. */
   private readonly triggerCounts = new Map<RefreshReason, number>();
   private lastEnrichmentAttemptAt: number | null = null;
@@ -159,6 +161,7 @@ export class ActiveSessionsLiveSync {
     this.writeCanceledReplacementDue = false;
     this.writeCanceledReplacementInFlight = false;
     this.writeYieldStalled = false;
+    this.deferredWrites.length = 0;
     this.systemListenerUnsubscribe?.();
     this.connectionListenerUnsubscribe?.();
     this.releaseRetain?.();
@@ -333,10 +336,14 @@ export class ActiveSessionsLiveSync {
         (settled
           ? this.writeCanceledReplacementInFlight
           : this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS);
+      let deferAfterFetch = false;
       if (yieldToFetch) {
         const completed = await this.waitForFetchCompletionWithin(WRITE_YIELD_MAX_WAIT_MS);
         if (!completed) {
           this.writeYieldStalled = true;
+          // The read was already sent, so its snapshot can predate this write.
+          // Apply now and replay the write over the result when it lands.
+          deferAfterFetch = this.isFetchInFlight;
         }
       } else if (!fetchPaused && !this.writeYieldStalled) {
         if (this.isFetchInFlight) {
@@ -344,9 +351,16 @@ export class ActiveSessionsLiveSync {
           this.unacceptedCancelCount += settled ? 0 : 1;
         }
         await queryClient.cancelQueries({ queryKey, exact: true });
+      } else if (this.isFetchInFlight && !fetchPaused) {
+        // A previous write gave up waiting for this flight; this one applies
+        // now and replays over the snapshot for the same reason.
+        deferAfterFetch = true;
       }
       if (!this.isCurrentAttachment(attachmentEpoch)) {
         return;
+      }
+      if (deferAfterFetch) {
+        this.deferredWrites.push(updater);
       }
       queryClient.setQueryData<CachedActiveSessionsData>(queryKey, current => ({
         sessions: updater(current?.sessions ?? []),
@@ -489,9 +503,11 @@ export class ActiveSessionsLiveSync {
     }
     if (!this.isCurrentAttachment(attachmentEpoch)) {
       this.inFlightReasons = null;
+      this.deferredWrites.length = 0;
       this.notifyFetchCompletion();
       return;
     }
+    this.replayDeferredWrites();
     if (inFlightReasons.has('enrichment')) {
       this.lastEnrichmentAttemptAt = this.now();
     }
@@ -546,6 +562,29 @@ export class ActiveSessionsLiveSync {
       replacements: isReplacement ? 1 : 0,
       reasons,
     });
+  }
+
+  /**
+   * Replay the writes that applied while this read was already sent. Its
+   * snapshot can predate them, so applying them again after the result keeps
+   * the newer socket data without starting another read. Only those writes are
+   * replayed; the rest of the fetched result stays as the server returned it.
+   */
+  private replayDeferredWrites(): void {
+    if (this.deferredWrites.length === 0) {
+      return;
+    }
+    const writes = this.deferredWrites.splice(0);
+    this.options.queryClient.setQueryData<CachedActiveSessionsData>(
+      this.options.queryKey,
+      current => {
+        let sessions = current?.sessions ?? [];
+        for (const updater of writes) {
+          sessions = updater(sessions);
+        }
+        return { sessions };
+      }
+    );
   }
 
   private readInFlightFetchCanceled(): boolean {

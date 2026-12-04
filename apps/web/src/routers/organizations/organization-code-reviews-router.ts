@@ -52,6 +52,7 @@ import {
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
+import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
 import {
   enrollSelectedGitLabProjects,
@@ -1315,6 +1316,62 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           message: 'Failed to patch review configuration',
         });
       }
+    }),
+
+  /**
+   * Sets up or repairs the GitLab webhooks for the repository selection that is
+   * already stored. It accepts no selection, so it cannot change the review
+   * scope or a work grant, and it is available without changing repositories.
+   */
+  reconcileGitLabWebhooks: organizationBillingMutationProcedure
+    .input(OrganizationIdInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const config = await getAgentConfig(input.organizationId, 'code_review', PLATFORM.GITLAB);
+      if (!config) {
+        logExceptInTest('[reconcileGitLabWebhooks] Setup skipped', {
+          reason: 'no_config',
+          owner: 'organization',
+        });
+        return { success: true, webhookSync: null };
+      }
+      const configData = config.config as CodeReviewAgentConfig;
+      // GitLab rows always read as `selected`, including legacy rows stored as
+      // `all`, exactly like getReviewConfig.
+      if (
+        repositoryModeForPlatform(PLATFORM.GITLAB, configData.repository_selection_mode) !==
+        'selected'
+      ) {
+        logExceptInTest('[reconcileGitLabWebhooks] Setup skipped', {
+          reason: 'mode_not_selected',
+          owner: 'organization',
+        });
+        return { success: true, webhookSync: null };
+      }
+      const integration = await getIntegrationForOrganization(
+        input.organizationId,
+        PLATFORM.GITLAB
+      );
+      if (!integration) {
+        logExceptInTest('[reconcileGitLabWebhooks] Setup skipped', {
+          reason: 'no_integration',
+          owner: 'organization',
+        });
+        return { success: true, webhookSync: null };
+      }
+
+      const webhookSync = await reconcileStoredGitLabWebhooks({
+        integration,
+        userId: ctx.user.id,
+        organizationId: input.organizationId,
+        storedSelectedRepositoryIds: configData.selected_repository_ids ?? [],
+        persistConfiguredWebhooks: async updated => {
+          await mutateGitLabMetadata(integration.id, {
+            set: { configured_webhooks: updated },
+          });
+        },
+      });
+
+      return { success: true, webhookSync };
     }),
 
   /**

@@ -33,7 +33,12 @@ test.each([
 ])(
   'serves canonical OAuth resource metadata in $name',
   async ({ env, resource, issuer, stsUrl }) => {
-    jest.replaceProperty(process, 'env', { NODE_ENV: 'test', ...discovery, ...env, STS_URL: stsUrl });
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      ...discovery,
+      ...env,
+      STS_URL: stsUrl,
+    });
     await jest.isolateModulesAsync(async () => {
       const { GET } = await import('./route');
       const response = GET();

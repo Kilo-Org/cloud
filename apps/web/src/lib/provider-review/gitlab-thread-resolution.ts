@@ -168,7 +168,12 @@ export function selectGitLabCandidates(params: {
       rootCommentId: String(note.id),
       path: note.position.new_path || note.position.old_path,
       line: note.position.new_line ?? note.position.old_line ?? null,
-      issueExcerpt: (note.body ?? '').split('\n')[0]?.slice(0, 240) ?? '',
+      issueExcerpt:
+        (note.body ?? '')
+          .split('\n')
+          .find(line => line.trim().length > 0)
+          ?.trim()
+          .slice(0, 240) ?? '',
       rootUpdatedAt: note.updated_at,
     });
   }

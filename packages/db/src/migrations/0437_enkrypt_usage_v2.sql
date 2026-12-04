@@ -1,19 +1,19 @@
 CREATE TABLE "enkrypt_usage_v2" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"charged_microdollars" bigint NOT NULL,
-	"session_numeric_id" bigint NOT NULL,
+	"session_numeric_id" bigint,
 	"id" uuid NOT NULL,
-	"microdollar_usage_id" uuid NOT NULL,
+	"microdollar_usage_id" uuid,
 	"organization_numeric_id" integer NOT NULL,
 	"user_numeric_id" integer NOT NULL,
-	"requested_model_id" integer NOT NULL,
-	"project_id" integer NOT NULL,
-	"enkrypt_credits_cost" real NOT NULL,
-	"latency_ms" integer NOT NULL,
-	"scanned_characters" integer NOT NULL,
+	"requested_model_id" integer,
+	"project_id" integer,
+	"enkrypt_credits_cost" real,
+	"latency_ms" integer,
+	"scanned_characters" integer,
 	"decision_id" smallint NOT NULL,
 	"guardrail_id" smallint NOT NULL,
-	"fired_detector_ids" smallint[] NOT NULL,
+	"fired_detector_ids" smallint[],
 	CONSTRAINT "enkrypt_usage_v2_id_created_at_pk" PRIMARY KEY("id","created_at")
 ) PARTITION BY RANGE ("created_at");
 --> statement-breakpoint

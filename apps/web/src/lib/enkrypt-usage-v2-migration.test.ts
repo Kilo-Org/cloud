@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
 import {
-  ENKRYPT_USAGE_NO_DIMENSION_ID,
   api_kind,
   enkrypt_usage,
   enkrypt_usage_decision,
@@ -16,8 +15,6 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { migrateEnkryptUsage, migrateEnkryptUsageBatch } from './enkrypt-usage-v2-migration';
-
-const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
 async function lookupId(table: 'api_kind' | 'decision' | 'guardrail', value: string) {
   if (table === 'api_kind') {
@@ -168,7 +165,7 @@ describe('migrateEnkryptUsageBatch', () => {
     ]);
   });
 
-  test('maps legacy nulls to defaults and a request without usage to no dimension', async () => {
+  test('copies legacy nulls through and leaves a request without usage with null dimensions', async () => {
     const { user, organization, apiKindId, decisionId } = await setup();
     const inputGuardrailId = await lookupId('guardrail', 'input');
     const requestId = await insertRequest(user.id, { requested_model: null, project_id: null });
@@ -208,36 +205,51 @@ describe('migrateEnkryptUsageBatch', () => {
         decision_id: decisionId,
         charged_microdollars: 5,
       },
+      {
+        id: uuid(4),
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        microdollar_usage_id: requestId,
+        api_kind_id: apiKindId,
+        decision_id: decisionId,
+        charged_microdollars: 5,
+        fired_detector_ids: [],
+      },
     ]);
 
     const result = await migrateEnkryptUsageBatch({ db, readDb: db, after: null });
 
-    expect(result).toMatchObject({ read: 3, moved: 3 });
+    expect(result).toMatchObject({ read: 4, moved: 4 });
     const rows = await db.select().from(enkrypt_usage_v2).orderBy(asc(enkrypt_usage_v2.id));
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(rows[0]).toMatchObject({
       id: uuid(1),
       microdollar_usage_id: requestId,
-      session_numeric_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-      requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-      project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-      enkrypt_credits_cost: 0,
-      latency_ms: 0,
-      scanned_characters: 0,
+      session_numeric_id: null,
+      requested_model_id: null,
+      project_id: null,
+      enkrypt_credits_cost: null,
+      latency_ms: null,
+      scanned_characters: null,
       guardrail_id: inputGuardrailId,
-      fired_detector_ids: [],
+      fired_detector_ids: null,
     });
     expect(rows[1]).toMatchObject({
       id: uuid(2),
-      microdollar_usage_id: NIL_UUID,
-      requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-      project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+      microdollar_usage_id: null,
+      requested_model_id: null,
+      project_id: null,
     });
     expect(rows[1].session_numeric_id).toBeGreaterThan(0);
     expect(rows[2]).toMatchObject({
       id: uuid(3),
-      requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-      project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+      requested_model_id: null,
+      project_id: null,
+    });
+    expect(rows[3]).toMatchObject({
+      id: uuid(4),
+      microdollar_usage_id: requestId,
+      fired_detector_ids: null,
     });
     expect(await legacyIds()).toEqual([]);
   });
@@ -258,18 +270,18 @@ describe('migrateEnkryptUsageBatch', () => {
       id: uuid(1),
       created_at: createdAt,
       charged_microdollars: 10,
-      session_numeric_id: 0,
-      microdollar_usage_id: NIL_UUID,
+      session_numeric_id: null,
+      microdollar_usage_id: null,
       organization_numeric_id: organization.organization_numeric_id,
       user_numeric_id: user.user_numeric_id,
-      requested_model_id: 0,
-      project_id: 0,
-      enkrypt_credits_cost: 0,
+      requested_model_id: null,
+      project_id: null,
+      enkrypt_credits_cost: null,
       latency_ms: 99,
-      scanned_characters: 0,
+      scanned_characters: null,
       decision_id: decisionId,
       guardrail_id: 1,
-      fired_detector_ids: [],
+      fired_detector_ids: null,
     });
 
     const result = await migrateEnkryptUsageBatch({ db, readDb: db, after: null });

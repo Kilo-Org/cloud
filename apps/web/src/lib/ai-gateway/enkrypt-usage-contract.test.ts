@@ -97,7 +97,7 @@ async function ledgerRows(organizationId: string) {
     chargedMicrodollars: row.charged_microdollars,
     addedLatencyMs: row.latency_ms,
     guardrail,
-    detectorsFired: row.fired_detector_ids.map(id => detectorById.get(id)),
+    detectorsFired: row.fired_detector_ids?.map(id => detectorById.get(id)) ?? null,
     scannedCharacters: row.scanned_characters,
   }));
 }
@@ -122,8 +122,8 @@ async function expectWrittenOnceAndReplayedAsDuplicate(usageWrite: EnkryptUsageW
       chargedMicrodollars: charged,
       addedLatencyMs: usageWrite.addedLatencyMs,
       guardrail: usageWrite.guardrail,
-      detectorsFired: usageWrite.detectorsFired ?? [],
-      scannedCharacters: usageWrite.scannedCharacters ?? 0,
+      detectorsFired: usageWrite.detectorsFired ?? null,
+      scannedCharacters: usageWrite.scannedCharacters ?? null,
     },
   ]);
   expect(await organizationMicrodollarsUsed(usageWrite.organizationId)).toBe(charged);

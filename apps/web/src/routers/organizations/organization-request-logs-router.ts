@@ -132,7 +132,8 @@ const firedDetectors = sql<EnkryptDetectorId[]>`array(
   order by ${enkrypt_usage_detector.detector}
 )`;
 
-const hasFiredDetectors = sql`cardinality(${enkrypt_usage_v2.fired_detector_ids}) > 0`;
+/** `fired_detector_ids` is null when none fired. */
+const hasFiredDetectors = sql`coalesce(cardinality(${enkrypt_usage_v2.fired_detector_ids}), 0) > 0`;
 
 function withinEnkryptUsageWindow(startTime: string | undefined) {
   const windowEnd = startTime === undefined ? sql`NOW()` : sql`${startTime}::timestamptz`;

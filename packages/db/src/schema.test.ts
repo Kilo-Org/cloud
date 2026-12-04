@@ -1092,16 +1092,16 @@ describe('database schema', () => {
           microdollar_usage_id: crypto.randomUUID(),
           organization_numeric_id: 987654321,
           user_numeric_id: 987654321,
-          session_numeric_id: schema.ENKRYPT_USAGE_NO_DIMENSION_ID,
-          requested_model_id: schema.ENKRYPT_USAGE_NO_DIMENSION_ID,
-          project_id: schema.ENKRYPT_USAGE_NO_DIMENSION_ID,
+          session_numeric_id: null,
+          requested_model_id: null,
+          project_id: null,
           decision_id: 1,
           guardrail_id: 1,
           charged_microdollars: 100,
           enkrypt_credits_cost: 1,
           latency_ms: 10,
           scanned_characters: 100,
-          fired_detector_ids: [],
+          fired_detector_ids: null,
         };
         await tx
           .insert(schema.enkrypt_usage_v2)
@@ -1132,15 +1132,44 @@ describe('database schema', () => {
     ).rejects.toBe(rollback);
   });
 
-  it('enforces NOT NULL on every Enkrypt usage column', async () => {
+  it('enforces NOT NULL on exactly the required Enkrypt usage columns and accepts NULL on the rest', async () => {
     const columns = await schemaTestDb.db.execute(sql`
       SELECT attname AS name, attnotnull AS not_null
       FROM pg_attribute
       WHERE attrelid = 'public.enkrypt_usage_v2'::regclass AND attnum > 0 AND NOT attisdropped
       ORDER BY attnum
     `);
-    expect(columns.rows.length).toBeGreaterThan(0);
-    expect(columns.rows.filter(column => !column.not_null)).toEqual([]);
+    const notNullColumns = [
+      'id',
+      'created_at',
+      'charged_microdollars',
+      'organization_numeric_id',
+      'user_numeric_id',
+      'decision_id',
+      'guardrail_id',
+    ] as const;
+    const nullableColumns = [
+      'session_numeric_id',
+      'microdollar_usage_id',
+      'requested_model_id',
+      'project_id',
+      'enkrypt_credits_cost',
+      'latency_ms',
+      'scanned_characters',
+      'fired_detector_ids',
+    ] as const;
+    expect(
+      columns.rows
+        .filter(column => column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...notNullColumns].sort());
+    expect(
+      columns.rows
+        .filter(column => !column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...nullableColumns].sort());
 
     const rollback = new Error('rollback Enkrypt NOT NULL fixtures');
     await expect(
@@ -1150,28 +1179,33 @@ describe('database schema', () => {
           microdollar_usage_id: crypto.randomUUID(),
           organization_numeric_id: 987654321,
           user_numeric_id: 987654321,
-          session_numeric_id: schema.ENKRYPT_USAGE_NO_DIMENSION_ID,
-          requested_model_id: schema.ENKRYPT_USAGE_NO_DIMENSION_ID,
-          project_id: schema.ENKRYPT_USAGE_NO_DIMENSION_ID,
+          session_numeric_id: 1,
+          requested_model_id: 1,
+          project_id: 1,
           decision_id: 1,
           guardrail_id: 1,
           charged_microdollars: 100,
           enkrypt_credits_cost: 1,
           latency_ms: 10,
           scanned_characters: 100,
-          fired_detector_ids: [],
+          fired_detector_ids: [1],
         };
-        for (const column of [
-          'microdollar_usage_id',
-          'fired_detector_ids',
-          'guardrail_id',
-        ] as const) {
+        // A NULL `created_at` is rejected earlier, as a row no partition accepts (23514).
+        for (const column of notNullColumns.filter(column => column !== 'created_at')) {
           await expect(
             tx.transaction(nested =>
               nested.insert(schema.enkrypt_usage_v2).values({ ...usage, [column]: null as never })
             )
           ).rejects.toMatchObject({ cause: { code: '23502', column } });
         }
+
+        const nulls = Object.fromEntries(nullableColumns.map(column => [column, null]));
+        await tx.insert(schema.enkrypt_usage_v2).values({ ...usage, ...nulls });
+        const [stored] = await tx
+          .select()
+          .from(schema.enkrypt_usage_v2)
+          .where(eq(schema.enkrypt_usage_v2.id, usage.id));
+        expect(stored).toMatchObject(nulls);
         throw rollback;
       })
     ).rejects.toBe(rollback);

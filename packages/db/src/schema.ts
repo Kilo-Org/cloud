@@ -12454,50 +12454,49 @@ export const enkrypt_usage = pgTable(
 
 export type EnkryptUsage = typeof enkrypt_usage.$inferSelect;
 
-/**
- * The value of a nullable dimension (`project_id`, `session_numeric_id`, `requested_model_id`) of
- * `enkrypt_usage_v2` when there is none. Lookup ids start at 1.
- */
-export const ENKRYPT_USAGE_NO_DIMENSION_ID = 0;
-
 // One row per Enkrypt guardrail call. Monthly range partitions on `created_at`, named
 // `enkrypt_usage_v2_YYYY_MM`, are created by the migration and kept ahead by the
 // `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
 //
-// Every column is NOT NULL, and columns are ordered widest alignment first so rows carry no
-// padding or null bitmap. Ids are logical references without foreign keys, like `usage_hourly`'s:
-// `organization_numeric_id` to `organizations`, `user_numeric_id` to `kilocode_users`,
-// `requested_model_id` to `usage_model`, `project_id` to `usage_project`, `session_numeric_id` to
-// `usage_session`, `decision_id` to `enkrypt_usage_decision` and `guardrail_id` to
-// `enkrypt_usage_guardrail`. `ENKRYPT_USAGE_NO_DIMENSION_ID` stands for a missing dimension.
+// Columns are ordered widest alignment first so rows carry no padding. Null means unknown or
+// absent; a null costs no column space once a row has any. Ids are logical references without
+// foreign keys, like `usage_hourly`'s: `organization_numeric_id` to `organizations`,
+// `user_numeric_id` to `kilocode_users`, `requested_model_id` to `usage_model`, `project_id` to
+// `usage_project`, `session_numeric_id` to `usage_session`, `decision_id` to
+// `enkrypt_usage_decision` and `guardrail_id` to `enkrypt_usage_guardrail`.
 export const enkrypt_usage_v2 = pgTable(
   'enkrypt_usage_v2',
   {
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     charged_microdollars: bigint({ mode: 'number' }).notNull(),
-    session_numeric_id: bigint({ mode: 'number' }).notNull(),
+    // Null when the request had no session id.
+    session_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // The request's `microdollar_usage` id. A request the guardrail blocked has no such row.
-    microdollar_usage_id: uuid().notNull(),
+    // The request's `microdollar_usage` id, which a request the guardrail blocked has no row for.
+    // Null only on migrated rows recorded without one.
+    microdollar_usage_id: uuid(),
     organization_numeric_id: integer().notNull(),
     user_numeric_id: integer().notNull(),
-    requested_model_id: integer().notNull(),
-    project_id: integer().notNull(),
-    // Enkrypt's `X-Enkrypt-Credits-Cost` header; 0 when the call returned none.
-    enkrypt_credits_cost: real().notNull(),
+    // Null when unknown: writes from a gateway that predates it, and migrated rows whose request
+    // has no `microdollar_usage` row.
+    requested_model_id: integer(),
+    // Null when the request had no project id.
+    project_id: integer(),
+    // Enkrypt's `X-Enkrypt-Credits-Cost` header; null when the call returned none.
+    enkrypt_credits_cost: real(),
     // How long this Enkrypt call took, from sending the request until the response was read or the
-    // call failed. 0 on migrated rows that predate the measurement.
-    latency_ms: integer().notNull(),
+    // call failed. Null when not measured.
+    latency_ms: integer(),
     // UTF-16 code units this call sent to Enkrypt: segments no cached verdict covers, packed into
     // one call, with their separators and the headers of split segments. Parts that the verdict
-    // cache covers entirely make no call and have no row.
-    scanned_characters: integer().notNull(),
+    // cache covers entirely make no call and have no row. Null on rows that predate it.
+    scanned_characters: integer(),
     decision_id: smallint().notNull(),
     guardrail_id: smallint().notNull(),
     // `enkrypt_usage_detector` ids of the detectors that fired on this call, blocking or log-only;
-    // empty when none fired or the call failed. A log-only detection is an `allowed` row with
-    // detectors here.
-    fired_detector_ids: smallint().array().notNull(),
+    // null when none fired or the call failed, which is nearly every row. A log-only detection is
+    // an `allowed` row with detectors here.
+    fired_detector_ids: smallint().array(),
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),

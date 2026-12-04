@@ -10,7 +10,6 @@ import {
   ai_gateway_config,
   api_kind,
   auto_model,
-  ENKRYPT_USAGE_NO_DIMENSION_ID,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
@@ -283,18 +282,21 @@ async function listEnkryptIds(
 
 function enkryptRow(
   lookups: EnkryptLookups,
-  overrides: Partial<EnkryptUsageInsert> & { organization_numeric_id: number }
+  overrides: Partial<Omit<EnkryptUsageInsert, 'microdollar_usage_id'>> & {
+    organization_numeric_id: number;
+    microdollar_usage_id?: string;
+  }
 ): EnkryptUsageInsert & { id: string; created_at: string; microdollar_usage_id: string } {
   return {
     id: randomUUID(),
     user_numeric_id: owner.user_numeric_id,
     microdollar_usage_id: randomUUID(),
-    session_numeric_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-    requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-    project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+    session_numeric_id: null,
+    requested_model_id: null,
+    project_id: null,
     decision_id: lookups.decision.allowed,
     guardrail_id: lookups.guardrail.input,
-    fired_detector_ids: [],
+    fired_detector_ids: null,
     enkrypt_credits_cost: 1,
     charged_microdollars: 100,
     latency_ms: 10,
@@ -1123,9 +1125,9 @@ describe('organizations.requestLogs trpc router', () => {
         organization_numeric_id: organization.organization_numeric_id,
         decision_id: lookups.decision.error,
         guardrail_id: lookups.guardrail.input,
-        enkrypt_credits_cost: 0,
+        enkrypt_credits_cost: null,
         charged_microdollars: 0,
-        latency_ms: 0,
+        latency_ms: null,
         created_at: hoursAgo(0.5),
       });
       const blocked = enkryptRow(lookups, {
@@ -1191,7 +1193,7 @@ describe('organizations.requestLogs trpc router', () => {
           fired_detectors: [],
           guardrail: 'input',
           charged_microdollars: 0,
-          latency_ms: 0,
+          latency_ms: null,
         },
         {
           id: blocked.id,
@@ -1225,6 +1227,50 @@ describe('organizations.requestLogs trpc router', () => {
         expect(row).not.toHaveProperty('api_kind');
         expect(row).not.toHaveProperty('added_latency_ms');
       }
+    });
+
+    it('returns a call without a request id, session or requested model with nulls', async () => {
+      const lookups = await enkryptLookups();
+      const withoutRequestId = {
+        ...enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+          created_at: minutesAgo(1),
+        }),
+        microdollar_usage_id: null,
+      };
+      const otherUserWithoutRequestId = {
+        ...enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+          user_numeric_id: member.user_numeric_id,
+          created_at: minutesAgo(2),
+        }),
+        microdollar_usage_id: null,
+      };
+      await db.insert(enkrypt_usage_v2).values([withoutRequestId, otherUserWithoutRequestId]);
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.requestLogs.listEnkryptUsage({
+        organizationId: organization.id,
+      });
+
+      expect(result).toEqual([
+        expect.objectContaining({
+          id: withoutRequestId.id,
+          session_id: null,
+          request_id: null,
+          requested_model: null,
+          outcome: 'allowed',
+          fired_detectors: [],
+        }),
+        expect.objectContaining({
+          id: otherUserWithoutRequestId.id,
+          session_id: null,
+          request_id: null,
+          requested_model: null,
+          outcome: 'allowed',
+          fired_detectors: [],
+        }),
+      ]);
     });
 
     it(`returns at most ${REQUEST_LOGS_LIMIT} calls, newest first`, async () => {
@@ -1313,6 +1359,7 @@ describe('organizations.requestLogs trpc router', () => {
         guardrail_id: lookups.guardrail.output,
         created_at: minutesAgo(4),
       });
+      expect(allowed.fired_detector_ids).toBeNull();
       await db.insert(enkrypt_usage_v2).values([allowed, flagged, blocked, errored]);
 
       await expect(listEnkryptIds({ outcome: 'allowed' })).resolves.toEqual([allowed.id]);
@@ -1359,6 +1406,26 @@ describe('organizations.requestLogs trpc router', () => {
 
       const caller = await createCallerForUser(owner.id);
       for (const requestId of [otherOrgCall.microdollar_usage_id, usage.id]) {
+        await expect(
+          caller.organizations.requestLogs.getEnkryptRequestDetails({
+            organizationId: organization.id,
+            requestId,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+    });
+
+    it('does not return a call without a request id for any request id', async () => {
+      const lookups = await enkryptLookups();
+      await db.insert(enkrypt_usage_v2).values({
+        ...enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+        }),
+        microdollar_usage_id: null,
+      });
+
+      const caller = await createCallerForUser(owner.id);
+      for (const requestId of [randomUUID(), '00000000-0000-0000-0000-000000000000']) {
         await expect(
           caller.organizations.requestLogs.getEnkryptRequestDetails({
             organizationId: organization.id,

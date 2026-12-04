@@ -2,7 +2,6 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import {
-  ENKRYPT_USAGE_NO_DIMENSION_ID,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
@@ -88,7 +87,7 @@ async function firedDetectors(organizationId: string) {
   const rows = await ledger(organizationId);
   const lookup = await db.select().from(enkrypt_usage_detector);
   const detectorById = new Map(lookup.map(row => [row.detector_id, row.detector]));
-  return rows.map(row => row.fired_detector_ids.map(id => detectorById.get(id)));
+  return rows.map(row => row.fired_detector_ids?.map(id => detectorById.get(id)) ?? null);
 }
 
 function writeFor(
@@ -138,7 +137,7 @@ describe('recordEnkryptUsage', () => {
         charged_microdollars: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
         latency_ms: 212,
         scanned_characters: 2_400,
-        fired_detector_ids: [],
+        fired_detector_ids: null,
       },
     ]);
     expect(rows[0].session_numeric_id).toBeGreaterThan(0);
@@ -168,11 +167,11 @@ describe('recordEnkryptUsage', () => {
     });
   });
 
-  it.each<[string, EnkryptUsageRecord['detectorsFired'], string[]]>([
+  it.each<[string, EnkryptUsageRecord['detectorsFired'], string[] | null]>([
     ['a log-only detection', ['pii', 'toxicity'], ['pii', 'toxicity']],
     ['detectors in any order', ['toxicity', 'pii'], ['toxicity', 'pii']],
-    ['no detection', [], []],
-    ['an omitted detection', undefined, []],
+    ['no detection', [], null],
+    ['an omitted detection', undefined, null],
   ])('records the detectors that fired for %s', async (_name, detectorsFired, stored) => {
     const usageRecord = await enkryptUsageRecordForNewOrganization({
       decision: 'allowed',
@@ -417,10 +416,10 @@ describe('recordEnkryptUsage', () => {
     expect(rows).toEqual([
       expect.objectContaining({
         decision: 'error',
-        enkrypt_credits_cost: 0,
+        enkrypt_credits_cost: null,
         charged_microdollars: 0,
         latency_ms: 212,
-        fired_detector_ids: [],
+        fired_detector_ids: null,
       }),
     ]);
     expect(await organizationBalance(organizationId)).toEqual({
@@ -485,15 +484,15 @@ describe('recordEnkryptUsage', () => {
     ).toEqual([]);
   });
 
-  it('stores no detectors for a write with an empty detector list', async () => {
+  it('stores null detectors for a write with an empty detector list', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization();
 
     await recordEnkryptUsageLocally({ ...writeFor(usageRecord), detectorsFired: [] });
 
-    expect(await firedDetectors(usageRecord.organizationId)).toEqual([[]]);
+    expect(await firedDetectors(usageRecord.organizationId)).toEqual([null]);
   });
 
-  it('stores zero sizes, latency and credits for a write that has none', async () => {
+  it('stores null sizes, latency and credits for a write that has none', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization({
       decision: 'error',
       creditsCost: null,
@@ -507,9 +506,9 @@ describe('recordEnkryptUsage', () => {
 
     expect(await ledger(usageRecord.organizationId)).toEqual([
       expect.objectContaining({
-        scanned_characters: 0,
-        latency_ms: 0,
-        enkrypt_credits_cost: 0,
+        scanned_characters: null,
+        latency_ms: null,
+        enkrypt_credits_cost: null,
         charged_microdollars: 0,
       }),
     ]);
@@ -529,7 +528,7 @@ describe('recordEnkryptUsage', () => {
     ]);
   });
 
-  it('stores a missing requested model, project and session as no dimension', async () => {
+  it('stores a missing requested model, project and session as null dimensions', async () => {
     const { requestedModel: _requestedModel, ...withoutModel } =
       await enkryptUsageRecordForNewOrganization({ projectId: null, sessionId: null });
 
@@ -537,17 +536,17 @@ describe('recordEnkryptUsage', () => {
 
     expect(await ledger(withoutModel.organizationId)).toEqual([
       expect.objectContaining({
-        requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        requested_model_id: null,
         requested_model: null,
-        project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        project_id: null,
         project: null,
-        session_numeric_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        session_numeric_id: null,
         session_id: null,
       }),
     ]);
   });
 
-  it('stores an empty requested model, project and session as no dimension', async () => {
+  it('stores an empty requested model, project and session as null dimensions', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization({
       requestedModel: '',
       projectId: '',
@@ -558,9 +557,9 @@ describe('recordEnkryptUsage', () => {
 
     expect(await ledger(usageRecord.organizationId)).toEqual([
       expect.objectContaining({
-        requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-        project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
-        session_numeric_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        requested_model_id: null,
+        project_id: null,
+        session_numeric_id: null,
       }),
     ]);
   });

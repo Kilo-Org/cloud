@@ -98,6 +98,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   nextAuthCookieIsRetired,
+  readBrowserSignInStage,
   utsBrowserSessionServesAccount,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import {
@@ -374,7 +375,9 @@ async function resolveUtsBrowserSession(
     if (!user) return ended('pending');
     // Stage 0: only an internal tester may hold a UTS session. A session whose account left the
     // cohort stops admitting here, before any authority is granted.
-    if (!(await utsBrowserSessionServesAccount(user))) return ended('pending');
+    if (!(await utsBrowserSessionServesAccount(await readBrowserSignInStage(), user))) {
+      return ended('pending');
+    }
     // As for a NextAuth session, the primary decides whether the pepper rotated.
     const pepper =
       fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);

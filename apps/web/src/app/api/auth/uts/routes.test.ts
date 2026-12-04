@@ -362,6 +362,7 @@ describe('UTS browser session routes', () => {
       const response = await start(request);
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get('location')).toBeNull();
       const html = await response.text();

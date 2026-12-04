@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
 import {
+  hasUtsBrowserCookie,
   hasUtsSessionCookie,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -83,8 +84,8 @@ export async function readBrowserSignInStage(): Promise<BrowserSignInStage> {
 
 /** The §6 cohort decision for this browser. */
 export function signInCohort(stage: BrowserSignInStage, input: StageInput): SignInCohortDecision {
-  // A UTS session cookie outranks the stage: a rollback never forces a UTS browser onto NextAuth.
-  if (hasUtsSessionCookie(input.cookieHeader)) {
+  // A UTS browser cookie outranks the stage: a rollback never forces a UTS browser onto NextAuth.
+  if (hasUtsBrowserCookie(input.cookieHeader)) {
     return { kind: 'in', reason: 'uts-cookie' };
   }
   switch (stage.kind) {
@@ -104,6 +105,22 @@ export function signInCohort(stage: BrowserSignInStage, input: StageInput): Sign
     case 'off':
       return { kind: 'out', reason: 'ramp-off' };
   }
+}
+
+/**
+ * Whether a new UTS start may be minted (design §4.1): the ramp decision, or an established UTS
+ * session. A binding, a scoped authority or a `reauth` parameter is only a marker and never
+ * admits; at `off` nobody without a live session starts a new UTS sign-in.
+ */
+export function startIsAdmitted(stage: BrowserSignInStage, input: StageInput): boolean {
+  // Only the UTS-cookie precedence is suppressed; the bucket is still this browser's.
+  const bucket = readSignInBucket(input.cookieHeader, input.bucketHeader ?? null);
+  const decision = signInCohort(stage, {
+    cookieHeader: null,
+    bucketHeader: bucket === null ? null : String(bucket),
+    optIn: input.optIn,
+  });
+  return decision.kind === 'in' || hasUtsSessionCookie(input.cookieHeader);
 }
 
 /** Which page this browser gets. Undecided and refused both keep the NextAuth sign-in. */
@@ -165,35 +182,40 @@ function domainOfEmail(email: string): string | null {
 }
 
 /**
- * Stage 0's internal tester (Igor D393): an allow-listed user id, or a primary email domain of
- * `kilocode.ai`. The primary domain is the stored `email_domain`; the column predates a backfill,
- * so a null falls back to the primary address `google_user_email`.
+ * Stage 0's internal tester (Igor D393): an allow-listed user id, or the verified primary email
+ * address's exact domain `kilocode.ai` (no subdomains). `google_user_email` is the verified
+ * primary address; the registrable `email_domain` column is not used.
  */
 export function accountIsInternalTester(
-  user: Pick<User, 'id' | 'google_user_email' | 'email_domain'>,
+  user: Pick<User, 'id' | 'google_user_email'>,
   allowUserIds: ReadonlySet<string>
 ): boolean {
-  if (allowUserIds.has(user.id)) return true;
-  const domain = user.email_domain?.trim().toLowerCase() ?? domainOfEmail(user.google_user_email);
-  return domain === INTERNAL_EMAIL_DOMAIN;
+  return allowUserIds.has(user.id) || domainOfEmail(user.google_user_email) === INTERNAL_EMAIL_DOMAIN;
 }
 
 /**
- * Whether the current stage restricts a UTS session to internal testers. Read before loading the
- * account, so every other stage pays no extra account read at the callback.
- */
-export async function stageRequiresInternalAccount(): Promise<boolean> {
-  return (await readBrowserSignInStage()).kind === 'internal';
-}
-
-/**
- * Stage 0's read backstop: where the stage is `internal`, only an internal tester may hold a UTS
- * browser session. Every other stage admits any account UTS authenticated.
+ * The read backstop: where the stage is `internal`, only an internal tester may hold a UTS browser
+ * session. Every other stage admits any account UTS authenticated (a rollback never signs out a
+ * UTS browser). The caller reads the stage once and passes it in.
  */
 export async function utsBrowserSessionServesAccount(
-  user: Pick<User, 'id' | 'google_user_email' | 'email_domain'> | null
+  stage: BrowserSignInStage,
+  user: Pick<User, 'id' | 'google_user_email'> | null
 ): Promise<boolean> {
-  const stage = await readBrowserSignInStage();
+  if (stage.kind !== 'internal') return true;
+  return user !== null && accountIsInternalTester(user, await readInternalAllowUserIds());
+}
+
+/**
+ * Whether the callback may publish a new UTS session for this account. `off` and an invalid stage
+ * publish nothing (a rollback stops new UTS issuance); `internal` publishes only for an internal
+ * tester; the percentage stages and `complete` publish for the account UTS authenticated.
+ */
+export async function utsPublicationAdmitsAccount(
+  stage: BrowserSignInStage,
+  user: Pick<User, 'id' | 'google_user_email'> | null
+): Promise<boolean> {
+  if (stage.kind === 'off' || stage.kind === 'invalid') return false;
   if (stage.kind !== 'internal') return true;
   return user !== null && accountIsInternalTester(user, await readInternalAllowUserIds());
 }

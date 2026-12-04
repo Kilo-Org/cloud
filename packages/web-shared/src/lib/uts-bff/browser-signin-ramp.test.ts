@@ -14,8 +14,9 @@ import {
   parseAllowUserIds,
   readBrowserSignInStage,
   signInCohort,
-  stageRequiresInternalAccount,
+  startIsAdmitted,
   utsBrowserSessionServesAccount,
+  utsPublicationAdmitsAccount,
   utsSignInEntry,
 } from './browser-signin-ramp';
 
@@ -57,11 +58,10 @@ afterEach(() => {
 });
 
 const user = (
-  overrides: Partial<Pick<User, 'id' | 'google_user_email' | 'email_domain'>>
-): Pick<User, 'id' | 'google_user_email' | 'email_domain'> => ({
+  overrides: Partial<Pick<User, 'id' | 'google_user_email'>>
+): Pick<User, 'id' | 'google_user_email'> => ({
   id: 'user-1',
   google_user_email: 'person@example.com',
-  email_domain: null,
   ...overrides,
 });
 
@@ -162,17 +162,22 @@ describe('signInCohort', () => {
   });
 
   test('a UTS cookie outranks every stage, including off', () => {
-    const cookie = 'a=b; kilo-web-session=handle; c=d';
-    for (const stage of [
-      { kind: 'off' } as const,
-      { kind: 'internal' } as const,
-      { kind: 'percent', percent: 0 } as const,
-      { kind: 'invalid' } as const,
-    ]) {
-      expect(signInCohort(stage, { cookieHeader: cookie, optIn: false })).toEqual({
-        kind: 'in',
-        reason: 'uts-cookie',
-      });
+    const cookies = [
+      'a=b; kilo-web-session=handle; c=d',
+      'a=b; kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential; c=d',
+    ];
+    for (const cookie of cookies) {
+      for (const stage of [
+        { kind: 'off' } as const,
+        { kind: 'internal' } as const,
+        { kind: 'percent', percent: 0 } as const,
+        { kind: 'invalid' } as const,
+      ]) {
+        expect(signInCohort(stage, { cookieHeader: cookie, optIn: false })).toEqual({
+          kind: 'in',
+          reason: 'uts-cookie',
+        });
+      }
     }
   });
 
@@ -204,21 +209,29 @@ describe('utsSignInEntry', () => {
 });
 
 describe('internal testers', () => {
-  test('a kilocode.ai primary domain or an allow-listed id is internal', () => {
+  test('an exact kilocode.ai primary address or an allow-listed id is internal', () => {
     const allow = parseAllowUserIds({ allowUserIds: ['user-2'] });
-    expect(accountIsInternalTester(user({ email_domain: 'kilocode.ai' }), allow)).toBe(true);
+    expect(
+      accountIsInternalTester(user({ google_user_email: 'someone@kilocode.ai' }), allow)
+    ).toBe(true);
     expect(accountIsInternalTester(user({ id: 'user-2' }), allow)).toBe(true);
     expect(accountIsInternalTester(user({}), allow)).toBe(false);
   });
 
-  test('a null email_domain falls back to the primary address', () => {
+  test('subdomains and lookalikes do not match the exact domain', () => {
     const allow = parseAllowUserIds(undefined);
-    expect(accountIsInternalTester(user({ google_user_email: 'someone@KILOCODE.ai' }), allow)).toBe(
-      true
-    );
-    expect(accountIsInternalTester(user({ google_user_email: 'someone@example.com' }), allow)).toBe(
-      false
-    );
+    for (const email of [
+      'someone@KILOCODE.ai',
+      'someone@sub.kilocode.ai',
+      'someone@kilocode.ai.evil.com',
+      'someone@notkilocode.ai',
+      'someone@kilocode.ai.',
+      'kilocode.ai',
+    ]) {
+      expect(accountIsInternalTester(user({ google_user_email: email }), allow)).toBe(
+        email === 'someone@KILOCODE.ai'
+      );
+    }
   });
 
   test('a malformed allow-list is empty, never thrown', () => {
@@ -229,37 +242,115 @@ describe('internal testers', () => {
 });
 
 describe('utsBrowserSessionServesAccount', () => {
+  const INTERNAL = { kind: 'internal' } as const;
+
   test('at stage internal, a domain tester is admitted even when the payload fails', async () => {
-    flagValue.mockResolvedValue('internal');
     flagPayload.mockResolvedValue(undefined);
-    expect(await utsBrowserSessionServesAccount(user({ email_domain: 'kilocode.ai' }))).toBe(true);
+    expect(
+      await utsBrowserSessionServesAccount(
+        INTERNAL,
+        user({ google_user_email: 'someone@kilocode.ai' })
+      )
+    ).toBe(true);
   });
 
   test('at stage internal, an allow-listed account is admitted', async () => {
-    flagValue.mockResolvedValue('internal');
     flagPayload.mockResolvedValue({ allowUserIds: ['user-1'] });
-    expect(await utsBrowserSessionServesAccount(user({}))).toBe(true);
+    expect(await utsBrowserSessionServesAccount(INTERNAL, user({}))).toBe(true);
   });
 
   test('at stage internal, a non-internal account is refused', async () => {
-    flagValue.mockResolvedValue('internal');
-    expect(await utsBrowserSessionServesAccount(user({}))).toBe(false);
-    expect(await utsBrowserSessionServesAccount(null)).toBe(false);
+    expect(await utsBrowserSessionServesAccount(INTERNAL, user({}))).toBe(false);
+    expect(await utsBrowserSessionServesAccount(INTERNAL, null)).toBe(false);
   });
 
   test('every other stage admits the account without reading the allow-list', async () => {
-    for (const variant of ['off', '10', '100', true]) {
-      flagValue.mockResolvedValue(variant);
+    for (const stage of [
+      { kind: 'off' } as const,
+      { kind: 'percent', percent: 10 } as const,
+      { kind: 'complete' } as const,
+      { kind: 'invalid' } as const,
+    ]) {
       flagPayload.mockClear();
-      expect(await utsBrowserSessionServesAccount(user({}))).toBe(true);
+      expect(await utsBrowserSessionServesAccount(stage, user({}))).toBe(true);
       expect(flagPayload).not.toHaveBeenCalled();
     }
   });
+});
 
-  test('the callback probe matches the stage', async () => {
-    flagValue.mockResolvedValue('internal');
-    await expect(stageRequiresInternalAccount()).resolves.toBe(true);
-    flagValue.mockResolvedValue('10');
-    await expect(stageRequiresInternalAccount()).resolves.toBe(false);
+describe('utsPublicationAdmitsAccount', () => {
+  const internalUser = user({ google_user_email: 'someone@kilocode.ai' });
+
+  test('off and an invalid stage publish no new UTS session, even for an internal tester', async () => {
+    for (const stage of [{ kind: 'off' } as const, { kind: 'invalid' } as const]) {
+      expect(await utsPublicationAdmitsAccount(stage, internalUser)).toBe(false);
+      expect(await utsPublicationAdmitsAccount(stage, null)).toBe(false);
+    }
+  });
+
+  test('internal publishes only for an internal tester', async () => {
+    const stage = { kind: 'internal' } as const;
+    expect(await utsPublicationAdmitsAccount(stage, internalUser)).toBe(true);
+    flagPayload.mockResolvedValue({ allowUserIds: ['user-1'] });
+    expect(await utsPublicationAdmitsAccount(stage, user({}))).toBe(true);
+    flagPayload.mockResolvedValue(undefined);
+    expect(await utsPublicationAdmitsAccount(stage, user({}))).toBe(false);
+    expect(await utsPublicationAdmitsAccount(stage, null)).toBe(false);
+  });
+
+  test('percentage stages and complete publish for the account UTS authenticated', async () => {
+    for (const stage of [
+      { kind: 'percent', percent: 10 } as const,
+      { kind: 'complete' } as const,
+    ]) {
+      expect(await utsPublicationAdmitsAccount(stage, user({}))).toBe(true);
+    }
+  });
+});
+
+describe('startIsAdmitted', () => {
+  const session = (name: string) => `a=b; ${name}=credential; c=d`;
+  const marker =
+    'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding; ' +
+    'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
+
+  test('at off, markers never admit and only an established session does', () => {
+    const stage = { kind: 'off' } as const;
+    expect(
+      startIsAdmitted(stage, { cookieHeader: marker, optIn: false })
+    ).toBe(false);
+    expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).toBe(false);
+    expect(startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })).toBe(
+      true
+    );
+  });
+
+  test('at internal, the opt-in or an established session admits', () => {
+    const stage = { kind: 'internal' } as const;
+    expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
+    expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).toBe(true);
+    expect(startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })).toBe(
+      true
+    );
+  });
+
+  test('a percentage stage admits its cohort, not an out-of-cohort marker', () => {
+    const stage = { kind: 'percent', percent: 10 } as const;
+    expect(
+      startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false })
+    ).toBe(true);
+    expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
+    expect(
+      startIsAdmitted(stage, {
+        cookieHeader: `${marker}; kilo-signin-bucket=50`,
+        optIn: false,
+      })
+    ).toBe(false);
+    expect(
+      startIsAdmitted(stage, {
+        cookieHeader: `${marker}; kilo-web-session=credential`,
+        optIn: false,
+      })
+    ).toBe(true);
   });
 });

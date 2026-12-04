@@ -94,6 +94,7 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
       <UtsSignInButton
         callbackPath={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
         internal={entry.internal}
+        sso={hint?.sso ?? true}
         domain={hint?.domain ?? null}
       >
         {reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}

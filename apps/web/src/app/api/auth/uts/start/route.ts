@@ -13,15 +13,13 @@ import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-sign
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import {
   readBrowserSignInStage,
-  signInCohort,
+  startIsAdmitted,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   browserReservationIsLive,
   createBrowserBinding,
-  hasBrowserBinding,
-  hasScopedBrowserAuthority,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
@@ -98,7 +96,9 @@ function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Resp
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer',
+        // `same-origin` keeps the form POST's `Origin` at the app origin; `no-referrer` makes
+        // Chromium send `Origin: null`, which the login-CSRF gate refuses.
+        'Referrer-Policy': 'same-origin',
       },
     }
   );
@@ -115,9 +115,10 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
 
 /**
  * The ramp's admission (design §4.1): a start is minted only for a browser the ramp serves, or
- * one that already carries a browser binding/scoped authority (a recovery, reauth or mid-flow
- * start). A 404 is today's "not selected" answer; an invalid stage answers 503 so the page and
- * the start route disagree by retry rather than by a dead end.
+ * one that already holds an established UTS session (a reauth of a live session). A binding or a
+ * scoped authority cookie is a marker, not a session, and never admits a new UTS start: at
+ * `off`/unavailable no new UTS issuance happens for anyone without a live session. A 404 is
+ * today's "not selected" answer; an invalid stage answers 503.
  */
 async function admissionRefusal(request: NextRequest): Promise<Response | null> {
   const stage = await readBrowserSignInStage();
@@ -128,17 +129,12 @@ async function admissionRefusal(request: NextRequest): Promise<Response | null> 
     });
   }
   const params = request.nextUrl.searchParams;
-  const cookieHeader = request.headers.get('cookie');
-  const cohort = signInCohort(stage, {
-    cookieHeader,
+  const admitted = startIsAdmitted(stage, {
+    cookieHeader: request.headers.get('cookie'),
     bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
     optIn: single(params, 'entry') === 'internal',
   });
-  const carriesAuthority =
-    hasBrowserBinding(cookieHeader) ||
-    hasScopedBrowserAuthority(cookieHeader) ||
-    params.getAll('reauth').length > 0;
-  return cohort.kind === 'in' || carriesAuthority ? null : browserSessionResponse({ status: 404 });
+  return admitted ? null : browserSessionResponse({ status: 404 });
 }
 
 /**

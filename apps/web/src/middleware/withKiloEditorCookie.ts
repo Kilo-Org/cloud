@@ -7,7 +7,9 @@ export const withKiloEditorCookie: MiddlewareFactory = (nextMiddleware: NextMidd
   return async (request: NextRequestWithAuth, nextFetchEvent: NextFetchEvent) => {
     const result = await nextMiddleware(request, nextFetchEvent);
     const source = request.nextUrl.searchParams.get('source');
-    if (source && result) {
+    // The UTS start route answers HEAD/prefetch/Continue/refused starts with zero writes; an
+    // editor `source` query must not make it set a cookie on those state-free responses.
+    if (source && result && request.nextUrl.pathname !== '/api/auth/uts/start') {
       // Wrap in NextResponse if needed so we can use the cookie API
       const response =
         result instanceof NextResponse ? result : NextResponse.next({ headers: result.headers });

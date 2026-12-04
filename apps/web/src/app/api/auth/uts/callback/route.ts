@@ -9,8 +9,8 @@ import {
   nextAuthSessionCookieWrite,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
-  stageRequiresInternalAccount,
-  utsBrowserSessionServesAccount,
+  readBrowserSignInStage,
+  utsPublicationAdmitsAccount,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { runAfterResponse } from '@/lib/after-response';
@@ -204,10 +204,10 @@ export async function GET(request: NextRequest): Promise<Response> {
       // published and sent back to the sign-in page. No UTS cookie is set, so a NextAuth cookie the
       // browser already had is untouched and nobody is signed out.
       let endedByStage: Response | null = null;
-      if (
-        (await stageRequiresInternalAccount()) &&
-        !(await utsBrowserSessionServesAccount((await findUserById(outcome.userId)) ?? null))
-      ) {
+      const stage = await readBrowserSignInStage();
+      const stageAccount =
+        stage.kind === 'internal' ? ((await findUserById(outcome.userId)) ?? null) : null;
+      if (!(await utsPublicationAdmitsAccount(stage, stageAccount))) {
         let endFailure: unknown = undefined;
         if (credential !== undefined) {
           try {

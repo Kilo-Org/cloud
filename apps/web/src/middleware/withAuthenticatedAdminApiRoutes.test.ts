@@ -330,6 +330,17 @@ describe('withAuthenticatedAdminApiRoutes', () => {
     }
   );
 
+  it('leaves the admin API to the handler where the browser holds only a scoped authority', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const environment = utsBrowserSessionEnvironment();
+    if (environment === null) throw new Error('expected a serving deployment');
+    const prefix = environment === 'development' ? '' : '__Host-';
+    const scoped = `${prefix}kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential`;
+    const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous', scoped);
+    expect(anonymous.result.status).toBe(200);
+    expect(anonymous.nextMiddleware).toHaveBeenCalledTimes(1);
+  });
+
   it('still applies the NextAuth admin check to a browser without a UTS session', async () => {
     process.env.UTS_BROWSER_SESSIONS = 'on';
     const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous');

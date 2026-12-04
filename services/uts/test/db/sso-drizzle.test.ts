@@ -3,6 +3,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type OrganizationAuthorityHoldRequest,
+  type SelectedOrganizationMobileCurrentRequest,
 } from '@kilocode/uts-contracts';
 import type { Client } from 'pg';
 import { expect, it } from 'vitest';
@@ -274,7 +275,9 @@ it('matches mobile current against active, row-locked and removed membership', a
       { waitUntil: promise => { cleanup.push(promise); } }
     );
     if (!readCurrent) throw new Error('Loopback identity store binding not ready');
-    const request = { grantId, subject, clientId: KILO_MOBILE_CLIENT_ID, scope, organizationId: orgId };
+    const request: SelectedOrganizationMobileCurrentRequest = {
+      grantId, subject, clientId: KILO_MOBILE_CLIENT_ID, scope, organizationId: orgId,
+    };
     const legacyCurrent = async () => (await legacy.query<{ current: boolean }>(
       'select uts.selected_org_mobile_grant_is_current($1,$2,$3,$4,$5) as current',
       [subject, grantId, KILO_MOBILE_CLIENT_ID, orgId, scope]

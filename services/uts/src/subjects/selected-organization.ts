@@ -2,16 +2,17 @@ import type { SelectedOrganizationMobileCurrentRequest } from '@kilocode/uts-con
 import { and, eq, sql } from 'drizzle-orm';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { deviceSessions, refreshGrants } from '../db/schema';
-import type { Env } from '../env';
-import { identityStoreBinding } from '../grants/binding';
 import { selectedOrgSsoIsCurrent } from './selected-sso';
 
-export function selectedOrganizationMobileCurrent(env: Pick<Env, 'IDENTITY_STORE'>, ctx: WaitUntil) {
-  const binding = identityStoreBinding(env);
-  if (binding.kind !== 'ready') return undefined;
+export function selectedOrganizationMobileCurrent(
+  env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
+  ctx: WaitUntil
+) {
+  const connectionString = env.IDENTITY_STORE?.connectionString;
+  if (connectionString === undefined) return undefined;
   return async (request: SelectedOrganizationMobileCurrentRequest) => {
     const { subject, grantId, clientId, organizationId, scope } = request;
-    return withIdentityStore(binding.connectionString, ctx, store =>
+    return withIdentityStore(connectionString, ctx, store =>
       store.transaction(async tx => {
         const [source] = await tx
           .select({

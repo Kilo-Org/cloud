@@ -97,6 +97,7 @@ describe('EnkryptUsageWriteSchema', () => {
   test.each([
     ['null', null],
     ['a number', 7],
+    ['a value longer than the model dictionary holds', 'm'.repeat(257)],
   ])('rejects %s as requestedModel', (_label, requestedModel) => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ requestedModel })).success).toBe(false);
   });

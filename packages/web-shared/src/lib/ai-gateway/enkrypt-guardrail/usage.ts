@@ -32,10 +32,11 @@ import {
   unexpectedRejection,
   type PublicationOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
-import type {
-  EnkryptUsageWrite,
-  EnkryptUsageWriteInput,
-  EnkryptUsageWriteResponse,
+import {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
+  type EnkryptUsageWrite,
+  type EnkryptUsageWriteInput,
+  type EnkryptUsageWriteResponse,
 } from '@kilocode/usage-contracts';
 
 /**
@@ -92,10 +93,12 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
  * callers must defer it with `after()`.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
-  const { guardrail = 'input', detectorsFired = [], ...call } = usageRecord;
+  const { guardrail = 'input', detectorsFired = [], requestedModel, ...call } = usageRecord;
   const [firstDetector, ...otherDetectors] = detectorsFired;
+  const model = boundedRequestedModel(requestedModel);
   const usageWrite: EnkryptUsageWriteInput = {
     ...call,
+    ...(model ? { requestedModel: model } : {}),
     // Input calls and calls without a detection omit these fields, so a web app deployed before
     // them still accepts the write.
     ...(guardrail === 'output' ? { guardrail } : {}),
@@ -115,6 +118,17 @@ export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promi
   }
   if (isUSRegion() && (await recordEnkryptUsageInPrimaryRegion(usageWrite))) return;
   await recordEnkryptUsageLocally({ ...usageWrite, guardrail });
+}
+
+/**
+ * The client's model id, taken from the request body before the model is validated, so it can be
+ * arbitrarily long or hold NUL bytes, which PostgreSQL text rejects. Bounding it before publishing
+ * keeps the write under the usage ingress size limit.
+ */
+function boundedRequestedModel(requestedModel: string): string | undefined {
+  return (
+    requestedModel.replaceAll('\0', '').slice(0, ENKRYPT_REQUESTED_MODEL_MAX_LENGTH) || undefined
+  );
 }
 
 const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
@@ -192,7 +206,7 @@ async function detectorIds(
 }
 
 /** `usage_model` and `usage_project` values are capped like the `usage_hourly` rollup caps them. */
-const USAGE_DIMENSION_MAX_LENGTH = 256;
+const USAGE_DIMENSION_MAX_LENGTH = ENKRYPT_REQUESTED_MODEL_MAX_LENGTH;
 /** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
 const USAGE_SESSION_MAX_LENGTH = 500;
 

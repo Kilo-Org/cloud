@@ -43,8 +43,9 @@ function printUsage(): void {
   console.log(`Usage: pnpm dev:seed usage:usage-rows ${usage}`);
   console.log('');
   console.log('Fills the usage screens for one fake account by writing hourly usage rollup');
-  console.log('rows (usage_hourly) straight into the local database, the table the usage');
-  console.log('dashboard reads. No warehouse, cron or gateway traffic is involved.');
+  console.log('rows (usage_hourly) straight into the local database, then builds the daily');
+  console.log('rollup (usage_daily) from them, the tables the usage dashboard and the');
+  console.log('leaderboards read. No warehouse, cron or gateway traffic is involved.');
   console.log('');
   console.log('It also creates the two organizations the organization screens need:');
   console.log(`  - ${OWNER_ORGANIZATION_NAME}: the caller owns it and it is a sales demo, so`);
@@ -57,6 +58,8 @@ function printUsage(): void {
   console.log('hour is recorded in usage_hourly_hours, hours without usage included, so the');
   console.log('dashboard treats the whole range as covered. Usage rows exist only for the last');
   console.log('--days days. The usage-hourly-rollup cron never rebuilds a recorded hour.');
+  console.log('Every day with all 24 hours recorded is then rebuilt into usage_daily and');
+  console.log('recorded in usage_daily_days.');
   console.log('Rerunning replaces the rows of these accounts instead of adding to them.');
   console.log('');
   console.log('Options:');
@@ -619,7 +622,11 @@ function generateRows(input: {
   return rows;
 }
 
-/** Same naming and `+00` bounds as migration 0398 and `provisionUsageHourlyPartitions`. */
+/**
+ * The `usage_hourly` and `usage_daily` partitions of every month in the range,
+ * with the naming and bounds of `provisionUsageHourlyPartitions` and
+ * `provisionUsageDailyPartitions` in apps/web/src/lib/usage-partitions.ts.
+ */
 async function ensureMonthlyPartitions(fromMs: number, toMs: number): Promise<number> {
   const db = getSeedDb();
   const first = new Date(fromMs);
@@ -630,16 +637,113 @@ async function ensureMonthlyPartitions(fromMs: number, toMs: number): Promise<nu
   while (month <= lastMonth) {
     const start = new Date(month);
     const next = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
-    const name = `usage_hourly_${start.toISOString().slice(0, 7).replace('-', '_')}`;
+    const suffix = start.toISOString().slice(0, 7).replace('-', '_');
     await db.execute(
       sql.raw(
-        `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start.toISOString()}') TO ('${next.toISOString()}')`
+        `CREATE TABLE IF NOT EXISTS "public"."usage_hourly_${suffix}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start.toISOString()}') TO ('${next.toISOString()}')`
       )
     );
-    count += 1;
+    await db.execute(
+      sql.raw(
+        `CREATE TABLE IF NOT EXISTS "public"."usage_daily_${suffix}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.toISOString().slice(0, 10)}') TO ('${next.toISOString().slice(0, 10)}')`
+      )
+    );
+    count += 2;
     month = next.getTime();
   }
   return count;
+}
+
+// Mirrors `DIMENSIONS` and `MEASURES` in apps/web/src/lib/usage-daily-rollup.ts.
+const DAILY_DIMENSIONS = sql.raw(
+  [
+    'user_numeric_id',
+    'organization_numeric_id',
+    'model_id',
+    'requested_model_id',
+    'auto_model_id',
+    'provider_id',
+    'inference_provider_id',
+    'feature_id',
+    'mode_id',
+    'project_id',
+    'is_user_byok',
+    'is_free',
+  ].join(', ')
+);
+const DAILY_MEASURES = [
+  'input_tokens',
+  'output_tokens',
+  'cache_write_tokens',
+  'cache_hit_tokens',
+  'cost_microdollars',
+  'market_cost_microdollars',
+  'latency_ms_sum',
+  'generation_time_ms_sum',
+  'request_count',
+  'error_count',
+  'cancelled_count',
+  'latency_count',
+  'generation_time_count',
+];
+
+/**
+ * Builds `usage_daily` for the UTC days in `[fromDay, toDay)` that have all 24
+ * hours recorded and are not built from their latest hours yet, as
+ * `usageDailyDaysToBuild` and `rebuildUsageDailyDay` in
+ * apps/web/src/lib/usage-daily-rollup.ts do: each day's rows are replaced with
+ * the sums of its `usage_hourly` rows and the day is recorded in
+ * `usage_daily_days`, in one transaction. Returns the number of days built.
+ */
+async function buildUsageDailyDays(fromDay: string, toDay: string): Promise<number> {
+  const db = getSeedDb();
+  const toBuild = await db.execute<{ day: string }>(sql`
+    SELECT to_char(hours.day, 'YYYY-MM-DD') AS day
+    FROM (
+      SELECT (hour AT TIME ZONE 'UTC')::date AS day, count(*) AS hours, max(built_at) AS built_at
+      FROM usage_hourly_hours
+      WHERE hour >= ${fromDay}::date::timestamp AT TIME ZONE 'UTC'
+        AND hour < ${toDay}::date::timestamp AT TIME ZONE 'UTC'
+      GROUP BY 1
+    ) AS hours
+    LEFT JOIN usage_daily_days AS days ON days.day = hours.day
+    WHERE hours.hours = 24
+      AND (days.day IS NULL OR days.hours_built_at < hours.built_at)
+    ORDER BY hours.day
+  `);
+  const measureColumns = sql.raw(DAILY_MEASURES.join(', '));
+  const measureSums = sql.raw(DAILY_MEASURES.map(name => `sum(${name})`).join(', '));
+  for (const { day } of toBuild.rows) {
+    await db.transaction(async tx => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`
+      );
+      await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
+      await tx.execute(sql`
+        WITH inserted AS (
+          INSERT INTO usage_daily (day, ${DAILY_DIMENSIONS}, ${measureColumns})
+          SELECT ${day}::date, ${DAILY_DIMENSIONS}, ${measureSums}
+          FROM usage_hourly
+          WHERE hour >= ${day}::date::timestamp AT TIME ZONE 'UTC'
+            AND hour < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
+          GROUP BY ${DAILY_DIMENSIONS}
+          RETURNING 1
+        ),
+        hours AS (
+          SELECT max(built_at) AS built_at
+          FROM usage_hourly_hours
+          WHERE hour >= ${day}::date::timestamp AT TIME ZONE 'UTC'
+            AND hour < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
+        )
+        INSERT INTO usage_daily_days (day, rows, hours_built_at)
+        SELECT ${day}::date, (SELECT count(*) FROM inserted), hours.built_at
+        FROM hours
+        ON CONFLICT (day) DO UPDATE
+          SET rows = excluded.rows, hours_built_at = excluded.hours_built_at, built_at = now()
+      `);
+    });
+  }
+  return toBuild.rows.length;
 }
 
 async function upsertOrganization(input: {
@@ -901,11 +1005,19 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     SELECT count(*)::text AS count FROM inserted
   `);
   const hoursRecorded = Number(recorded.rows[0]?.count ?? 0);
+  // The leaderboards and the usage dashboard read whole days from usage_daily.
+  const daysBuilt = await buildUsageDailyDays(
+    rangeStart.slice(0, 10),
+    new Date(lastHourMs + HOUR_MS).toISOString().slice(0, 10)
+  );
 
   console.log('This fixture represents: an account that has spent credits over the past');
   console.log(`${days} days, owns a sales-demo organization, and belongs to another as a member.`);
   console.log(
     `Rollup rows: ${rows.length} (usage from ${new Date(usageFromMs).toISOString()}); hours ${rangeStart} to ${rangeEnd} are recorded as built.`
+  );
+  console.log(
+    `usage_daily: ${daysBuilt} days rebuilt from usage_hourly; every day with all 24 hours recorded is built.`
   );
   console.log(
     'Note: the usage-hourly-rollup cron skips recorded hours, so it will not rebuild them.'
@@ -921,6 +1033,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     memberUserId,
     usageHourlyRows: rows.length,
     hoursRecorded,
+    usageDailyDaysBuilt: daysBuilt,
     partitions,
     rangeStart,
     rangeEnd,

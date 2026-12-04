@@ -351,8 +351,9 @@ export class InfisicalClient {
         throw unreachableFor(response, 'lease revoke');
       }
       if (!response.ok) {
-        // A redirect or error answer is never a revocation: drop its body unread.
-        await response.body?.cancel();
+        // A redirect or error answer is never a revocation: drop its body unread. Cancellation is
+        // best-effort, so a rejecting cancel cannot hide the status (and its Retry-After).
+        await response.body?.cancel().catch(() => undefined);
         throw unreachableFor(response, 'lease revoke');
       }
       const parsed = LeaseRevokedSchema.safeParse(await response.json().catch(() => null));

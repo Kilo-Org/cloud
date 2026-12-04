@@ -126,4 +126,27 @@ describe('InfisicalClient redirects', () => {
     expect(calls.every(call => call.redirect === 'manual')).toBe(true);
     expect(calls.every(call => call.url.origin === 'https://manager.sts-test.invalid')).toBe(true);
   });
+
+  it('keeps the typed failure and Retry-After when cancelling the error body rejects', async () => {
+    const unreadable = new Response(
+      new ReadableStream({
+        cancel() {
+          throw new Error('cancel failed');
+        },
+      }),
+      { status: 429, headers: { 'retry-after': '3' } }
+    );
+    const calls = standInStep(() => unreadable);
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
+    expect(
+      await client.revokeLease({ name: 'replica-read', path: '/admin/replica' }, 'lease-1')
+    ).toEqual({
+      status: 'unreachable',
+      detail: 'manager lease revoke failed with status 429',
+      retryAfterMs: 3000,
+    });
+    expect(calls.every(call => call.redirect === 'manual')).toBe(true);
+    expect(calls.every(call => call.url.origin === 'https://manager.sts-test.invalid')).toBe(true);
+  });
 });

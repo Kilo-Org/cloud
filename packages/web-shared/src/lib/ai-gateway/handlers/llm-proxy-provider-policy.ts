@@ -30,7 +30,10 @@ import {
   isInferenceProviderUserByok,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { isVercelUserByokProviderAllowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  isVercelUserByokProviderAllowed,
+  normalizeInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
   allowedInferenceProviders,
@@ -398,7 +401,17 @@ export async function resolveProviderAndPolicy(
       // and name the providers that could serve the model instead.
       const { effectiveProviderConfig } = await getAccessCheck();
       const routingProvider = effectiveProviderConfig ?? request.body.provider;
-      if (remainingOnlyProviders(routingProvider?.only, kiloIgnoredProviders)?.length === 0) {
+      // Without an organization allow-list, the request's own `ignore` is not folded into `only`.
+      // An endpoint such as `deepinfra/turbo` leaves the provider's other endpoints eligible.
+      const requestIgnored = (routingProvider?.ignore ?? [])
+        .filter(provider => !provider.includes('/'))
+        .map(provider => normalizeInferenceProviderId(provider))
+        .filter(provider => !kiloIgnoredProviders.includes(provider));
+      const requestRemaining = remainingOnlyProviders(routingProvider?.only, requestIgnored);
+      if (
+        requestRemaining?.length &&
+        remainingOnlyProviders(requestRemaining, kiloIgnoredProviders)?.length === 0
+      ) {
         return poolRouted
           ? efficientPoolBlockedResponse()
           : inferenceProvidersNotAllowedResponse(

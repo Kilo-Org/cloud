@@ -3030,6 +3030,64 @@ describe('POST /api/v1/chat/completions request handling', () => {
         expect(response.status).toBe(200);
       });
 
+      it('refuses a request whose own ignore list leaves only providers Kilo ignores', async () => {
+        mockedGetProviderSlugsForModel.mockResolvedValueOnce(
+          new Set(['openai', 'amazon-bedrock', 'azure'])
+        );
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['amazon-bedrock', 'openai'], ignore: ['openai'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toMatchObject({
+          message:
+            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+        });
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it('does not read an ignored endpoint as the whole provider', async () => {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['amazon-bedrock', 'azure'], ignore: ['azure/eu'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+      });
+
+      it('leaves a request whose own ignore list leaves no provider to the upstream', async () => {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['openai'], ignore: ['openai'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+      });
+
       it('serves the model on the caller’s own key', async () => {
         allowOnly(['amazon-bedrock']);
         mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);

@@ -119,7 +119,7 @@ describe('fetchModelsForProvider', () => {
     );
   });
 
-  it('drops latest aliases whose updated_at is null instead of failing the parse', async () => {
+  it('parses a provider list with null-updated_at latest aliases and drops them', async () => {
     jest
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(Response.json(providerModelsWithLatestAliases));

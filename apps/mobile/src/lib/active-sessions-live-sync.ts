@@ -42,6 +42,14 @@ const MAX_UNACCEPTED_CANCELS = 2;
  * reconnect, stay quiet.
  */
 const REFRESH_STORM_MIN_TRIGGERS = 3;
+/**
+ * How long a socket write waits for the replacement it must not restart. A
+ * paused query (offline `networkMode`) never settles, and a retrying one can
+ * back off for seconds, so the queue must not sit behind it: past this the
+ * write applies to the cache and the replacement lands over it (the status
+ * merge keeps a dated event from beating a newer fetched row).
+ */
+const WRITE_YIELD_MAX_WAIT_MS = 1_000;
 type LiveSyncReason = 'enrichment' | 'cli-connected' | 'cli-disconnected' | 'reconnect' | 'manual';
 /**
  * `reconcile` is not a refresh trigger of its own: it records that this scope
@@ -85,6 +93,8 @@ export class ActiveSessionsLiveSync {
   private writeCanceledReplacementDue = false;
   /** The read in flight replaced a write-canceled read, so a write must yield. */
   private writeCanceledReplacementInFlight = false;
+  /** A write gave up waiting for this flight; later writes apply directly. */
+  private writeYieldStalled = false;
   /** Reason counts since the last read start; the storm line's fixed schema. */
   private readonly triggerCounts = new Map<RefreshReason, number>();
   private lastEnrichmentAttemptAt: number | null = null;
@@ -148,6 +158,7 @@ export class ActiveSessionsLiveSync {
     this.replacementDue = false;
     this.writeCanceledReplacementDue = false;
     this.writeCanceledReplacementInFlight = false;
+    this.writeYieldStalled = false;
     this.systemListenerUnsubscribe?.();
     this.connectionListenerUnsubscribe?.();
     this.releaseRetain?.();
@@ -225,6 +236,46 @@ export class ActiveSessionsLiveSync {
     }
   }
 
+  /** True while the in-flight read is paused, for example on an offline device. */
+  private isFetchPaused(): boolean {
+    if (!this.isFetchInFlight) {
+      return false;
+    }
+    return this.options.queryClient.getQueryState(this.options.queryKey)?.fetchStatus === 'paused';
+  }
+
+  /**
+   * Wait for the in-flight read to settle, but not longer than `timeoutMs`.
+   * False means the bound expired and the caller must apply its write anyway.
+   */
+  private waitForFetchCompletionWithin(timeoutMs: number): Promise<boolean> {
+    if (!this.isFetchInFlight) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>(resolve => {
+      let settled = false;
+      const finish = (completed: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(completed);
+      };
+      const waiter = (): void => {
+        clearTimeout(timer);
+        finish(true);
+      };
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        const index = this.fetchCompletionWaiters.indexOf(waiter);
+        if (index !== -1) {
+          this.fetchCompletionWaiters.splice(index, 1);
+        }
+        finish(false);
+      }, timeoutMs);
+      this.fetchCompletionWaiters.push(waiter);
+    });
+  }
+
   getPendingReasons(): Set<RefreshReason> {
     return new Set(this.pendingReasons);
   }
@@ -261,6 +312,14 @@ export class ActiveSessionsLiveSync {
         return;
       }
       const settled = hasActiveSessionsServerOutcome(queryClient, queryKey);
+      // A paused query never settles until the device is online again, and a
+      // retrying one can back off for seconds. Either way the write queue must
+      // not sit behind it, or live writes stop applying while socket events keep
+      // arriving. A paused read has not sent its request, so the write lands now
+      // and the read starts after it; a write that times out lands now and the
+      // replacement lands over it (the status merge keeps a dated event from
+      // beating a newer fetched row).
+      const fetchPaused = this.isFetchPaused();
       // The scope never reached a server outcome and this write already spent
       // its share of cancels, or this read is the one replacement a storm
       // already collapsed into: let the in-flight attempt land, then apply this
@@ -269,12 +328,17 @@ export class ActiveSessionsLiveSync {
       // read per write again.
       const yieldToFetch =
         this.isFetchInFlight &&
+        !fetchPaused &&
+        !this.writeYieldStalled &&
         (settled
           ? this.writeCanceledReplacementInFlight
           : this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS);
       if (yieldToFetch) {
-        await this.getFetchCompletion();
-      } else {
+        const completed = await this.waitForFetchCompletionWithin(WRITE_YIELD_MAX_WAIT_MS);
+        if (!completed) {
+          this.writeYieldStalled = true;
+        }
+      } else if (!fetchPaused && !this.writeYieldStalled) {
         if (this.isFetchInFlight) {
           this.inFlightFetchCanceled = true;
           this.unacceptedCancelCount += settled ? 0 : 1;
@@ -396,6 +460,7 @@ export class ActiveSessionsLiveSync {
     this.writeCanceledReplacementInFlight = this.writeCanceledReplacementDue;
     this.replacementDue = false;
     this.writeCanceledReplacementDue = false;
+    this.writeYieldStalled = false;
     const inFlightReasons = new Set(this.pendingReasons);
     this.inFlightReasons = inFlightReasons;
     const { queryClient, queryKey, queryFn } = this.options;

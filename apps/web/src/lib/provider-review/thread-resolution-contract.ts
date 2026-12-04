@@ -42,8 +42,10 @@ export type ThreadResolutionManifestParseResult =
 /**
  * Parse the final marker in an assistant response. The marker may span lines so
  * a reviewer can write readable evidence; the last complete marker wins when a
- * response mentions the protocol more than once. Output is capped before JSON
- * parsing so a malformed or hostile response cannot grow unbounded.
+ * response mentions the protocol more than once. The close is the first `-->`
+ * after the marker's prefix, so a following analytics or Council marker is
+ * never folded into the JSON. Output is capped before JSON parsing so a
+ * malformed or hostile response cannot grow unbounded.
  */
 export function parseThreadResolutionManifest(
   sourceText: string | null | undefined
@@ -54,8 +56,8 @@ export function parseThreadResolutionManifest(
   if (start < 0) return { status: 'absent' };
 
   const contentStart = start + THREAD_RESOLUTION_MARKER_PREFIX.length;
-  const end = sourceText.lastIndexOf(THREAD_RESOLUTION_MARKER_SUFFIX);
-  if (end < contentStart) return { status: 'invalid' };
+  const end = sourceText.indexOf(THREAD_RESOLUTION_MARKER_SUFFIX, contentStart);
+  if (end < 0) return { status: 'invalid' };
   if (end - contentStart > THREAD_RESOLUTION_MAX_MANIFEST_BYTES) return { status: 'invalid' };
 
   let parsed: unknown;

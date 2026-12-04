@@ -369,7 +369,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
         disableReviewMd: cfg.disable_review_md ?? true,
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
-        autoResolveFixedThreads: cfg.auto_resolve_fixed_threads ?? false,
+        autoResolveFixedThreads:
+          typeof cfg.auto_resolve_fixed_threads === 'boolean'
+            ? cfg.auto_resolve_fixed_threads
+            : false,
         // Council is org-only; personal configs never set it, but expose it so the query shape
         // matches the org query (the form's `configData` is a union of the two).
         council: cfg.council ?? null,
@@ -762,7 +765,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
             // patch schema accepts it; a patch that omits it keeps the stored
             // value (field-merge), never the bare default.
             skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
-            auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false,
+            // Omission preserves the stored value atomically in the upsert, so a
+            // PATCH built from an earlier read cannot turn the setting back on.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },

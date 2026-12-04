@@ -725,7 +725,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         disableReviewMd: isBitbucket ? true : (cfg.disable_review_md ?? true),
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
-        autoResolveFixedThreads: isBitbucket ? false : (cfg.auto_resolve_fixed_threads ?? false),
+        autoResolveFixedThreads: isBitbucket
+          ? false
+          : typeof cfg.auto_resolve_fixed_threads === 'boolean'
+            ? cfg.auto_resolve_fixed_threads
+            : false,
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
@@ -1276,7 +1280,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             // patch schema now accepts it; a patch that omits it keeps the
             // stored value (field-merge), never the bare default.
             skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
-            auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false,
+            // Omission preserves the stored value atomically in the upsert, so a
+            // PATCH built from an earlier read cannot turn the setting back on.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },

@@ -36,18 +36,22 @@ describe('parseThreadResolutionManifest', () => {
   it.each([
     ['malformed json', `${THREAD_RESOLUTION_MARKER_PREFIX}{bad-json-->`],
     ['missing suffix', `${THREAD_RESOLUTION_MARKER_PREFIX}{"resolved":[]}`],
-    [
-      'missing change evidence',
-      marker({ resolved: [{ commentId: 1, rootCause: 'cause' }] }),
-    ],
-    [
-      'empty evidence',
-      marker({ resolved: [{ commentId: 1, rootCause: '', change: 'change' }] }),
-    ],
+    ['missing change evidence', marker({ resolved: [{ commentId: 1, rootCause: 'cause' }] })],
+    ['empty evidence', marker({ resolved: [{ commentId: 1, rootCause: '', change: 'change' }] })],
     ['unknown key', marker({ resolved: [evidence], extra: true })],
     ['too many entries', marker({ resolved: Array(11).fill(evidence) })],
   ])('rejects %s', (_label, text) => {
     expect(parseThreadResolutionManifest(text).status).toBe('invalid');
+  });
+
+  it('parses when a Council or analytics marker follows it', () => {
+    const resolution = marker({ resolved: [evidence] });
+    const result = parseThreadResolutionManifest(
+      `${resolution}\n<!-- kilo-review-council:v1 {"verdict":"approve"} -->\n<!-- kilo-review-analytics:v1 {"schemaVersion":3} -->`
+    );
+    expect(result.status).toBe('parsed');
+    if (result.status !== 'parsed') return;
+    expect(result.manifest.resolved).toEqual([evidence]);
   });
 
   it('uses the last complete marker when the response repeats it', () => {

@@ -141,11 +141,14 @@ function isRootNote(note: ParsedNote | undefined): note is ParsedNote & {
 
 /**
  * Build the bounded candidate list for one attempt: one unresolved, un-replied
- * discussion per prior Kilo note anchored at the prior reviewed head.
+ * discussion per prior Kilo note. Every note anchored before the current head
+ * is eligible, including notes from earlier reviews whose finding survived an
+ * intermediate push. Each candidate keeps the diff head it was written at, so
+ * its fix evidence is compared against that original diff.
  */
 export function selectGitLabCandidates(params: {
   state: GitLabThreadResolutionState;
-  previousHeadSha: string;
+  currentHeadSha: string;
   maxCandidates: number;
 }): CodeReviewThreadResolutionCandidate[] {
   const candidates: CodeReviewThreadResolutionCandidate[] = [];
@@ -161,7 +164,8 @@ export function selectGitLabCandidates(params: {
     if (!isRootNote(note)) continue;
     if (note.author.id !== params.state.tokenUserId) continue;
     if (note.resolvable !== true || note.resolved === true) continue;
-    if (note.position.head_sha !== params.previousHeadSha) continue;
+    // A note anchored at the current head belongs to a concurrent run.
+    if (note.position.head_sha === params.currentHeadSha) continue;
 
     candidates.push({
       threadId: discussion.id,
@@ -175,6 +179,7 @@ export function selectGitLabCandidates(params: {
           ?.trim()
           .slice(0, 240) ?? '',
       rootUpdatedAt: note.updated_at,
+      reviewedHeadSha: note.position.head_sha,
     });
   }
 

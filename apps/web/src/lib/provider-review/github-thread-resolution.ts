@@ -2,20 +2,19 @@
  * GitHub support for resolving Kilo's own fixed review threads.
  *
  * Reads are bounded. A candidate must be a root review comment created by the
- * exact GitHub App that owns this review's installation, part of a submitted
- * review at the prior reviewed head, still open, resolvable by the installation
- * and without replies. The mutation is only ever called with the installation
+ * exact GitHub App's bot user, part of a submitted review before the current
+ * head, still open, resolvable by the installation and without replies. The mutation is only ever called with the installation
  * token from the review's own integration; the model never sees a mutation.
  */
 import 'server-only';
 
 import { Octokit } from '@octokit/rest';
 import { z } from 'zod';
-import { generateGitHubRepositoryInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import {
-  getGitHubAppCredentials,
-  type GitHubAppType,
-} from '@/lib/integrations/platforms/github/app-selector';
+  generateGitHubRepositoryInstallationToken,
+  getGitHubAppBotUserId,
+} from '@/lib/integrations/platforms/github/adapter';
+import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewThreadResolutionCandidate } from '@kilocode/db/schema-types';
 
@@ -120,11 +119,14 @@ type GitHubReviewComment = {
   id: number;
   pull_request_review_id: number | null;
   path: string;
+  original_path?: string | null;
   line: number | null;
+  original_line?: number | null;
   position: number | null;
+  original_position?: number | null;
   updated_at: string;
   body: string;
-  performed_via_github_app?: { id?: number | string | null } | null;
+  user?: { id?: number | null; login?: string | null; type?: string | null } | null;
 };
 
 type GitHubReview = {
@@ -157,7 +159,7 @@ export type GitHubThreadResolutionState = {
   threadsByRootCommentId: Map<string, ThreadRecord>;
   comments: Map<number, GitHubReviewComment>;
   reviews: Map<number, GitHubReview>;
-  appId: string;
+  botUserId: string;
   truncated: boolean;
 };
 
@@ -290,8 +292,8 @@ async function readPullRequest(
   return data as GitHubPullRequest;
 }
 
-function isCommentByApp(comment: GitHubReviewComment, appId: string): boolean {
-  return String(comment.performed_via_github_app?.id ?? '') === appId;
+function isCommentByApp(comment: GitHubReviewComment, botUserId: string): boolean {
+  return String(comment.user?.id ?? '') === botUserId;
 }
 
 /**
@@ -307,12 +309,14 @@ export async function readGitHubThreadResolutionState(params: {
   repo: string;
   prNumber: number;
 }): Promise<GitHubThreadResolutionState> {
-  const token = await generateGitHubRepositoryInstallationToken(
-    params.installationId,
-    params.repositoryId,
-    params.appType
-  );
-  const credentials = await getGitHubAppCredentials(params.appType);
+  const [token, botUserId] = await Promise.all([
+    generateGitHubRepositoryInstallationToken(
+      params.installationId,
+      params.repositoryId,
+      params.appType
+    ),
+    getGitHubAppBotUserId(params.installationId, params.appType),
+  ]);
   const octokit = makeOctokit(token.token);
 
   const [pr, threadRead, commentRead, reviewRead] = await Promise.all([
@@ -337,31 +341,39 @@ export async function readGitHubThreadResolutionState(params: {
     threadsByRootCommentId,
     comments: commentRead.comments,
     reviews: reviewRead.reviews,
-    appId: String(credentials.appId),
+    botUserId,
     truncated: threadRead.truncated || commentRead.truncated || reviewRead.truncated,
   };
 }
 
 /**
- * Build the bounded candidate list for one attempt. Only an unresolved,
- * un-replied thread whose root came from a submitted Kilo review at the prior
- * head can be resolved later. Identifiers are provider values kept server-side.
+ * Build the bounded candidate list for one attempt. Every unresolved,
+ * un-replied thread whose root this app wrote in a submitted review before the
+ * current head is eligible, including roots from earlier reviews: an
+ * intermediate push may have left the finding open. Each candidate keeps the
+ * head of the review that created it, so its fix evidence is compared against
+ * that original diff rather than only the newest review.
  */
 export function selectGitHubCandidates(params: {
   state: GitHubThreadResolutionState;
-  previousHeadSha: string;
+  currentHeadSha: string;
   maxCandidates: number;
 }): CodeReviewThreadResolutionCandidate[] {
   const candidates: CodeReviewThreadResolutionCandidate[] = [];
 
   for (const comment of params.state.comments.values()) {
     if (candidates.length >= params.maxCandidates) break;
-    if (!isCommentByApp(comment, params.state.appId)) continue;
-    if (comment.position === null) continue;
+    if (!isCommentByApp(comment, params.state.botUserId)) continue;
     if (comment.pull_request_review_id === null) continue;
 
     const review = params.state.reviews.get(comment.pull_request_review_id);
-    if (!review || review.commit_id !== params.previousHeadSha) continue;
+    if (!review?.commit_id) continue;
+    // A root from the head under review belongs to a concurrent run, not to
+    // prior feedback this follow-up can confirm.
+    if (review.commit_id === params.currentHeadSha) continue;
+
+    const path = comment.original_path ?? comment.path;
+    if (!path) continue;
 
     const thread = params.state.threadsByRootCommentId.get(String(comment.id));
     if (!thread) continue;
@@ -370,10 +382,11 @@ export function selectGitHubCandidates(params: {
     candidates.push({
       threadId: thread.threadId,
       rootCommentId: String(comment.id),
-      path: comment.path,
-      line: comment.line ?? null,
+      path,
+      line: comment.original_line ?? comment.line ?? null,
       issueExcerpt: issueExcerpt(comment.body),
       rootUpdatedAt: comment.updated_at,
+      reviewedHeadSha: review.commit_id,
     });
   }
 
@@ -451,7 +464,7 @@ export async function recheckGitHubCandidate(params: {
   prNumber: number;
   pinnedHeadSha: string;
   candidate: CodeReviewThreadResolutionCandidate;
-  expectedAppId: string;
+  expectedBotUserId: string;
 }): Promise<GitHubThreadRecheck> {
   const token = await generateGitHubRepositoryInstallationToken(
     params.installationId,
@@ -479,12 +492,18 @@ export async function recheckGitHubCandidate(params: {
     comment_id: Number(params.candidate.rootCommentId),
   });
   const root = comment as GitHubReviewComment;
-  if (!isCommentByApp(root, params.expectedAppId)) return { ok: false, reason: 'not_app_owned' };
+  if (!isCommentByApp(root, params.expectedBotUserId)) {
+    return { ok: false, reason: 'not_app_owned' };
+  }
   if (root.updated_at !== params.candidate.rootUpdatedAt) {
     return { ok: false, reason: 'root_edited' };
   }
-  if (root.path !== params.candidate.path) return { ok: false, reason: 'root_moved' };
-  if (root.position === null) return { ok: false, reason: 'root_outdated' };
+  // An outdated anchor is normal when a fix replaces or deletes the commented
+  // line. The original path is the stable anchor; the evidence compare decides
+  // whether the fix is supported, not the live position.
+  if ((root.original_path ?? root.path) !== params.candidate.path) {
+    return { ok: false, reason: 'root_moved' };
+  }
 
   return {
     ok: true,

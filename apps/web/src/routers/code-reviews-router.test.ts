@@ -2500,6 +2500,38 @@ describe('review agent config REVIEW.md setting', () => {
     }
   );
 
+  it.each(['personal', 'organization'] as const)(
+    'reads a non-boolean %s auto-resolve value as off',
+    async scope => {
+      const caller = await createCallerForUser(testUser.id);
+      await db.insert(agent_configs).values({
+        agent_type: 'code_review',
+        platform: 'github',
+        is_enabled: true,
+        created_by: testUser.id,
+        ...(scope === 'personal'
+          ? { owned_by_user_id: testUser.id }
+          : { owned_by_organization_id: organization.id }),
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'test-model',
+          auto_resolve_fixed_threads: 'yes',
+        },
+      });
+
+      const config =
+        scope === 'personal'
+          ? await caller.personalReviewAgent.getReviewConfig({ platform: 'github' })
+          : await caller.organizations.reviewAgent.getReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+            });
+
+      expect(config.autoResolveFixedThreads).toBe(false);
+    }
+  );
+
   it('persists organization disableReviewMd true as disable_review_md true', async () => {
     const caller = await createCallerForUser(testUser.id);
 

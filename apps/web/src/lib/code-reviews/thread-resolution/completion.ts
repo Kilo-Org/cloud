@@ -13,10 +13,8 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { fetchGitLabUser } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  getGitHubAppCredentials,
-  type GitHubAppType,
-} from '@/lib/integrations/platforms/github/app-selector';
+import { getGitHubAppBotUserId } from '@/lib/integrations/platforms/github/adapter';
+import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import {
   resolveReviewProviderIntegration,
   reviewOwnerScope,
@@ -51,6 +49,7 @@ const candidateSchema = z
     line: z.number().int().positive().nullable(),
     issueExcerpt: z.string().max(240),
     rootUpdatedAt: z.string().min(1).max(64),
+    reviewedHeadSha: z.string().min(7).max(64),
   })
   .strict();
 
@@ -79,6 +78,8 @@ export type ResolveConfirmedThreadsParams = {
   lastAssistantMessageText: string | undefined;
   /** Full owner with the acting user id, from the callback's terminal-owner resolution. */
   owner: Owner;
+  /** Total provider-work budget. Defaults to 10 seconds; tests may shorten it. */
+  budgetMs?: number;
 };
 
 function logBase(review: CloudAgentCodeReview, attemptId: string) {
@@ -113,8 +114,9 @@ async function resolveGitHubBatch(params: {
   binding: ParsedBinding;
   integration: PlatformIntegration;
   manifest: ThreadResolutionEvidence[];
+  signal: AbortSignal;
 }): Promise<void> {
-  const { review, attemptId, binding, integration, manifest } = params;
+  const { review, attemptId, binding, integration, manifest, signal } = params;
   const installationId = integration.platform_installation_id;
   const [owner, repo] = review.repo_full_name.split('/');
   if (!installationId || !owner || !repo) {
@@ -126,7 +128,6 @@ async function resolveGitHubBatch(params: {
   }
 
   const appType = (integration.github_app_type || 'standard') as GitHubAppType;
-  const appId = String((await getGitHubAppCredentials(appType)).appId);
   const repositoryId = Number(binding.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
@@ -136,22 +137,29 @@ async function resolveGitHubBatch(params: {
     return;
   }
 
-  const changedPaths = await readGitHubChangedPaths({
-    installationId,
-    appType,
-    repositoryId,
-    owner,
-    repo,
-    baseSha: binding.previousHeadSha,
-    headSha: binding.pinnedHeadSha,
-  });
-  if (!changedPaths) {
-    logExceptInTest(THREAD_RESOLUTION_EVENTS.evidenceUnverifiable, {
-      ...logBase(review, attemptId),
-      reason: 'compare_failed',
-    });
-    return;
-  }
+  const botUserId = await getGitHubAppBotUserId(installationId, appType);
+
+  // Each candidate's evidence is compared from the review head that created it,
+  // so a finding that survived an intermediate push can still be checked.
+  const changedPathsByHead = new Map<string, Set<string> | null>();
+  const changedPathsFor = async (baseSha: string): Promise<Set<string> | null> => {
+    if (!changedPathsByHead.has(baseSha)) {
+      if (signal.aborted) return null;
+      changedPathsByHead.set(
+        baseSha,
+        await readGitHubChangedPaths({
+          installationId,
+          appType,
+          repositoryId,
+          owner,
+          repo,
+          baseSha,
+          headSha: binding.pinnedHeadSha,
+        })
+      );
+    }
+    return changedPathsByHead.get(baseSha) ?? null;
+  };
 
   const byRootCommentId = new Map(
     binding.candidates.map(candidate => [candidate.rootCommentId, candidate])
@@ -159,19 +167,9 @@ async function resolveGitHubBatch(params: {
   const seen = new Set<string>();
   let resolved = 0;
   let rejected = 0;
-  const deadline = Date.now() + THREAD_RESOLUTION_WRITE_BUDGET_MS;
 
   for (const evidence of manifest) {
-    if (Date.now() > deadline) {
-      logExceptInTest(THREAD_RESOLUTION_EVENTS.result, {
-        ...logBase(review, attemptId),
-        stage: 'completion',
-        stopped: 'time_budget',
-        resolved,
-        rejected,
-      });
-      return;
-    }
+    if (signal.aborted) return;
     const rootCommentId = String(evidence.commentId);
     if (seen.has(rootCommentId)) {
       rejected += 1;
@@ -193,7 +191,16 @@ async function resolveGitHubBatch(params: {
       continue;
     }
 
-    if (!changedPaths.has(candidate.path)) {
+    const candidatePaths = await changedPathsFor(candidate.reviewedHeadSha);
+    if (!candidatePaths) {
+      rejected += 1;
+      logExceptInTest(THREAD_RESOLUTION_EVENTS.candidateRejected, {
+        ...logBase(review, attemptId),
+        reason: 'evidence_unverifiable',
+      });
+      continue;
+    }
+    if (!candidatePaths.has(candidate.path)) {
       rejected += 1;
       logExceptInTest(THREAD_RESOLUTION_EVENTS.candidateRejected, {
         ...logBase(review, attemptId),
@@ -213,7 +220,7 @@ async function resolveGitHubBatch(params: {
         prNumber: review.pr_number,
         pinnedHeadSha: binding.pinnedHeadSha,
         candidate,
-        expectedAppId: appId,
+        expectedBotUserId: botUserId,
       });
     } catch (error) {
       rejected += 1;
@@ -233,6 +240,7 @@ async function resolveGitHubBatch(params: {
       continue;
     }
 
+    if (signal.aborted) return;
     try {
       await resolveGitHubThread({
         installationId,
@@ -266,7 +274,7 @@ async function resolveGitHubBatch(params: {
           prNumber: review.pr_number,
           pinnedHeadSha: binding.pinnedHeadSha,
           candidate,
-          expectedAppId: appId,
+          expectedBotUserId: botUserId,
         });
         applied = !after.ok && after.reason === 'thread_resolved';
       } catch {
@@ -296,8 +304,9 @@ async function resolveGitLabBatch(params: {
   integration: PlatformIntegration;
   owner: Owner;
   manifest: ThreadResolutionEvidence[];
+  signal: AbortSignal;
 }): Promise<void> {
-  const { review, attemptId, binding, integration, owner, manifest } = params;
+  const { review, attemptId, binding, integration, owner, manifest, signal } = params;
   const projectId = review.platform_project_id;
   if (projectId === null) {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
@@ -346,20 +355,23 @@ async function resolveGitLabBatch(params: {
     return;
   }
 
-  const changedPaths = await readGitLabChangedPaths({
-    accessToken,
-    instanceUrl,
-    projectPath: review.repo_full_name,
-    baseSha: binding.previousHeadSha,
-    headSha: binding.pinnedHeadSha,
-  });
-  if (!changedPaths) {
-    logExceptInTest(THREAD_RESOLUTION_EVENTS.evidenceUnverifiable, {
-      ...logBase(review, attemptId),
-      reason: 'compare_failed',
-    });
-    return;
-  }
+  const changedPathsByHead = new Map<string, Set<string> | null>();
+  const changedPathsFor = async (baseSha: string): Promise<Set<string> | null> => {
+    if (!changedPathsByHead.has(baseSha)) {
+      if (signal.aborted) return null;
+      changedPathsByHead.set(
+        baseSha,
+        await readGitLabChangedPaths({
+          accessToken,
+          instanceUrl,
+          projectPath: review.repo_full_name,
+          baseSha,
+          headSha: binding.pinnedHeadSha,
+        })
+      );
+    }
+    return changedPathsByHead.get(baseSha) ?? null;
+  };
 
   const byRootCommentId = new Map(
     binding.candidates.map(candidate => [candidate.rootCommentId, candidate])
@@ -367,19 +379,9 @@ async function resolveGitLabBatch(params: {
   const seen = new Set<string>();
   let resolved = 0;
   let rejected = 0;
-  const deadline = Date.now() + THREAD_RESOLUTION_WRITE_BUDGET_MS;
 
   for (const evidence of manifest) {
-    if (Date.now() > deadline) {
-      logExceptInTest(THREAD_RESOLUTION_EVENTS.result, {
-        ...logBase(review, attemptId),
-        stage: 'completion',
-        stopped: 'time_budget',
-        resolved,
-        rejected,
-      });
-      return;
-    }
+    if (signal.aborted) return;
     const rootCommentId = String(evidence.commentId);
     if (seen.has(rootCommentId)) {
       rejected += 1;
@@ -401,7 +403,16 @@ async function resolveGitLabBatch(params: {
       continue;
     }
 
-    if (!changedPaths.has(candidate.path)) {
+    const candidatePaths = await changedPathsFor(candidate.reviewedHeadSha);
+    if (!candidatePaths) {
+      rejected += 1;
+      logExceptInTest(THREAD_RESOLUTION_EVENTS.candidateRejected, {
+        ...logBase(review, attemptId),
+        reason: 'evidence_unverifiable',
+      });
+      continue;
+    }
+    if (!candidatePaths.has(candidate.path)) {
       rejected += 1;
       logExceptInTest(THREAD_RESOLUTION_EVENTS.candidateRejected, {
         ...logBase(review, attemptId),
@@ -439,6 +450,7 @@ async function resolveGitLabBatch(params: {
       continue;
     }
 
+    if (signal.aborted) return;
     try {
       await resolveGitLabThread({
         accessToken,
@@ -497,13 +509,49 @@ async function resolveGitLabBatch(params: {
 /**
  * Best effort. Never throws into the callback: the review completion is already
  * recorded, and a resolution failure must not change the callback result.
+ *
+ * One shared deadline covers credential setup, comparisons, rechecks, writes
+ * and the ambiguous-write reread. When it expires the callback stops waiting;
+ * the in-flight batch sees the abort before its next write and stops.
  */
 export async function resolveConfirmedReviewThreads(
   params: ResolveConfirmedThreadsParams
 ): Promise<void> {
+  const budgetMs = params.budgetMs ?? THREAD_RESOLUTION_WRITE_BUDGET_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+
+  try {
+    await Promise.race([
+      runConfirmedReviewThreads(params, controller.signal),
+      new Promise<void>(resolve => {
+        controller.signal.addEventListener(
+          'abort',
+          () => {
+            logExceptInTest(THREAD_RESOLUTION_EVENTS.result, {
+              ...logBase(params.review, params.attemptId),
+              stage: 'completion',
+              stopped: 'time_budget',
+            });
+            resolve();
+          },
+          { once: true }
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runConfirmedReviewThreads(
+  params: ResolveConfirmedThreadsParams,
+  signal: AbortSignal
+): Promise<void> {
   const { review, attemptId, threadResolution, lastAssistantMessageText, owner } = params;
 
   try {
+    if (signal.aborted) return;
     if (getManualCodeReviewConfig(review) !== null) return;
 
     const parsedBinding = bindingSchema.safeParse(threadResolution);
@@ -524,6 +572,7 @@ export async function resolveConfirmedReviewThreads(
       return;
     }
 
+    if (signal.aborted) return;
     const agentConfig = await getAgentConfigForOwner(
       reviewOwnerScope(review) ?? { type: owner.type, id: owner.id },
       'code_review',
@@ -537,6 +586,7 @@ export async function resolveConfirmedReviewThreads(
       return;
     }
 
+    if (signal.aborted) return;
     const scope = reviewOwnerScope(review);
     const integration = scope ? await resolveReviewProviderIntegration(review, scope) : null;
     if (
@@ -551,6 +601,7 @@ export async function resolveConfirmedReviewThreads(
       return;
     }
 
+    if (signal.aborted) return;
     const manifestResult = parseThreadResolutionManifest(lastAssistantMessageText);
     if (manifestResult.status === 'invalid') {
       logExceptInTest(THREAD_RESOLUTION_EVENTS.manifestInvalid, {
@@ -570,6 +621,7 @@ export async function resolveConfirmedReviewThreads(
         binding,
         integration,
         manifest: manifest.resolved,
+        signal,
       });
       return;
     }
@@ -581,6 +633,7 @@ export async function resolveConfirmedReviewThreads(
       integration,
       owner,
       manifest: manifest.resolved,
+      signal,
     });
   } catch (error) {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.result, {

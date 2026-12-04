@@ -2822,6 +2822,8 @@ export type CodeReviewThreadResolutionCandidate = {
   issueExcerpt: string;
   /** Root comment update time at dispatch; an edit invalidates the candidate. */
   rootUpdatedAt: string;
+  /** Head of the review that created the root; fix evidence is compared from it. */
+  reviewedHeadSha: string;
 };
 
 /**

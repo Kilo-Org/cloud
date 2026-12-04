@@ -90,6 +90,7 @@ import {
   browserSessionCookieNames,
   cookieValues,
   hasNextAuthSessionCookie,
+  hasUtsSessionCookie,
   isBrowserSessionBindingCurrent,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
@@ -764,12 +765,6 @@ export type RequiredPermissions = {
   requestHeaders?: Headers;
   /** How this admin read arrived; server components are not REST routes. */
   stepUpSurface?: 'rest' | 'server-component';
-  /**
-   * Reads the browser session and its account from the primary. A route that runs once right
-   * after sign-in sets this: the replica may not have the session or pepper the sign-in just
-   * published, and refusing there would bounce the browser back to sign-in.
-   */
-  readSessionFromPrimary?: true;
   /**
    * The exact record an admin request acts on, for its operation proof. It runs
    * only for an admin browser session that passed the current role, network,
@@ -1994,15 +1989,40 @@ async function resolveUserFromAuth(
   }
 
   // An admin request reads the row from the primary: the staff admission needs
-  // the current role and pepper, and this read then serves both. So does a route
-  // that runs once right after sign-in (readSessionFromPrimary).
+  // the current role and pepper, and this read then serves both. Every other browser-session
+  // read starts on the replica; a session cookie the replica has not seen yet is read from the
+  // primary once, so a sign-in that just committed never bounces its own first request.
   const cookieHeader = headersList.get('cookie');
-  return resolveUserFromSession(
+  const discoveryCookieHeader =
+    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined;
+  const fromPrimary = opts.adminOnly === true;
+  const result = await resolveUserFromSession(
     opts,
-    opts.adminOnly || opts.readSessionFromPrimary === true ? db : readDb,
+    fromPrimary ? db : readDb,
     cookieHeader,
     false,
-    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined
+    discoveryCookieHeader
+  );
+  if (!sessionLookupNeedsPrimaryRetry(fromPrimary, cookieHeader, result)) return result;
+  return resolveUserFromSession(opts, db, cookieHeader, false, discoveryCookieHeader);
+}
+
+/**
+ * A replica that has not seen a session cookie yet answers 401, which would bounce the browser
+ * back to sign-in. Only a presented session cookie makes the primary worth one more read.
+ */
+export function sessionLookupNeedsPrimaryRetry(
+  fromPrimary: boolean,
+  cookieHeader: string | null,
+  result: Pick<GetAuthResponse, 'user' | 'authFailedResponse'>
+): boolean {
+  if (fromPrimary || result.user !== null || result.authFailedResponse?.status !== 401)
+    return false;
+  return (
+    hasScopedBrowserAuthority(cookieHeader) ||
+    hasBrowserBinding(cookieHeader) ||
+    hasUtsSessionCookie(cookieHeader) ||
+    hasNextAuthSessionCookie(cookieHeader)
   );
 }
 

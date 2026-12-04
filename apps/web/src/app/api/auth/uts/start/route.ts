@@ -15,9 +15,10 @@ import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
   startIsAdmitted,
+  utsCallbackMayPublish,
   type BrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
@@ -207,19 +208,31 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
   // stage-internal session answers exactly as the app itself would. Without any session cookie
   // the answer is signed out, and the app's auth must not log a failure for every anonymous start.
+  let conversionUserId: string | null = null;
+  let endedSession = false;
+  const liveRedirect = () => {
+    const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
+    return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+  };
   if (
     reauth.length === 0 &&
     (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader))
   ) {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') {
-      // The stage-0 opt-in is explicit: a NextAuth-signed-in browser that asked for UTS proceeds
-      // to it, so the tester converts instead of being sent back to the app they came from.
-      if (!optIn || state.family === 'uts') {
-        const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
-        return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+      // The stage-0 opt-in is explicit: a NextAuth-signed-in browser the internal stage admits
+      // proceeds to UTS bound to its own account, instead of being sent back to the app.
+      if (!optIn || state.family === 'uts') return liveRedirect();
+      const auth = await getUserFromAuth({ adminOnly: false });
+      if (
+        auth.user === null ||
+        !(await utsCallbackMayPublish(await readBrowserSignInStage(), auth.user))
+      ) {
+        return liveRedirect();
       }
+      conversionUserId = auth.user.id;
     }
+    if (state.status === 'ended') endedSession = true;
     if (state.status === 'unavailable') {
       return browserSessionResponse({
         status: 503,
@@ -272,7 +285,10 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       authority !== undefined &&
       (recover
         ? isAppOriginSubmission(setup, request)
-        : missingCredential || !browserReservationIsLive(authority))
+        : missingCredential ||
+          conversionUserId !== null ||
+          endedSession ||
+          !browserReservationIsLive(authority))
     ) {
       const returnTo = params.getAll('callbackPath');
       const pending =
@@ -303,6 +319,9 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
             {
               kind: 'uts_start',
               ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+              ...(conversionUserId === null
+                ? {}
+                : { facts: { expected_subject: conversionUserId } }),
             },
             600
           );

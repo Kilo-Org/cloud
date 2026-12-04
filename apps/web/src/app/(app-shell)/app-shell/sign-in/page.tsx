@@ -2,14 +2,18 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import {
+  readBrowserSignInStage,
+  utsCallbackMayPublish,
+  utsSignInEntry,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -59,11 +63,17 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   // every anonymous arrival on a page whose normal state is anonymous.
   if (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader)) {
     const state = await getBrowserSessionState();
-    // An explicit stage-0 opt-in converts a NextAuth session: only a live UTS session returns
-    // the browser to the app from here.
-    const optIn = params.uts === '1';
-    if (state.status === 'signed_in' && (!optIn || state.family === 'uts')) {
-      redirect(callbackPath);
+    // The stage-0 opt-in converts a NextAuth session only when the flag admits this account to
+    // the internal stage; a live UTS session always returns the browser to the app.
+    if (state.status === 'signed_in') {
+      if (state.family === 'uts' || params.uts !== '1') redirect(callbackPath);
+      const auth = await getUserFromAuth({ adminOnly: false });
+      if (
+        auth.user === null ||
+        !(await utsCallbackMayPublish(await readBrowserSignInStage(), auth.user))
+      ) {
+        redirect(callbackPath);
+      }
     }
   }
   const entry = await utsSignInEntry(

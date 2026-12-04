@@ -10,6 +10,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
 });
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
+  getUserFromAuth: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
+  readFeatureFlagValue: jest.fn(),
+  readFeatureFlagPayload: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
@@ -22,6 +27,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
     ),
     readBrowserAuthority: jest.fn(),
     staleBrowserAuthorityCookies: jest.fn(() => []),
+    storeBrowserContinuation: jest.fn(),
   };
 });
 
@@ -30,8 +36,12 @@ import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  readBrowserAuthority,
+  storeBrowserContinuation,
+  type BrowserAuthorityRead,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET } from './route';
@@ -39,6 +49,8 @@ import { GET } from './route';
 const stage = jest.mocked(readBrowserSignInStage);
 const verified = jest.mocked(hasVerifiedUtsBrowser);
 const state = jest.mocked(getBrowserSessionState);
+const auth = jest.mocked(getUserFromAuth);
+const store = jest.mocked(storeBrowserContinuation);
 const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
 
@@ -72,6 +84,8 @@ beforeEach(() => {
   verified.mockReset();
   state.mockReset();
   state.mockResolvedValue({ status: 'signed_out' });
+  auth.mockReset();
+  store.mockReset();
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
 });
@@ -136,6 +150,55 @@ describe('ordinary start liveness', () => {
     expect(response.headers.getSetCookie()).toHaveLength(1);
   });
 });
+describe('the stage-0 opt-in gate', () => {
+  const signedIn = () =>
+    state.mockResolvedValue({
+      status: 'signed_in',
+      family: 'nextauth',
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      isNewUser: false,
+    });
+
+  test('a tester the internal stage admits starts a flow bound to their account', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    signedIn();
+    auth.mockResolvedValue({ user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' } } as never);
+    authority.mockResolvedValue({
+      kind: 'current',
+      authority: { family: 'nextauth', user_id: 'user-1' },
+      credential: 'credential',
+    } as unknown as BrowserAuthorityRead);
+    const response = await GET(
+      start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
+    );
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location') ?? '').origin).toBe('http://localhost:8800');
+    expect(store).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.anything(),
+      expect.objectContaining({ facts: { expected_subject: 'user-1' } }),
+      600
+    );
+  });
+
+  test('a non-tester is returned to the app instead', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    signedIn();
+    auth.mockResolvedValue({ user: { id: 'user-2', google_user_email: 'x@example.com' } } as never);
+    authority.mockResolvedValue({
+      kind: 'current',
+      authority: { family: 'nextauth', user_id: 'user-2' },
+      credential: 'credential',
+    } as unknown as BrowserAuthorityRead);
+    const response = await GET(
+      start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/profile`);
+    expect(store).not.toHaveBeenCalled();
+  });
+});
+
 describe('start admission at an invalid stage', () => {
   test('refuses a browser that is not UTS-bound with a retryable 503', async () => {
     stage.mockResolvedValue({ kind: 'invalid' });

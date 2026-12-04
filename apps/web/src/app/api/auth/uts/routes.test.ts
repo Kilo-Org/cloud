@@ -509,7 +509,83 @@ describe('UTS browser session routes', () => {
     expect(completed.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a failed ordinary publication leaves the session another tab holds live', async () => {
+  test('a NextAuth-signed-in browser cannot convert into another account', async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const cookie = await scopedNextAuthSessionCookie(owner);
+    browserSends(cookie);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    expect(pairName(transaction)).toMatch(/^kilo-web-tx-/);
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const refused = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            other.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(refused.status).toBe(403);
+    expect(refused.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    browserSends(cookie);
+    const still = await session();
+    expect(still.status).toBe(200);
+    expect(await still.json()).toMatchObject({ status: 'signed_in', family: 'nextauth' });
+  });
+
+  test('the stage-0 opt-in converts the same account to UTS', async () => {
+    const owner = await insertTestUser();
+    const cookie = await scopedNextAuthSessionCookie(owner);
+    browserSends(cookie);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const completed = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(completed.status).toBe(303);
+    expect(
+      completed.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
+  test('a failed recovery publication answers 503 and the user can sign in again', async () => {
     const user = await insertTestUser();
     const { cookie, binding } = await signIn(user.id);
     const [sessionHandle] = [...uts.sessions.keys()];
@@ -551,9 +627,18 @@ describe('UTS browser session routes', () => {
       jest.mocked(publishBrowserAuthority).mockImplementation(publishBrowserAuthorityActual);
     }
     expect(failed.status).toBe(503);
-    expect(uts.sessions.get(sessionHandle)?.ended).toBe(false);
+    // The exchange rotated the approved session; the other tab's credential ends cleanly, and a
+    // fresh start on the same binding begins a new flow instead of hanging on the dead handle.
+    expect(uts.sessions.has(sessionHandle)).toBe(false);
     browserSends(cookie);
-    expect((await session()).status).toBe(200);
+    const ended = await session();
+    expect(ended.status).toBe(401);
+    expect(await ended.json()).toEqual({ status: 'ended' });
+    const retry = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie })
+    );
+    expect(retry.status).toBe(303);
+    expect(new URL(retry.headers.get('Location') ?? '').origin).toBe(uts.issuer);
   });
 
   test('a failed reauth publication keeps the old session usable', async () => {

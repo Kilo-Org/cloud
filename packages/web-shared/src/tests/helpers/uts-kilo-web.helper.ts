@@ -53,8 +53,6 @@ type PendingCode = {
   signIn: FakeSignIn;
   /** The issuer session the authorization approved, when the request carried one. */
   predecessorHandle?: string;
-  /** Only an explicit reauth recovery request reuses and rotates that session. */
-  reuseSession: boolean;
 };
 
 export type FakeUtsCall = { path: string; status: number };
@@ -71,7 +69,7 @@ export type FakeUts = {
     redirectUri: string,
     challenge: string,
     signIn?: FakeSignIn,
-    options?: { sessionHandle?: string; reuseSession?: boolean }
+    options?: { sessionHandle?: string }
   ): string;
   /** The next call to `path` answers this instead. */
   failNext(path: string, status: number, body: unknown, headers?: HeadersInit): void;
@@ -170,22 +168,12 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
           ? undefined
           : sessions.get(pending.predecessorHandle);
       let session: FakeSession;
-      if (predecessor !== undefined && pending.reuseSession) {
+      if (predecessor !== undefined) {
+        // Redeeming a code for an approved session rotates its handle: the old one stops working.
         for (const [key, candidate] of sessions) {
           if (candidate === predecessor) sessions.delete(key);
         }
         session = predecessor;
-      } else if (predecessor !== undefined) {
-        session = {
-          ...predecessor,
-          session_id: randomUUID(),
-          subject: pending.subject,
-          auth_time: issued,
-          ...pending.signIn,
-          issued_at: issued,
-          idle_expires_at: Math.min(predecessor.expires_at, issued + 14 * 24 * 3600),
-          ended: false,
-        };
       } else {
         session = {
           session_id: pending.sessionId,
@@ -334,7 +322,6 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
         ...(options.sessionHandle === undefined
           ? {}
           : { predecessorHandle: options.sessionHandle }),
-        reuseSession: options.reuseSession === true,
       });
       return code;
     },

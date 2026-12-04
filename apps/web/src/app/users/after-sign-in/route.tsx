@@ -108,9 +108,6 @@ export async function GET(request: NextRequest) {
   const { user } = await getUserFromAuth({
     adminOnly: false,
     DANGEROUS_allowBlockedUsers: true,
-    // This runs once right after sign-in: a replica that has not seen the new session would
-    // bounce the browser straight back to sign-in.
-    readSessionFromPrimary: true,
   });
 
   let responsePath: string;

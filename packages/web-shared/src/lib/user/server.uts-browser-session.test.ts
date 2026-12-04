@@ -71,6 +71,7 @@ import {
   getUserFromAuth,
   getUserFromAuthOrRedirect,
   getUserFromSessionForStepUp,
+  sessionLookupNeedsPrimaryRetry,
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
@@ -679,5 +680,67 @@ describe('account and SSO policy', () => {
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user?.id).toBe(member.id);
     expect(result.ssoSourceOrganizationId).toBe(organization.id);
+  });
+});
+
+describe('sessionLookupNeedsPrimaryRetry', () => {
+  const miss = { user: null, authFailedResponse: { status: 401 } };
+  const hit = { user: { id: 'user-1' }, authFailedResponse: undefined };
+
+  test('reads the primary once for a session cookie the replica has not seen', () => {
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        false,
+        'kilo-web-binding-abc=value',
+        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+      )
+    ).toBe(true);
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        false,
+        'next-auth.session-token=value',
+        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+      )
+    ).toBe(true);
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        false,
+        'kilo-web-session=value',
+        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+      )
+    ).toBe(true);
+  });
+
+  test('never retries a hit, an anonymous request, an unavailable read or a primary read', () => {
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        false,
+        'kilo-web-binding-abc=value',
+        hit as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+      )
+    ).toBe(false);
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        false,
+        null,
+        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+      )
+    ).toBe(false);
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        false,
+        'kilo-web-binding-abc=value',
+        { user: null, authFailedResponse: { status: 503 } } as Parameters<
+          typeof sessionLookupNeedsPrimaryRetry
+        >[2]
+      )
+    ).toBe(false);
+    expect(
+      sessionLookupNeedsPrimaryRetry(
+        true,
+        'kilo-web-binding-abc=value',
+        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+      )
+    ).toBe(false);
   });
 });

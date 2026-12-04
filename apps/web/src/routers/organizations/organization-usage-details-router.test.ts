@@ -20,6 +20,7 @@ import {
   cloud_agent_webhook_triggers,
   cli_sessions_v2,
   organizations,
+  organization_sso_domains,
   organization_recommendation_dismissals,
   platform_integrations,
 } from '@kilocode/db/schema';
@@ -187,10 +188,10 @@ describe('organizations usage details trpc router', () => {
     it('treats SSO inherited from a parent organization as configured', async () => {
       const parentOwner = await insertTestUser();
       const parent = await createOrganization('Parent SSO Organization', parentOwner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: `recommendations-${crypto.randomUUID()}.example.com` })
-        .where(eq(organizations.id, parent.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: parent.id,
+        domain: `recommendations-${crypto.randomUUID()}.example.com`,
+      });
       await db
         .update(organizations)
         .set({ plan: 'enterprise', parent_organization_id: parent.id })

@@ -12,7 +12,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { useConfirm } from '@/components/ui/confirm';
-import { Shield, Loader2, CheckCircle, Edit, X, Trash2 } from 'lucide-react';
+import { Shield, Loader2, CheckCircle, X, Plus, Trash2 } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
@@ -20,8 +20,8 @@ import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import {
   useOrganizationWithMembers,
-  useUpdateOrganizationSsoDomain,
-  useClearOrganizationSsoDomain,
+  useAddOrganizationSsoDomain,
+  useRemoveOrganizationSsoDomain,
 } from '@/app/api/organizations/hooks';
 import { useState } from 'react';
 
@@ -83,78 +83,103 @@ function useDeleteSSOConfig() {
   );
 }
 
-type SsoDomainEditButtonProps = {
+type SsoDomainsEditorProps = {
   organizationId: string;
-  currentDomain: string | null | undefined;
+  domains: readonly string[];
 };
 
-function SsoDomainEditButton({ organizationId, currentDomain }: SsoDomainEditButtonProps) {
-  const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
-  const [isClearDialogOpen, setIsClearDialogOpen] = useState(false);
-  const [editValue, setEditValue] = useState(currentDomain || '');
+function SsoDomainsEditor({ organizationId, domains }: SsoDomainsEditorProps) {
+  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [newDomain, setNewDomain] = useState('');
 
-  const updateSsoDomain = useUpdateOrganizationSsoDomain();
-  const clearSsoDomain = useClearOrganizationSsoDomain();
+  const addSsoDomain = useAddOrganizationSsoDomain();
+  const removeSsoDomain = useRemoveOrganizationSsoDomain();
+  const confirm = useConfirm();
 
-  const handleEdit = () => {
-    if (!editValue.trim()) {
+  const handleAdd = () => {
+    if (!newDomain.trim()) {
       toast.error('Domain cannot be empty');
       return;
     }
 
-    updateSsoDomain.mutate(
-      { organizationId, ssoDomain: editValue.trim() },
+    addSsoDomain.mutate(
+      { organizationId, domain: newDomain.trim() },
       {
         onSuccess: () => {
-          toast.success('SSO domain updated successfully');
-          setIsEditDialogOpen(false);
+          toast.success('SSO domain added successfully');
+          setIsAddDialogOpen(false);
+          setNewDomain('');
         },
         onError: error => {
-          toast.error(error.message || 'Failed to update SSO domain');
+          toast.error(error.message || 'Failed to add SSO domain');
         },
       }
     );
   };
 
-  const handleClear = () => {
-    clearSsoDomain.mutate(
-      { organizationId },
+  const handleRemove = async (domain: string) => {
+    const confirmed = await confirm({
+      title: 'Remove the SSO domain?',
+      description: `Users at ${domain} will no longer be required to authenticate through this organization's SSO. This action cannot be undone.`,
+      confirmLabel: 'Remove domain',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    removeSsoDomain.mutate(
+      { organizationId, domain },
       {
         onSuccess: () => {
-          toast.success('SSO domain cleared successfully');
-          setIsClearDialogOpen(false);
-          setEditValue('');
+          toast.success('SSO domain removed successfully');
         },
         onError: error => {
-          toast.error(error.message || 'Failed to clear SSO domain');
+          toast.error(error.message || 'Failed to remove SSO domain');
         },
       }
     );
-  };
-
-  const handleEditDialogOpen = () => {
-    setEditValue(currentDomain || '');
-    setIsEditDialogOpen(true);
   };
 
   return (
-    <div className="flex items-center gap-1">
-      <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
+    <div className="space-y-2">
+      {domains.length === 0 ? (
+        <p className="text-muted-foreground text-sm">Not set</p>
+      ) : (
+        <ul className="space-y-1">
+          {domains.map(domain => (
+            <li key={domain} className="flex items-center gap-2">
+              <span className="font-mono text-sm">{domain}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-destructive hover:text-destructive h-6 w-6 p-0"
+                aria-label={`Remove SSO domain ${domain}`}
+                disabled={removeSsoDomain.isPending}
+                onClick={() => void handleRemove(domain)}
+              >
+                <X className="h-3 w-3" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
         <DialogTrigger asChild>
-          <Button variant="ghost" size="sm" onClick={handleEditDialogOpen} className="h-6 w-6 p-0">
-            <Edit className="h-3 w-3" />
+          <Button variant="outline" size="sm">
+            <Plus className="mr-2 h-3 w-3" />
+            Add domain
           </Button>
         </DialogTrigger>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Edit SSO Domain</DialogTitle>
+            <DialogTitle>Add SSO Domain</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div>
               <label className="text-sm font-medium">Domain</label>
               <Input
-                value={editValue}
-                onChange={e => setEditValue(e.target.value)}
+                value={newDomain}
+                onChange={e => setNewDomain(e.target.value)}
                 placeholder="example.com"
                 className="mt-1"
               />
@@ -163,72 +188,24 @@ function SsoDomainEditButton({ organizationId, currentDomain }: SsoDomainEditBut
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => setIsEditDialogOpen(false)}
-              disabled={updateSsoDomain.isPending}
+              onClick={() => setIsAddDialogOpen(false)}
+              disabled={addSsoDomain.isPending}
             >
               Cancel
             </Button>
-            <Button onClick={handleEdit} disabled={updateSsoDomain.isPending}>
-              {updateSsoDomain.isPending ? (
+            <Button onClick={handleAdd} disabled={addSsoDomain.isPending}>
+              {addSsoDomain.isPending ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Updating...
+                  Adding...
                 </>
               ) : (
-                'Update'
+                'Add'
               )}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {currentDomain && (
-        <Dialog open={isClearDialogOpen} onOpenChange={setIsClearDialogOpen}>
-          <DialogTrigger asChild>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-destructive hover:text-destructive h-6 w-6 p-0"
-            >
-              <X className="h-3 w-3" />
-            </Button>
-          </DialogTrigger>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Clear SSO Domain</DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4">
-              <p className="text-muted-foreground text-sm">
-                Are you sure you want to clear the SSO domain "{currentDomain}"? This action cannot
-                be undone.
-              </p>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setIsClearDialogOpen(false)}
-                disabled={clearSsoDomain.isPending}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                onClick={handleClear}
-                disabled={clearSsoDomain.isPending}
-              >
-                {clearSsoDomain.isPending ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Clearing...
-                  </>
-                ) : (
-                  'Clear Domain'
-                )}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
     </div>
   );
 }
@@ -375,24 +352,23 @@ export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCar
                 )}
 
               <div>
-                <div className="flex items-center gap-2">
-                  <label className="text-muted-foreground text-sm font-medium">
-                    Organization SSO Domain
-                  </label>
-                  {ssoConfig.kind === 'configuration' && (
-                    <SsoDomainEditButton
-                      organizationId={organizationId}
-                      currentDomain={organization?.sso_domain}
-                    />
-                  )}
-                </div>
-                <p className="text-sm">
-                  {organization?.sso_domain ? (
-                    <span className="font-mono">{organization.sso_domain}</span>
-                  ) : (
-                    <span className="text-muted-foreground">Not set</span>
-                  )}
-                </p>
+                <label className="text-muted-foreground text-sm font-medium">
+                  Organization SSO Domains
+                </label>
+                {ssoConfig.kind === 'configuration' ? (
+                  <SsoDomainsEditor
+                    organizationId={organizationId}
+                    domains={organization?.sso_domains ?? []}
+                  />
+                ) : (
+                  <p className="text-sm">
+                    {organization?.sso_domains.length ? (
+                      <span className="font-mono">{organization.sso_domains.join(', ')}</span>
+                    ) : (
+                      <span className="text-muted-foreground">Not set</span>
+                    )}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -468,28 +444,19 @@ export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCar
               </li>
               <li>Click only the top two (Domain Verification and SSO).</li>
               <li>Copy the link and email to the admin.</li>
-              <li>Once they have activated the domain, put it in the Organization SSO Domain.</li>
+              <li>Once they have activated the domain, add it under Organization SSO Domains.</li>
             </ol>
           </div>
 
           <div className="space-y-2">
             <div>
-              <div className="flex items-center gap-2">
-                <label className="text-muted-foreground text-sm font-medium">
-                  Organization SSO Domain
-                </label>
-                <SsoDomainEditButton
-                  organizationId={organizationId}
-                  currentDomain={organization?.sso_domain}
-                />
-              </div>
-              <p className="text-sm">
-                {organization?.sso_domain ? (
-                  <span className="font-mono">{organization.sso_domain}</span>
-                ) : (
-                  <span className="text-muted-foreground">Not set</span>
-                )}
-              </p>
+              <label className="text-muted-foreground text-sm font-medium">
+                Organization SSO Domains
+              </label>
+              <SsoDomainsEditor
+                organizationId={organizationId}
+                domains={organization?.sso_domains ?? []}
+              />
             </div>
           </div>
 

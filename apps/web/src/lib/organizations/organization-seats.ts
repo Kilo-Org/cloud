@@ -356,7 +356,8 @@ async function handleSubscriptionEventInternal(
       const protectedHuman =
         !metadataUser.is_bot &&
         ssoPolicy.status === 'required' &&
-        metadataUserDomain === ssoPolicy.domain;
+        metadataUserDomain !== null &&
+        ssoPolicy.domains.includes(metadataUserDomain);
 
       if (ssoPolicy.status === 'misconfigured' || protectedHuman) {
         sentryError(

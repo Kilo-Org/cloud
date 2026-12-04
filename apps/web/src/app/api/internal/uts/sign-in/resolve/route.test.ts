@@ -5,6 +5,7 @@ import {
   kilocode_users,
   organizations,
   organization_memberships,
+  organization_sso_domains,
   user_auth_provider,
   uts_account_import_outbox,
   uts_web_authority_outbox,
@@ -231,9 +232,8 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
   const id = randomUUID();
   const domain = `${id}.${domainSuffix}`;
   organizationIds.push(id);
-  await db
-    .insert(organizations)
-    .values({ id, name: 'SSO Fixture', sso_domain: domain, require_seats: false });
+  await db.insert(organizations).values({ id, name: 'SSO Fixture', require_seats: false });
+  await db.insert(organization_sso_domains).values({ organization_id: id, domain });
   const input = {
     provider: 'workos' as const,
     subject: randomUUID(),

@@ -146,6 +146,22 @@ describe('POST /api/sso/organizations', () => {
     });
   });
 
+  it('enforces required SSO for a second claimed domain', async () => {
+    mockResolveSsoAuthorityForDomain.mockImplementation(async domain =>
+      domain === 'second.example.com'
+        ? { status: 'required', domain, sourceOrganizationId: 'org-1' }
+        : { status: 'not_required', domain }
+    );
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect(
+      (await POST(request({ email: 'user@second.example.com' }))).json()
+    ).resolves.toEqual({ kind: 'sso', organizationId: 'workos-org-1' });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('second.example.com');
+  });
+
   it('enforces required SSO before returning rowless UUID account Email discovery', async () => {
     mockGetAllUserProviders.mockResolvedValue({
       kind: 'found',

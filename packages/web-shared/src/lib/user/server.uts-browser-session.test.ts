@@ -29,6 +29,7 @@ import { eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -652,8 +653,9 @@ describe('account and SSO policy', () => {
     const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
     await db
       .update(organizations)
-      .set({ sso_domain: domain, external_org_id: workOsOrganization })
+      .set({ external_org_id: workOsOrganization })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
 
     expect(await callbackThroughUts(member.id)).toMatchObject({

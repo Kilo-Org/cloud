@@ -854,7 +854,7 @@ function ssoSummary(policy: Permissions['children'][number]['effectiveSsoPolicy'
   if (policy.status === 'not_required') return 'Not required';
   if (policy.status === 'misconfigured')
     return `Misconfigured: ${policy.reason.replaceAll('_', ' ')}`;
-  return `${policy.domain} (${policy.source.replace('_', ' ')})`;
+  return `${policy.domains.join(', ')} (${policy.source.replace('_', ' ')})`;
 }
 
 export function PermissionsSection({ data }: { data: Permissions }) {
@@ -913,7 +913,9 @@ export function PermissionsSection({ data }: { data: Permissions }) {
                     {child.roleBreakdown.owner} owners / {child.roleBreakdown.billing_manager}{' '}
                     billing / {child.roleBreakdown.member} members
                   </TableCell>
-                  <TableCell>{child.ssoDomain ?? 'Not set'}</TableCell>
+                  <TableCell>
+                    {child.ssoDomains.length > 0 ? child.ssoDomains.join(', ') : 'Not set'}
+                  </TableCell>
                   <TableCell className="max-w-72">{ssoSummary(child.effectiveSsoPolicy)}</TableCell>
                   <TableCell>{child.companyDomain ?? 'Not set'}</TableCell>
                   <TableCell className="max-w-72">

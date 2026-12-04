@@ -10,6 +10,7 @@ import {
   device_refresh_tokens,
   device_sessions,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   uts_web_authority_outbox as outbox,
@@ -126,8 +127,9 @@ async function fixture({ github = false, collision = true } = {}) {
   const org = await createTestOrganization('Synthetic directory', user.id, 0);
   await db
     .update(organizations)
-    .set({ directory_id: directoryId, sso_domain: domain })
+    .set({ directory_id: directoryId })
     .where(eq(organizations.id, org.id));
+  await db.insert(organization_sso_domains).values({ organization_id: org.id, domain });
   await db
     .update(kilocode_users)
     .set({ external_id: externalId })

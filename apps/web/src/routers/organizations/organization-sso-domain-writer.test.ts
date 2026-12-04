@@ -15,6 +15,7 @@ import {
   kilo_pass_org_agreements,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   uts_web_authority_outbox,
   organization_audit_logs,
   organizations,
@@ -131,7 +132,7 @@ describe('SSO domain authority writer contract', () => {
 
   beforeAll(async () => {
     admin = await insertTestUser({
-      google_user_email: `sso-domain-writer-${suffix}@admin.example.com`,
+      google_user_email: `sso-domain-writer-${suffix}@kilocode.ai`,
       is_admin: true,
     });
   });
@@ -157,34 +158,34 @@ describe('SSO domain authority writer contract', () => {
     const organization = await createOrganization(`${name} ${suffix}`, admin.id);
     createdOrganizationIds.push(organization.id);
     if (ssoDomain !== null) {
-      await db
-        .update(organizations)
-        .set({ sso_domain: ssoDomain })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: ssoDomain,
+      });
     }
     return organization;
   }
 
-  async function readSsoDomain(organizationId: string): Promise<string | null> {
-    const [row] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    return row?.ssoDomain ?? null;
+  async function readSsoDomains(organizationId: string): Promise<string[]> {
+    const rows = await db
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, organizationId))
+      .orderBy(organization_sso_domains.domain);
+    return rows.map(row => row.domain);
   }
 
-  test('takes the lock for the domain a reassignment releases, not only the destination', async () => {
+  test('queues a removal behind the domain key it releases', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const releasedDomain = `released-${suffix}.test`;
-    const destinationDomain = `destination-${suffix}.test`;
-    const organization = await seedOrganization('Reassign', releasedDomain);
+    const organization = await seedOrganization('Release', releasedDomain);
 
     const blocker = await holdSsoDomainLocks([releasedDomain]);
     let pending: Promise<unknown> | undefined;
     try {
-      pending = caller.organizations.sso.updateSsoDomain({
+      pending = caller.organizations.sso.removeSsoDomain({
         organizationId: organization.id,
-        ssoDomain: destinationDomain,
+        domain: releasedDomain,
       });
       await waitForSsoDomainLockWaiter();
       await releaseLocks(blocker);
@@ -194,15 +195,10 @@ describe('SSO domain authority writer contract', () => {
       await pending?.catch(() => undefined);
     }
 
-    await expect(readSsoDomain(organization.id)).resolves.toBe(destinationDomain);
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([]);
     await expect(resolveSsoAuthorityForDomain(releasedDomain)).resolves.toEqual({
       status: 'not_required',
       domain: releasedDomain,
-    });
-    await expect(resolveSsoAuthorityForDomain(destinationDomain)).resolves.toEqual({
-      status: 'required',
-      domain: destinationDomain,
-      sourceOrganizationId: organization.id,
     });
   });
 
@@ -214,9 +210,9 @@ describe('SSO domain authority writer contract', () => {
     const blocker = await holdSsoDomainLocks([domain]);
     let pending: Promise<unknown> | undefined;
     try {
-      pending = caller.organizations.sso.updateSsoDomain({
+      pending = caller.organizations.sso.addSsoDomain({
         organizationId: organization.id,
-        ssoDomain: domain,
+        domain,
       });
       await waitForSsoDomainLockWaiter();
       await releaseLocks(blocker);
@@ -226,10 +222,40 @@ describe('SSO domain authority writer contract', () => {
       await pending?.catch(() => undefined);
     }
 
-    await expect(readSsoDomain(organization.id)).resolves.toBe(domain);
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([domain]);
     await expect(resolveSsoAuthorityForDomain(domain)).resolves.toEqual({
       status: 'required',
       domain,
+      sourceOrganizationId: organization.id,
+    });
+  });
+
+  test('keeps every claimed domain and treats a repeated add as a no-op', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const first = `first-${suffix}.test`;
+    const second = `second-${suffix}.test`;
+    const organization = await seedOrganization('Multiple domains', first);
+
+    await caller.organizations.sso.addSsoDomain({
+      organizationId: organization.id,
+      domain: second,
+    });
+    await caller.organizations.sso.addSsoDomain({
+      organizationId: organization.id,
+      domain: second,
+    });
+
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([first, second].sort());
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [first, second].sort(),
+    });
+    await expect(resolveSsoAuthorityForDomain(second)).resolves.toEqual({
+      status: 'required',
+      domain: second,
       sourceOrganizationId: organization.id,
     });
   });
@@ -249,7 +275,7 @@ describe('SSO domain authority writer contract', () => {
       organizationId: child.id,
       source: 'direct_parent',
       sourceOrganizationId: parent.id,
-      domain: parentDomain,
+      domains: [parentDomain],
     });
 
     const blocker = await holdSsoDomainLocks([parentDomain]);
@@ -462,7 +488,7 @@ describe('SSO domain authority writer contract', () => {
     await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toMatchObject({
       status: 'required',
       sourceOrganizationId: root.id,
-      domain,
+      domains: [domain],
     });
   });
 
@@ -511,10 +537,11 @@ describe('SSO domain authority writer contract', () => {
     }
 
     const [row] = await db
-      .select({ ssoDomain: organizations.sso_domain, directoryId: organizations.directory_id })
+      .select({ directoryId: organizations.directory_id, id: organizations.id })
       .from(organizations)
       .where(eq(organizations.directory_id, directoryId));
-    await expect(row).toEqual({ ssoDomain: domain, directoryId });
+    await expect(row?.directoryId).toBe(directoryId);
+    await expect(readSsoDomains(row!.id)).resolves.toEqual([domain]);
   });
 
   for (const blockedRoot of ['old', 'new'] as const) {
@@ -552,7 +579,7 @@ describe('SSO domain authority writer contract', () => {
         organizationId: child.id,
         source: 'direct_parent',
         sourceOrganizationId: oldRoot.id,
-        domain: oldDomain,
+        domains: [oldDomain],
       });
 
       // The child records no domain of its own, so only the roots' keys can
@@ -589,7 +616,7 @@ describe('SSO domain authority writer contract', () => {
         organizationId: child.id,
         source: 'direct_parent',
         sourceOrganizationId: newRoot.id,
-        domain: newDomain,
+        domains: [newDomain],
       });
     });
   }
@@ -654,8 +681,12 @@ describe('SSO domain authority writer contract', () => {
       createdOrganizationIds.splice(-2, 2, root.id, group.id);
       await db
         .update(organizations)
-        .set({ directory_id: directoryId, sso_domain: domain })
+        .set({ directory_id: directoryId })
         .where(eq(organizations.id, root.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: root.id,
+        domain,
+      });
       await db
         .update(organizations)
         .set({
@@ -842,21 +873,21 @@ describe('SSO domain authority writer contract', () => {
     }
   });
 
-  test('a refused reassignment leaves the released domain and audit trail unchanged', async () => {
+  test('a refused add leaves the existing domains and audit trail unchanged', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const retainedDomain = `retained-${suffix}.test`;
     const takenDomain = `taken-${suffix}.test`;
-    const organization = await seedOrganization('Refused Reassign', retainedDomain);
+    const organization = await seedOrganization('Refused Add', retainedDomain);
     const claimant = await seedOrganization('Taken Claimant', takenDomain);
 
     await expect(
-      caller.organizations.sso.updateSsoDomain({
+      caller.organizations.sso.addSsoDomain({
         organizationId: organization.id,
-        ssoDomain: takenDomain,
+        domain: takenDomain,
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
-    await expect(readSsoDomain(organization.id)).resolves.toBe(retainedDomain);
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([retainedDomain]);
     await expect(
       db
         .select({ id: organization_audit_logs.id })

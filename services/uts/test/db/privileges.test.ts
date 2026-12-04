@@ -1024,7 +1024,12 @@ describe('relation privileges', () => {
         sign_in_methods: ['last_used_at'],
         webauthn_challenges: ['status', 'consumed_at'],
         gate_passes: ['status', 'consumed_at'],
-        passkey_credentials: ['sign_count', 'backed_up', 'last_challenge_hash', 'denied_audited_at'],
+        passkey_credentials: [
+          'sign_count',
+          'backed_up',
+          'last_challenge_hash',
+          'denied_audited_at',
+        ],
         app_attest_keys: ['sign_count', 'last_code_hash'],
         code_attestations: [
           'attestation_type',

@@ -53,7 +53,13 @@ export async function handleRuntimeHandleRequest(
       const { binding } = input.data;
       const row = await withIdentityStore(connectionString, deps.context, store =>
         store.transaction(tx =>
-          issueRuntimeHandle(tx, deps.config.environment, byteaParameter(hash), previousHash && byteaParameter(previousHash), binding)
+          issueRuntimeHandle(
+            tx,
+            deps.config.environment,
+            byteaParameter(hash),
+            previousHash && byteaParameter(previousHash),
+            binding
+          )
         )
       );
       if (row === null) return refused();
@@ -67,7 +73,9 @@ export async function handleRuntimeHandleRequest(
     if (secret === null) return refused();
     const hash = await sha256(secret);
     const claims = await withIdentityStore(connectionString, deps.context, store =>
-      store.drizzle(db => verifyRuntimeHandle(db, byteaParameter(hash), input.data.expiryOnly === true))
+      store.drizzle(db =>
+        verifyRuntimeHandle(db, byteaParameter(hash), input.data.expiryOnly === true)
+      )
     );
     if (!claims || project(claims, secret) !== input.data.credential) return refused();
     return jsonResponse(claims, 200);

@@ -265,12 +265,12 @@ export function signInAccess(connectionString: string, context: WaitUntil): Sign
 /** Every sign-in statement over one identity-store connection. */
 export function identityStoreSignIn(store: IdentityStore): SignInStore {
   return {
-    readSession: (sessionTokenHash, selectedOrganizationId) => store.transaction(tx =>
-      readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganizationId)
-    ),
-    endSession: (environment, sessionTokenHash) => store.transaction(tx =>
-      endIssuerBrowserSession(tx, environment, sessionTokenHash)
-    ),
+    readSession: (sessionTokenHash, selectedOrganizationId) =>
+      store.transaction(tx =>
+        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganizationId)
+      ),
+    endSession: (environment, sessionTokenHash) =>
+      store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
     createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),

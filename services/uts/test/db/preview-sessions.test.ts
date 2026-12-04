@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { PreviewSessionBindingSchema, previewTicketResource, UTS_PREVIEW_TICKET_AUDIENCE } from '@kilocode/uts-contracts';
+import {
+  PreviewSessionBindingSchema,
+  previewTicketResource,
+  UTS_PREVIEW_TICKET_AUDIENCE,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { IdentityStore } from '../../src/db/client';
-import { inspectPreviewEntry, issuePreviewSession, verifyPreviewSession } from '../../src/local-credentials/preview-session-store';
+import {
+  inspectPreviewEntry,
+  issuePreviewSession,
+  verifyPreviewSession,
+} from '../../src/local-credentials/preview-session-store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -56,7 +64,12 @@ async function entry() {
   return { userId, browserId: browser.id, binding, ticket, resource };
 }
 
-async function issue(ticket: Buffer, hash: Buffer, resource: string, binding: z.infer<typeof PreviewSessionBindingSchema>) {
+async function issue(
+  ticket: Buffer,
+  hash: Buffer,
+  resource: string,
+  binding: z.infer<typeof PreviewSessionBindingSchema>
+) {
   const result = await app.query<{ expires: number | null }>(
     "SELECT uts.issue_preview_session('development', $1, $2, $3, $4) AS expires",
     [ticket, hash, resource, binding]
@@ -72,40 +85,50 @@ async function verify(hash: Buffer, host: string) {
   return result.rows[0].claims;
 }
 
-it.each(['legacy', 'drizzle'])('inspects without consuming and issues only once (%s)', async arm => {
-  const { userId, browserId, ticket, resource, binding } = await entry();
-  const cookieHash = randomHash();
-  const store = new IdentityStore(app);
-  const inspect = async () => arm === 'drizzle'
-    ? store.drizzle(db => inspectPreviewEntry(db, ticket, resource))
-    : (await app.query<{ owner: unknown }>('SELECT uts.inspect_preview_entry($1, $2) AS owner', [ticket, resource])).rows[0].owner;
-  const mint = (hash: Buffer, input: typeof binding) => {
-    const claims = PreviewSessionBindingSchema.parse(input);
-    return arm === 'drizzle'
-      ? store.transaction(tx => issuePreviewSession(tx, 'development', ticket, hash, claims))
-      : issue(ticket, hash, previewTicketResource(claims), claims);
-  };
-  const read = (host: string) => arm === 'drizzle'
-    ? store.drizzle(db => verifyPreviewSession(db, cookieHash, host))
-    : verify(cookieHash, host);
-  expect(await inspect()).toEqual({ userId });
-  expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
-  expect(await inspect()).toEqual({ userId });
-  const deadline = await mint(cookieHash, binding);
-  expect(deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
-  expect(deadline).toBeLessThan(Math.floor(Date.now() / 1000) + 3600);
-  expect(await mint(randomHash(), binding)).toBeNull();
-  expect(await inspect()).toBeNull();
-  expect(await read(binding.host)).toEqual({
-    ...binding,
-    userId,
-    expiresAt: deadline,
-  });
-  expect(await read('app.preview.example')).toBeNull();
-  expect(await read('other.preview.example:8443')).toBeNull();
-  await owner.query(
-    "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
-    [browserId]
-  );
-  expect(await read(binding.host)).toBeNull();
-});
+it.each(['legacy', 'drizzle'])(
+  'inspects without consuming and issues only once (%s)',
+  async arm => {
+    const { userId, browserId, ticket, resource, binding } = await entry();
+    const cookieHash = randomHash();
+    const store = new IdentityStore(app);
+    const inspect = async () =>
+      arm === 'drizzle'
+        ? store.drizzle(db => inspectPreviewEntry(db, ticket, resource))
+        : (
+            await app.query<{ owner: unknown }>(
+              'SELECT uts.inspect_preview_entry($1, $2) AS owner',
+              [ticket, resource]
+            )
+          ).rows[0].owner;
+    const mint = (hash: Buffer, input: typeof binding) => {
+      const claims = PreviewSessionBindingSchema.parse(input);
+      return arm === 'drizzle'
+        ? store.transaction(tx => issuePreviewSession(tx, 'development', ticket, hash, claims))
+        : issue(ticket, hash, previewTicketResource(claims), claims);
+    };
+    const read = (host: string) =>
+      arm === 'drizzle'
+        ? store.drizzle(db => verifyPreviewSession(db, cookieHash, host))
+        : verify(cookieHash, host);
+    expect(await inspect()).toEqual({ userId });
+    expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
+    expect(await inspect()).toEqual({ userId });
+    const deadline = await mint(cookieHash, binding);
+    expect(deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(deadline).toBeLessThan(Math.floor(Date.now() / 1000) + 3600);
+    expect(await mint(randomHash(), binding)).toBeNull();
+    expect(await inspect()).toBeNull();
+    expect(await read(binding.host)).toEqual({
+      ...binding,
+      userId,
+      expiresAt: deadline,
+    });
+    expect(await read('app.preview.example')).toBeNull();
+    expect(await read('other.preview.example:8443')).toBeNull();
+    await owner.query(
+      "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
+      [browserId]
+    );
+    expect(await read(binding.host)).toBeNull();
+  }
+);

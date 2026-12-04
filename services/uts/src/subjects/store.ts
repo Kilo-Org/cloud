@@ -16,12 +16,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
-import {
-  accounts,
-  appAccountEvents,
-  guidedProviderAttempts,
-  signInMethods,
-} from '../db/schema';
+import { accounts, appAccountEvents, guidedProviderAttempts, signInMethods } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { ssoConnection } from '../signin/guided-store';
 import type { ImportContinuity } from './import-continuity';
@@ -37,7 +32,6 @@ import { applySubjectOperation } from './revoke-store';
 import { syncSsoOrganization } from './sso-sync';
 
 const BOUND_REPLACEMENT_LOST = Symbol('bound replacement no longer attested');
-
 
 async function boundGuidedImport(
   tx: UtsDb,
@@ -202,7 +196,6 @@ async function boundGuidedImport(
   }
   return result;
 }
-
 
 /** Who called and what the app said, for every statement here. */
 type Caller = { environment: UtsEnvironment; workload: string };
@@ -407,7 +400,10 @@ export function identityStoreSubjects(
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       const input = {
-        environment, workload, request, rpId,
+        environment,
+        workload,
+        request,
+        rpId,
         ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
         ...(replayMode === undefined ? {} : { replayMode }),
       };

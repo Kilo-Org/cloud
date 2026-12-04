@@ -45,26 +45,35 @@ export function identityStoreGrantsLive(
     withIdentityStore(
       connectionString,
       context,
-      store => store.drizzle(async db => {
-        const accountIds = sql.param(pairs.map(pair => pair.user_id));
-        const grantIds = sql.param(pairs.map(pair => pair.sid));
-        return db.selectDistinct({ user_id: refreshGrants.accountId, sid: refreshGrants.id })
-          .from(sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`)
-          .innerJoin(refreshGrants, and(
-            eq(refreshGrants.id, sql`pair.grant_id`),
-            eq(refreshGrants.accountId, sql`pair.account_id`)
-          ))
-          .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-          .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-          .where(and(
-            eq(refreshGrants.clientId, 'kilo-mobile'),
-            eq(refreshGrants.status, 'active'),
-            eq(deviceSessions.status, 'active'),
-            eq(accounts.status, 'active'),
-            gt(refreshGrants.idleExpiresAt, sql`now()`),
-            gt(refreshGrants.expiresAt, sql`now()`)
-          ));
-      }),
+      store =>
+        store.drizzle(async db => {
+          const accountIds = sql.param(pairs.map(pair => pair.user_id));
+          const grantIds = sql.param(pairs.map(pair => pair.sid));
+          return db
+            .selectDistinct({ user_id: refreshGrants.accountId, sid: refreshGrants.id })
+            .from(
+              sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`
+            )
+            .innerJoin(
+              refreshGrants,
+              and(
+                eq(refreshGrants.id, sql`pair.grant_id`),
+                eq(refreshGrants.accountId, sql`pair.account_id`)
+              )
+            )
+            .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+            .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+            .where(
+              and(
+                eq(refreshGrants.clientId, 'kilo-mobile'),
+                eq(refreshGrants.status, 'active'),
+                eq(deviceSessions.status, 'active'),
+                eq(accounts.status, 'active'),
+                gt(refreshGrants.idleExpiresAt, sql`now()`),
+                gt(refreshGrants.expiresAt, sql`now()`)
+              )
+            );
+        }),
       { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
     );
 }

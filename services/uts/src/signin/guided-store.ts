@@ -399,7 +399,9 @@ export function identityStoreGuidedSignIn(
     },
     async takeContinuation(flowId, intentId, binderHash, resumeHash) {
       return await store.transaction(async tx => {
-        const { rows: [continuation] } = await tx.execute<{ return_to: string }>(sql`
+        const {
+          rows: [continuation],
+        } = await tx.execute<{ return_to: string }>(sql`
           UPDATE ${continuations} SET expires_at = now()
           FROM ${grants}, ${accounts}
           WHERE ${continuations.environment} = ${environment} AND ${continuations.flowId} = ${flowId}
@@ -411,7 +413,9 @@ export function identityStoreGuidedSignIn(
           RETURNING ${continuations.returnTo}
         `);
         if (!continuation) return null;
-        await tx.delete(continuations).where(and(eq(continuations.flowId, flowId), eq(continuations.environment, environment)));
+        await tx
+          .delete(continuations)
+          .where(and(eq(continuations.flowId, flowId), eq(continuations.environment, environment)));
         return continuation.return_to;
       });
     },

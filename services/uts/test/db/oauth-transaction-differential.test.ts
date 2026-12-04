@@ -3,7 +3,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import type { ExchangeCodeInput, FirstPartyRefreshInput, RevokeInput, ThirdPartyRefreshInput } from '../../src/grants/store';
+import type {
+  ExchangeCodeInput,
+  FirstPartyRefreshInput,
+  RevokeInput,
+  ThirdPartyRefreshInput,
+} from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
 import { insertAccount, insertGatePass, TestDatabase } from './harness';
 
@@ -22,21 +27,36 @@ const environment = 'development';
 
 type Arm = 'legacy' | 'drizzle';
 
-async function race<T>(owner: pg.Client, loginA: pg.Client, loginB: pg.Client, lock: string, values: unknown[], a: () => Promise<T>, b: () => Promise<T>) {
+async function race<T>(
+  owner: pg.Client,
+  loginA: pg.Client,
+  loginB: pg.Client,
+  lock: string,
+  values: unknown[],
+  a: () => Promise<T>,
+  b: () => Promise<T>
+) {
   await owner.query('BEGIN');
   let candidates: Promise<T[]> | undefined;
   try {
     await owner.query(lock, values);
-    const pids = await Promise.all([loginA, loginB].map(async login => (await login.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid));
+    const pids = await Promise.all(
+      [loginA, loginB].map(
+        async login =>
+          (await login.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      )
+    );
     candidates = Promise.all([a(), b()]);
     void candidates.catch(() => undefined);
     const start = Date.now();
     for (;;) {
       const { rows } = await owner.query<{ waiting: number }>(
-        `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE pid = ANY($1) AND wait_event_type = 'Lock'`, [pids]
+        `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE pid = ANY($1) AND wait_event_type = 'Lock'`,
+        [pids]
       );
       if (rows[0].waiting === 2) break;
-      if (Date.now() - start > 600) throw new Error('both app sessions did not reach the row-lock barrier');
+      if (Date.now() - start > 600)
+        throw new Error('both app sessions did not reach the row-lock barrier');
       await delay(10);
     }
   } finally {
@@ -59,58 +79,126 @@ async function capture(arms: readonly [Arm, Arm], reverse = false) {
       [codeHash, account, redirect, [scope], challenge, jkt]
     );
     const pass = await insertGatePass(owner, account, 'third_party_approve');
-    await owner.query(`SELECT uts.save_third_party_client($1,'Fixture','{https://client.example.com/callback}','{}',NULL,600)`, [client]);
-    await owner.query(`WITH consent AS (
+    await owner.query(
+      `SELECT uts.save_third_party_client($1,'Fixture','{https://client.example.com/callback}','{}',NULL,600)`,
+      [client]
+    );
+    await owner.query(
+      `WITH consent AS (
       INSERT INTO uts.third_party_consents (account_id,client_id,scopes,gate_pass_id) VALUES ($1,$2,'{kilo-mcp:catalog.read}',$3) RETURNING id
     ), family AS (
       INSERT INTO uts.third_party_grant_families (id,account_id,client_id,consent_id,scopes,auth_time,amr,expires_at)
       SELECT $4,$1,$2,id,'{kilo-mcp:catalog.read}','2025-01-01T00:00:00Z','{passkey}',now()+interval '90 days' FROM consent RETURNING id
     ) INSERT INTO uts.third_party_refresh_tokens (family_id,token_hash,idle_expires_at)
-      SELECT id,$5,now()+interval '30 days' FROM family`, [account, client, pass, family, thirdHash]);
+      SELECT id,$5,now()+interval '30 days' FROM family`,
+      [account, client, pass, family, thirdHash]
+    );
 
     function operations(login: pg.Client, arm: Arm) {
       const store = identityStoreGrants(new IdentityStore(login));
       async function old(text: string, values: unknown[]) {
-        return (await login.query<{ outcome: string; feed_count: number; token_count: number }>(text, values)).rows[0];
+        return (
+          await login.query<{ outcome: string; feed_count: number; token_count: number }>(
+            text,
+            values
+          )
+        ).rows[0];
       }
       return {
         async exchange(label: string) {
           const input: ExchangeCodeInput = {
-            environment, codeHash, clientId: 'kilo-cli', redirectUri: redirect, codeChallenge: challenge, grantId: firstGrant,
-            refreshTokenHash: tokenHash, scopes: null, resources: null,
-            binding: { kind: 'first_party', proof: { jkt, jti: label }, clientClass: 'desktop',
-              device: { label: 'Fixture CLI', platform: 'linux', clientIp: null, asn: null, country: null, city: null } },
+            environment,
+            codeHash,
+            clientId: 'kilo-cli',
+            redirectUri: redirect,
+            codeChallenge: challenge,
+            grantId: firstGrant,
+            refreshTokenHash: tokenHash,
+            scopes: null,
+            resources: null,
+            binding: {
+              kind: 'first_party',
+              proof: { jkt, jti: label },
+              clientClass: 'desktop',
+              device: {
+                label: 'Fixture CLI',
+                platform: 'linux',
+                clientIp: null,
+                asn: null,
+                country: null,
+                city: null,
+              },
+            },
           };
-          if (arm === 'legacy') return old(`SELECT outcome, coalesce(cardinality(token_ids),0) AS token_count, 0 AS feed_count
+          if (arm === 'legacy')
+            return old(
+              `SELECT outcome, coalesce(cardinality(token_ids),0) AS token_count, 0 AS feed_count
             FROM uts.exchange_authorization_code($1,$2,'kilo-cli',$3,$4,$5,$6,$7,$8,'desktop','Fixture CLI','linux',NULL,NULL,NULL,NULL,NULL,NULL)`,
-            [environment, codeHash, redirect, challenge, jkt, label, firstGrant, tokenHash]);
+              [environment, codeHash, redirect, challenge, jkt, label, firstGrant, tokenHash]
+            );
           const result = await store.exchangeCode(input);
-          return { outcome: result.outcome, token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
-            feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length };
+          return {
+            outcome: result.outcome,
+            token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
+            feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length,
+          };
         },
         async refresh(label: string) {
-          const input: FirstPartyRefreshInput = { environment, tokenHash, clientId: 'kilo-cli', grantId: firstGrant,
-            proof: { jkt, jti: label }, scopes: null, resources: null };
-          if (arm === 'legacy') return old(`SELECT outcome, coalesce(cardinality(token_ids),0) AS token_count, 0 AS feed_count
-            FROM uts.refresh_first_party($1,$2,$3,'kilo-cli',$4,$5,NULL,NULL)`, [environment, tokenHash, firstGrant, jkt, label]);
+          const input: FirstPartyRefreshInput = {
+            environment,
+            tokenHash,
+            clientId: 'kilo-cli',
+            grantId: firstGrant,
+            proof: { jkt, jti: label },
+            scopes: null,
+            resources: null,
+          };
+          if (arm === 'legacy')
+            return old(
+              `SELECT outcome, coalesce(cardinality(token_ids),0) AS token_count, 0 AS feed_count
+            FROM uts.refresh_first_party($1,$2,$3,'kilo-cli',$4,$5,NULL,NULL)`,
+              [environment, tokenHash, firstGrant, jkt, label]
+            );
           const result = await store.refreshFirstParty(input);
-          return { outcome: result.outcome, token_count: result.outcome === 'issued' ? result.tokenIds.length : 0, feed_count: 0 };
+          return {
+            outcome: result.outcome,
+            token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
+            feed_count: 0,
+          };
         },
         async rotate() {
           const newTokenHash = digest('rotated-refresh');
-          const input: ThirdPartyRefreshInput = { environment, tokenHash: thirdHash, clientId: client, newTokenHash, scopes: null, resources: null };
-          if (arm === 'legacy') return old(`SELECT outcome, coalesce(cardinality(token_ids),0) AS token_count,
+          const input: ThirdPartyRefreshInput = {
+            environment,
+            tokenHash: thirdHash,
+            clientId: client,
+            newTokenHash,
+            scopes: null,
+            resources: null,
+          };
+          if (arm === 'legacy')
+            return old(
+              `SELECT outcome, coalesce(cardinality(token_ids),0) AS token_count,
             CASE WHEN outcome = 'reuse_detected' THEN jsonb_array_length(uts.feed_entries_of_statement()) ELSE 0 END AS feed_count
-            FROM uts.refresh_third_party($1,$2,$3,$4,NULL,NULL)`, [environment, thirdHash, client, newTokenHash]);
+            FROM uts.refresh_third_party($1,$2,$3,$4,NULL,NULL)`,
+              [environment, thirdHash, client, newTokenHash]
+            );
           const result = await store.refreshThirdParty(input);
-          return { outcome: result.outcome, token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
-            feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length };
+          return {
+            outcome: result.outcome,
+            token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
+            feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length,
+          };
         },
         async revoke() {
           const input: RevokeInput = { environment, clientId: 'kilo-cli', tokenHash };
-          if (arm === 'legacy') return old(`SELECT outcome, 0 AS token_count, jsonb_array_length(CASE WHEN outcome='already_revoked'
+          if (arm === 'legacy')
+            return old(
+              `SELECT outcome, 0 AS token_count, jsonb_array_length(CASE WHEN outcome='already_revoked'
             THEN uts.live_feed_entries_of_refresh_token($2,'kilo-cli') ELSE uts.feed_entries_of_statement() END) AS feed_count
-            FROM uts.revoke_refresh_token($1,$2,'kilo-cli')`, [environment, tokenHash]);
+            FROM uts.revoke_refresh_token($1,$2,'kilo-cli')`,
+              [environment, tokenHash]
+            );
           const result = await store.revoke(input);
           return { outcome: result.outcome, token_count: 0, feed_count: result.feedEntries.length };
         },
@@ -118,15 +206,35 @@ async function capture(arms: readonly [Arm, Arm], reverse = false) {
     }
     const a = operations(loginA, arms[0]);
     const b = operations(loginB, arms[1]);
-    const exchange = await race(owner, loginA, loginB, 'SELECT 1 FROM uts.authorization_codes WHERE code_hash=$1 FOR UPDATE', [codeHash],
-      () => reverse ? b.exchange('exchange-proof-0001') : a.exchange('exchange-proof-0001'),
-      () => reverse ? a.exchange('exchange-proof-0002') : b.exchange('exchange-proof-0002'));
+    const exchange = await race(
+      owner,
+      loginA,
+      loginB,
+      'SELECT 1 FROM uts.authorization_codes WHERE code_hash=$1 FOR UPDATE',
+      [codeHash],
+      () => (reverse ? b.exchange('exchange-proof-0001') : a.exchange('exchange-proof-0001')),
+      () => (reverse ? a.exchange('exchange-proof-0002') : b.exchange('exchange-proof-0002'))
+    );
     const firstRefresh = await a.refresh('first-refresh-proof');
     const repeatedProof = await b.refresh('first-refresh-proof');
-    const rotation = await race(owner, loginA, loginB, 'SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id=$1 FOR UPDATE', [family],
-      () => reverse ? b.rotate() : a.rotate(), () => reverse ? a.rotate() : b.rotate());
-    const revoke = await race(owner, loginA, loginB, 'SELECT 1 FROM uts.refresh_grants WHERE id=$1 FOR UPDATE', [firstGrant],
-      () => reverse ? b.revoke() : a.revoke(), () => reverse ? a.revoke() : b.revoke());
+    const rotation = await race(
+      owner,
+      loginA,
+      loginB,
+      'SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id=$1 FOR UPDATE',
+      [family],
+      () => (reverse ? b.rotate() : a.rotate()),
+      () => (reverse ? a.rotate() : b.rotate())
+    );
+    const revoke = await race(
+      owner,
+      loginA,
+      loginB,
+      'SELECT 1 FROM uts.refresh_grants WHERE id=$1 FOR UPDATE',
+      [firstGrant],
+      () => (reverse ? b.revoke() : a.revoke()),
+      () => (reverse ? a.revoke() : b.revoke())
+    );
     const { rows } = await owner.query(`SELECT jsonb_build_object(
       'code', (SELECT jsonb_agg(jsonb_build_array(status,grant_id,EXTRACT(epoch FROM expires_at-created_at))) FROM uts.authorization_codes),
       'grants', (SELECT jsonb_agg(jsonb_build_array(id,client_id,allowed_scopes,status,revoke_reason,EXTRACT(epoch FROM expires_at-created_at))) FROM uts.refresh_grants),
@@ -142,22 +250,31 @@ async function capture(arms: readonly [Arm, Arm], reverse = false) {
       'devices', (SELECT count(*) FROM uts.known_devices),
       'networks', (SELECT count(*) FROM uts.known_networks)
     ) AS effects`);
-    return { exchange, firstRefresh, repeatedProof, rotation: rotation.sort((x,y) => x.outcome.localeCompare(y.outcome)),
-      revoke: revoke.sort((x,y) => x.outcome.localeCompare(y.outcome)), effects: rows[0]?.effects };
+    return {
+      exchange,
+      firstRefresh,
+      repeatedProof,
+      rotation: rotation.sort((x, y) => x.outcome.localeCompare(y.outcome)),
+      revoke: revoke.sort((x, y) => x.outcome.localeCompare(y.outcome)),
+      effects: rows[0]?.effects,
+    };
   } finally {
     await db.drop();
   }
 }
 
 it('preserves committed grant outcomes in two real app sessions during old/new overlap', async () => {
-  const baseline = await capture(['legacy','legacy']);
-  expect(baseline.exchange.map(result => result.outcome)).toEqual(['issued','issued']);
+  const baseline = await capture(['legacy', 'legacy']);
+  expect(baseline.exchange.map(result => result.outcome)).toEqual(['issued', 'issued']);
   expect(baseline.firstRefresh).toEqual({ outcome: 'issued', token_count: 1, feed_count: 0 });
   expect(baseline.repeatedProof.outcome).toBe('dpop_replay');
-  expect(baseline.rotation).toEqual([{ outcome: 'issued', token_count: 1, feed_count: 0 }, { outcome: 'reuse_detected', token_count: 0, feed_count: 1 }]);
-  expect(baseline.revoke.map(result => result.feed_count)).toEqual([1,1]);
-  expect(await capture(['legacy','legacy'], true)).toEqual(baseline);
-  expect(await capture(['drizzle','drizzle'])).toEqual(baseline);
-  expect(await capture(['legacy','drizzle'])).toEqual(baseline);
-  expect(await capture(['legacy','drizzle'], true)).toEqual(baseline);
+  expect(baseline.rotation).toEqual([
+    { outcome: 'issued', token_count: 1, feed_count: 0 },
+    { outcome: 'reuse_detected', token_count: 0, feed_count: 1 },
+  ]);
+  expect(baseline.revoke.map(result => result.feed_count)).toEqual([1, 1]);
+  expect(await capture(['legacy', 'legacy'], true)).toEqual(baseline);
+  expect(await capture(['drizzle', 'drizzle'])).toEqual(baseline);
+  expect(await capture(['legacy', 'drizzle'])).toEqual(baseline);
+  expect(await capture(['legacy', 'drizzle'], true)).toEqual(baseline);
 });

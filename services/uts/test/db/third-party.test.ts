@@ -241,16 +241,18 @@ describe('client metadata cache', () => {
 
   it('rejects cache times outside the registration window without writing a client', async () => {
     const clientId = `https://client.example.com/${randomUUID()}/client.json`;
-    await expect(thirdParty.saveClient({
-      clientId,
-      metadata: {
-        client_id: clientId,
-        client_name: 'Long',
-        redirect_uris: ['https://client.example.com/callback'],
-      },
-      etag: null,
-      cacheSeconds: 86401,
-    })).rejects.toMatchObject({ sqlState: '22023' });
+    await expect(
+      thirdParty.saveClient({
+        clientId,
+        metadata: {
+          client_id: clientId,
+          client_name: 'Long',
+          redirect_uris: ['https://client.example.com/callback'],
+        },
+        etag: null,
+        cacheSeconds: 86401,
+      })
+    ).rejects.toMatchObject({ sqlState: '22023' });
     expect(await thirdParty.readClient(clientId)).toBeNull();
   });
 
@@ -702,16 +704,23 @@ describe('selected organization MCP delegation', () => {
       scope,
     });
     const legacy = await db.connectAsOwner();
-    const request: SelectedOrganizationMcpCurrentRequest = { subject: accountId, grantId, clientId, organizationId: orgId, scope };
+    const request: SelectedOrganizationMcpCurrentRequest = {
+      subject: accountId,
+      grantId,
+      clientId,
+      organizationId: orgId,
+      scope,
+    };
     const currentPort = selectedOrganizationMcpCurrent(
       { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
       { waitUntil: () => undefined }
     );
     if (!currentPort) throw new Error('Missing selected MCP current store');
-    const legacyCurrent = () => legacy.query<{ current: boolean }>(
-      'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
-      [accountId, grantId, clientId, orgId, scope]
-    );
+    const legacyCurrent = () =>
+      legacy.query<{ current: boolean }>(
+        'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
+        [accountId, grantId, clientId, orgId, scope]
+      );
     const current = async () => {
       const result = await currentPort(request);
       const row = await legacyCurrent();
@@ -723,8 +732,16 @@ describe('selected organization MCP delegation', () => {
     await expect(current()).resolves.toBe(true);
     for (const [lock, values, code] of [
       ['SELECT 1 FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [browserSessionId], '55P03'],
-      ['SELECT 1 FROM uts.org_memberships WHERE account_id = $1 AND org_id = $2 FOR UPDATE', [accountId, orgId], '55P03'],
-      ["SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0))", [accountId], '40001'],
+      [
+        'SELECT 1 FROM uts.org_memberships WHERE account_id = $1 AND org_id = $2 FOR UPDATE',
+        [accountId, orgId],
+        '55P03',
+      ],
+      [
+        "SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0))",
+        [accountId],
+        '40001',
+      ],
     ] as const) {
       await owner.query('BEGIN');
       try {

@@ -1399,7 +1399,11 @@ describe.each(['legacy', 'drizzle'])('sign-in row maintenance (%s)', arm => {
   async function clean(app: pg.Client) {
     return arm === 'drizzle'
       ? maintainRows(new IdentityStore(app), 'sign_in_rows')
-      : (await app.query<{ kind: string; deleted: number }>('SELECT kind, deleted FROM uts.maintain_sign_in_rows()')).rows;
+      : (
+          await app.query<{ kind: string; deleted: number }>(
+            'SELECT kind, deleted FROM uts.maintain_sign_in_rows()'
+          )
+        ).rows;
   }
 
   it('deletes challenges, device codes, tickets and step-ups an hour past their lifetime', async () => {
@@ -1426,14 +1430,23 @@ describe.each(['legacy', 'drizzle'])('sign-in row maintenance (%s)', arm => {
     );
     const freshTicket = randomBytes(32);
     const staleTicket = randomBytes(32);
-    for (const [hash, date] of [[freshTicket, '0 seconds'], [staleTicket, '2 hours']] satisfies [Buffer, string][]) {
-      await owner.query(`INSERT INTO uts.tickets (ticket_hash, purpose, audience, account_id, created_at, expires_at, client_id, web_session_id)
+    for (const [hash, date] of [
+      [freshTicket, '0 seconds'],
+      [staleTicket, '2 hours'],
+    ] satisfies [Buffer, string][]) {
+      await owner.query(
+        `INSERT INTO uts.tickets (ticket_hash, purpose, audience, account_id, created_at, expires_at, client_id, web_session_id)
         VALUES ($1, 'preview', 'cloud-agent-preview', $2, now() - $3::interval, now() - $3::interval + interval '1 minute', 'kilo-web', $4)`,
-        [hash, accountId, date, session.id]);
+        [hash, accountId, date, session.id]
+      );
     }
     const app = await db.connect('uts_app_b');
     if (arm === 'drizzle') {
-      expect(await sqlStateOf(() => app.query('DELETE FROM uts.tickets WHERE ticket_hash = $1', [freshTicket]))).toBe('23514');
+      expect(
+        await sqlStateOf(() =>
+          app.query('DELETE FROM uts.tickets WHERE ticket_hash = $1', [freshTicket])
+        )
+      ).toBe('23514');
     }
     const counts = await clean(app);
     expect(Object.fromEntries(counts.map(row => [row.kind, row.deleted]))).toMatchObject({
@@ -1447,8 +1460,14 @@ describe.each(['legacy', 'drizzle'])('sign-in row maintenance (%s)', arm => {
       [[old.hash, kept.hash]]
     );
     expect(left.rows[0].count).toBe(1);
-    expect((await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [freshTicket])).rowCount).toBe(1);
-    expect((await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [staleTicket])).rowCount).toBe(0);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [freshTicket]))
+        .rowCount
+    ).toBe(1);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [staleTicket]))
+        .rowCount
+    ).toBe(0);
   });
 
   it('deletes a browser session a day after it ended unless a credential still refers to one of its passes', async () => {
@@ -1482,12 +1501,19 @@ describe.each(['legacy', 'drizzle'])('sign-in row maintenance (%s)', arm => {
     );
     const app = await db.connect('uts_app_a');
     if (arm === 'drizzle') {
-      expect(await sqlStateOf(() => app.query(
-        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now() - interval '2 days',
-          revoke_reason = 'sign_out' WHERE id = $1`, [live.id]
-      ))).toBe('23514');
+      expect(
+        await sqlStateOf(() =>
+          app.query(
+            `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now() - interval '2 days',
+          revoke_reason = 'sign_out' WHERE id = $1`,
+            [live.id]
+          )
+        )
+      ).toBe('23514');
       for (const id of [live.id, endedWithPasskey.id]) {
-        expect(await sqlStateOf(() => app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [id]))).toBe('23514');
+        expect(
+          await sqlStateOf(() => app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [id]))
+        ).toBe('23514');
       }
     }
     await clean(app);

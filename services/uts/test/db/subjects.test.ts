@@ -466,7 +466,9 @@ describe('credential removal authority', () => {
   it('preserves credential removal fence provenance as authority advances the version', async () => {
     const method = identity('openai', 'fence-fixture');
     const exact = 'https://auth.openai.com#fence-fixture';
-    const request = importRequest({ verified_identities: [imported(identity('google')), imported(method, exact)] });
+    const request = importRequest({
+      verified_identities: [imported(identity('google')), imported(method, exact)],
+    });
     const subject = request.app_user_id;
     const gone = identity('openai', exact);
     expect(await importAccount(request)).toEqual({ outcome: 'imported' });
@@ -477,13 +479,17 @@ describe('credential removal authority', () => {
       "effective_ref = sha256('other'::bytea)",
       'source_version = 1',
     ]) {
-      await expect(login.query(`UPDATE uts.credential_removal_fences SET ${change} WHERE subject = $1`, [subject]))
-        .rejects.toMatchObject({ code: '23514' });
+      await expect(
+        login.query(`UPDATE uts.credential_removal_fences SET ${change} WHERE subject = $1`, [
+          subject,
+        ])
+      ).rejects.toMatchObject({ code: '23514' });
     }
     expect(await removal(subject, gone, 3)).toMatchObject({ outcome: 'already_applied' });
     const saved = await owner.query(
       `SELECT source_version, effective_ref = sha256(convert_to('identity:openai:fence-fixture', 'UTF8')) AS exact
-       FROM uts.credential_removal_fences WHERE subject = $1`, [subject]
+       FROM uts.credential_removal_fences WHERE subject = $1`,
+      [subject]
     );
     expect(saved.rows).toEqual([{ source_version: 3n, exact: true }]);
 
@@ -491,13 +497,22 @@ describe('credential removal authority', () => {
     const removedKey = { kind: 'passkey', credential_id: passkey().credential_id } as const;
     expect(await removal(absent, removedKey, 1)).toMatchObject({ outcome: 'no_subject' });
     for (const value of [null, 'sso']) {
-      await expect(login.query('UPDATE uts.credential_removal_fences SET legacy_class = $2 WHERE subject = $1', [absent, value]))
-        .rejects.toMatchObject({ code: '23514' });
+      await expect(
+        login.query(
+          'UPDATE uts.credential_removal_fences SET legacy_class = $2 WHERE subject = $1',
+          [absent, value]
+        )
+      ).rejects.toMatchObject({ code: '23514' });
     }
     expect(await removal(absent, removedKey, 2)).toMatchObject({ outcome: 'no_subject' });
-    expect((await owner.query(
-      'SELECT source_version, legacy_class FROM uts.credential_removal_fences WHERE subject = $1', [absent]
-    )).rows).toEqual([{ source_version: 2n, legacy_class: 'passkey' }]);
+    expect(
+      (
+        await owner.query(
+          'SELECT source_version, legacy_class FROM uts.credential_removal_fences WHERE subject = $1',
+          [absent]
+        )
+      ).rows
+    ).toEqual([{ source_version: 2n, legacy_class: 'passkey' }]);
   });
 
   it('does not let an old passkey removal delete a newer import or a UTS-added key', async () => {
@@ -513,14 +528,20 @@ describe('credential removal authority', () => {
       [id, native, randomBytes(77), randomBytes(32), await insertGatePass(owner, id, 'passkey_add')]
     );
     const login = await db.connect('uts_app_a');
-    await expect(login.query(
-      'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
-      [id, Buffer.from(key.credential_id, 'base64url')]
-    )).rejects.toMatchObject({ code: '23514' });
-    expect((await login.query(
-      'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
-      [id, native]
-    )).rowCount).toBe(0);
+    await expect(
+      login.query(
+        'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+        [id, Buffer.from(key.credential_id, 'base64url')]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(
+      (
+        await login.query(
+          'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+          [id, native]
+        )
+      ).rowCount
+    ).toBe(0);
     const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
     expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });
     expect(

@@ -5,7 +5,11 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createBotKey, createPat } from '../../src/account/credential-writes';
-import { type AccountStore, type CreatePatInput, identityStoreAccount } from '../../src/account/store';
+import {
+  type AccountStore,
+  type CreatePatInput,
+  identityStoreAccount,
+} from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, hexOfHash, lastFour } from '../../src/pat/format';
@@ -383,14 +387,24 @@ describe('PAT create', () => {
     const old = async (client: pg.Client, input: CreatePatInput) => {
       const { rows } = await client.query<{ outcome: string }>(
         'SELECT outcome FROM uts.create_pat($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-        [input.environment, input.accountId, input.grantId, input.name, input.tokenHash,
-          input.lastFour, input.scope, input.orgId, input.lifetimeDays],
+        [
+          input.environment,
+          input.accountId,
+          input.grantId,
+          input.name,
+          input.tokenHash,
+          input.lastFour,
+          input.scope,
+          input.orgId,
+          input.lifetimeDays,
+        ]
       );
       return rows[0];
     };
     const startRace = async () => {
       const contender = patInput(holder).input;
-      const result = waiter === 'legacy' ? old(second.client, contender) : second.account.createPat(contender);
+      const result =
+        waiter === 'legacy' ? old(second.client, contender) : second.account.createPat(contender);
       await waitUntilBlocked(second.pid);
       return { result };
     };
@@ -413,7 +427,7 @@ describe('PAT create', () => {
     }
     const { rows } = await owner.query<{ count: number }>(
       'SELECT count(*)::int FROM uts.personal_access_tokens WHERE account_id = $1 AND status = $2',
-      [holder.accountId, 'active'],
+      [holder.accountId, 'active']
     );
     expect(rows[0]?.count).toBe(100);
   });
@@ -421,17 +435,19 @@ describe('PAT create', () => {
   it('rolls back a direct revocation without its audit and feed effects', async () => {
     const holder = await session();
     const { result, token } = await createdPat(holder);
-    const failure = await sqlStateOf(() => app.query(
-      `UPDATE uts.personal_access_tokens
+    const failure = await sqlStateOf(() =>
+      app.query(
+        `UPDATE uts.personal_access_tokens
        SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
        WHERE id = $1 AND account_id = $2`,
-      [result.id, holder.accountId],
-    ));
+        [result.id, holder.accountId]
+      )
+    );
     expect(failure).toBe('23514');
     expect(await lookupPat(new IdentityStore(patLogin), sha256(token))).not.toBeNull();
     const { rows } = await owner.query<{ exists: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM uts.revocations WHERE kind = 'pat' AND subject_id = $1)`,
-      [result.id],
+      [result.id]
     );
     expect(rows[0]?.exists).toBe(false);
   });
@@ -903,7 +919,10 @@ describe('member removal', () => {
   it('rolls back a keep when its keeper loses the session while waiting for the key', async () => {
     const { orgId, admin } = await organization();
     const key = await createdBotKey(admin, orgId);
-    await owner.query(`UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`, [key.id]);
+    await owner.query(
+      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
+      [key.id]
+    );
     const holder = await db.connectAsOwner();
     const keeper = await secondConnection();
     await holder.query('BEGIN');
@@ -913,18 +932,23 @@ describe('member removal', () => {
       const settled = Promise.allSettled([keep]);
       try {
         await waitUntilBlocked(keeper.pid);
-        await holder.query(`UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
-          revoke_reason = 'user_revoke' WHERE id = $1`, [admin.grantId]);
+        await holder.query(
+          `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+          revoke_reason = 'user_revoke' WHERE id = $1`,
+          [admin.grantId]
+        );
         await holder.query('COMMIT');
       } finally {
         await holder.query('ROLLBACK');
         await settled;
       }
       await expect(keep).rejects.toMatchObject({ sqlState: '23514' });
-      expect((await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows)
-        .toEqual([{ status: 'flagged' }]);
-      expect((await auditRows(admin.accountId)).filter(row => row.type === 'ai.kilo.uts.bot_key.kept'))
-        .toEqual([]);
+      expect(
+        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows
+      ).toEqual([{ status: 'flagged' }]);
+      expect(
+        (await auditRows(admin.accountId)).filter(row => row.type === 'ai.kilo.uts.bot_key.kept')
+      ).toEqual([]);
     } finally {
       await holder.query('ROLLBACK');
     }
@@ -938,7 +962,9 @@ describe('member removal', () => {
     const { removal } = await new IdentityStore(creator).transaction(async tx => {
       expect((await createPat(tx, input)).outcome).toBe('created');
       const removal = remover.client.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
-        environment, orgId, member.accountId,
+        environment,
+        orgId,
+        member.accountId,
       ]);
       await waitUntilBlocked(remover.pid);
       return { removal };
@@ -956,7 +982,9 @@ describe('member removal', () => {
     const { removal } = await new IdentityStore(creator).transaction(async tx => {
       expect((await createBotKey(tx, botKeyInput(admin, orgId).input)).outcome).toBe('created');
       const removal = remover.client.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
-        environment, orgId, admin.accountId,
+        environment,
+        orgId,
+        admin.accountId,
       ]);
       await waitUntilBlocked(remover.pid);
       return { removal };

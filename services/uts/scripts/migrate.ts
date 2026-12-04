@@ -249,7 +249,9 @@ try {
         if (mainUrl !== undefined) {
           const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
           if (!(await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false))) {
-            return refuse('main has changed the migrations since this commit; nothing was applied.');
+            return refuse(
+              'main has changed the migrations since this commit; nothing was applied.'
+            );
           }
         }
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');

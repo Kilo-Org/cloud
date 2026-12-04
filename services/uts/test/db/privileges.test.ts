@@ -16,8 +16,14 @@ import {
 const INSUFFICIENT_PRIVILEGE = '42501';
 
 const SIGN_IN_RETENTION_TABLES = [
-  'email_codes', 'email_code_limits', 'account_user_code_failures', 'network_user_code_failures',
-  'network_email_code_failures', 'webauthn_challenges', 'step_ups', 'device_codes',
+  'email_codes',
+  'email_code_limits',
+  'account_user_code_failures',
+  'network_user_code_failures',
+  'network_email_code_failures',
+  'webauthn_challenges',
+  'step_ups',
+  'device_codes',
 ];
 
 /** Tables with baseline app SELECT; narrower writes are listed separately. */
@@ -62,37 +68,129 @@ const APP_SELECT_TABLES = [
   'org_memberships',
 ];
 
-const CLIENT_METADATA_COLUMNS = ['client_name', 'redirect_uris', 'document', 'etag', 'fetched_at', 'cache_expires_at'];
+const CLIENT_METADATA_COLUMNS = [
+  'client_name',
+  'redirect_uris',
+  'document',
+  'etag',
+  'fetched_at',
+  'cache_expires_at',
+];
 
 const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[] }> = {
   authorization_codes: {
-    INSERT: ['code_hash','client_id','client_kind','account_id','browser_session_id','redirect_uri','resources','scopes','org_id','code_challenge','dpop_jkt','auth_time','amr','expires_at','consent_id','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
-    UPDATE: ['status','consumed_at','grant_id'],
+    INSERT: [
+      'code_hash',
+      'client_id',
+      'client_kind',
+      'account_id',
+      'browser_session_id',
+      'redirect_uri',
+      'resources',
+      'scopes',
+      'org_id',
+      'code_challenge',
+      'dpop_jkt',
+      'auth_time',
+      'amr',
+      'expires_at',
+      'consent_id',
+      'selected_sso_connection',
+      'selected_sso_organization',
+      'selected_sso_activation',
+    ],
+    UPDATE: ['status', 'consumed_at', 'grant_id'],
   },
   device_sessions: {
-    INSERT: ['account_id','client_class','device_label','platform','auth_time','amr','client_ip','asn','country','city'],
+    INSERT: [
+      'account_id',
+      'client_class',
+      'device_label',
+      'platform',
+      'auth_time',
+      'amr',
+      'client_ip',
+      'asn',
+      'country',
+      'city',
+    ],
     UPDATE: ['last_seen_at'],
   },
   refresh_grants: {
-    INSERT: ['id','account_id','device_session_id','client_id','client_class','token_hash','dpop_jkt','allowed_scopes','org_id','idle_expires_at','expires_at','parent_grant_id','audit_environment','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
-    UPDATE: ['last_used_at','idle_expires_at','status','revoked_at','revoke_reason','denied_audited_at','token_hash'],
+    INSERT: [
+      'id',
+      'account_id',
+      'device_session_id',
+      'client_id',
+      'client_class',
+      'token_hash',
+      'dpop_jkt',
+      'allowed_scopes',
+      'org_id',
+      'idle_expires_at',
+      'expires_at',
+      'parent_grant_id',
+      'audit_environment',
+      'selected_sso_connection',
+      'selected_sso_organization',
+      'selected_sso_activation',
+    ],
+    UPDATE: [
+      'last_used_at',
+      'idle_expires_at',
+      'status',
+      'revoked_at',
+      'revoke_reason',
+      'denied_audited_at',
+      'token_hash',
+    ],
   },
-  third_party_clients: { INSERT: ['client_id', ...CLIENT_METADATA_COLUMNS], UPDATE: CLIENT_METADATA_COLUMNS },
+  third_party_clients: {
+    INSERT: ['client_id', ...CLIENT_METADATA_COLUMNS],
+    UPDATE: CLIENT_METADATA_COLUMNS,
+  },
   third_party_consents: {
-    INSERT: ['id','account_id','client_id','org_id','scopes','gate_pass_id','selected_sso_activation'],
-    UPDATE: ['status','revoked_at'],
+    INSERT: [
+      'id',
+      'account_id',
+      'client_id',
+      'org_id',
+      'scopes',
+      'gate_pass_id',
+      'selected_sso_activation',
+    ],
+    UPDATE: ['status', 'revoked_at'],
   },
   third_party_grant_families: {
-    INSERT: ['id','account_id','client_id','consent_id','scopes','org_id','auth_time','amr','expires_at','selected_sso_browser_session_id','selected_sso_connection','selected_sso_organization'],
-    UPDATE: ['status','revoked_at','revoke_reason','denied_audited_at'],
+    INSERT: [
+      'id',
+      'account_id',
+      'client_id',
+      'consent_id',
+      'scopes',
+      'org_id',
+      'auth_time',
+      'amr',
+      'expires_at',
+      'selected_sso_browser_session_id',
+      'selected_sso_connection',
+      'selected_sso_organization',
+    ],
+    UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
   },
-  third_party_refresh_tokens: { INSERT: ['family_id','token_hash','idle_expires_at'], UPDATE: ['token_hash','issued_at','idle_expires_at'] },
-  third_party_rotated_tokens: { INSERT: ['token_key','family_id','family_expires_at'] },
+  third_party_refresh_tokens: {
+    INSERT: ['family_id', 'token_hash', 'idle_expires_at'],
+    UPDATE: ['token_hash', 'issued_at', 'idle_expires_at'],
+  },
+  third_party_rotated_tokens: { INSERT: ['token_key', 'family_id', 'family_expires_at'] },
 };
 
 const OAUTH_GUARDED_DELETES = [
-  'authorization_codes', 'third_party_clients', 'third_party_refresh_tokens',
-  'third_party_rotated_tokens', 'dpop_proofs',
+  'authorization_codes',
+  'third_party_clients',
+  'third_party_refresh_tokens',
+  'third_party_rotated_tokens',
+  'dpop_proofs',
 ];
 
 const READER_VIEWS = [
@@ -163,12 +261,26 @@ const AUTHORITY_COLUMN_GRANTS = {
   accounts: {
     SELECT: ['credential_import_version', 'credential_recovery_required'],
     INSERT: [
-      'id', 'primary_email', 'status', 'blocked_at', 'status_version', 'email_version', 'imported_at',
-      'revoked_before', 'credential_import_version',
+      'id',
+      'primary_email',
+      'status',
+      'blocked_at',
+      'status_version',
+      'email_version',
+      'imported_at',
+      'revoked_before',
+      'credential_import_version',
     ],
     UPDATE: [
-      'id', 'status', 'blocked_at', 'status_version', 'updated_at', 'revoked_before', 'primary_email',
-      'email_version', 'credential_recovery_required',
+      'id',
+      'status',
+      'blocked_at',
+      'status_version',
+      'updated_at',
+      'revoked_before',
+      'primary_email',
+      'email_version',
+      'credential_recovery_required',
     ],
   },
   sso_connections: {
@@ -195,11 +307,25 @@ const AUTHORITY_COLUMN_GRANTS = {
   },
   authority_holds: {
     SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
-    INSERT: ['intent_id', 'subject', 'predecessor_version', 'last_version', 'batch_digest', 'state'],
+    INSERT: [
+      'intent_id',
+      'subject',
+      'predecessor_version',
+      'last_version',
+      'batch_digest',
+      'state',
+    ],
     UPDATE: ['state', 'resolved_at', 'applied_count', 'saved_status', 'saved_blocked_at'],
   },
   authority_hold_effects: {
-    SELECT: ['operation_id', 'intent_id', 'position', 'effect_kind', 'effect_digest', 'settled_result'],
+    SELECT: [
+      'operation_id',
+      'intent_id',
+      'position',
+      'effect_kind',
+      'effect_digest',
+      'settled_result',
+    ],
     INSERT: ['operation_id', 'intent_id', 'position', 'effect_kind', 'effect_digest'],
     UPDATE: ['settled_result'],
   },
@@ -356,13 +482,16 @@ describe('role attributes', () => {
     expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
 
     // Other test databases share xmin; this transaction must stop holding it back regardless.
-    await vi.waitFor(async () => {
-      const { rows } = await relay.query<{ status: string }>(
-        'SELECT pg_xact_status($1::xid8) AS status',
-        [row.txid.toString()]
-      );
-      expect(rows).toEqual([{ status: 'aborted' }]);
-    }, { timeout: 5_000, interval: 100 });
+    await vi.waitFor(
+      async () => {
+        const { rows } = await relay.query<{ status: string }>(
+          'SELECT pg_xact_status($1::xid8) AS status',
+          [row.txid.toString()]
+        );
+        expect(rows).toEqual([{ status: 'aborted' }]);
+      },
+      { timeout: 5_000, interval: 100 }
+    );
     // The rolled-back row never reaches the relay.
     const read = await relay.query<{ id: bigint }>(RELAY_READ, [row.shard, 500]);
     expect(read.rows.map(item => item.id)).not.toContain(row.id);
@@ -499,12 +628,21 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ['read the migration record', 'SELECT * FROM uts_migrations.applied'],
     ['supply a gate pass creation time', 'INSERT INTO uts.gate_passes (passed_at) VALUES (now())'],
     ['delete a gate pass', 'DELETE FROM uts.gate_passes'],
-    ['insert a PAT with a caller-chosen id', 'INSERT INTO uts.personal_access_tokens (id) VALUES (gen_random_uuid())'],
-    ['insert a bot key with a caller-chosen id', 'INSERT INTO uts.org_bot_keys (id) VALUES (gen_random_uuid())'],
+    [
+      'insert a PAT with a caller-chosen id',
+      'INSERT INTO uts.personal_access_tokens (id) VALUES (gen_random_uuid())',
+    ],
+    [
+      'insert a bot key with a caller-chosen id',
+      'INSERT INTO uts.org_bot_keys (id) VALUES (gen_random_uuid())',
+    ],
     ['delete a PAT', 'DELETE FROM uts.personal_access_tokens'],
     ['delete a bot key', 'DELETE FROM uts.org_bot_keys'],
     ['insert a CI trust policy', `INSERT INTO uts.ci_trust_policies (repository_id) VALUES (1)`],
-    ['insert a pre-revoked third-party consent', "INSERT INTO uts.third_party_consents (status) VALUES ('revoked')"],
+    [
+      'insert a pre-revoked third-party consent',
+      "INSERT INTO uts.third_party_consents (status) VALUES ('revoked')",
+    ],
     [
       'insert an approved device code',
       `INSERT INTO uts.device_codes (status, approved_at) VALUES ('approved', now())`,
@@ -534,10 +672,17 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     const app = await db.connect(login);
     const account = await insertAccount(owner);
     const pass = await insertGatePass(owner, account, 'passkey_add');
-    await owner.query("UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1", [pass]);
-    expect(await sqlStateOf(() => app.query(
-      "UPDATE uts.gate_passes SET status = 'open', consumed_at = NULL WHERE id = $1", [pass],
-    ))).toBe('23514');
+    await owner.query(
+      "UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1",
+      [pass]
+    );
+    expect(
+      await sqlStateOf(() =>
+        app.query("UPDATE uts.gate_passes SET status = 'open', consumed_at = NULL WHERE id = $1", [
+          pass,
+        ])
+      )
+    ).toBe('23514');
   });
 
   it('cannot read an audit partition directly', async () => {
@@ -547,32 +692,36 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(APP_SELECT_TABLES.filter(table => !(table in OAUTH_COLUMN_GRANTS) && !(table in AUTHORITY_COLUMN_GRANTS) && !OAUTH_GUARDED_DELETES.includes(table)))(
-    'cannot update the protected column or delete uts.%s directly',
-    async table => {
-      const app = await db.connect(login);
-      // Closed here: this file opens a connection per test, and these cases alone are dozens.
-      try {
-        await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
-        const column = UPDATE_COLUMN[table] ?? 'status';
-        const statements = [`UPDATE uts.${table} SET ${column} = ${column} WHERE false`];
-        if (
-          !SIGN_IN_RETENTION_TABLES.includes(table) &&
-          !AUTHORITY_CREDENTIAL_DELETES.includes(table) &&
-          !RETENTION_TABLES.includes(table) &&
-          table !== 'tickets' &&
-          table !== 'browser_sessions'
-        ) {
-          statements.push(`DELETE FROM uts.${table} WHERE false`);
-        }
-        for (const statement of statements) {
-          expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
-        }
-      } finally {
-        await app.end();
+  it.each(
+    APP_SELECT_TABLES.filter(
+      table =>
+        !(table in OAUTH_COLUMN_GRANTS) &&
+        !(table in AUTHORITY_COLUMN_GRANTS) &&
+        !OAUTH_GUARDED_DELETES.includes(table)
+    )
+  )('cannot update the protected column or delete uts.%s directly', async table => {
+    const app = await db.connect(login);
+    // Closed here: this file opens a connection per test, and these cases alone are dozens.
+    try {
+      await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
+      const column = UPDATE_COLUMN[table] ?? 'status';
+      const statements = [`UPDATE uts.${table} SET ${column} = ${column} WHERE false`];
+      if (
+        !SIGN_IN_RETENTION_TABLES.includes(table) &&
+        !AUTHORITY_CREDENTIAL_DELETES.includes(table) &&
+        !RETENTION_TABLES.includes(table) &&
+        table !== 'tickets' &&
+        table !== 'browser_sessions'
+      ) {
+        statements.push(`DELETE FROM uts.${table} WHERE false`);
       }
+      for (const statement of statements) {
+        expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
+      }
+    } finally {
+      await app.end();
     }
-  );
+  });
 
   it('cannot create blocked clients, change status, or change a client identity directly', async () => {
     const app = await db.connect(login);
@@ -601,18 +750,20 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
        VALUES ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`,
       [erased]
     );
-    const removeFence = (subject: string) => app.query(
-      'DELETE FROM uts.credential_removal_fences WHERE subject = $1',
-      [subject]
-    );
+    const removeFence = (subject: string) =>
+      app.query('DELETE FROM uts.credential_removal_fences WHERE subject = $1', [subject]);
     expect(await sqlStateOf(() => removeFence(erased))).toBe('23514');
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [erased]);
     expect(await sqlStateOf(() => removeFence(unrelated))).toBe('23514');
     expect((await removeFence(erased)).rowCount).toBe(1);
-    expect((await owner.query(
-      'SELECT subject FROM uts.credential_removal_fences WHERE target_ref = $1',
-      [hash]
-    )).rows).toEqual([{ subject: unrelated }]);
+    expect(
+      (
+        await owner.query(
+          'SELECT subject FROM uts.credential_removal_fences WHERE target_ref = $1',
+          [hash]
+        )
+      ).rows
+    ).toEqual([{ subject: unrelated }]);
   });
 
   it.each([
@@ -785,7 +936,10 @@ describe('relation privileges', () => {
   it('matches the table, view, column and sequence grants for every group role', async () => {
     const admin = await db.connect();
     const result = await admin.query<{
-      grantee: string; relation: string; privilege: string; grantable: boolean;
+      grantee: string;
+      relation: string;
+      privilege: string;
+      grantable: boolean;
     }>(
       `SELECT grantee, relation, privilege, grantable FROM (
          SELECT coalesce(grantee.rolname::text, 'PUBLIC') AS grantee,
@@ -826,8 +980,28 @@ describe('relation privileges', () => {
       app('uts.ci_trust_policies', 'SELECT'),
       ...ciPolicyUpdates.map(column => app(`uts.ci_trust_policies(${column})`, 'UPDATE')),
       ...Object.entries({
-        personal_access_tokens: ['account_id', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'org_id', 'gate_pass_id', 'expires_at'],
-        org_bot_keys: ['org_id', 'created_by', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'gate_pass_id', 'expires_at'],
+        personal_access_tokens: [
+          'account_id',
+          'name',
+          'token_hash',
+          'last_four',
+          'audience',
+          'scope',
+          'org_id',
+          'gate_pass_id',
+          'expires_at',
+        ],
+        org_bot_keys: [
+          'org_id',
+          'created_by',
+          'name',
+          'token_hash',
+          'last_four',
+          'audience',
+          'scope',
+          'gate_pass_id',
+          'expires_at',
+        ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),
@@ -836,16 +1010,44 @@ describe('relation privileges', () => {
         account_user_code_failures: ['failures', 'window_started_at'],
         network_user_code_failures: ['failures', 'window_started_at'],
         network_email_code_failures: ['failures', 'window_started_at'],
-        email_code_limits: ['hour_started_at', 'sent_in_hour', 'links_in_hour', 'day_started_at', 'failures_in_day', 'status', 'stopped_until'],
+        email_code_limits: [
+          'hour_started_at',
+          'sent_in_hour',
+          'links_in_hour',
+          'day_started_at',
+          'failures_in_day',
+          'status',
+          'stopped_until',
+        ],
         email_codes: ['status', 'attempts', 'consumed_at'],
         sign_in_methods: ['last_used_at'],
         webauthn_challenges: ['status', 'consumed_at'],
         gate_passes: ['status', 'consumed_at'],
         passkey_credentials: ['sign_count', 'backed_up', 'last_used_at', 'denied_audited_at'],
         app_attest_keys: ['sign_count', 'last_used_at'],
-        code_attestations: ['attestation_type', 'key_id', 'claim_id', 'claimed_at', 'state', 'settled_at'],
+        code_attestations: [
+          'attestation_type',
+          'key_id',
+          'claim_id',
+          'claimed_at',
+          'state',
+          'settled_at',
+        ],
         sign_in_flows: ['status', 'consumed_at'],
-        device_codes: ['status', 'account_id', 'gate_pass_id', 'approved_at', 'denied_at', 'auth_time', 'amr', 'consumed_at', 'grant_id', 'dpop_jkt', 'last_polled_at', 'poll_interval_seconds'],
+        device_codes: [
+          'status',
+          'account_id',
+          'gate_pass_id',
+          'approved_at',
+          'denied_at',
+          'auth_time',
+          'amr',
+          'consumed_at',
+          'grant_id',
+          'dpop_jkt',
+          'last_polled_at',
+          'poll_interval_seconds',
+        ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -854,27 +1056,102 @@ describe('relation privileges', () => {
         network_user_code_failures: ['client_network', 'failures', 'window_started_at'],
         network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
         email_code_limits: ['purpose', 'email_hash', 'hour_started_at', 'day_started_at'],
-        email_codes: ['purpose', 'email_hash', 'email', 'link_hash', 'code_hash', 'binder_hash', 'return_to', 'expires_at'],
-        sign_in_methods: [
-          'account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id',
-          'gate_pass_id', 'last_used_at', 'added_at', 'legacy_credential_ref',
+        email_codes: [
+          'purpose',
+          'email_hash',
+          'email',
+          'link_hash',
+          'code_hash',
+          'binder_hash',
+          'return_to',
+          'expires_at',
         ],
-        webauthn_challenges: ['challenge_hash', 'ceremony', 'rp_id', 'account_id', 'browser_session_id', 'user_handle', 'expires_at'],
-        gate_passes: ['account_id', 'browser_session_id', 'device_session_id', 'tier', 'action', 'satisfied_by', 'expires_at', 'status', 'consumed_at'],
-        step_ups: ['account_id', 'browser_session_id', 'purpose', 'passkey_credential_id', 'expires_at'],
+        sign_in_methods: [
+          'account_id',
+          'provider',
+          'provider_subject',
+          'verified_email',
+          'sso_connection_id',
+          'gate_pass_id',
+          'last_used_at',
+          'added_at',
+          'legacy_credential_ref',
+        ],
+        webauthn_challenges: [
+          'challenge_hash',
+          'ceremony',
+          'rp_id',
+          'account_id',
+          'browser_session_id',
+          'user_handle',
+          'expires_at',
+        ],
+        gate_passes: [
+          'account_id',
+          'browser_session_id',
+          'device_session_id',
+          'tier',
+          'action',
+          'satisfied_by',
+          'expires_at',
+          'status',
+          'consumed_at',
+        ],
+        step_ups: [
+          'account_id',
+          'browser_session_id',
+          'purpose',
+          'passkey_credential_id',
+          'expires_at',
+        ],
         passkey_credentials: [
-          'account_id', 'credential_id', 'public_key', 'sign_count', 'aaguid', 'transports',
-          'backup_eligible', 'backed_up', 'rp_id', 'name', 'user_handle', 'gate_pass_id', 'added_at',
+          'account_id',
+          'credential_id',
+          'public_key',
+          'sign_count',
+          'aaguid',
+          'transports',
+          'backup_eligible',
+          'backed_up',
+          'rp_id',
+          'name',
+          'user_handle',
+          'gate_pass_id',
+          'added_at',
           'imported_at',
         ],
         app_attest_keys: ['key_id', 'public_key', 'sign_count'],
         code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
-        sign_in_flows: ['state_hash', 'provider', 'binder_hash', 'intent', 'link_session_id', 'gate_pass_id', 'sso_connection_id', 'return_to', 'expires_at'],
-        device_codes: ['device_code_hash', 'user_code_hash', 'client_id', 'scopes', 'expires_at', 'user_agent', 'client_ip', 'asn', 'country', 'city'],
+        sign_in_flows: [
+          'state_hash',
+          'provider',
+          'binder_hash',
+          'intent',
+          'link_session_id',
+          'gate_pass_id',
+          'sso_connection_id',
+          'return_to',
+          'expires_at',
+        ],
+        device_codes: [
+          'device_code_hash',
+          'user_code_hash',
+          'client_id',
+          'scopes',
+          'expires_at',
+          'user_agent',
+          'client_ip',
+          'asn',
+          'country',
+          'city',
+        ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),
-      ...['app_attest_keys', 'code_attestations', 'sign_in_flows'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
+      ...['app_attest_keys', 'code_attestations', 'sign_in_flows'].flatMap(table => [
+        app(`uts.${table}`, 'SELECT'),
+        app(`uts.${table}`, 'DELETE'),
+      ]),
       ...SIGN_IN_RETENTION_TABLES.map(table => app(`uts.${table}`, 'DELETE')),
       ...AUTHORITY_CREDENTIAL_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
       app('uts.sign_in_methods(legacy_credential_ref)', 'SELECT'),
@@ -894,20 +1171,54 @@ describe('relation privileges', () => {
       ...['status', 'consumed_at', 'denied_audited_at'].map(column =>
         app(`uts.tickets(${column})`, 'UPDATE')
       ),
-      ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id', 'grant_id'].map(column =>
-        app(`uts.tickets(${column})`, 'INSERT')
-      ),
+      ...[
+        'ticket_hash',
+        'purpose',
+        'audience',
+        'account_id',
+        'resource',
+        'expires_at',
+        'client_id',
+        'org_id',
+        'web_session_id',
+        'grant_id',
+      ].map(column => app(`uts.tickets(${column})`, 'INSERT')),
       app('uts.tickets', 'DELETE'),
       app('uts.browser_sessions', 'DELETE'),
       ...[
-        'last_seen_at', 'idle_expires_at', 'denied_audited_at', 'handle_hash', 'handle_issued_at',
-        'handle_auth_time', 'handle_amr', 'status', 'revoked_at', 'revoke_reason', 'sso_connection_id',
-        'sso_organization_id', 'selected_sso_activation', 'cleanup_kept_at',
+        'last_seen_at',
+        'idle_expires_at',
+        'denied_audited_at',
+        'handle_hash',
+        'handle_issued_at',
+        'handle_auth_time',
+        'handle_amr',
+        'status',
+        'revoked_at',
+        'revoke_reason',
+        'sso_connection_id',
+        'sso_organization_id',
+        'selected_sso_activation',
+        'cleanup_kept_at',
       ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
       ...[
-        'account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent',
-        'client_ip', 'asn', 'country', 'city', 'handle_hash', 'handle_issued_at', 'handle_auth_time',
-        'handle_amr', 'sso_connection_id', 'sso_organization_id',
+        'account_id',
+        'token_hash',
+        'auth_time',
+        'amr',
+        'idle_expires_at',
+        'expires_at',
+        'user_agent',
+        'client_ip',
+        'asn',
+        'country',
+        'city',
+        'handle_hash',
+        'handle_issued_at',
+        'handle_auth_time',
+        'handle_amr',
+        'sso_connection_id',
+        'sso_organization_id',
       ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
       ...['status', 'revoked_at', 'revoke_reason'].map(column =>
@@ -936,8 +1247,15 @@ describe('relation privileges', () => {
         app(`uts.audit_relay_watermarks(${column})`, 'UPDATE')
       ),
       ...[
-        'delivery', 'claim_id', 'claimed_at', 'rounds', 'delivered_at', 'failed_at',
-        'recipient_email', 'old_email', 'next_attempt_at',
+        'delivery',
+        'claim_id',
+        'claimed_at',
+        'rounds',
+        'delivered_at',
+        'failed_at',
+        'recipient_email',
+        'old_email',
+        'next_attempt_at',
       ].map(column => app(`uts.notices(${column})`, 'UPDATE')),
       ...['notice_id', 'round', 'position', 'channel', 'outcome', 'attempted_at'].map(column =>
         app(`uts.notice_attempts(${column})`, 'INSERT')
@@ -959,27 +1277,60 @@ describe('relation privileges', () => {
         ...['account_id', keyColumn, 'first_seen_at', 'last_seen_at'].map(column =>
           app(`uts.${table}(${column})`, 'INSERT')
         ),
-        ...['first_seen_at', 'last_seen_at'].map(column => app(`uts.${table}(${column})`, 'UPDATE')),
+        ...['first_seen_at', 'last_seen_at'].map(column =>
+          app(`uts.${table}(${column})`, 'UPDATE')
+        ),
       ]),
       ...[
-        'account_id', 'session_kind', 'browser_session_id', 'device_session_id', 'amr',
-        'device_label', 'platform', 'client_ip', 'asn', 'country', 'city', 'new_device',
-        'new_network', 'notice_id',
+        'account_id',
+        'session_kind',
+        'browser_session_id',
+        'device_session_id',
+        'amr',
+        'device_label',
+        'platform',
+        'client_ip',
+        'asn',
+        'country',
+        'city',
+        'new_device',
+        'new_network',
+        'notice_id',
       ].map(column => app(`uts.sign_ins(${column})`, 'INSERT')),
-      ...['id', 'account_id', 'purpose', 'requesting_workload', 'client_id', 'allowed_scopes',
-        'org_id', 'source_bound'].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
-      ...['grant_id', 'environment', 'kind', 'audience', 'target', 'principal', 'sso_connection_id',
-        'sso_organization_id', 'parent_grant_id', 'derivation_scope'].map(column =>
-          app(`uts.work_sources(${column})`, 'INSERT')
-      ),
+      ...[
+        'id',
+        'account_id',
+        'purpose',
+        'requesting_workload',
+        'client_id',
+        'allowed_scopes',
+        'org_id',
+        'source_bound',
+      ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
+      ...[
+        'grant_id',
+        'environment',
+        'kind',
+        'audience',
+        'target',
+        'principal',
+        'sso_connection_id',
+        'sso_organization_id',
+        'parent_grant_id',
+        'derivation_scope',
+      ].map(column => app(`uts.work_sources(${column})`, 'INSERT')),
       ...Object.entries(AUTHORITY_COLUMN_GRANTS).flatMap(([table, grants]) =>
         Object.entries(grants).flatMap(([privilege, columns]) =>
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
       ),
       app('uts.sso_domains', 'DELETE'),
-      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
-      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
+      ...['SELECT', 'INSERT'].map(privilege =>
+        app('uts.web_organization_authority_holds', privilege)
+      ),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege =>
+        app('uts.web_organization_authority_domains', privilege)
+      ),
       ...[
         'environment',
         'intent_id',
@@ -1051,11 +1402,15 @@ describe('relation privileges', () => {
       app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
       app('uts.app_account_events', 'DELETE'),
       ...[
-        'operation_id', 'operation', 'target', 'feed_entries', 'expires_at', 'source_version',
-        'credential_target_ref', 'credential_recovery_required',
-      ].map(column =>
-        app(`uts.subject_operations(${column})`, 'SELECT')
-      ),
+        'operation_id',
+        'operation',
+        'target',
+        'feed_entries',
+        'expires_at',
+        'source_version',
+        'credential_target_ref',
+        'credential_recovery_required',
+      ].map(column => app(`uts.subject_operations(${column})`, 'SELECT')),
       ...[
         'operation_id',
         'operation',
@@ -1097,10 +1452,18 @@ describe('relation privileges', () => {
       ),
       ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.runtime_delegations', privilege)),
       ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.bot_runtime_stops', privilege)),
-      ...['id', 'environment', 'work_grant_id', 'launch_scope', 'launch_issued_at', 'launch_kid',
-        'deadline', 'pepper_generation', 'pepper_tag', 'automation_source'].map(col =>
-          app(`uts.bot_runtime_delegations(${col})`, 'INSERT')
-      ),
+      ...[
+        'id',
+        'environment',
+        'work_grant_id',
+        'launch_scope',
+        'launch_issued_at',
+        'launch_kid',
+        'deadline',
+        'pepper_generation',
+        'pepper_tag',
+        'automation_source',
+      ].map(col => app(`uts.bot_runtime_delegations(${col})`, 'INSERT')),
       app('uts.bot_runtime_delegations(pepper_tag)', 'SELECT'),
       app('uts.bot_runtime_delegations(revoked_at)', 'UPDATE'),
       app('uts.runtime_delegations(id)', 'UPDATE'),
@@ -1140,7 +1503,12 @@ describe('relation privileges', () => {
         privilege: 'SELECT',
       })),
     ];
-    const key = (grant: { grantee: string; relation: string; privilege: string; grantable?: boolean }) =>
+    const key = (grant: {
+      grantee: string;
+      relation: string;
+      privilege: string;
+      grantable?: boolean;
+    }) =>
       `${grant.grantee} ${grant.relation} ${grant.privilege}${grant.grantable ? ' WITH GRANT OPTION' : ''}`;
     expect(result.rows.map(key).sort()).toEqual(expected.map(key).sort());
   });
@@ -1314,7 +1682,8 @@ describe('functions', () => {
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       {
-        routine: 'uts.complete_provider_sign_in(text,bytea,bytea,uts.sign_in_provider,text,text,boolean,text,text,bytea,text,inet,integer,text,text,text)',
+        routine:
+          'uts.complete_provider_sign_in(text,bytea,bytea,uts.sign_in_provider,text,text,boolean,text,text,bytea,text,inet,integer,text,text,text)',
         grantee: 'uts_app',
       },
       { routine: 'verify_email_code', grantee: 'uts_app' },

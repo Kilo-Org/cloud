@@ -50,20 +50,24 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         });
       }
 
-      const [located] = await tx.select({ accountId: parents.accountId }).from(parents).where(eq(parents.id, input.parentId));
+      const [located] = await tx
+        .select({ accountId: parents.accountId })
+        .from(parents)
+        .where(eq(parents.id, input.parentId));
       if (!located) return { outcome: 'unknown_parent' };
       const [account] = await lockAccount(tx, located.accountId, 'share');
       const [locked] = await lockSessionIngestParent(tx, input.parentId, located.accountId);
       if (!locked) return { outcome: 'unknown_parent' };
 
-      const [parent] = await tx.select({
-        accountId: parents.accountId,
-        environment: parents.environment,
-        rootSessionId: parents.rootSessionId,
-        orgId: parents.orgId,
-        endedAt: parents.endedAt,
-        expired: sql<boolean>`${parents.expiresAt} <= clock_timestamp()`,
-        revoked: sql<boolean>`exists (
+      const [parent] = await tx
+        .select({
+          accountId: parents.accountId,
+          environment: parents.environment,
+          rootSessionId: parents.rootSessionId,
+          orgId: parents.orgId,
+          endedAt: parents.endedAt,
+          expired: sql<boolean>`${parents.expiresAt} <= clock_timestamp()`,
+          revoked: sql<boolean>`exists (
           select 1 from ${revocations}
           where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${parents.accountId}
             and ${revocations.revokedBefore} >= ${parents.createdAt}
@@ -72,7 +76,9 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
           where ${accounts.id} = ${parents.accountId}
             and ${accounts.revokedBefore} >= ${parents.createdAt}
         )`,
-      }).from(parents).where(eq(parents.id, input.parentId));
+        })
+        .from(parents)
+        .where(eq(parents.id, input.parentId));
       if (parent === undefined) throw new Error('Locked runtime parent disappeared');
       if (parent.endedAt !== null || parent.expired) return { outcome: 'parent_ended' };
       if (
@@ -80,7 +86,8 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         parent.environment !== input.environment ||
         parent.rootSessionId !== input.rootSessionId ||
         parent.orgId !== (input.orgId?.toLowerCase() ?? null)
-      ) return { outcome: 'binding_mismatch' };
+      )
+        return { outcome: 'binding_mismatch' };
       if (account?.status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
 
       if (parent.orgId !== null) {
@@ -92,14 +99,25 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         clock_timestamp() + make_interval(secs => ${input.maxLifetimeSeconds}::integer),
         ${parents.expiresAt}
       ))`;
-      const expiry = tx.select({ deadline: deadline.as('deadline') })
-        .from(parents).where(eq(parents.id, input.parentId)).as('expiry');
-      const [token] = await tx.select({
-        expiresAt: sql<number>`extract(epoch from ${expiry.deadline})::double precision`,
-      }).from(expiry).where(sql`${expiry.deadline} > clock_timestamp()`);
+      const expiry = tx
+        .select({ deadline: deadline.as('deadline') })
+        .from(parents)
+        .where(eq(parents.id, input.parentId))
+        .as('expiry');
+      const [token] = await tx
+        .select({
+          expiresAt: sql<number>`extract(epoch from ${expiry.deadline})::double precision`,
+        })
+        .from(expiry)
+        .where(sql`${expiry.deadline} > clock_timestamp()`);
       return token === undefined
         ? { outcome: 'parent_ended' }
-        : { outcome: 'issued', tokenId: crypto.randomUUID(), accountId: parent.accountId, expiresAt: token.expiresAt };
+        : {
+            outcome: 'issued',
+            tokenId: crypto.randomUUID(),
+            accountId: parent.accountId,
+            expiresAt: token.expiresAt,
+          };
     });
 }
 

@@ -145,7 +145,12 @@ export async function exchangeDeviceCode(
       values (${grantId}, ${accountId}, ${session.id}, ${clientId}, ${clientClass}, ${refresh}, ${jkt},
         ${sql.param(stored.scopes)}::uts.scope_set, now() + ${idle}, now() + ${absolute}) returning ${grant.idleExpiresAt}
     `);
-    await recordDeviceSignIn(tx, { accountId, deviceSessionId: session.id, parentGrantId: null, dpopJkt: jkt });
+    await recordDeviceSignIn(tx, {
+      accountId,
+      deviceSessionId: session.id,
+      parentGrantId: null,
+      dpopJkt: jkt,
+    });
     refreshExpiresAt = issued.idle_expires_at;
   } else {
     const [current] = await tx

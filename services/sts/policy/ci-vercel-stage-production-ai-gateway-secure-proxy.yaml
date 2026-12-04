@@ -13,5 +13,7 @@ identity:
   environment: production-vercel-ai-gateway-secure-proxy
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/stage-vercel-deployment.yml@refs/heads/main]
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-ai-gateway-secure-proxy.yml@refs/heads/main
   events: [workflow_dispatch]
 secrets: [VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY]

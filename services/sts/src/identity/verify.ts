@@ -585,6 +585,19 @@ export class IdentityVerifier {
           ) {
             return rejected(policy.workload, 'identity_rejected');
           }
+          if (identity.callerWorkflowRefs !== undefined) {
+            const callerWorkflowRef = claim(payload, 'workflow_ref');
+            if (
+              callerWorkflowRef === null ||
+              !identity.callerWorkflowRefs.includes(callerWorkflowRef)
+            ) {
+              return rejected(
+                policy.workload,
+                'identity_rejected',
+                callerWorkflowRef === null ? 'missing' : 'mismatch'
+              );
+            }
+          }
           if (identity.repoContextRef !== undefined) {
             const callerWorkflowRef = claim(payload, 'workflow_ref');
             if (callerWorkflowRef !== identity.repoContextRef.callerWorkflowRef) {

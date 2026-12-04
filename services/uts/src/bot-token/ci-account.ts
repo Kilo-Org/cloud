@@ -1,7 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import {
   BOUNCER_WATCH_BOT,
-  CiBotAccountInputSchema,
   type EnsurableInternalBot,
   InternalBotAccountInputSchema,
   type InternalBotAccountResponse,
@@ -63,53 +62,6 @@ export async function handleInternalBotAccount(
     });
   }
   return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '60' });
-}
-
-export async function handleCiBotAccount(
-  request: Request,
-  payerOrganizationIds: ReadonlyArray<string | undefined>,
-  verify: ServiceTokenVerifier,
-  ensure: ((organizationId: string) => Promise<boolean>) | null
-): Promise<Response> {
-  const payers = payerOrganizationIds.flatMap(payerOrganizationId => {
-    const payer = CiBotAccountInputSchema.safeParse({ organizationId: payerOrganizationId });
-    return payer.success ? [payer.data.organizationId] : [];
-  });
-  if (payers.length === 0) return jsonResponse({ error: 'not_found' }, 404);
-  const refusal = await admitWebBotProvision(request, verify);
-  if (refusal !== null) return refusal;
-  const input = CiBotAccountInputSchema.safeParse(await request.json().catch(() => null));
-  if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  if (!payers.includes(input.data.organizationId)) {
-    return jsonResponse({ error: 'access_denied' }, 403);
-  }
-  try {
-    if (ensure !== null) {
-      return (await ensure(input.data.organizationId))
-        ? jsonResponse({ outcome: 'ensured' }, 200)
-        : jsonResponse({ error: 'account_unusable' }, 409);
-    }
-  } catch (error) {
-    console.error('UTS CI bot account provisioning failed', {
-      kind: error instanceof Error ? error.name : 'unknown',
-    });
-  }
-  return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '60' });
-}
-
-export function ensureCiBotAccount(
-  connectionString: string,
-  context: WaitUntil,
-  organizationId: string
-) {
-  const orgId = organizationId.toLowerCase();
-  return withIdentityStore(connectionString, context, store =>
-    store.transaction(
-      async tx =>
-        (await provisionBot(tx, orgId, `bot-ci-${orgId}`, `ci-bot-${orgId}@kilocode.internal`))
-          .ensured
-    )
-  );
 }
 
 export function ensureInternalBotAccount(

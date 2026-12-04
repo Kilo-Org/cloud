@@ -2,6 +2,8 @@ import 'server-only';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { legacyWebAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   drainUtsAccounts,
   type SendUtsImport,
@@ -57,7 +59,10 @@ export function createUtsAccountImportCron({
           metadata[`scan_refusal_${reason}`] = count;
       }
       if (drain !== null) {
-        const allowed = drain.mode === 'canary' || (await authorityReady(deadline));
+        const allowed =
+          drain.mode === 'canary' ||
+          (webAccountCopyEnabled() && !legacyWebAuthorityEnabled()) ||
+          (await authorityReady(deadline));
         if (drain.mode === 'all') metadata.drain_authority_ready = allowed;
         if (allowed) {
           const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);

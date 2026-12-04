@@ -15,6 +15,7 @@ let db: TestDatabase;
 let owner: pg.Client;
 let pat: pg.Client;
 let subjects: SubjectStore;
+let importer: SubjectStore;
 const caller = { environment: 'development', workload: 'web' } as const;
 const actor = 'system:test';
 
@@ -24,6 +25,7 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   pat = await db.connect('uts_pat_a');
   subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db.drop());
 
@@ -49,7 +51,7 @@ function snapshot(): AccountImportRequest {
 
 async function subjectFixture() {
   const request = snapshot();
-  expect(await subjects.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
     outcome: 'imported',
   });
   const subject = request.app_user_id;
@@ -162,7 +164,7 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   );
   expect(attempt.rows).toEqual([{ outcome: 'account_blocked' }]);
   await expect(
-    subjects.importAccount({ ...caller, rpId: 'localhost', request: fixture })
+    importer.importAccount({ ...caller, rpId: 'localhost', request: fixture })
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(await prepare(batch)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
   expect(await prepare({ ...batch, mutation_digest: 'b'.repeat(64) })).toEqual({
@@ -300,7 +302,7 @@ it('keeps an email-only import closed when the applied batch removes its last cr
       linked_at: '2025-01-02T03:04:05Z',
     },
   ];
-  expect(await subjects.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
     outcome: 'imported',
   });
   const email = changeEmail(subject, 'new@example.test', 9);
@@ -369,7 +371,7 @@ it('fences an absent-account import without pretending an absent membership was 
   } as const;
   const held = await heldReference({ ...batch, intent_id: randomUUID(), effects: [deletion] });
   await expect(
-    subjects.importAccount({ ...caller, rpId: 'localhost', request })
+    importer.importAccount({ ...caller, rpId: 'localhost', request })
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(
     await subjects.applyOperation({
@@ -383,7 +385,7 @@ it('fences an absent-account import without pretending an absent membership was 
     })
   ).toMatchObject({ outcome: 'no_subject' });
   expect(await act('commit', held)).toMatchObject({ outcome: 'committed', applied_count: 1 });
-  expect(await subjects.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
     outcome: 'refused',
     error: 'deleted',
   });

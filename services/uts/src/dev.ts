@@ -204,6 +204,25 @@ export type DevEnv = Env &
     UTS_DEV_FIXTURE_HANDOFF?: string;
   };
 
+function hasFixtureKey(request: Request, key: string | undefined): boolean {
+  const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
+    request.headers.get('authorization') ?? ''
+  )?.[1];
+  return Boolean(
+    token &&
+    key &&
+    /^[A-Za-z0-9_-]{43}$/.test(key) &&
+    timingSafeEqual(Buffer.from(token), Buffer.from(key))
+  );
+}
+
+function recordedMail(searchParams: URLSearchParams): Response {
+  const message = outbox.get(searchParams.get('to') ?? '');
+  return message === undefined
+    ? jsonResponse({ error: 'not_found' }, 404)
+    : jsonResponse(message, 200);
+}
+
 async function localStackRequest(
   request: Request,
   env: DevEnv,
@@ -212,6 +231,13 @@ async function localStackRequest(
 ) {
   const url = new URL(request.url);
   if (url.origin !== config.endpoints.issuer) return new Response(null, { status: 403 });
+  if (
+    url.pathname === DEV_MAIL_PATH &&
+    request.method === 'GET' &&
+    hasFixtureKey(request, env.UTS_DEV_FIXTURE_HANDOFF)
+  ) {
+    return recordedMail(url.searchParams);
+  }
   if (url.pathname.startsWith('/__dev/')) return new Response(null, { status: 404 });
   return await handleRequest(request, env, ctx, {
     ...deployedStsCallers(
@@ -229,15 +255,8 @@ async function localStackRequest(
       const account = authorization.headers.get('x-kilo-local-account');
       if (account === null) return await signInPages(authorization, pending);
       const email = z.email().safeParse(authorization.headers.get('x-kilo-local-email'));
-      const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
-        authorization.headers.get('authorization') ?? ''
-      )?.[1];
-      const key = env.UTS_DEV_FIXTURE_HANDOFF;
       if (
-        !token ||
-        !key ||
-        key.length !== 43 ||
-        !timingSafeEqual(Buffer.from(token), Buffer.from(key)) ||
+        !hasFixtureKey(authorization, env.UTS_DEV_FIXTURE_HANDOFF) ||
         !email.success ||
         !/@(?:[a-z0-9-]+\.)*example\.(?:com|test)$/i.test(email.data) ||
         pending.client.kind === 'third_party' ||
@@ -294,12 +313,7 @@ export async function handleDevRequest(
   if (pathname === DEV_FEED_STOP_PATH && request.method === 'POST') {
     return await stopFeedObject(request, env, config);
   }
-  if (pathname === DEV_MAIL_PATH) {
-    const message = outbox.get(searchParams.get('to') ?? '');
-    return message === undefined
-      ? jsonResponse({ error: 'not_found' }, 404)
-      : jsonResponse(message, 200);
-  }
+  if (pathname === DEV_MAIL_PATH) return recordedMail(searchParams);
   if (pathname === DEV_TICKET_REDEEM_PATH) {
     return await handleDevTicketRedeem(request, env, ctx, config);
   }

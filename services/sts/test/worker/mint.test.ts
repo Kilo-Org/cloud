@@ -777,39 +777,20 @@ describe('UTS grants of the shipped web policy', () => {
         waitUntil,
         authority: defaultMintAuthority,
       });
-      if (entry.audience === 'uts-feed') {
-        expect(staging).toMatchObject({
-          status: 'ok',
-          tokens: [{ status: 'issued', audience: 'uts-feed' }],
-        });
-      } else {
-        expect(staging).toEqual({
-          status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
-        });
-      }
+      const retired = entry.scope.startsWith('uts:accounts.guided.');
       const production = await mintAsShipped('production', 'web', entry);
-      // Production grants the feed, the end of a user's own browser sessions, the guided
-      // migration calls and the D206 authority lifecycle scopes; the fixture has no token signer,
-      // so a granted scope reaches the signer and answers unavailable.
-      if (
-        entry.audience === 'uts-feed' ||
-        entry.scope === 'uts:browser-sessions.end' ||
-        entry.scope === 'uts:subjects.revoke' ||
-        entry.scope === 'uts:authority.sync' ||
-        entry.scope === 'uts:device-sessions.end' ||
-        entry.scope === 'uts:api-credentials.revoke' ||
-        entry.scope.startsWith('uts:accounts.guided.')
-      ) {
+      if (retired) {
+        const denied = {
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'unknown_scope' }],
+        };
+        expect(staging).toEqual(denied);
+        expect(production).toEqual(denied);
+      } else {
+        expect(staging).toMatchObject({ status: 'ok', tokens: [{ status: 'issued', ...entry }] });
         expect(production).toEqual({
           status: 'unavailable',
           retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-        });
-      } else {
-        // Production holds the uts audience for those calls, not for revocations.
-        expect(production).toEqual({
-          status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
         });
       }
     }
@@ -910,10 +891,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each(ACCOUNT_GRANTS)('denies web $scope in staging', async entry => {
-    expect(await mint('staging', web, entry)).toEqual({
+  it.each(ACCOUNT_GRANTS)('lets web mint $scope in staging', async entry => {
+    expect(await mint('staging', web, entry)).toMatchObject({
       status: 'ok',
-      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+      tokens: [{ status: 'issued', ...entry }],
     });
   });
 

@@ -1,4 +1,10 @@
-import { type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  gatewayCiBotAccountId,
+  isGatewayCiBotAccountId,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  type UtsEnvironment,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
@@ -51,7 +57,7 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           systemCode: undefined,
         });
       return store.transaction<BotTokenResult>(async tx => {
-        const ciBot = input.accountId.startsWith('bot-ci-');
+        const ciBot = isGatewayCiBotAccountId(input.accountId);
         if (ciBot) await lockSubject(tx, input.accountId);
         const [state] = await tx
           .select({
@@ -72,7 +78,8 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           state?.accountStatus !== 'active' || state.ciRevoked
             ? 'account_inactive'
             : (ciBot &&
-                  (input.accountId !== `bot-ci-${input.orgId.toLowerCase()}` ||
+                  (gatewayCiBotAccountId(input.workload) !== input.accountId ||
+                    input.orgId.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
                     role !== 'member')) ||
                 state.membershipStatus !== 'active' ||
                 (role !== 'owner' && role !== 'member') ||

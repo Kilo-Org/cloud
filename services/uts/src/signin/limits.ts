@@ -27,8 +27,6 @@ export type AnonymousWrite =
   | 'passkey_sign_in_challenge'
   | 'device_authorization'
   | 'provider_sign_in_start'
-  | 'guided_sign_in_start'
-  | 'guided_sign_in_resume'
   | 'sso_sign_in_start'
   | 'email_sign_in_start'
   | 'client_metadata_fetch';

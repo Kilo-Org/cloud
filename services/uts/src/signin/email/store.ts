@@ -103,13 +103,7 @@ export async function verifyEmailCode(
   tx: UtsDb,
   input: VerifyCodeInput
 ): Promise<VerifyCodeResult> {
-  requireInputs(
-    input.environment,
-    input.emailHash,
-    input.codeHash,
-    input.sessionTokenHash,
-    input.newAccountId
-  );
+  requireInputs(input.environment, input.emailHash, input.codeHash, input.sessionTokenHash);
   const ip = input.network.clientIp;
   if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
   const hash = bytes(input.emailHash);
@@ -182,6 +176,8 @@ export async function verifyEmailCode(
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };
   }
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
+  if (input.redeemOnly)
+    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
   return finishEmailSignIn(tx, input, proof, 'email_code');
 }
 
@@ -203,13 +199,7 @@ export async function completeEmailLink(
   tx: UtsDb,
   input: EmailLinkInput
 ): Promise<EmailLinkResult> {
-  requireInputs(
-    input.environment,
-    input.linkHash,
-    input.otherBrowser,
-    input.sessionTokenHash,
-    input.newAccountId
-  );
+  requireInputs(input.environment, input.linkHash, input.otherBrowser, input.sessionTokenHash);
   const [row] = await tx
     .select({ ...emailProjection, id: emailCodes.id })
     .from(emailCodes)
@@ -227,14 +217,17 @@ export async function completeEmailLink(
     .update(emailCodes)
     .set({ status: 'consumed', consumedAt: now })
     .where(eq(emailCodes.id, row.id));
+  if (input.redeemOnly)
+    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
   return finishEmailSignIn(tx, input, proof, 'email_link');
 }
 
-async function finishEmailSignIn(
+export async function finishEmailSignIn(
   tx: UtsDb,
-  input: VerifyCodeInput | EmailLinkInput,
-  proof: z.infer<typeof EmailProofSchema>,
-  method: 'email_code' | 'email_link'
+  input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
+  proof: { email: string; returnTo: string },
+  method: 'email_code' | 'email_link',
+  expectedAccount?: string
 ) {
   const result = await signInWithMethod(
     tx,
@@ -243,11 +236,10 @@ async function finishEmailSignIn(
       provider: 'email',
       subject: proof.email,
       email: proof.email,
-      emailProven: true,
       connectionId: null,
     },
     method,
-    input.newAccountId
+    expectedAccount
   );
   return result.outcome === 'signed_in'
     ? {

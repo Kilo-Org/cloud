@@ -19,6 +19,8 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
   isWebSessionCurrent: (pepper: string | null, user: { web_session_pepper: string | null }) =>
@@ -34,6 +36,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         }),
       }),
   },
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
+  withWebAuthorityWriter: <T>(work: (tx: DrizzleTransaction) => Promise<T>) => db.transaction(work),
+  advanceUserAuthorityVersion: jest.fn(),
 }));
 let mockEnvironment = 'staging';
 let mockSwitchOff = false;

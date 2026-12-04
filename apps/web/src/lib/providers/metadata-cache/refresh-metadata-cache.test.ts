@@ -16,6 +16,7 @@ import {
   openRouterGatewayModelsSource,
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
@@ -304,6 +305,21 @@ describe('refreshMetadataCache', () => {
       const row = await readRow(openRouterProviderModelsSource(name).url);
       expect(row?.data).toEqual({ data: { models: [] } });
     }
+  });
+
+  it('refreshes a provider model list that contains latest aliases without a updated_at', async () => {
+    const source = openRouterProviderModelsSource('Together');
+    respond(source.url, () => Response.json(providerModelsWithLatestAliases));
+    respond(openRouterProvidersSource.url, () =>
+      Response.json({ data: [provider('Together'), ...providers(9)] })
+    );
+
+    const summary = await refreshMetadataCache();
+
+    const row = await readRow(source.url);
+    expect(row?.data).toEqual(providerModelsWithLatestAliases);
+    expect(source.parse(row?.data).map(model => model.slug)).toEqual(['moonshotai/kimi-k2.6']);
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
   });
 
   it('refreshes provider model lists from the stored providers list when the live list fails', async () => {

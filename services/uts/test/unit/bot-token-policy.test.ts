@@ -1,4 +1,11 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  GATEWAY_CI_BOT_WORKLOADS,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   BotTokenPolicySchema,
@@ -22,25 +29,18 @@ const load = (value: unknown) =>
     utsScopeEntry
   );
 
-const CI_ORG = '1944703b-ea86-4f97-849a-64364a7f21e7';
-const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
+const OTHER_ORG = '1944703b-ea86-4f97-849a-64364a7f21e7';
 
-const ciPolicy = (workload: string, org: string, lifetimeSeconds = 3600) => ({
+const ciPolicy = (
+  workload: string,
+  lifetimeSeconds = gatewayCiBotMaxLifetimeSeconds(workload)
+) => ({
   workload,
-  account: `bot-ci-${org}`,
-  org,
+  account: gatewayCiBotAccountId(workload),
+  org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
   lifetimeSeconds,
 });
-
-const loadWith = (value: unknown, payers: Record<string, string> = {}) =>
-  botTokenPolicies(
-    {
-      ...payers,
-      BOT_TOKEN_POLICIES: typeof value === 'string' ? value : JSON.stringify(value),
-    },
-    utsScopeEntry
-  );
 
 describe('bot-token policies', () => {
   it('stay off without the var, with an empty var and with an empty list', () => {
@@ -128,64 +128,48 @@ describe('bot-token policies', () => {
   });
 
   it('cap bench workloads at one hour and every other CI workload at 600', () => {
-    const payers = {
-      CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-      BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
-    };
-    for (const workload of [
-      'ci-kilocode-publish-version',
-      'ci-kilo-bench-eval',
-      'ci-kilo-bench-deepswe',
-      'ci-kilo-bench-frontier',
-      'ci-kilo-bench-smoke',
-      'ci-handbook-weekly-digest',
-      'ci-handbook-kilo-review',
-    ]) {
-      const bench = workload.startsWith('ci-kilo-bench-');
-      const org = bench ? BENCH_ORG : CI_ORG;
-      const max = bench ? 3600 : 600;
-      expect(loadWith([ciPolicy(workload, org, max)], payers)).toMatchObject({ status: 'on' });
-      expect(loadWith([ciPolicy(workload, org, max + 1)], payers).status).toBe('misconfigured');
+    for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
+      const max = gatewayCiBotMaxLifetimeSeconds(workload);
+      expect(max).toBe(workload.startsWith('ci-kilo-bench-') ? 3600 : 600);
+      expect(load([ciPolicy(workload, max)])).toMatchObject({ status: 'on' });
+      expect(load([ciPolicy(workload, max + 1)]).status).toBe('misconfigured');
     }
-  });
-
-  it('bill the bench payer, refusing one that reuses the CI payer', () => {
-    const benchFor = (org: string) => [ciPolicy('ci-kilo-bench-eval', org)];
-    expect(
-      loadWith(benchFor(BENCH_ORG), {
-        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-        BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
-      })
-    ).toMatchObject({ status: 'on' });
-    expect(
-      loadWith(benchFor(CI_ORG), {
-        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-        BENCH_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-      }).status
-    ).toBe('misconfigured');
-  });
-
-  it('refuse a bench policy without a bench payer, leaving others unchanged', () => {
-    expect(
-      loadWith([ciPolicy('ci-kilo-bench-eval', BENCH_ORG)], {
-        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-      }).status
-    ).toBe('misconfigured');
-    expect(loadWith([policy], { BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG })).toEqual({
+    expect(load(GATEWAY_CI_BOT_WORKLOADS.map(workload => ciPolicy(workload)))).toMatchObject({
       status: 'on',
-      policies: [policy],
     });
-    expect(
-      loadWith([ciPolicy('ci-kilocode-docs-sync', CI_ORG, 600)], {
-        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-        BENCH_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-      }).status
-    ).toBe('misconfigured');
-    expect(
-      loadWith([ciPolicy('ci-kilocode-docs-sync', CI_ORG, 600)], {
-        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-        BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
-      })
-    ).toMatchObject({ status: 'on' });
+  });
+
+  it('pin every CI policy to its exact registered account and the fixed Kilo payer', () => {
+    const good = ciPolicy('ci-kilocode-docs-sync');
+    for (const broken of [
+      { ...good, org: OTHER_ORG },
+      { ...good, account: gatewayCiBotAccountId('ci-kilo-bench-eval') },
+      { ...good, account: `bot-ci-${KILO_CI_BOT_PAYER_ORGANIZATION_ID}` },
+      { ...good, account: 'bot-internal-bouncer-watch' },
+      { ...good, scopes: [KILO_GATEWAY_INFERENCE_SCOPE, 'kilo-api:organizations.read'] },
+    ]) {
+      expect(load([broken]).status).toBe('misconfigured');
+    }
+    expect(load([good, ciPolicy('ci-kilocode-docs-sync', 300)]).status).toBe('misconfigured');
+  });
+
+  it('refuse any other workload claiming a reserved CI subject', () => {
+    for (const account of [
+      gatewayCiBotAccountId('ci-kilo-bench-eval'),
+      `bot-ci-${KILO_CI_BOT_PAYER_ORGANIZATION_ID}`,
+    ]) {
+      expect(
+        load([
+          {
+            workload: 'some-other-worker',
+            account,
+            org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+            scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+            lifetimeSeconds: 600,
+          },
+        ]).status
+      ).toBe('misconfigured');
+    }
+    expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
   });
 });

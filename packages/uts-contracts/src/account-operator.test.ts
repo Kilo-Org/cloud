@@ -98,3 +98,22 @@ it('returns on the scan deadline even while the service token mint is held', asy
   await mint.promise;
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it('fails the signup lookup closed at two seconds even while minting the service token', async () => {
+  const controller = new AbortController();
+  const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+  const mint = Promise.withResolvers<string>();
+  const fetchImpl = vi.fn<typeof fetch>();
+  try {
+    const account = createUtsAccountOperator({ issuer, mint: () => mint.promise, fetchImpl });
+    const check = account.emailExists('fixture@example.test');
+    expect(deadline).toHaveBeenCalledWith(2_000);
+    controller.abort();
+    expect(await check).toBeNull();
+    mint.resolve('synthetic-token');
+    await mint.promise;
+    expect(fetchImpl).not.toHaveBeenCalled();
+  } finally {
+    deadline.mockRestore();
+  }
+});

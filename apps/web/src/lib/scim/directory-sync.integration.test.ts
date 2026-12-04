@@ -113,6 +113,7 @@ function trackOrganization(id: string): string {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
   suffix = randomUUID();
   directoryId = `directory_${suffix}`;
   directoryGroupId = `directory_group_${suffix}`;
@@ -129,6 +130,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   if (createdOrganizationIds.length > 0) {
     await db
       .delete(organization_audit_logs)

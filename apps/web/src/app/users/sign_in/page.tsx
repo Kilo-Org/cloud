@@ -46,20 +46,19 @@ async function NextAuthSignInPage({
 }
 
 /**
- * The one browser sign-in entry. `UTS_BROWSER_SESSIONS` selects the path up front: off (or a
- * deployment without a registered UTS callback, such as a Vercel preview), the NextAuth sign-in
- * form serves exactly as before; on, the browser goes straight to `/api/auth/uts/start`, which
- * starts the PKCE authorization flow, and NextAuth is never a fallback. An arrival from another
- * site gets an app-origin Continue action, because the start route admits only app-origin and
- * direct navigations. An error the UTS callback returned is shown with a retry.
+ * The ordinary browser sign-in starts UTS when the deployment selects it. Explicit signup
+ * uses the Web account creation form instead, not a fallback for signing in to an existing account.
+ * A cross-site arrival gets an app-origin Continue action before starting UTS.
  */
 export default async function SignInPage({
   searchParams,
 }: {
   searchParams: Promise<NextAppSearchParams>;
 }) {
-  if (utsBrowserSessionEnvironment() === null) return NextAuthSignInPage({ searchParams });
   const params = await searchParams;
+  if (params.signup === 'true' || utsBrowserSessionEnvironment() === null) {
+    return NextAuthSignInPage({ searchParams });
+  }
 
   const startPath = `/api/auth/uts/start?${new URLSearchParams({
     callbackPath: getSignInCallbackUrl(params),

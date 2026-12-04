@@ -1,5 +1,5 @@
 {
-  "id": "2899cb83-0ce1-4cd2-bd57-1945a99d4860",
+  "id": "37ebda7e-f84e-4656-aff4-bfa1aa7265bc",
   "prevId": "ab06babd-bb23-4ddf-86cb-52899623e7fc",
   "version": "7",
   "dialect": "postgresql",
@@ -2129,12 +2129,6 @@
         },
         "preferred_provider_order": {
           "name": "preferred_provider_order",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "byok_only_providers": {
-          "name": "byok_only_providers",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
@@ -46021,6 +46015,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "high_water": {
+          "name": "high_water",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "finished": {
           "name": "finished",
           "type": "boolean",
@@ -46136,6 +46136,12 @@
         "user_id": {
           "name": "user_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_version": {
+          "name": "source_version",
+          "type": "bigint",
           "primaryKey": false,
           "notNull": false
         },
@@ -46861,6 +46867,19 @@
           "type": "bigint",
           "primaryKey": false,
           "notNull": true
+        },
+        "last_invalidating_version": {
+          "name": "last_invalidating_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mailbox_unconfirmed": {
+          "name": "mailbox_unconfirmed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "workos_organization_id": {
           "name": "workos_organization_id",

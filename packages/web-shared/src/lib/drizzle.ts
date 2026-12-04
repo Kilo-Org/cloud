@@ -860,13 +860,13 @@ export async function closeAllDrizzleConnections(): Promise<void> {
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-// Public tables that are not partitions; a partitioned root covers its partitions.
+// Application tables that are not partitions; a partitioned root covers its partitions.
 const cleanupRoots = drizzleSql`
   roots AS (
-    SELECT c.oid, c.relname
+    SELECT c.oid, c.relname, n.nspname
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
+    WHERE n.nspname IN ('public', 'web_uts_authority', 'web_uts_import')
       AND c.relkind IN ('r', 'p')
       AND c.relname <> 'migrations'
       AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)
@@ -874,8 +874,8 @@ const cleanupRoots = drizzleSql`
 `;
 
 /**
- * Leaves the database as `TRUNCATE <every public table> RESTART IDENTITY CASCADE`
- * would: every table and partition empty, every owned identity/serial sequence
+ * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
+ * would: every application table and partition empty, every owned identity/serial sequence
  * restarted. Sequence restarts roll back with the deletes if cleanup fails.
  * Migration-seeded runtime controls are restored to their initial state.
  * TRUNCATE recreates the files of all ~250 tables and their indexes on every
@@ -893,7 +893,7 @@ export async function cleanupDbForTest(): Promise<void> {
   const emptied = await primaryDb.transaction(async tx => {
     const { rows: roots } = await tx.execute<{ name: string }>(drizzleSql`
       WITH ${cleanupRoots}
-      SELECT format('%I', relname) AS name FROM roots ORDER BY relname
+      SELECT format('%I.%I', nspname, relname) AS name FROM roots ORDER BY nspname, relname
     `);
     if (roots.length === 0) return [];
     // Blocks writers on every table until commit, as TRUNCATE's lock did, so the
@@ -923,10 +923,10 @@ export async function cleanupDbForTest(): Promise<void> {
           AND d.deptype IN ('a', 'i')
         JOIN pg_sequence s ON s.seqrelid = d.objid
       )
-      SELECT 'table' AS kind, format('%I', roots.relname) AS sql
+      SELECT 'table' AS kind, format('%I.%I', roots.nspname, roots.relname) AS sql
       FROM roots
       JOIN tree ON tree.root = roots.oid
-      GROUP BY roots.oid, roots.relname
+      GROUP BY roots.oid, roots.nspname, roots.relname
       HAVING bool_or(pg_relation_size(tree.rel) > 0)
       UNION ALL
       SELECT 'sequence', format('ALTER SEQUENCE %s RESTART', seqrelid::regclass)

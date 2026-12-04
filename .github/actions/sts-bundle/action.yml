@@ -12,8 +12,9 @@ inputs:
     description: 'STS origin, https://sts.kiloapps.io or https://sts-staging.kiloapps.io; also the audience of the GitHub OIDC token'
     required: false
     default: 'https://sts.kiloapps.io'
-# One output per bundle key that a policy read by this repository's workflows grants
-# (services/sts/policy/ci-*.yaml). A composite action passes on only declared outputs, and the
+# One output per bundle key that a policy read by this repository's workflows grants, plus the
+# community dashboard's external cron caller (ci-community-dashboard-cron; services/sts/policy/ci-*.yaml).
+# A composite action passes on only declared outputs, and the
 # script refuses a requested key that is not declared here. A private key or certificate chain that
 # its consumer reads from a file would be declared as `<KEY>_FILE`; the script writes it to a mode
 # 0600 file under RUNNER_TEMP and sets the path.
@@ -33,6 +34,9 @@ outputs:
   VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY:
     description: 'Vercel token of the AI gateway secure proxy project (ci-vercel-stage-production-ai-gateway-secure-proxy)'
     value: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY }}
+  VERCEL_TOKEN_COMMUNITY_DASHBOARD:
+    description: 'Vercel token of the community contributions dashboard project (ci-deploy-community-dashboard)'
+    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_COMMUNITY_DASHBOARD }}
   VERCEL_TOKEN:
     description: 'Vercel token that promotes and inspects deployments (ci-vercel-promote)'
     value: ${{ steps.bundle.outputs.VERCEL_TOKEN }}
@@ -54,6 +58,9 @@ outputs:
   UTS_MIGRATION_DB_PASSWORD:
     description: 'Password of the UTS identity-store admin login (ci-uts-migrate)'
     value: ${{ steps.bundle.outputs.UTS_MIGRATION_DB_PASSWORD }}
+  COMMUNITY_CONTRIBUTIONS_CRON_SECRET:
+    description: 'Shared secret of the community dashboard cron sync (Kilo-Org/community-contributions-dashboard cron-sync.yml, ci-community-dashboard-cron)'
+    value: ${{ steps.bundle.outputs.COMMUNITY_CONTRIBUTIONS_CRON_SECRET }}
 runs:
   using: 'composite'
   steps:

@@ -12,7 +12,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
 
-// Run from services/uts with a migrated local identity store, the three local Hyperdrive URLs,
+// Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
 // UTS_E2E_ADMIN_URL, UTS_E2E_BASE_URL and a free UTS_E2E_INSPECTOR_PORT. Own the database and ports.
 const base = new URL(z.url().parse(process.env.UTS_E2E_BASE_URL));
 const inspector = z.coerce
@@ -24,7 +24,7 @@ const inspector = z.coerce
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
 const adminEndpoint = new URL(adminUrl);
 assert.ok(isLoopbackHost(adminEndpoint) && adminEndpoint.search === '');
-for (const suffix of ['', '_PAT', '_REPLICA']) {
+for (const suffix of ['', '_PAT', '_REPLICA', '_IMPORT']) {
   const url = new URL(
     z
       .url()

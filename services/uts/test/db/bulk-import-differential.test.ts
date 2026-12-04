@@ -25,9 +25,12 @@ const original: AccountImportRequest = {
 async function capture(arm: 'old' | 'new') {
   const fixture = await TestDatabase.create();
   try {
-    const login = await fixture.connect('uts_app_a');
     const owner = await fixture.connectAsOwner();
-    const store = identityStoreSubjects(new IdentityStore(login), undefined, []);
+    const store = identityStoreSubjects(
+      new IdentityStore(await fixture.connect('uts_import')),
+      undefined,
+      []
+    );
     const run = async (request: AccountImportRequest) => {
       if (arm === 'new')
         return await store.importAccount({
@@ -38,7 +41,7 @@ async function capture(arm: 'old' | 'new') {
         });
       const {
         rows: [result],
-      } = await login.query<{ outcome: string; error: string | null }>(
+      } = await owner.query<{ outcome: string; error: string | null }>(
         `SELECT * FROM uts.import_bulk_account('development','web',$1,$2,$3,$4,NULL,$5,'example.test',$6,ARRAY[]::text[])`,
         [
           request.app_user_id,

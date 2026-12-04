@@ -29,6 +29,7 @@ let db: TestDatabase;
 let owner: pg.Client;
 let store: SandboxGrantStore;
 let subjects: SubjectStore;
+let importer: SubjectStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -36,6 +37,7 @@ beforeAll(async () => {
   const identity = new IdentityStore(await db.connect('uts_app_a'));
   store = identityStoreSandboxGrants(identity);
   subjects = identityStoreSubjects(identity);
+  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db.drop());
 
@@ -353,7 +355,7 @@ describe('uts.mint_sandbox_token', () => {
       const providerSubject = provider === 'email' ? email : randomUUID();
       const caller = { environment: 'development', workload: 'web' } as const;
       expect(
-        await subjects.importAccount({
+        await importer.importAccount({
           ...caller,
           rpId: 'localhost',
           request: {

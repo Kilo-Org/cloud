@@ -168,10 +168,19 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
  * its own top-level name, read that workload's bundle.
  */
 export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
-  ['bouncer', 'Kilo-Org/bouncer'],
   // watch/wrangler.jsonc there is to bind `sts` from its top-level (production) block once
   // bouncer's step 2 lands.
   ['bouncer-watch', 'Kilo-Org/bouncer'],
+]);
+
+/**
+ * Deployment names reserved for Workers whose config lives in another repository even though this
+ * repository holds no `worker-binding` policy for them. `EXTERNAL_WORKLOADS` covers the names a
+ * policy still backs; a name moves here when its policy is retired, so an in-repo config still
+ * cannot deploy over that Worker.
+ */
+const EXTERNAL_DEPLOYMENT_NAMES: ReadonlyMap<string, string> = new Map([
+  ['bouncer', 'Kilo-Org/bouncer'],
 ]);
 
 const STS_ENTRYPOINT = 'SecretsBroker';
@@ -1175,7 +1184,9 @@ export function workerConfigProblems(
           `${block.where} deploys as ${block.deployedName}, which only the ${owner} config deploys`
         );
       }
-      const external = EXTERNAL_WORKLOADS.get(block.deployedName ?? '');
+      const deployedName = block.deployedName ?? '';
+      const external =
+        EXTERNAL_WORKLOADS.get(deployedName) ?? EXTERNAL_DEPLOYMENT_NAMES.get(deployedName);
       if (external !== undefined) {
         problems.push(
           `${block.where} deploys as ${block.deployedName}, whose config lives in ${external}`

@@ -166,6 +166,7 @@ export async function revokeEverything(
     VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
     ON CONFLICT (kind, subject_id) DO UPDATE SET
       revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
+      revoked_at = now(),
       feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
   `);
   await tx
@@ -225,12 +226,32 @@ export async function revokeEverything(
   };
 }
 
+// Copy narrows credential proof under the subject lock, never while a hold is prepared.
+export async function revokeForMirrorNarrowing(
+  tx: UtsDb,
+  input: Omit<OperationInput, 'operation' | 'reason'>
+) {
+  const operation = { ...input, operation: 'revoke', reason: 'account_recovery' } as const;
+  const counts = await revokeEverything(tx, input.subject, operation.reason, 70);
+  await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
+  const entries = await feedEntriesOfTransaction(tx);
+  await recordOperation(
+    tx,
+    input.operationId,
+    operation.operation,
+    input.subject,
+    input.sourceVersion,
+    entries
+  );
+}
+
 export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   const r = revocations;
   return tx.execute(sql`
     INSERT INTO ${r} (kind, subject_id, feed_expires_at)
     VALUES ('blocked_account', ${subject}, now() + make_interval(mins => ${keepMinutes}))
     ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_at = now(),
       feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
   `);
 }
@@ -251,7 +272,7 @@ async function applyUnheld(
       .where(target);
     if (account?.recovery) return { outcome: 'refused', error: 'credential_recovery_required' };
   }
-  const repeated = await repeatedOperation(tx, operationId, dbOperation, subject);
+  const repeated = await repeatedOperation(tx, operationId, dbOperation, subject, sourceVersion);
   if (repeated !== null) {
     if (reason === 'account_deleted')
       await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
@@ -261,6 +282,7 @@ async function applyUnheld(
     .select({
       status: a.status,
       version: a.statusVersion,
+      importVersion: a.credentialImportVersion,
       wait: sql<number>`CASE WHEN ${a.blockedAt} > now() - interval '60 seconds'
       THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - ${a.blockedAt}))::integer)) ELSE 0 END`,
     })
@@ -293,7 +315,11 @@ async function applyUnheld(
     };
   }
   const r = revocations;
-  const stale = BigInt(account.version) > BigInt(version);
+  const stale =
+    BigInt(account.version) > BigInt(version) ||
+    (input.workload === 'web' &&
+      account.importVersion !== null &&
+      BigInt(account.importVersion) > BigInt(version));
   let changed: boolean;
   let event: string;
   let classUid = 3001;
@@ -312,7 +338,8 @@ async function applyUnheld(
         await tx.execute(sql`
           INSERT INTO ${r} (kind, subject_id, feed_expires_at)
           VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
-          ON CONFLICT (kind, subject_id) DO UPDATE SET feed_expires_at = excluded.feed_expires_at
+          ON CONFLICT (kind, subject_id) DO UPDATE SET
+            revoked_at = now(), feed_expires_at = excluded.feed_expires_at
         `);
         await tx
           .update(r)
@@ -383,7 +410,7 @@ async function applyUnheld(
       break;
     }
   }
-  if (reason === 'access_block' || reason === 'access_unblock') {
+  if (!stale && (reason === 'access_block' || reason === 'access_unblock')) {
     await tx
       .update(a)
       .set({ statusVersion: version })
@@ -398,6 +425,7 @@ async function applyUnheld(
   }
   if (changed) await audit(tx, input, event, classUid, activityId, counts);
   else if (
+    !stale &&
     (reason === 'access_block' || reason === 'access_unblock') &&
     BigInt(account.version) < BigInt(version)
   )

@@ -11,7 +11,6 @@ import {
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
-  UTS_CI_BOT_ACCOUNT_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
@@ -32,7 +31,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
-import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import {
+  handleAccountCheckRequest,
+  primaryAccountEmailCheck,
+  primaryMailboxReservationCheck,
+  replicaAccountCheck,
+} from './account/check';
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
@@ -68,14 +72,13 @@ import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
-import { handleGuidedInternalRequest } from './signin/guided-routes';
 import { mailSettingsFor } from './signin/providers/config';
 import {
   BULK_HEARTBEAT_PATH,
   BULK_READINESS_PATH,
   bulkReadinessDeps,
 } from './subjects/bulk-readiness';
-import { subjectDeps } from './subjects/deps';
+import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
@@ -99,12 +102,7 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
-import {
-  ensureCiBotAccount,
-  ensureInternalBotAccount,
-  handleCiBotAccount,
-  handleInternalBotAccount,
-} from './bot-token/ci-account';
+import { ensureInternalBotAccount, handleInternalBotAccount } from './bot-token/ci-account';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
 import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
@@ -577,19 +575,14 @@ export async function handleRequest(
     environment: config.environment,
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
-  if (config.guidedMigration !== undefined) {
-    const guided = await handleGuidedInternalRequest(
-      request,
-      pathname,
-      mint.serviceTokens,
-      async () => (oauth.kind === 'ready' ? (await oauth.deps.secretDeps()).signIn.methods : null)
-    );
-    if (guided !== null) return guided;
-  }
   const importContinuity = importContinuityFor(env, config, secrets);
+  const webAccountCopyEnabled =
+    config.webBrowserSignIn === true || env.UTS_WEB_ACCOUNT_COPY === 'on';
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
-    credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
+    webAccountCopyEnabled,
+    credentialRemovalEnabled:
+      webAccountCopyEnabled || env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     readinessRequested:
@@ -614,10 +607,14 @@ export async function handleRequest(
         ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
-    guidedReplayEnabled: config.guidedMigration !== undefined,
+    exactReplayEnabled: config.webBrowserSignIn === true,
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config, importContinuity),
+    subjects: subjectDeps(env, ctx, config),
+    importSubjects:
+      pathname === UTS_ACCOUNT_IMPORT_PATH
+        ? accountImportDeps(env, ctx, config, importContinuity)
+        : null,
     readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;
@@ -626,6 +623,14 @@ export async function handleRequest(
     serviceTokens: mint.serviceTokens,
     canary,
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
+    emailExists:
+      webAccountCopyEnabled && env.IDENTITY_STORE
+        ? primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx)
+        : undefined,
+    emailReserved:
+      webAccountCopyEnabled && env.IDENTITY_STORE
+        ? primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx)
+        : undefined,
   });
   if (accountCheck !== null) return accountCheck;
   const grantsLive = await handleGrantsLiveRequest(request, pathname, {
@@ -638,17 +643,6 @@ export async function handleRequest(
   if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
-  }
-  if (pathname === UTS_CI_BOT_ACCOUNT_PATH) {
-    const binding = identityStoreBinding(env);
-    return await handleCiBotAccount(
-      request,
-      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.BENCH_BOT_PAYER_ORGANIZATION_ID],
-      mint.serviceTokens,
-      binding.kind === 'ready'
-        ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)
-        : null
-    );
   }
   if (pathname === UTS_INTERNAL_BOT_ACCOUNT_PATH) {
     const binding = identityStoreBinding(env);

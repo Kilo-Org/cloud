@@ -449,7 +449,6 @@ export type BrowserCallbackOutcome =
       userId: string;
       expiresAt: string;
       setCookies: string[];
-      priorHandlesToEnd?: readonly string[];
     }
   | {
       kind: 'retry';
@@ -529,12 +528,6 @@ export async function completeBrowserSignIn(
         priorCookieHeader: string | null;
         scoped?: boolean;
         reauthSubject?: string;
-        /**
-         * The subject the launch was issued for (design 5.5, D136 cohort launches). A fresh
-         * callback whose verified subject is another account is refused and its new handle ends
-         * before any authority is published.
-         */
-        expectedSubject?: string;
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
@@ -637,28 +630,6 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
-  const expectedSubject = reservation?.expectedSubject;
-  if (
-    reauthSubject === undefined &&
-    expectedSubject !== undefined &&
-    session.subject !== expectedSubject
-  ) {
-    // A launch for one subject cannot enrol another: end the new handle and leave the browser's
-    // existing session cookie and generation exactly as they were.
-    const ended = await setup.client.endSession(handle);
-    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-      return retry(
-        'session_end_unavailable',
-        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-      );
-    }
-    return {
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'launch_subject_mismatch',
-      setCookies: [clearTransaction],
-    };
-  }
   if (reauthSubject !== undefined && session.subject !== reauthSubject) {
     return {
       kind: 'failed',
@@ -702,16 +673,13 @@ export async function completeBrowserSignIn(
   const priorHandles = (
     prior.status === 'one' ? [prior.cookie.handle] : prior.status === 'invalid' ? prior.handles : []
   ).filter(priorHandle => !sameValue(priorHandle, handle));
-  const deferPriorEnd = expectedSubject !== undefined && reauthSubject === undefined;
-  if (!deferPriorEnd) {
-    for (const priorHandle of priorHandles) {
-      const ended = await setup.client.endSession(priorHandle);
-      if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-        return retry(
-          'prior_session_unresolved',
-          ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-        );
-      }
+  for (const priorHandle of priorHandles) {
+    const ended = await setup.client.endSession(priorHandle);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'prior_session_unresolved',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
     }
   }
 
@@ -729,7 +697,6 @@ export async function completeBrowserSignIn(
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
-    ...(deferPriorEnd && priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
     setCookies: [
       cookie(
         setup,

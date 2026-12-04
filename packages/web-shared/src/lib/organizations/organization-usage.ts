@@ -377,6 +377,40 @@ export async function updateOrganizationUserLimit(
 }
 
 /**
+ * Insert a user's limit only when none exists yet, in one atomic statement: a concurrent
+ * insert or an established cap always wins, never a read-then-write race. Returns whether this
+ * call inserted the limit (`false` means an existing cap was preserved untouched).
+ */
+export async function insertOrganizationUserLimitIfAbsent(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  dailyUsageLimitUsd: number,
+  limitType: OrganizationUserLimitType = 'daily',
+  txn?: DrizzleTransaction
+): Promise<boolean> {
+  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > MAX_DAILY_LIMIT_USD) {
+    throw new Error(`Daily usage limit must be between $0 and $${MAX_DAILY_LIMIT_USD}`);
+  }
+  const [inserted] = await (txn || db)
+    .insert(organization_user_limits)
+    .values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      limit_type: limitType,
+      microdollar_limit: toMicrodollars(dailyUsageLimitUsd),
+    })
+    .onConflictDoNothing({
+      target: [
+        organization_user_limits.organization_id,
+        organization_user_limits.kilo_user_id,
+        organization_user_limits.limit_type,
+      ],
+    })
+    .returning({ id: organization_user_limits.id });
+  return inserted !== undefined;
+}
+
+/**
  * The same members `getOrganizationMembers` reports as active: a membership of the organization
  * held by a non-bot user. Written as a semi-join so the per-day reads need no member id list;
  * the organization filter alone does not exclude former members' usage rows.

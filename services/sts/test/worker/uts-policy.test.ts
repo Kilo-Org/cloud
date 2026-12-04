@@ -82,14 +82,15 @@ describe('the uts policy', () => {
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
         secrets: production ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
-        audiences: production ? ['web'] : [],
+        audiences: ['web'],
         scopes: production
           ? [
               'web:security-analysis.principal.resolve',
               'web:work-grant-link.validate',
               'web:bot-link.validate',
+              'web:uts-sign-in.resolve',
             ]
-          : [],
+          : ['web:uts-sign-in.resolve'],
         dynamic: [],
         environmentGrants: {},
       });

@@ -174,7 +174,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const stage = await readBrowserSignInStage();
   const refused = await admissionRefusal(request, stage);
   if (refused !== null) return refused;
-  return startSignIn(request, setup, stage);
+  return startSignIn(request, setup);
 }
 
 /** The Continue page's fresh start: a same-origin form submission, validated by `Origin`. */
@@ -188,13 +188,12 @@ export async function POST(request: NextRequest): Promise<Response> {
   const stage = await readBrowserSignInStage();
   const refused = await admissionRefusal(request, stage);
   if (refused !== null) return refused;
-  return startSignIn(request, setup, stage);
+  return startSignIn(request, setup);
 }
 
 async function startSignIn(
   request: NextRequest,
-  setup: BrowserSessionSetup,
-  stage: BrowserSignInStage
+  setup: BrowserSessionSetup
 ): Promise<Response> {
   const params = request.nextUrl.searchParams;
   const reauth = params.getAll('reauth');

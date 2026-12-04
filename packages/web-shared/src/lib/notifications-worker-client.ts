@@ -89,7 +89,7 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
  * The Worker admits only the `web` workload, so an ai-gateway build (`next.config.mjs` inlines
  * `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured gateway low-balance
- * switch selects the separate edge below.
+ * switch selects the separate edge below; Vercel production pins that switch to `sts`.
  */
 const notificationsSender: ServiceSenderAuth =
   resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined

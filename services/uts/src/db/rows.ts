@@ -808,6 +808,7 @@ export const IDENTITY_STORE_TABLES = {
     consumed_at: timestamp.nullable(),
     superseded_at: timestamp.nullable(),
   }),
+||||||| f319661652
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),

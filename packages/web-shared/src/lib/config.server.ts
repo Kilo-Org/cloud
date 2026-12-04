@@ -24,6 +24,16 @@ export function isConfirmedProductionRuntime(): boolean {
   });
 }
 
+/**
+ * A credential switch whose sender is live on STS in production (G5-1F). In the confirmed Vercel
+ * production deployment it always resolves `sts`, so a stale or missing environment value cannot
+ * return it to the shared secret. Staging, previews and local development keep the configured
+ * switch, so they still exercise the rollback.
+ */
+function productionPinnedSenderAuth(value: string | undefined): string | undefined {
+  return isConfirmedVercelProduction(deploymentEnvironment) ? 'sts' : value;
+}
+
 // Config can load before instrumentation registers the secret reader. A confirmed production
 // Gateway reads every enrolled name from the bundle at request time, so its module-scope
 // fallbacks stay empty.
@@ -408,9 +418,10 @@ export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH
 export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
 // The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
 // registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
-// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build.
-export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
-  'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
+// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build. Vercel
+// production pins it to `sts`.
+export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH')
 );
 // The web app's post-as-user edge to Kilo Chat (kilo-chat-internal-client.ts): absent, empty or
 // `legacy` sends the internal API secret; `sts` only a `kilo-chat:messages.post-as-user` token.
@@ -448,10 +459,12 @@ export const AUTO_ROUTING_BENCHMARK_WORKER_URL = resolveProductionDefaultedUrl(
 // sends the internal secret; `sts` an STS service token. `kilocode-ai-gateway` reads only
 // AUTO_ROUTING_DECIDE_SENDER_AUTH and GATEWAY_ROUTING_TABLES_SENDER_AUTH
 // (ai-gateway/auto-routing-gateway-sender.ts); `kilocode-app` only the other three
-// (apps/web/src/lib/auto-routing-sender.ts).
-export const AUTO_ROUTING_DECIDE_SENDER_AUTH = getEnvVariable('AUTO_ROUTING_DECIDE_SENDER_AUTH');
-export const GATEWAY_ROUTING_TABLES_SENDER_AUTH = getEnvVariable(
-  'GATEWAY_ROUTING_TABLES_SENDER_AUTH'
+// (apps/web/src/lib/auto-routing-sender.ts). Vercel production pins the gateway's two to `sts`.
+export const AUTO_ROUTING_DECIDE_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('AUTO_ROUTING_DECIDE_SENDER_AUTH')
+);
+export const GATEWAY_ROUTING_TABLES_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('GATEWAY_ROUTING_TABLES_SENDER_AUTH')
 );
 export const AUTO_ROUTING_ADMIN_SENDER_AUTH = getEnvVariable('AUTO_ROUTING_ADMIN_SENDER_AUTH');
 export const AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH = getEnvVariable(
@@ -467,8 +480,13 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
 
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
-export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
+// o11y accepts only STS, so both switches are pinned to `sts` in Vercel production.
+export const O11Y_API_METRICS_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('O11Y_API_METRICS_SENDER_AUTH')
+);
+export const O11Y_ALERTING_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('O11Y_ALERTING_SENDER_AUTH')
+);
 // The only proxy origin that may receive an STS service token. Unset or another origin
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');

@@ -212,6 +212,7 @@ const READER_VIEWS = [
   'sso_domains',
   'third_party_consents',
   'third_party_grants',
+||||||| f319661652
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */

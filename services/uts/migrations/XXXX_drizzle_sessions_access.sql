@@ -1,6 +1,7 @@
 SET LOCAL ROLE uts_owner;
 
 GRANT UPDATE (status, consumed_at, denied_audited_at) ON uts.tickets TO uts_app;
+GRANT INSERT (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, org_id, web_session_id) ON uts.tickets TO uts_app;
 GRANT UPDATE (last_seen_at, idle_expires_at, denied_audited_at) ON uts.browser_sessions TO uts_app;
 GRANT INSERT (jkt, jti, expires_at) ON uts.dpop_proofs TO uts_app;
 GRANT SELECT, INSERT ON uts.runtime_handles, uts.preview_sessions TO uts_app;
@@ -9,7 +10,8 @@ GRANT UPDATE (credential_hash, binding, expires_at) ON uts.runtime_handles TO ut
 GRANT EXECUTE ON FUNCTION
   uts.subject_revoked_since(text, timestamptz),
   uts.org_requirement_met(uuid, uts.membership_status, uts.sso_enforcement, uts.auth_method[]),
-  uts.role_allows_scopes(text[], uts.org_role)
+  uts.role_allows_scopes(text[], uts.org_role),
+  uts.scope_org_roles(text)
 TO uts_app;
 
 CREATE FUNCTION uts.guard_consumed_ticket() RETURNS trigger

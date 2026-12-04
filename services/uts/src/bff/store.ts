@@ -5,6 +5,8 @@ import { ORG_ROLES } from '../db/enums';
 import type { Minted } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { JtiUse } from './client-auth';
+import { acceptClientAssertion, liveWebSession } from './session-queries';
+import { issueWebSessionTicket } from './session-tickets';
 
 /**
  * The browser-session statements of the web BFF `kilo-web` (migration 0013). Each call is one SQL
@@ -173,15 +175,6 @@ const WebCodeRowSchema = z.discriminatedUnion('outcome', [
   failure(['invalid_grant', 'invalid_scope', 'invalid_target', 'assertion_replay']),
 ]);
 
-const ReadRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('active'), ...SessionColumns }),
-  failure(['invalid_session', 'assertion_replay']),
-]);
-
-const IssueTicketRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ticket_expires_at: z.date() }),
-  failure(['invalid_session', 'org_denied', 'assertion_replay']),
-]);
 
 const MintRowSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -299,33 +292,32 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
     },
 
     async read(input) {
-      const row = await one(
-        'SELECT * FROM uts.read_web_session($1, $2, $3, $4)',
-        [input.handleHash, input.assertion.jkt, input.assertion.jti, input.assertion.expiresAt],
-        ReadRowSchema
-      );
-      return row.outcome === 'active'
-        ? { outcome: 'active', session: sessionOf(row) }
-        : { outcome: row.outcome };
+      return store.transaction(async tx => {
+        const { jkt, jti, expiresAt } = input.assertion;
+        if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
+          return { outcome: 'assertion_replay' };
+        }
+        const live = await liveWebSession(tx, input.handleHash);
+        if (!live) return { outcome: 'invalid_session' };
+        return {
+          outcome: 'active',
+          session: sessionOf(z.object(SessionColumns).parse({
+            subject_id: live.accountId,
+            web_session_id: live.id,
+            signed_in_at: live.handleAuthTime === null ? null : new Date(live.handleAuthTime),
+            sign_in_methods: live.handleAmr,
+            sso_connection: live.ssoConnectionId,
+            sso_organization: live.ssoOrganizationId,
+            handle_issued: live.handleIssuedAt === null ? null : new Date(live.handleIssuedAt),
+            idle_end: new Date(Math.min(Date.parse(live.idleExpiresAt), Date.parse(live.expiresAt))),
+            session_end: new Date(live.expiresAt),
+          })),
+        };
+      });
     },
 
     async issueTicket(input) {
-      const row = await one(
-        'SELECT * FROM uts.issue_web_session_ticket($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        [
-          ...handleValues(input),
-          input.ticketHash,
-          input.purpose,
-          input.audience,
-          input.resource,
-          input.scope,
-          input.orgId,
-        ],
-        IssueTicketRowSchema
-      );
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', expiresAt: row.ticket_expires_at }
-        : { outcome: row.outcome };
+      return store.transaction(tx => issueWebSessionTicket(tx, input));
     },
 
     async mint(input) {

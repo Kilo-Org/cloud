@@ -692,6 +692,9 @@ describe('table privileges', () => {
       ...['status', 'consumed_at', 'denied_audited_at'].map(column =>
         app(`uts.tickets(${column})`, 'UPDATE')
       ),
+      ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id'].map(column =>
+        app(`uts.tickets(${column})`, 'INSERT')
+      ),
       ...['last_seen_at', 'idle_expires_at', 'denied_audited_at'].map(column =>
         app(`uts.browser_sessions(${column})`, 'UPDATE')
       ),
@@ -861,13 +864,14 @@ describe('functions', () => {
       { routine: 'role_allows_scopes', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
+      { routine: 'scope_org_roles', grantee: 'uts_app' },
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'sso_app_organization', grantee: 'uts_app' },
       { routine: 'start_email_sign_in', grantee: 'uts_app' },
-      { routine: 'subject_revoked_since', grantee: 'uts_app' },
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },
+      { routine: 'subject_revoked_since', grantee: 'uts_app' },
       { routine: 'sync_credential_removal', grantee: 'uts_app' },
       { routine: 'sync_org_membership', grantee: 'uts_app' },
       { routine: 'sync_primary_email', grantee: 'uts_app' },

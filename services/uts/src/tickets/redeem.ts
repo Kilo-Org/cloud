@@ -94,7 +94,7 @@ export async function redeemTicket(
   return {
     outcome: 'redeemed',
     accountId: ticket.accountId,
-    purpose: ticket.purpose,
+    purpose,
     resource: ticket.resource,
     orgId: ticket.orgId,
     grantId,

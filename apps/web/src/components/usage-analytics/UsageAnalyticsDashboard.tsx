@@ -18,10 +18,7 @@ import {
 import { Download, SlidersHorizontal } from 'lucide-react';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  canManageOrganization,
-  canViewOrganizationWideUsage,
-} from '@kilocode/app-shared/organizations';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { SummarySection } from './SummarySection';
 import { PrimaryChart } from './PrimaryChart';
 import { BreakdownPieChart } from './BreakdownPieChart';
@@ -198,7 +195,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // Keep the narrowed org variant (not just a boolean) so a non-null `adminOrg`
   // carries the concrete `organizationId`; downstream org-admin queries then
   // read a guaranteed string id without re-checking it for null.
-  const adminOrg = org && canViewOrganizationWideUsage(org.callerRole) ? org : null;
+  const adminOrg =
+    org && (org.callerRole === 'owner' || org.callerRole === 'billing_manager') ? org : null;
   const isOrgAdmin = adminOrg !== null;
   // Enterprise orgs get the dedicated feature-adoption / AI-usage views. Same
   // pattern as `adminOrg`: a non-null `enterpriseOrg` carries the concrete org
@@ -322,7 +320,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const canViewAllOrgUsers = isOrgContext
     ? isOrgAdmin
-    : !!personalEffectiveOrgId && canViewOrganizationWideUsage(roleForEffectiveOrg);
+    : !!personalEffectiveOrgId &&
+      (roleForEffectiveOrg === 'owner' || roleForEffectiveOrg === 'billing_manager');
 
   /**
    * Whether the current effective view includes data from multiple users.

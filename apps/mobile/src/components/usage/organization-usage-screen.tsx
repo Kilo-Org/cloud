@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { canViewOrganizationWideUsage } from '@kilocode/app-shared/organizations';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
@@ -37,7 +36,7 @@ export function OrganizationUsageScreen({
     orgs,
     isOrgListLoading: isLoading,
   });
-  const orgWide = canViewOrganizationWideUsage(role);
+  const orgWide = role === 'owner' || role === 'billing_manager';
   const scope = useMemo<UsageScope | null>(
     () => (organizationId == null ? null : { kind: 'organization', organizationId, orgWide }),
     [organizationId, orgWide]

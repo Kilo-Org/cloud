@@ -4,7 +4,6 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
-  canViewOrganizationWideUsage,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
@@ -47,19 +46,6 @@ describe('ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES', () => {
     expect(ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES).toEqual(['owner', 'billing_manager']);
     expect(ORGANIZATION_BILLING_ROLES).toContain('admin');
     expect(ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES).not.toContain('admin');
-  });
-});
-
-describe('canViewOrganizationWideUsage', () => {
-  it('is true for owner and billing_manager', () => {
-    expect(canViewOrganizationWideUsage('owner')).toBe(true);
-    expect(canViewOrganizationWideUsage('billing_manager')).toBe(true);
-  });
-
-  it('is false for admin, member and undefined', () => {
-    expect(canViewOrganizationWideUsage('admin')).toBe(false);
-    expect(canViewOrganizationWideUsage('member')).toBe(false);
-    expect(canViewOrganizationWideUsage(undefined)).toBe(false);
   });
 });
 

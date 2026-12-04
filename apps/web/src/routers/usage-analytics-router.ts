@@ -15,10 +15,7 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import {
-  ORGANIZATION_WIDE_USAGE_ROLES,
-  canViewOrganizationWideUsage,
-} from '@kilocode/app-shared/organizations';
+import type { OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
@@ -108,6 +105,13 @@ export type {
 // Authorization
 // ---------------------------------------------------------------------------
 
+/**
+ * Roles that may read other members' usage. Matches the dashboard, which only
+ * offers the organization-wide view to owners and billing managers; admins are
+ * left out on purpose.
+ */
+const ORGANIZATION_WIDE_USAGE_ROLES: readonly OrganizationRole[] = ['owner', 'billing_manager'];
+
 /** True when the filters target one or more organizations (vs personal usage). */
 function isOrgScope(filters: UsageAnalyticsFilters): boolean {
   return Boolean(filters.organizationId) || (filters.organizationIds?.length ?? 0) > 0;
@@ -120,7 +124,6 @@ async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilter
   // must be owner/billing_manager of every org in the list. A parent owner has
   // inherited owner/billing access to children, so this passes for the parent
   // plus all of its children while rejecting any org they cannot administer.
-  // Admins are excluded on purpose; see ORGANIZATION_WIDE_USAGE_ROLES.
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
@@ -910,9 +913,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       // Only owner/billing_manager of *every* requested org may resolve other
       // members; anyone else can resolve only their own id.
-      const canSeeAllMembers = input.organizationIds.every(orgId =>
-        canViewOrganizationWideUsage(accessByOrg.get(orgId))
-      );
+      const canSeeAllMembers = input.organizationIds.every(orgId => {
+        const role = accessByOrg.get(orgId);
+        return role === 'owner' || role === 'billing_manager';
+      });
       const allowedIds = canSeeAllMembers
         ? input.userIds
         : input.userIds.filter(id => id === ctx.user.id);

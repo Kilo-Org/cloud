@@ -467,8 +467,8 @@ describe('maintain_attestation_rows', () => {
     expect(left.rows.map(row => Buffer.from(row.key_id))).toEqual([fresh.keyId]);
   });
 
-  it('gives the app login no direct read of either table', async () => {
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.app_attest_keys'))).toBe('42501');
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.code_attestations'))).toBe('42501');
+  it('does not grant the app login changes to enrolled key identity or authorization code ownership', async () => {
+    expect(await sqlStateOf(() => app.query('UPDATE uts.app_attest_keys SET public_key = public_key WHERE false'))).toBe('42501');
+    expect(await sqlStateOf(() => app.query('UPDATE uts.code_attestations SET code_hash = code_hash WHERE false'))).toBe('42501');
   });
 });

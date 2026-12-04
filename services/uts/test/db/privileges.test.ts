@@ -56,11 +56,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'org_memberships',
 ];
 
-/**
- * Tables the app login cannot even read: only the sign-in functions reach the flows and the
- * per-network wrong email code counts (migration 0018), and only the subject operation, import
- * and app-event functions (migration 0014) reach the rest.
- */
+/** Tables without a table-level SELECT grant to the app. */
 const FUNCTION_ONLY_TABLES = [
   'sign_in_flows',
   'guided_provider_attempts',
@@ -80,9 +76,6 @@ const FUNCTION_ONLY_TABLES = [
   'web_organization_authority_holds',
   'web_organization_authority_domains',
   'app_account_events',
-  // Migration 0017: only the attestation claim and settle functions reach them.
-  'app_attest_keys',
-  'code_attestations',
   'runtime_delegations',
   'bot_runtime_delegations',
   'bot_runtime_stops',
@@ -106,6 +99,8 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   third_party_rotated_tokens: 'family_id',
   revocations: 'kind',
   dpop_proofs: 'jti',
+  gate_passes: 'account_id',
+  webauthn_challenges: 'challenge_hash',
   passkey_credentials: 'name',
   guided_provider_attempts: 'expires_at',
   guided_signin_continuations: 'expires_at',
@@ -439,7 +434,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   });
 
   it.each(FUNCTION_WRITTEN_TABLES)(
-    'cannot insert defaults, update the protected column or delete uts.%s directly',
+    'cannot update the protected column or delete uts.%s directly',
     async table => {
       const app = await db.connect(login);
       // Closed here: this file opens a connection per test, and these cases alone are dozens.
@@ -447,7 +442,6 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         for (const statement of [
-          `INSERT INTO uts.${table} DEFAULT VALUES`,
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
           `DELETE FROM uts.${table} WHERE false`,
         ]) {
@@ -663,7 +657,9 @@ describe('table privileges', () => {
         table !== 'audit_events' &&
         table !== 'audit_relay_watermarks' &&
         !(table in gatedUpdates) &&
-        !FUNCTION_ONLY_TABLES.includes(table)
+        !FUNCTION_ONLY_TABLES.includes(table) &&
+        table !== 'app_attest_keys' &&
+        table !== 'code_attestations'
     );
     const views = await admin.query<{ relname: string }>(
       `SELECT relname FROM pg_class WHERE relnamespace = 'uts_read'::regnamespace AND relkind = 'v'`
@@ -696,6 +692,11 @@ describe('table privileges', () => {
         email_code_limits: ['hour_started_at', 'sent_in_hour', 'links_in_hour', 'day_started_at', 'failures_in_day', 'status', 'stopped_until'],
         email_codes: ['status', 'attempts', 'consumed_at'],
         sign_in_methods: ['last_used_at'],
+        webauthn_challenges: ['status', 'consumed_at'],
+        gate_passes: ['status', 'consumed_at'],
+        passkey_credentials: ['sign_count', 'backed_up', 'last_used_at', 'denied_audited_at'],
+        app_attest_keys: ['sign_count', 'last_used_at'],
+        code_attestations: ['attestation_type', 'key_id', 'claim_id', 'claimed_at', 'state', 'settled_at'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -709,9 +710,16 @@ describe('table privileges', () => {
         accounts: ['id', 'primary_email'],
         sign_in_methods: ['account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id', 'gate_pass_id', 'last_used_at'],
         browser_sessions: ['account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent', 'client_ip', 'asn', 'country', 'city'],
+        webauthn_challenges: ['challenge_hash', 'ceremony', 'rp_id', 'account_id', 'browser_session_id', 'user_handle', 'expires_at'],
+        gate_passes: ['account_id', 'browser_session_id', 'device_session_id', 'tier', 'action', 'satisfied_by', 'expires_at'],
+        step_ups: ['account_id', 'browser_session_id', 'purpose', 'passkey_credential_id', 'expires_at'],
+        passkey_credentials: ['account_id', 'credential_id', 'public_key', 'sign_count', 'aaguid', 'transports', 'backup_eligible', 'backed_up', 'rp_id', 'name', 'user_handle', 'gate_pass_id'],
+        app_attest_keys: ['key_id', 'public_key', 'sign_count'],
+        code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),
+      ...['app_attest_keys', 'code_attestations'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
       ...['subject', 'primary_email'].map(column => app(`uts.pending_mailbox_moves(${column})`, 'SELECT')),
       ...['subject', 'target_ref', 'effective_ref'].map(column => app(`uts.credential_removal_fences(${column})`, 'SELECT')),
       app('uts.audit_events', 'SELECT'),
@@ -816,6 +824,7 @@ describe('functions', () => {
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
+      { routine: 'lock_attestation_authorization_code', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },

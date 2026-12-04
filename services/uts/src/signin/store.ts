@@ -4,13 +4,7 @@ import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/cli
 import { AUTH_METHODS, type WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
-
-/**
- * The sign-in statements (migration `0008_passkeys_device_tickets.sql`): browser sessions,
- * WebAuthn challenges and passkeys, step-ups and the device grant. Each call is one SQL statement,
- * a SECURITY DEFINER function that writes its rows and audit row together, or a read. Results
- * arrive as one row whose `outcome` column picks the shape.
- */
+import { completeSignIn, completeStepUp, createChallenge, readAssertion, recordPasskeyFailure, registerPasskey } from './passkey/store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
@@ -270,60 +264,6 @@ const SessionRowSchema = z.object({
 
 const SessionEndRowSchema = z.object({ feed_entries: StatementFeedEntriesSchema });
 
-const ChallengeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('created'),
-    account_email: z.string().nullable(),
-    user_handle: bytes.nullable(),
-    credential_ids: z.array(bytes).nullable(),
-    credential_transports: z.array(z.string()).nullable(),
-  }),
-  z.object({ outcome: z.enum(['no_session', 'no_passkey', 'limit_reached']) }),
-]);
-
-const AssertionRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('ok'),
-    passkey_id: z.uuid(),
-    passkey_account: z.string(),
-    public_key: bytes,
-    sign_count: z.bigint(),
-    user_handle: bytes,
-    transports: z.array(z.string()),
-  }),
-  z.object({ outcome: z.enum(['unknown_challenge', 'unknown_passkey']) }),
-]);
-
-const SignInRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('signed_in'),
-    session_id: z.uuid(),
-    session_account: z.string(),
-    signed_in_at: z.date(),
-  }),
-  z.object({
-    outcome: z.enum(['challenge_used', 'counter_conflict', 'account_inactive', 'sso_required']),
-  }),
-]);
-
-const StepUpRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('completed'), step_up_id: z.uuid(), step_up_expires_at: z.date() }),
-  z.object({ outcome: z.enum(['no_session', 'challenge_used', 'counter_conflict']) }),
-]);
-
-const RegistrationRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('registered'), passkey_id: z.uuid() }),
-  z.object({
-    outcome: z.enum([
-      'no_session',
-      'challenge_used',
-      'gate_required',
-      'already_registered',
-      'limit_reached',
-    ]),
-  }),
-]);
-
 const DeviceCodeCreatedRowSchema = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('created'),
@@ -385,14 +325,6 @@ const DeviceExchangeRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-/** The transports of each listed passkey travel as one comma-joined text per passkey. */
-function descriptors(ids: Uint8Array[] | null, transports: string[] | null): PasskeyDescriptor[] {
-  return (ids ?? []).map((credentialId, index) => {
-    const joined = transports?.[index] ?? '';
-    return { credentialId, transports: joined === '' ? [] : joined.split(',') };
-  });
-}
-
 /** Every sign-in statement over one identity-store connection. */
 export function identityStoreSignIn(store: IdentityStore): SignInStore {
   async function one<Row extends z.ZodType>(
@@ -435,131 +367,13 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       return row.feed_entries;
     },
 
-    async createChallenge(input) {
-      const row = await one(
-        'SELECT * FROM uts.create_webauthn_challenge($1, $2, $3, $4, $5)',
-        [
-          input.ceremony,
-          input.challengeHash,
-          input.rpId,
-          input.sessionTokenHash,
-          input.newUserHandle,
-        ],
-        ChallengeRowSchema
-      );
-      if (row.outcome !== 'created') return { outcome: row.outcome };
-      const passkeys = descriptors(row.credential_ids, row.credential_transports);
-      if (input.ceremony !== 'registration') {
-        return { outcome: 'created', registration: null, passkeys };
-      }
-      if (row.account_email === null || row.user_handle === null) {
-        throw new Error('a registration challenge returned no user');
-      }
-      return {
-        outcome: 'created',
-        registration: { accountEmail: row.account_email, userHandle: row.user_handle },
-        passkeys,
-      };
-    },
-
-    async readAssertion(input) {
-      const row = await one(
-        'SELECT * FROM uts.read_passkey_assertion($1, $2, $3, $4)',
-        [input.ceremony, input.challengeHash, input.credentialId, input.sessionTokenHash],
-        AssertionRowSchema
-      );
-      if (row.outcome !== 'ok') return { outcome: row.outcome };
-      return {
-        outcome: 'ok',
-        passkeyId: row.passkey_id,
-        accountId: row.passkey_account,
-        publicKey: row.public_key,
-        signCount: row.sign_count,
-        userHandle: row.user_handle,
-        transports: row.transports,
-      };
-    },
-
-    async completeSignIn(input) {
-      const row = await one(
-        'SELECT * FROM uts.complete_passkey_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)',
-        [
-          input.environment,
-          input.challengeHash,
-          input.passkeyId,
-          input.previousCount,
-          input.newCount,
-          input.backedUp,
-          input.sessionTokenHash,
-          input.network.userAgent,
-          input.network.clientIp,
-          input.network.asn,
-          input.network.country,
-          input.network.city,
-        ],
-        SignInRowSchema
-      );
-      if (row.outcome !== 'signed_in') return { outcome: row.outcome };
-      return {
-        outcome: 'signed_in',
-        session: {
-          sessionId: row.session_id,
-          accountId: row.session_account,
-          authTime: row.signed_in_at,
-          amr: ['passkey'],
-        },
-      };
-    },
-
-    async completeStepUp(input) {
-      const row = await one(
-        'SELECT * FROM uts.complete_passkey_step_up($1, $2, $3, $4, $5, $6, $7)',
-        [
-          input.environment,
-          input.challengeHash,
-          input.sessionTokenHash,
-          input.passkeyId,
-          input.previousCount,
-          input.newCount,
-          input.backedUp,
-        ],
-        StepUpRowSchema
-      );
-      if (row.outcome !== 'completed') return { outcome: row.outcome };
-      return { outcome: 'completed', stepUpId: row.step_up_id, expiresAt: row.step_up_expires_at };
-    },
-
-    async recordPasskeyFailure(environment, passkeyId, ceremony, reason) {
-      await store.rows(
-        {
-          text: 'SELECT uts.record_passkey_failure($1, $2, $3, $4)',
-          values: [environment, passkeyId, ceremony, reason],
-        },
-        z.unknown()
-      );
-    },
-
-    async registerPasskey(input) {
-      const row = await one(
-        'SELECT * FROM uts.register_passkey($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        [
-          input.environment,
-          input.challengeHash,
-          input.sessionTokenHash,
-          input.credentialId,
-          input.publicKey,
-          input.signCount,
-          input.aaguid,
-          input.transports,
-          input.backupEligible,
-          input.backedUp,
-          input.name,
-        ],
-        RegistrationRowSchema
-      );
-      if (row.outcome !== 'registered') return { outcome: row.outcome };
-      return { outcome: 'registered', passkeyId: row.passkey_id };
-    },
+    createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    readAssertion: input => store.drizzle(db => readAssertion(db, input)),
+    completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
+    completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
+    recordPasskeyFailure: (environment, id, ceremony, reason) =>
+      store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
+    registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
     async createDeviceCode(input) {
       const row = await one(

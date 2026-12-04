@@ -1,3 +1,4 @@
+import { maintainAttestationRows } from '../attest/statements';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
@@ -81,13 +82,12 @@ const ROW_MAINTENANCE = {
   provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
   guided_attempts: 'SELECT kind, deleted FROM uts.maintain_guided_attempts()',
   subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',
-  attestation_rows: 'SELECT kind, deleted FROM uts.maintain_attestation_rows()',
   third_party_client_rows: 'SELECT kind, deleted FROM uts.maintain_third_party_client_rows()',
   runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_runtime_delegations()',
   bot_runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_bot_runtime_delegations()',
 } as const;
 
-export type RowMaintenance = keyof typeof ROW_MAINTENANCE;
+export type RowMaintenance = keyof typeof ROW_MAINTENANCE | 'attestation_rows';
 
 /** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
 const END_LONG_TRANSACTIONS = `SELECT pid, login,
@@ -167,6 +167,7 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
+  if (which === 'attestation_rows') return store.transaction(maintainAttestationRows);
   return await store.rows({ text: ROW_MAINTENANCE[which], values: [] }, OAuthStepSchema);
 }
 

@@ -60,7 +60,7 @@ export async function lockMailbox(tx: UtsDb, email: string) {
 
 export async function accountSignInDenied(
   tx: UtsDb, environment: UtsEnvironment, accountId: string, reason: AccountRefusal,
-  attributes: { method: AuthMethod | 'email'; provider?: Provider },
+  attributes: { method: AuthMethod | 'email'; provider?: Provider; passkeyId?: string },
 ) {
   if (await claimAccountDeniedAudit(tx, accountId)) {
     await writeSignInAudit(tx, environment, 'ai.kilo.uts.sign_in.denied', 3002, 1, 'denied', reason,

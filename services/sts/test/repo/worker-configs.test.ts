@@ -1013,6 +1013,13 @@ describe('worker config rules', () => {
     ]);
   });
 
+  it('reserves an external deployment name without a worker-binding policy', () => {
+    const policyFree = consumer({ env: { x: { name: 'bouncer' } } });
+    expect(problemsOf(policyFree)).toEqual([
+      `${PATH} (env.x) deploys as bouncer, whose config lives in Kilo-Org/bouncer`,
+    ]);
+  });
+
   it('refuses unsafe bindings in any block', () => {
     const unsafe = {
       bindings: [{ type: 'durable_object_namespace', class_name: 'SignerDO', script_name: 'sts' }],

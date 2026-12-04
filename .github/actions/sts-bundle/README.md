@@ -21,6 +21,20 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
+| `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
+
+Two callers are outside this repository, both in Kilo-Org/community-contributions-dashboard:
+
+- `cron-sync.yml` pins this action from `Kilo-Org/cloud` at a `main` SHA and requests only
+  `COMMUNITY_CONTRIBUTIONS_CRON_SECRET`. Its policy `ci-community-dashboard-cron` pins
+  `refs/heads/main`, the GitHub environment `community-dashboard-cron` and the events `schedule` and
+  `workflow_dispatch`, and reads the key from `/shared`: the dashboard's Vercel project
+  (`community-contributions-dashboard`) reads the same value, so there is no
+  `/ci/ci-community-dashboard-cron` copy.
+- `deploy-production.yml` does the same and requests only `VERCEL_TOKEN_COMMUNITY_DASHBOARD`. Its
+  policy `ci-deploy-community-dashboard` pins `refs/heads/main`, the GitHub environment
+  `production-vercel-community-dashboard` and the events `push` and `workflow_dispatch`. The token
+  is that project's own credential and lives in `/ci/ci-deploy-community-dashboard` only.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`

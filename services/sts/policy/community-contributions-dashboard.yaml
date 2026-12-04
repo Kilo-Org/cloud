@@ -1,0 +1,24 @@
+# The community contributions dashboard (Vercel project community-contributions-dashboard,
+# Kilo-Org/community-contributions-dashboard), production only. The five dashboard-local
+# credentials live in /workloads/community-contributions-dashboard and never fall back to
+# /shared. COMMUNITY_CONTRIBUTIONS_CRON_SECRET is the one value its own GitHub cron job
+# (ci-community-dashboard-cron) reads too, so it resolves from /shared, never from a /ci copy.
+workload: community-contributions-dashboard
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_j1M0yZxZAzrUrEH7cCK89ifvHmrm
+  projectName: community-contributions-dashboard
+  environments: [production]
+secrets:
+  [
+    GITHUB_TOKEN,
+    SUPABASE_SECRET_KEY,
+    TRIAGE_PASSWORD,
+    AGENT_API_TOKEN,
+    SYNC_SECRET,
+    COMMUNITY_CONTRIBUTIONS_CRON_SECRET,
+  ]
+localOnlySecrets: [GITHUB_TOKEN, SUPABASE_SECRET_KEY, TRIAGE_PASSWORD, AGENT_API_TOKEN, SYNC_SECRET]

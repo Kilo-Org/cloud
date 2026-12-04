@@ -184,3 +184,26 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
     assert.match(result.stdout, message);
   }
 });
+
+test('serves the external community dashboard keys declared in action.yml', () => {
+  for (const [workload, key] of [
+    ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
+    ['ci-deploy-community-dashboard', 'VERCEL_TOKEN_COMMUNITY_DASHBOARD'],
+  ]) {
+    const result = run({
+      sts: [
+        {
+          status: 200,
+          body: bundle({ workload, secrets: { [key]: { value: CLIENT_SECRET, version: 1 } } }),
+        },
+      ],
+      inputs: { INPUT_WORKLOAD: workload, INPUT_SECRETS: `${key}\n` },
+    });
+    assert.equal(result.status, 0, `${workload}: ${result.stdout}`);
+    assert.match(
+      result.output,
+      new RegExp(`${key}<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`),
+      workload
+    );
+  }
+});

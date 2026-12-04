@@ -34,6 +34,9 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // Held by git-token-service and apps/web; the D115 shared value is the only copy.
   'GITHUB_APP_CLIENT_SECRET',
   'GITLAB_CLIENT_SECRET',
+  // One value for the Vercel community dashboard and its own GitHub cron job
+  // (community-contributions-dashboard and ci-community-dashboard-cron).
+  'COMMUNITY_CONTRIBUTIONS_CRON_SECRET',
 ];
 
 export function policyFileNames(): string[] {

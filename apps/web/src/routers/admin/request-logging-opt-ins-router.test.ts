@@ -83,6 +83,10 @@ describe('admin.requestLoggingOptIns', () => {
       const targetId =
         targetType === 'account' ? 'oauth/request-logging-target' : crypto.randomUUID();
       const reason = 'Private support details for customer@example.com';
+      const startsAt =
+        targetType === 'organization'
+          ? new Date(Date.now() + 60 * 60 * 1000).toISOString()
+          : undefined;
       const expiresAt =
         targetType === 'organization'
           ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
@@ -91,7 +95,9 @@ describe('admin.requestLoggingOptIns', () => {
         target_type: targetType,
         target_id: ` ${targetId} `,
         reason: ` ${reason} `,
-        ...(targetType === 'organization' ? { errors_only: true, expires_at: expiresAt } : {}),
+        ...(targetType === 'organization'
+          ? { errors_only: true, starts_at: startsAt, expires_at: expiresAt }
+          : {}),
       });
 
       expect(created).toEqual({
@@ -102,6 +108,7 @@ describe('admin.requestLoggingOptIns', () => {
         added_by_email: admin.google_user_email,
         added_at: expect.any(String),
         errors_only: targetType === 'organization',
+        starts_at: startsAt,
         expires_at: expiresAt,
       });
       expect(await getRequestLoggingOptIns()).toEqual([created]);
@@ -110,6 +117,7 @@ describe('admin.requestLoggingOptIns', () => {
       const metadata = {
         opt_in_id: created.id,
         errors_only: targetType === 'organization',
+        starts_at: startsAt ?? null,
         expires_at: expiresAt ?? null,
       };
       const createAudits = await db.select().from(admin_action_audit_logs);
@@ -178,6 +186,31 @@ describe('admin.requestLoggingOptIns', () => {
     }
   );
 
+  it.each([
+    ['invalid', 'not-a-date', undefined],
+    ['non-ISO', '2099-01-01', undefined],
+    ['equal to the expiry', '2099-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z'],
+    ['after the expiry', '2099-01-02T00:00:00.000Z', '2099-01-01T00:00:00.000Z'],
+  ])(
+    'rejects a start %s without persisting an opt-in or success audit',
+    async (_label, startsAt, expiresAt) => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.requestLoggingOptIns.create({
+          target_type: 'account',
+          target_id: nonAdmin.id,
+          reason: 'Investigate errors',
+          starts_at: startsAt,
+          expires_at: expiresAt,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(await db.select().from(ai_gateway_request_logging_opt_ins)).toEqual([]);
+      expect(await successAudits()).toEqual([]);
+    }
+  );
+
   it('rejects a duplicate with CONFLICT without changing state or auditing success', async () => {
     const existing = makeOptIn();
     await db.insert(ai_gateway_request_logging_opt_ins).values({ opt_ins: [existing] });
@@ -209,7 +242,7 @@ describe('admin.requestLoggingOptIns', () => {
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: 'The limit of 10 active request logging opt-ins has been reached.',
+      message: 'The limit of 10 active or scheduled request logging opt-ins has been reached.',
     });
 
     expect(await getRequestLoggingOptIns()).toEqual(existing);

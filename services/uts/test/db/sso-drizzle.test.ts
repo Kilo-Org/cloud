@@ -221,6 +221,10 @@ it('matches selected-SSO activation, advisory conflict, and row-lock refusal', a
       .toEqual({ status: 'unverified' });
     expect(await legacyCurrent()).toBe(true);
     expect(await tsCurrent()).toBe(true);
+    await expect(app.query('update uts.accounts set id = id where id = $1', [subject]))
+      .rejects.toMatchObject({ code: '23514' });
+    await expect(app.query('update uts.org_memberships set account_id = account_id where account_id = $1', [subject]))
+      .rejects.toMatchObject({ code: '23514' });
     await owner.query('begin');
     await owner.query(`select pg_advisory_xact_lock(hashtextextended('uts.organization:' || $1::uuid::text, 0))`, [orgId]);
     await expect(legacyCurrent()).rejects.toMatchObject({ code: '40001' });

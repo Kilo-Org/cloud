@@ -7,7 +7,7 @@ import {
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
-  orgSsoPolicies, ssoConnections, ssoDomains,
+  orgSsoPolicies, ssoConnections, ssoDomains, webAuthorityReadiness,
   webOrganizationAuthorityDomains as reservations, webOrganizationAuthorityHolds as holds,
 } from '../db/schema';
 import { lockOrganizationAuthority } from './authority-locks';
@@ -19,8 +19,9 @@ class HoldRefusal extends Error {
 }
 
 async function ready(tx: UtsDb, environment: string) {
-  const { rows } = await tx.execute<{ ready: boolean }>(sql`select uts.bulk_import_ready(${environment}, false) as ready`);
-  return rows[0]?.ready === true;
+  const [fresh] = await tx.select({ environment: webAuthorityReadiness.environment }).from(webAuthorityReadiness)
+    .where(and(eq(webAuthorityReadiness.environment, environment), sql`${webAuthorityReadiness.freshUntil} > clock_timestamp()`));
+  return fresh !== undefined;
 }
 
 async function hasPolicyAuthority(tx: UtsDb, orgId: string) {

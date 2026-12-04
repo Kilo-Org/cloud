@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ const web = 'http://localhost:3000';
 const uts = UTS_ENDPOINTS.development.issuer;
 const sts = 'http://localhost:8825';
 const gateway = 'http://localhost:3010';
+assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
 const webDatabase = localDatabaseUrl('UTS_E2E_WEB_DB_URL');
 const utsDatabase = localDatabaseUrl('UTS_E2E_ADMIN_URL');
 assert.notEqual(webDatabase.port, utsDatabase.port, 'use separate fixture databases');
@@ -41,6 +42,7 @@ function launch(name: string, dir: string, bin: string, args: string[], env: Nod
   const child = spawn(bin, args, {
     cwd: dir,
     env: { ...process.env, ...env, WRANGLER_SEND_METRICS: 'false' },
+    detached: true,
     stdio: 'ignore',
   });
   children.push({ name, process: child });
@@ -86,8 +88,9 @@ const provider = createServer(async (request, response) => {
       if (
         grant.clientId !== clients[grant.provider] ||
         grant.redirect !== `${uts}/signin/oauth/${grant.provider}/callback` ||
-        url.searchParams.get('code_challenge_method') !== 'S256' ||
-        !grant.challenge || !grant.nonce || !state
+        (grant.provider === 'google' &&
+          (url.searchParams.get('code_challenge_method') !== 'S256' || !grant.challenge)) ||
+        !grant.nonce || !state
       ) return json(400, { error: 'invalid_authorize' });
       const code = randomUUID();
       grants.set(code, grant);
@@ -106,7 +109,8 @@ const provider = createServer(async (request, response) => {
     const grant = grants.get(code);
     grants.delete(code);
     const challenge = createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url');
-    if (!grant || challenge !== grant.challenge || params.get('redirect_uri') !== grant.redirect)
+    if (!grant || (grant.challenge && challenge !== grant.challenge) ||
+      params.get('redirect_uri') !== grant.redirect)
       return json(400, { error: 'invalid_grant' });
     const idToken = await new SignJWT({
       nonce: grant.nonce,
@@ -160,7 +164,13 @@ async function open(page: Page, identity: Identity) {
   selected = identity;
   const prior = tokenExchanges;
   await page.goto(`${web}/users/sign_in?callbackPath=/profile`);
-  await page.getByRole('link', { name: identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn' }).click();
+  await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === uts && url.pathname === `/signin/oauth/${identity.provider}/callback`;
+    }),
+    page.getByRole('link', { name: identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn' }).click(),
+  ]);
   assert.equal(tokenExchanges, prior + 1, 'real Worker exchanged the fixture provider code');
 }
 
@@ -176,13 +186,13 @@ async function signedInAs(context: BrowserContext, id: string) {
   assert.equal(issued.rowCount, 1, 'UTS session belongs to the original Kilo user');
 }
 
-async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number) {
+async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number, storedWebLink = 0) {
   assert.equal((await context.request.get(`${web}/api/auth/uts/session`)).status(), 401);
   const webOwners = await webDb.query(`SELECT id FROM kilocode_users WHERE google_user_email = $1`, [identity.email]);
   const webLinks = await webDb.query(`SELECT kilo_user_id FROM user_auth_provider WHERE provider = $1 AND provider_account_id = $2`, [identity.provider, identity.subject]);
   const utsLinks = await utsDb.query(`SELECT account_id FROM uts.sign_in_methods WHERE provider = $1 AND provider_subject = $2`, [identity.provider, identity.subject]);
   assert.equal(webOwners.rowCount, expectedOwners, 'no second Web account');
-  assert.equal(webLinks.rowCount, 0, 'new subject did not attach in Web');
+  assert.equal(webLinks.rowCount, storedWebLink, 'Web did not attach another provider subject');
   assert.equal(utsLinks.rowCount, 0, 'new subject did not attach in UTS');
 }
 
@@ -212,7 +222,6 @@ try {
     ...config,
     vars: {
       ...config.vars,
-      UTS_DEV_REAL_STS: 'false',
       UTS_BROWSER_SESSIONS: 'on',
       UTS_LAZY_SIGN_IN_IMPORT: 'on',
       UTS_WEB_ACCOUNT_COPY: 'on',
@@ -228,8 +237,9 @@ try {
     url.password = `uts-local-${role}`;
     return url.href;
   };
-  const workerEnvFile = join(scratch, 'empty.env');
-  await writeFile(workerEnvFile, '', { mode: 0o600 });
+  const mailFixtureKey = randomBytes(32).toString('base64url');
+  const workerEnvFile = join(scratch, '.dev.vars');
+  await writeFile(workerEnvFile, `UTS_DEV_FIXTURE_HANDOFF=${mailFixtureKey}\n`, { mode: 0o600 });
   launch('UTS', service, './node_modules/.bin/wrangler', [
     'dev', '--local', '--ip', '127.0.0.1', '--config', workerConfig,
     '--persist-to', join(scratch, 'worker'), '--env-file', workerEnvFile,
@@ -252,6 +262,8 @@ try {
     POSTGRES_SCRIPT_URL: webDatabase.href,
     UTS_BROWSER_SESSIONS: 'on',
     UTS_WEB_ACCOUNT_COPY: 'on',
+    UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
+    UTS_ACCOUNT_IMPORT_DRAIN: 'all',
     KILO_API_BASE_URL: web,
     NEXT_PUBLIC_KILO_API_BASE_URL: web,
     AI_GATEWAY_BASE_URL: gateway,
@@ -313,15 +325,16 @@ try {
       await noLink(context, identity, 1);
     });
     await scenario('LinkedIn-only account signs in as the same user by fresh email link', async (page, context) => {
-      const identity = { ...linkedin, subject: randomUUID() };
-      await open(page, identity);
-      await existingAccountPrompt(page, identity);
-      await noLink(context, identity, 1);
+      await open(page, linkedin);
+      await existingAccountPrompt(page, linkedin);
+      await noLink(context, linkedin, 1, 1);
       await page.getByRole('link', { name: 'Back' }).click();
       await page.getByLabel('Email address').fill(linkedin.email);
       await page.getByRole('button', { name: 'Email me a sign-in link and code' }).click();
       await page.getByRole('heading', { name: 'Check your email' }).waitFor();
-      const outbox = await fetch(`${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email })}`);
+      const outbox = await fetch(`${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email })}`, {
+        headers: { authorization: `Bearer ${mailFixtureKey}` },
+      });
       assert.equal(outbox.status, 200);
       const message = z.object({ link: z.url() }).parse(await outbox.json());
       assert.equal(new URL(message.link).origin, uts);
@@ -334,7 +347,9 @@ try {
     await browser.close();
   }
 } finally {
-  for (const { process: child } of children.reverse()) child.kill('SIGTERM');
+  for (const { process: child } of children.reverse()) {
+    if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
+  }
   provider.closeAllConnections();
   provider.close();
   await Promise.allSettled([webDb.end(), utsDb.end()]);

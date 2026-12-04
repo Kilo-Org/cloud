@@ -323,7 +323,7 @@ export function legacyNewAccountId(config: UtsConfig): string {
 
 export function lazyImportRefusal(
   config: UtsConfig,
-  outcome: string,
+  outcome: 'missing' | 'email_in_use' | 'refused' | 'retry' | 'credential',
   returnTo: string,
   email?: string | null
 ): Response {

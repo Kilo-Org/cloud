@@ -42,6 +42,10 @@ jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: (...args: unknown[]) => mockGetGitHubAppCredentials(...args),
 }));
 
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  getGitHubAppBotUserId: jest.fn().mockResolvedValue('4242'),
+}));
+
 jest.mock('@/lib/provider-review/github-thread-resolution', () => ({
   readGitHubChangedPaths: (...args: unknown[]) => mockReadGitHubChangedPaths(...args),
   recheckGitHubCandidate: (...args: unknown[]) => mockRecheckGitHub(...args),
@@ -124,6 +128,7 @@ function binding(overrides: Record<string, unknown> = {}) {
         line: 10,
         issueExcerpt: 'Excerpt',
         rootUpdatedAt: '2026-01-01T00:00:00Z',
+        reviewedHeadSha: PREVIOUS,
       },
     ],
     ...overrides,
@@ -276,12 +281,65 @@ describe('resolveConfirmedReviewThreads', () => {
 
   it('resolves a confirmed candidate exactly once', async () => {
     await resolveConfirmedReviewThreads(params());
+    expect(mockReadGitHubChangedPaths).toHaveBeenCalledWith(
+      expect.objectContaining({ baseSha: PREVIOUS, headSha: PINNED })
+    );
     expect(mockResolveGitHub).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: 'THREAD_1' })
     );
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_resolved',
       expect.objectContaining({ reviewId: 'review-1' })
+    );
+  });
+
+  it('compares evidence from each root review head', async () => {
+    const twoHeads = binding({
+      candidates: [
+        binding().candidates[0],
+        {
+          threadId: 'THREAD_2',
+          rootCommentId: '901',
+          path: 'src/a.ts',
+          line: 11,
+          issueExcerpt: 'Second',
+          rootUpdatedAt: '2026-01-01T00:00:00Z',
+          reviewedHeadSha: 'c'.repeat(40),
+        },
+      ],
+    });
+    mockRecheckGitHub
+      .mockResolvedValueOnce({ ok: true, threadId: 'THREAD_1', rootCommentId: '900' })
+      .mockResolvedValueOnce({ ok: true, threadId: 'THREAD_2', rootCommentId: '901' });
+
+    await resolveConfirmedReviewThreads(
+      params({
+        threadResolution: twoHeads,
+        lastAssistantMessageText: marker([evidence(900), evidence(901)]),
+      })
+    );
+
+    expect(mockReadGitHubChangedPaths).toHaveBeenCalledWith(
+      expect.objectContaining({ baseSha: PREVIOUS })
+    );
+    expect(mockReadGitHubChangedPaths).toHaveBeenCalledWith(
+      expect.objectContaining({ baseSha: 'c'.repeat(40) })
+    );
+    expect(mockResolveGitHub).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns at the shared deadline without waiting for a slow provider', async () => {
+    mockReadGitHubChangedPaths.mockImplementation(() => new Promise(() => undefined));
+
+    const started = Date.now();
+    await resolveConfirmedReviewThreads(params({ budgetMs: 20 }));
+    const elapsed = Date.now() - started;
+
+    expect(elapsed).toBeLessThan(200);
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_result',
+      expect.objectContaining({ stopped: 'time_budget' })
     );
   });
 
@@ -309,6 +367,7 @@ describe('resolveConfirmedReviewThreads', () => {
           line: 11,
           issueExcerpt: 'Second',
           rootUpdatedAt: '2026-01-01T00:00:00Z',
+          reviewedHeadSha: PREVIOUS,
         },
       ],
     });

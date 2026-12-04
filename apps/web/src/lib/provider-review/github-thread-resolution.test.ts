@@ -25,6 +25,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
     token: 'installation-token',
     expires_at: '2099-01-01T00:00:00Z',
   }),
+  getGitHubAppBotUserId: jest.fn().mockResolvedValue('4242'),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
@@ -47,6 +48,7 @@ import {
 } from './github-thread-resolution';
 
 const PREVIOUS = 'a'.repeat(40);
+const INTERMEDIATE = 'c'.repeat(40);
 const PINNED = 'b'.repeat(40);
 
 function thread(overrides: Record<string, unknown> = {}) {
@@ -67,11 +69,14 @@ function comment(overrides: Record<string, unknown> = {}) {
     id: 900,
     pull_request_review_id: 7,
     path: 'src/a.ts',
+    original_path: 'src/a.ts',
     line: 10,
+    original_line: 10,
     position: 5,
+    original_position: 5,
     updated_at: '2026-01-01T00:00:00Z',
     body: 'The tenant id is ignored.\nMore detail',
-    performed_via_github_app: { id: 42 },
+    user: { id: 4242, login: 'kilo[bot]', type: 'Bot' },
     ...overrides,
   };
 }
@@ -136,11 +141,11 @@ beforeEach(() => {
 });
 
 describe('selectGitHubCandidates', () => {
-  it('selects an app-owned unresolved thread from the prior reviewed head', async () => {
+  it('selects an app-owned unresolved thread from a prior reviewed head', async () => {
     const state = await readState();
     const candidates = selectGitHubCandidates({
       state,
-      previousHeadSha: PREVIOUS,
+      currentHeadSha: PINNED,
       maxCandidates: 10,
     });
 
@@ -152,36 +157,65 @@ describe('selectGitHubCandidates', () => {
         line: 10,
         issueExcerpt: 'The tenant id is ignored.',
         rootUpdatedAt: '2026-01-01T00:00:00Z',
+        reviewedHeadSha: PREVIOUS,
       },
     ]);
   });
 
-  it('rejects a comment authored by another app', async () => {
-    mockListReviewComments.mockResolvedValue({
-      data: [comment({ performed_via_github_app: { id: 99 } })],
-    });
-    const state = await readState();
-    expect(
-      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
-    ).toEqual([]);
-  });
-
-  it('rejects a review at a different commit (retargeted row)', async () => {
-    mockListReviews.mockResolvedValue({ data: [review({ commit_id: PINNED })] });
-    const state = await readState();
-    expect(
-      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
-    ).toEqual([]);
-  });
-
-  it('rejects an outdated anchor', async () => {
+  it('selects an outdated thread through its original anchor', async () => {
     mockListReviewComments.mockResolvedValue({
       data: [comment({ position: null, line: null })],
     });
     const state = await readState();
-    expect(
-      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
-    ).toEqual([]);
+    expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual([
+      expect.objectContaining({ path: 'src/a.ts', line: 10, reviewedHeadSha: PREVIOUS }),
+    ]);
+  });
+
+  it('selects roots from an older review after an intermediate unfixed push', async () => {
+    mockListReviewComments.mockResolvedValue({
+      data: [
+        comment({ id: 900, pull_request_review_id: 7 }),
+        comment({ id: 901, pull_request_review_id: 8 }),
+      ],
+    });
+    mockListReviews.mockResolvedValue({
+      data: [review({ id: 7, commit_id: PREVIOUS }), review({ id: 8, commit_id: INTERMEDIATE })],
+    });
+    mockThreads([
+      thread({ id: 'THREAD_1', comments: { totalCount: 1, nodes: [{ fullDatabaseId: '900' }] } }),
+      thread({ id: 'THREAD_2', comments: { totalCount: 1, nodes: [{ fullDatabaseId: '901' }] } }),
+    ]);
+
+    const state = await readState();
+    const candidates = selectGitHubCandidates({
+      state,
+      currentHeadSha: PINNED,
+      maxCandidates: 10,
+    });
+
+    expect(candidates.map(candidate => candidate.reviewedHeadSha).sort()).toEqual([
+      PREVIOUS,
+      INTERMEDIATE,
+    ]);
+  });
+
+  it('rejects a root from the head under review (concurrent run)', async () => {
+    mockListReviews.mockResolvedValue({ data: [review({ commit_id: PINNED })] });
+    const state = await readState();
+    expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
+  });
+
+  it('rejects a comment authored by another user', async () => {
+    mockListReviewComments.mockResolvedValue({
+      data: [comment({ user: { id: 99, login: 'human', type: 'User' } })],
+    });
+    const state = await readState();
+    expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
   });
 
   it.each([
@@ -196,9 +230,9 @@ describe('selectGitHubCandidates', () => {
   ])('rejects a thread that is %s', async (_label, node) => {
     mockThreads([node]);
     const state = await readState();
-    expect(
-      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
-    ).toEqual([]);
+    expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
   });
 
   it('caps the shortlist', async () => {
@@ -217,7 +251,7 @@ describe('selectGitHubCandidates', () => {
     );
     const state = await readState();
     expect(
-      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
+      selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })
     ).toHaveLength(10);
   });
 });
@@ -230,80 +264,67 @@ describe('recheckGitHubCandidate', () => {
     line: 10,
     issueExcerpt: 'The tenant id is ignored.',
     rootUpdatedAt: '2026-01-01T00:00:00Z',
+    reviewedHeadSha: PREVIOUS,
   };
+
+  function recheck() {
+    return recheckGitHubCandidate({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      owner: 'o',
+      repo: 'r',
+      prNumber: 1,
+      pinnedHeadSha: PINNED,
+      candidate,
+      expectedBotUserId: '4242',
+    });
+  }
 
   it('passes when the head, thread and root are unchanged', async () => {
     mockGetReviewComment.mockResolvedValue({ data: comment() });
-    await expect(
-      recheckGitHubCandidate({
-        installationId: 'inst-1',
-        appType: 'standard',
-        repositoryId: 123,
-        owner: 'o',
-        repo: 'r',
-        prNumber: 1,
-        pinnedHeadSha: PINNED,
-        candidate,
-        expectedAppId: '42',
-      })
-    ).resolves.toEqual({ ok: true, threadId: 'THREAD_1', rootCommentId: '900' });
+    await expect(recheck()).resolves.toEqual({
+      ok: true,
+      threadId: 'THREAD_1',
+      rootCommentId: '900',
+    });
+  });
+
+  it('passes when a fix made the anchor outdated', async () => {
+    mockGetReviewComment.mockResolvedValue({
+      data: comment({ position: null, line: null }),
+    });
+    await expect(recheck()).resolves.toEqual({
+      ok: true,
+      threadId: 'THREAD_1',
+      rootCommentId: '900',
+    });
   });
 
   it('rejects a moved head', async () => {
     mockPullsGet.mockResolvedValue({
-      data: { state: 'open', merged: false, head: { sha: 'c'.repeat(40) } },
+      data: { state: 'open', merged: false, head: { sha: 'd'.repeat(40) } },
     });
-    await expect(
-      recheckGitHubCandidate({
-        installationId: 'inst-1',
-        appType: 'standard',
-        repositoryId: 123,
-        owner: 'o',
-        repo: 'r',
-        prNumber: 1,
-        pinnedHeadSha: PINNED,
-        candidate,
-        expectedAppId: '42',
-      })
-    ).resolves.toEqual({ ok: false, reason: 'head_moved' });
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'head_moved' });
   });
 
   it('rejects a thread that gained a reply', async () => {
-    mockThreads([
-      thread({ comments: { totalCount: 2, nodes: [{ fullDatabaseId: '900' }] } }),
-    ]);
-    await expect(
-      recheckGitHubCandidate({
-        installationId: 'inst-1',
-        appType: 'standard',
-        repositoryId: 123,
-        owner: 'o',
-        repo: 'r',
-        prNumber: 1,
-        pinnedHeadSha: PINNED,
-        candidate,
-        expectedAppId: '42',
-      })
-    ).resolves.toEqual({ ok: false, reason: 'thread_replied' });
+    mockThreads([thread({ comments: { totalCount: 2, nodes: [{ fullDatabaseId: '900' }] } })]);
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'thread_replied' });
   });
 
   it('rejects an edited root', async () => {
     mockGetReviewComment.mockResolvedValue({
       data: comment({ updated_at: '2026-02-01T00:00:00Z' }),
     });
-    await expect(
-      recheckGitHubCandidate({
-        installationId: 'inst-1',
-        appType: 'standard',
-        repositoryId: 123,
-        owner: 'o',
-        repo: 'r',
-        prNumber: 1,
-        pinnedHeadSha: PINNED,
-        candidate,
-        expectedAppId: '42',
-      })
-    ).resolves.toEqual({ ok: false, reason: 'root_edited' });
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'root_edited' });
+  });
+
+  it('rejects a root with no app ownership', async () => {
+    mockGetReviewComment.mockResolvedValue({
+      data: comment({ user: { id: 99, login: 'human', type: 'User' } }),
+    });
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'not_app_owned' });
   });
 });
 

@@ -148,7 +148,7 @@ export async function buildThreadResolutionBinding(
       });
       const candidates = selectGitHubCandidates({
         state,
-        previousHeadSha,
+        currentHeadSha: review.head_sha,
         maxCandidates: MAX_THREAD_RESOLUTION_CANDIDATES,
       });
       if (candidates.length === 0) return logSkip(review, 'no_candidates');
@@ -201,7 +201,7 @@ export async function buildThreadResolutionBinding(
 
       const candidates = selectGitLabCandidates({
         state,
-        previousHeadSha,
+        currentHeadSha: review.head_sha,
         maxCandidates: MAX_THREAD_RESOLUTION_CANDIDATES,
       });
       if (candidates.length === 0) return logSkip(review, 'no_candidates');

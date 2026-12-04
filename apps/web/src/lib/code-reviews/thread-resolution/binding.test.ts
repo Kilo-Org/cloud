@@ -83,6 +83,7 @@ const candidate = {
   line: 10,
   issueExcerpt: 'Excerpt',
   rootUpdatedAt: '2026-01-01T00:00:00Z',
+  reviewedHeadSha: PREVIOUS,
 };
 
 beforeEach(() => {

@@ -68,9 +68,7 @@ describe('selectGitLabCandidates', () => {
       projectPath: 'group/repo',
       mrIid: 1,
     });
-    expect(
-      selectGitLabCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
-    ).toEqual([
+    expect(selectGitLabCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual([
       {
         threadId: 'disc-1',
         rootCommentId: '900',
@@ -78,15 +76,58 @@ describe('selectGitLabCandidates', () => {
         line: 10,
         issueExcerpt: 'The tenant id is ignored.',
         rootUpdatedAt: '2026-01-01T00:00:00Z',
+        reviewedHeadSha: PREVIOUS,
       },
     ]);
+  });
+
+  it('selects a note from an earlier review after an intermediate push', async () => {
+    mockRequestGitLabJson.mockResolvedValue([
+      discussion([note({ id: 900, position: { ...note().position, head_sha: PREVIOUS } })]),
+      discussion([note({ id: 901, position: { ...note().position, head_sha: 'c'.repeat(40) } })], {
+        id: 'disc-2',
+      }),
+    ]);
+    const state = await readGitLabThreadResolutionState({
+      accessToken: 'token',
+      instanceUrl: 'https://gitlab.example.com',
+      projectPath: 'group/repo',
+      mrIid: 1,
+    });
+    const candidates = selectGitLabCandidates({
+      state,
+      currentHeadSha: PINNED,
+      maxCandidates: 10,
+    });
+    expect(candidates.map(candidate => candidate.reviewedHeadSha)).toEqual([
+      PREVIOUS,
+      'c'.repeat(40),
+    ]);
+  });
+
+  it('rejects a note anchored at the current head', async () => {
+    mockRequestGitLabJson.mockResolvedValue([
+      discussion([note({ position: { ...note().position, head_sha: PINNED } })]),
+    ]);
+    const state = await readGitLabThreadResolutionState({
+      accessToken: 'token',
+      instanceUrl: 'https://gitlab.example.com',
+      projectPath: 'group/repo',
+      mrIid: 1,
+    });
+    expect(selectGitLabCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
   });
 
   it.each([
     ['another author', [discussion([note({ author: { id: 6, username: 'human' } })])]],
     ['already resolved', [discussion([note({ resolved: true })])]],
     ['not resolvable', [discussion([note({ resolvable: false })])]],
-    ['a different diff head', [discussion([note({ position: { ...note().position, head_sha: PINNED } })])]],
+    [
+      'the current head',
+      [discussion([note({ position: { ...note().position, head_sha: PINNED } })])],
+    ],
     ['no diff anchor', [discussion([note({ position: null })])]],
     ['a reply', [discussion([note(), note({ id: 901, author: { id: 6, username: 'human' } })])]],
     ['an individual note', [discussion([note()], { individual_note: true })]],
@@ -98,9 +139,9 @@ describe('selectGitLabCandidates', () => {
       projectPath: 'group/repo',
       mrIid: 1,
     });
-    expect(
-      selectGitLabCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
-    ).toEqual([]);
+    expect(selectGitLabCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
   });
 });
 
@@ -112,6 +153,7 @@ describe('recheckGitLabCandidate', () => {
     line: 10,
     issueExcerpt: 'The tenant id is ignored.',
     rootUpdatedAt: '2026-01-01T00:00:00Z',
+    reviewedHeadSha: PREVIOUS,
   };
 
   const params = {

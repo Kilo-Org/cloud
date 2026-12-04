@@ -128,6 +128,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   session_ingest_runtime_parents: 'expires_at',
   retired_sandbox_sessions: 'retired_at',
   work_sources: 'target',
+  workflow_grants: 'purpose',
 };
 
 let db: TestDatabase;
@@ -694,6 +695,8 @@ describe('table privileges', () => {
         app(`uts.audit_events(${column})`, 'INSERT')
       ),
       app('uts.audit_relay_watermarks', 'SELECT'),
+      app('uts.workflow_grants(status)', 'UPDATE'),
+      app('uts.workflow_grants(revoked_at)', 'UPDATE'),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -855,7 +858,6 @@ describe('functions', () => {
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
-      { routine: 'share_workflow_grant', grantee: 'uts_app' },
       { routine: 'sso_app_organization', grantee: 'uts_app' },
       { routine: 'start_email_sign_in', grantee: 'uts_app' },
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },

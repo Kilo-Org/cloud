@@ -45,10 +45,6 @@ const Exchanged = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('resolve_principal'), org_id: z.uuid() }),
   z.object({ outcome: z.literal('invalid_grant') }),
 ]);
-const Revoked = z.object({
-  outcome: z.enum(['revoked', 'not_found']),
-  feed_entries: StatementFeedEntriesSchema,
-});
 const Root = z.object({ target: z.string(), org_id: z.uuid().nullable() });
 const Derived = z.object({ grant_id: z.uuid().nullable() });
 
@@ -124,16 +120,14 @@ async function liveSource(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput
         ? or(isNull(grant.orgId), inArray(member.role, [...requirement.roles]))
         : undefined,
     ));
-  const [matched] = await query;
-  if (matched === undefined) return null;
-  // Take the ancestor lock before the child, then recheck the child after waiting.
-  if (exchange !== undefined && matched.parentGrantId !== null &&
-    await liveSource(tx, { ...input, grantId: matched.parentGrantId }) === null) return null;
-  const { rows: [locked] } = await tx.execute<{ shared: boolean }>(
-    sql`select uts.share_workflow_grant(${grantId}::uuid) as shared`
-  );
-  if (!locked?.shared) return null;
-  const [current] = await query;
+  if (exchange !== undefined) {
+    // Take the ancestor lock before the child, then recheck the child after waiting.
+    const [matched] = await query;
+    if (matched === undefined) return null;
+    if (matched.parentGrantId !== null &&
+      await liveSource(tx, { ...input, grantId: matched.parentGrantId }) === null) return null;
+  }
+  const [current] = await query.for('share', { of: grant });
   return current ?? null;
 }
 
@@ -235,12 +229,38 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
           org_id: source.orgId, parent_grant_id: source.parentGrantId };
       }));
     },
-    revoke(input: { environment: UtsEnvironment; actor: string; grantId: string; target: string }) {
-      return one(
-        'SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)',
-        [input.environment, input.actor, input.grantId, input.target],
-        Revoked
-      );
+    revoke({ environment, actor, grantId, target }) {
+      return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
+        const g = workflowGrants;
+        const s = sources;
+        const allowed = actor === 'web' ? or(
+          and(eq(s.kind, 'root'), or(
+            and(eq(g.requestingWorkload, 'security-auto-analysis'), eq(g.purpose, 'security-auto-analysis')),
+            and(eq(g.requestingWorkload, 'kilo-code-review-worker'), eq(g.purpose, 'code-review')),
+          )),
+          /^installation:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(target)
+            ? and(eq(s.kind, 'installation'), eq(g.requestingWorkload, 'web'), isNull(s.parentGrantId),
+              inArray(g.purpose, ['slack-bot', 'github-bot', 'discord-bot']))
+            : undefined,
+        ) : eq(g.requestingWorkload, actor);
+        const [source] = await tx.select({ accountId: g.accountId, status: g.status }).from(g)
+          .innerJoin(s, eq(s.grantId, g.id))
+          .where(and(eq(g.id, grantId), eq(s.target, target), eq(s.environment, environment), allowed))
+          .for('update', { of: g });
+        if (source === undefined) return { outcome: 'not_found', feed_entries: [] };
+        if (source.status === 'active') {
+          await tx.update(g).set({ status: 'revoked', revokedAt: sql`now()` }).where(eq(g.id, grantId));
+          await writeAuditEvent(tx, {
+            environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002, activityId: 2,
+            outcome: 'success', accountId: source.accountId,
+            attributes: { grantId, requestingWorkload: actor },
+          });
+        }
+        const { rows: [feed] } = await tx.execute<{ entries: unknown }>(
+          sql`select uts.live_feed_entries('workflow_grant'::uts.revocation_kind, ${grantId}::uuid::text) as entries`
+        );
+        return { outcome: 'revoked', feed_entries: StatementFeedEntriesSchema.parse(feed.entries) };
+      }));
     },
   };
 }

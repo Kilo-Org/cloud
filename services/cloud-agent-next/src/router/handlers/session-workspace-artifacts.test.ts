@@ -19,7 +19,15 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
 }));
 vi.mock('@kilocode/worker-utils/r2-client', () => ({ createR2Client }));
 
+import { logger } from '../../logger.js';
 import { appRouter } from '../../router.js';
+import { WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG } from './session-workspace-artifacts.js';
+
+const loggedFields: Record<string, unknown>[] = [];
+vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+  loggedFields.push(fields as Record<string, unknown>);
+  return logger;
+});
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const legacySessionId = 'agent_12345678-1234-1234-1234-123456789abc';
@@ -94,8 +102,15 @@ function setup(
 describe('Worker workspace artifact procedures', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    loggedFields.length = 0;
     queryAccess.mockResolvedValue(access);
   });
+
+  function retiredArtifactReads() {
+    return loggedFields.filter(
+      fields => fields.logTag === WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG
+    );
+  }
 
   describe('listWorkspaceArtifacts', () => {
     it('replays only the metadata lookup after a confirmed internal error', async () => {
@@ -139,6 +154,7 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.session.idFromName).toHaveBeenCalledWith(`user_owner:${sessionId}`);
       expect(harness.control.getByName).toHaveBeenCalledWith(sandboxId);
       expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+      expect(retiredArtifactReads()).toEqual([]);
     });
 
     it('derives the deterministic sandbox id when the session has no workspace sandbox yet', async () => {
@@ -156,9 +172,13 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).toHaveBeenCalledWith(expect.stringMatching(/^ses-/));
     });
 
-    it.each(['org-0123456789abcdef', 'usr-0123456789abcdef', 'legacy__shared'])(
-      'refuses the index of retired shared sandbox %s',
-      async sharedSandboxId => {
+    it.each([
+      ['org-0123456789abcdef', 'shared-sandbox-id'],
+      ['usr-0123456789abcdef', 'shared-sandbox-id'],
+      ['legacy__shared', 'legacy-shared-sandbox-id'],
+    ] as const)(
+      'answers an empty index for retired shared sandbox %s',
+      async (sharedSandboxId, reason) => {
         const harness = setup({
           metadata: {
             ...metadata,
@@ -167,8 +187,11 @@ describe('Worker workspace artifact procedures', () => {
         });
         await expect(
           harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
-        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        ).resolves.toEqual({ revision: 0, entries: [] });
         expect(harness.control.getByName).not.toHaveBeenCalled();
+        expect(retiredArtifactReads()).toEqual([
+          { logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG, reason },
+        ]);
       }
     );
 
@@ -176,33 +199,39 @@ describe('Worker workspace artifact procedures', () => {
       { sandboxKind: 'shared' },
       { sandboxAllocation: 'cloudflare-shared' },
       { sandboxRoute: { kind: 'shared' } },
-    ])('refuses placed sandboxes with a retired shared marker %j', async marker => {
-      const harness = setup({
-        metadata: {
-          ...metadata,
-          workspace: { sandboxId: 'sbx-0123456789abcdef', ...marker },
-        } as unknown as SessionMetadata,
-      });
+    ])(
+      'answers an empty index for placed sandboxes with a retired shared marker %j',
+      async marker => {
+        const harness = setup({
+          metadata: {
+            ...metadata,
+            workspace: { sandboxId: 'sbx-0123456789abcdef', ...marker },
+          } as unknown as SessionMetadata,
+        });
 
-      await expect(
-        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      await expect(
-        harness.caller.getWorkspaceArtifactDownloadUrl({
-          cloudAgentSessionId: sessionId,
-          relativePath: entry.relativePath,
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      await expect(
-        harness.caller.deleteWorkspaceArtifact({
-          cloudAgentSessionId: sessionId,
-          relativePath: entry.relativePath,
-          expectedHash: entry.contentHash,
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      expect(harness.control.getByName).not.toHaveBeenCalled();
-      expect(getSignedURL).not.toHaveBeenCalled();
-    });
+        await expect(
+          harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+        ).resolves.toEqual({ revision: 0, entries: [] });
+        expect(retiredArtifactReads()).toEqual([
+          { logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG, reason: 'legacy-workspace' },
+        ]);
+        await expect(
+          harness.caller.getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId: sessionId,
+            relativePath: entry.relativePath,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        await expect(
+          harness.caller.deleteWorkspaceArtifact({
+            cloudAgentSessionId: sessionId,
+            relativePath: entry.relativePath,
+            expectedHash: entry.contentHash,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        expect(harness.control.getByName).not.toHaveBeenCalled();
+        expect(getSignedURL).not.toHaveBeenCalled();
+      }
+    );
 
     it('rejects an unauthenticated request before access lookup or DO routing', async () => {
       const harness = setup({ userId: '' });

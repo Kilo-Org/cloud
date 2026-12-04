@@ -48,13 +48,26 @@ const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
 });
 
-async function resolveWorkspaceArtifactSandboxId(
+/** Stable searchable tag for one artifacts read on a retired shared sandbox. */
+export const WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG = 'workspace_artifacts_retired_shared';
+
+/** Which stored marker named a retired shared sandbox. */
+export type RetiredSharedArtifactReason =
+  | 'legacy-workspace'
+  | 'shared-sandbox-id'
+  | 'legacy-shared-sandbox-id';
+
+type WorkspaceArtifactSandbox =
+  | { kind: 'ready'; sandboxId: string }
+  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason };
+
+async function resolveWorkspaceArtifactSandbox(
   env: Env,
   userId: string,
   cloudAgentSessionId: string,
   expectedOrganizationId?: string | null,
   budget?: DOReplayBudget
-): Promise<string> {
+): Promise<WorkspaceArtifactSandbox> {
   const access = await requireCurrentSessionAccess({
     env,
     kiloUserId: userId,
@@ -93,16 +106,25 @@ async function resolveWorkspaceArtifactSandboxId(
       createdOnPlatform: metadata.identity.createdOnPlatform,
     }));
   // A retired shared sandbox can be named by sessions of other users, so its
-  // artifact index is not this session's to read or change.
+  // artifact index is not this session's to read or change. Writing to that
+  // index stays refused; the list read answers empty instead, because the
+  // session owns no index of its own and the panel must not offer a retry
+  // that can never succeed.
   const sandboxClass = classifySandboxId(sandboxId);
-  if (
-    isLegacySharedSandboxWorkspace(metadata.workspace) ||
-    sandboxClass === 'shared' ||
-    sandboxClass === 'legacy-shared'
-  ) {
+  if (isLegacySharedSandboxWorkspace(metadata.workspace)) {
+    return { kind: 'retired-shared', sandboxId, reason: 'legacy-workspace' };
+  }
+  if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') {
+    return { kind: 'retired-shared', sandboxId, reason: `${sandboxClass}-sandbox-id` };
+  }
+  return { kind: 'ready', sandboxId };
+}
+
+function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
+  if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
-  return sandboxId;
+  return sandbox.sandboxId;
 }
 
 function workspaceArtifactsFor<T>(
@@ -171,7 +193,7 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(listWorkspaceArtifactsOutputSchema)
       .query(({ input, ctx, signal }) =>
         withLogTags({ source: 'listWorkspaceArtifacts' }, async () => {
-          const sandboxId = await resolveWorkspaceArtifactSandboxId(
+          const sandbox = await resolveWorkspaceArtifactSandbox(
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId,
@@ -181,9 +203,20 @@ export function createSessionWorkspaceArtifactsHandlers() {
           logger.setTags({
             userId: ctx.userId,
             sessionId: input.cloudAgentSessionId,
-            sandboxId,
+            sandboxId: sandbox.sandboxId,
           });
-          return workspaceArtifactsFor(ctx.env, sandboxId, stub => stub.listWorkspaceArtifacts());
+          if (sandbox.kind === 'retired-shared') {
+            logger
+              .withFields({
+                logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
+                reason: sandbox.reason,
+              })
+              .info('Workspace artifacts are unavailable on a retired shared sandbox');
+            return { revision: 0, entries: [] };
+          }
+          return workspaceArtifactsFor(ctx.env, sandbox.sandboxId, stub =>
+            stub.listWorkspaceArtifacts()
+          );
         })
       ),
 
@@ -192,11 +225,13 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(getWorkspaceArtifactDownloadUrlOutputSchema)
       .query(({ input, ctx }) =>
         withLogTags({ source: 'getWorkspaceArtifactDownloadUrl' }, async () => {
-          const sandboxId = await resolveWorkspaceArtifactSandboxId(
-            ctx.env,
-            ctx.userId,
-            input.cloudAgentSessionId,
-            ctx.cloudAgentAuthority?.organizationId
+          const sandboxId = requireWorkspaceArtifactSandboxId(
+            await resolveWorkspaceArtifactSandbox(
+              ctx.env,
+              ctx.userId,
+              input.cloudAgentSessionId,
+              ctx.cloudAgentAuthority?.organizationId
+            )
           );
           logger.setTags({
             userId: ctx.userId,
@@ -248,10 +283,8 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(deleteWorkspaceArtifactOutputSchema)
       .mutation(({ input, ctx }) =>
         withLogTags({ source: 'deleteWorkspaceArtifact' }, async () => {
-          const sandboxId = await resolveWorkspaceArtifactSandboxId(
-            ctx.env,
-            ctx.userId,
-            input.cloudAgentSessionId
+          const sandboxId = requireWorkspaceArtifactSandboxId(
+            await resolveWorkspaceArtifactSandbox(ctx.env, ctx.userId, input.cloudAgentSessionId)
           );
           logger.setTags({
             userId: ctx.userId,

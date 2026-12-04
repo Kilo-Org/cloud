@@ -1,0 +1,20 @@
+# The `release-draft` job of publish.yml, which decides the release version and creates the draft
+# release. Its own GitHub environment keeps the bot mint apart from `publish` and `oidc-check`,
+# which hold `release` with `id-token: write`: STS matches the workflow file and environment, not
+# the job, so `release-draft` must be created and bound exclusively to this job.
+workload: ci-kilocode-publish-version
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  environment: release-draft
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main]
+  events: [workflow_dispatch]
+  directWorkflow: true
+  legacySubject: true
+audiences: [uts]
+scopes: [uts:bot-token.mint]
+secrets: []

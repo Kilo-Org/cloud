@@ -214,9 +214,16 @@ const SCRIPT = `'use strict';
       const org = document.getElementById('consent-organization');
       if (approve && boxes.some(box => !box.checked)) throw decisionFailure({ error: 'consent_required' });
       if (approve && org && org.required && !org.value) throw decisionFailure({ error: 'org_denied' });
+      const organization = approve ? org?.value || null : null;
+      const binding = !approve ? consent.dataset.denialBinding : organization === null
+        ? consent.dataset.personalBinding
+        : org.selectedOptions[0].dataset.approvalBinding;
+      if (!binding) throw decisionFailure({ error: 'org_denied' });
       decision.third_party = {
-        binding: consent.dataset.approvalBinding,
-        organization: org?.value || null,
+        device_code_id: consent.dataset.deviceCodeId,
+        page_binding: consent.dataset.pageBinding,
+        binding,
+        organization,
         consent: boxes.filter(box => box.checked).map(box => box.value),
       };
     }

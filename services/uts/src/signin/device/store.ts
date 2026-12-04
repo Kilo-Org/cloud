@@ -17,7 +17,7 @@ import { grantConsent } from '../../third-party/consent-store';
 import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
-import { clientNetwork, countUserCodeFailure, userCodeEntriesLeft } from '../rate-store';
+import { checkUserCode, clientNetwork } from '../rate-store';
 import type {
   DeviceCodeCreated,
   DeviceCodeInput,
@@ -73,10 +73,8 @@ function pendingUserCode(hash: Uint8Array) {
 export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
   const live = await liveBrowserSession(tx, entry.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
-  if (!(await userCodeEntriesLeft(tx, live.accountId, entry.clientIp)))
-    return { outcome: 'too_many_attempts' };
-  const [code] = await tx
-    .select({
+  const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () => tx.select({
+      id: c.id,
       clientId: c.clientId,
       scopes: c.scopes,
       createdAt: c.createdAt,
@@ -88,11 +86,9 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
     })
     .from(c)
     .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
-    .where(pendingUserCode(entry.userCodeHash));
-  if (!code) {
-    await countUserCodeFailure(tx, live.accountId, entry.clientIp);
-    return { outcome: 'unknown_code' };
-  }
+    .where(pendingUserCode(entry.userCodeHash)));
+  if (result.outcome !== 'found') return { outcome: result.outcome };
+  const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
   const view = {
     ...code,
@@ -101,7 +97,7 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
     expiresAt: new Date(code.expiresAt),
   };
   return identifyClient(code.clientId).kind === 'third_party'
-    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
+    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId, deviceCodeId }
     : { ...view, outcome: 'pending' };
 }
 
@@ -111,6 +107,10 @@ export async function decideDeviceCode(
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
+  const pending = pendingUserCode(userCodeHash);
+  const expected = input.thirdParty === undefined
+    ? pending
+    : and(pending, eq(c.id, input.thirdParty.deviceCodeId));
   const initial = await liveBrowserSession(tx, sessionTokenHash);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -130,20 +130,20 @@ export async function decideDeviceCode(
       await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
-        .where(pendingUserCode(userCodeHash));
+        .where(and(expected, input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined));
     }
     return 'no_session';
   }
-  if (!(await userCodeEntriesLeft(tx, live.accountId, clientIp))) return 'too_many_attempts';
+  const checked = await checkUserCode(tx, live.accountId, clientIp, async () =>
+    tx.select({ id: c.id }).from(c).where(expected)
+  );
+  if (checked.outcome !== 'found') return checked.outcome;
   const [code] = await tx
     .select({ id: c.id, clientId: c.clientId, scopes: c.scopes, country: c.country, city: c.city })
     .from(c)
-    .where(pendingUserCode(userCodeHash))
+    .where(and(pending, eq(c.id, checked.row.id)))
     .for('update');
-  if (!code) {
-    await countUserCodeFailure(tx, live.accountId, clientIp);
-    return 'unknown_code';
-  }
+  if (!code) return 'unknown_code';
   const thirdParty = identifyClient(code.clientId).kind === 'third_party';
   if (thirdParty && input.thirdParty === undefined) return 'client_denied';
   const accountId = live.accountId;

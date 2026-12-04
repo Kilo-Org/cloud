@@ -123,6 +123,8 @@ describe('third-party device approval and redemption', () => {
       expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
         outcome: 'authorization_pending',
       });
+      const pending = await signIn.readDeviceCode({ userCodeHash, sessionTokenHash, clientIp: null });
+      if (pending.outcome !== 'pending_third_party') throw new Error('expected a pending third-party code');
       const approve = {
         environment,
         userCodeHash,
@@ -131,11 +133,15 @@ describe('third-party device approval and redemption', () => {
         clientIp: null,
         approve: true,
         thirdParty: {
+          deviceCodeId: pending.deviceCodeId,
           orgId: null,
           consent: [SCOPE],
           scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
         },
       };
+      expect(await signIn.decideDeviceCode({
+        ...approve, thirdParty: { ...approve.thirdParty, deviceCodeId: randomUUID() },
+      })).toBe('unknown_code');
       expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
       expect(
         await signIn.decideDeviceCode({

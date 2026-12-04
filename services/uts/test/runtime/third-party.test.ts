@@ -292,6 +292,8 @@ it('allows device authorization only for declared clients when enabled and discl
     redirect_uris: [],
   };
   const grantId = crypto.randomUUID();
+  const deviceCodeId = crypto.randomUUID();
+  const organizations: { id: string; lastConsented: boolean }[] = [];
   const signIn = fakeSignIn({
     createDeviceCode: async () => ({
       outcome: 'created',
@@ -301,6 +303,7 @@ it('allows device authorization only for declared clients when enabled and discl
     readDeviceCode: async () => ({
       outcome: 'pending_third_party',
       accountId: session.accountId,
+      deviceCodeId,
       accountEmail: 'device-user@example.test',
       clientId: CLIENT_ID,
       scopes: [KILO_MCP_CATALOG_READ_SCOPE],
@@ -310,7 +313,9 @@ it('allows device authorization only for declared clients when enabled and discl
       country: null,
       city: null,
     }),
-    decideDeviceCode: async () => 'approved',
+    decideDeviceCode: async ({ thirdParty }) => thirdParty?.deviceCodeId === deviceCodeId &&
+      (thirdParty.orgId === null || organizations.some(org => org.id === thirdParty.orgId))
+      ? 'approved' : 'org_denied',
     exchangeDeviceCode: async () => ({
       outcome: 'issued',
       grantId,
@@ -334,7 +339,7 @@ it('allows device authorization only for declared clients when enabled and discl
         deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
       },
     }),
-    consentOrganizations: async () => [],
+    consentOrganizations: async () => organizations,
   });
   const base = deviceDeps(signIn.deps);
   const fixture = (metadata: typeof deviceClient | typeof metadataDocument) => ({
@@ -356,10 +361,10 @@ it('allows device authorization only for declared clients when enabled and discl
   const issued = DeviceAuthorizationResponseSchema.parse(
     await (await handleDeviceAuthorization(start(), deps)).json()
   );
-  const page = await handleDevicePage(
-    pageForm('/device', { user_code: issued.user_code }, { cookie: COOKIE }),
-    deps
+  const lookup = () => handleDevicePage(
+    pageForm('/device', { user_code: issued.user_code }, { cookie: COOKIE }), deps
   );
+  const page = await lookup();
   const html = await page.text();
   expect(page.status).toBe(200);
   expect(html).toContain('Terminal &lt;app&gt;');
@@ -367,22 +372,34 @@ it('allows device authorization only for declared clients when enabled and discl
   expect(html).toContain('Only approve if you started this sign-in yourself on another device');
   expect(html).toContain(KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;'));
   expect(html).not.toContain('id="consent-organization"');
-  const approvalSession = /data-approval-session="([^"]+)"/.exec(html)?.[1];
-  const binding = /data-approval-binding="([^"]+)"/.exec(html)?.[1];
-  const decision = (source: 'typed' | 'link') =>
+  const decision = (rendered: string, fields: { source?: 'typed' | 'link'; organization?: string; deviceCodeId?: string; binding?: string } = {}) =>
     pageJson(
       '/device/decision',
       {
         user_code: issued.user_code,
-        source,
-        approval_session: approvalSession,
+        source: fields.source ?? 'typed',
+        approval_session: /data-approval-session="([^"]+)"/.exec(rendered)?.[1],
         approve: true,
-        third_party: { binding, organization: null, consent: [KILO_MCP_CATALOG_READ_SCOPE] },
+        third_party: {
+          device_code_id: fields.deviceCodeId ?? /data-device-code-id="([^"]+)"/.exec(rendered)?.[1],
+          page_binding: /data-page-binding="([^"]+)"/.exec(rendered)?.[1],
+          binding: fields.binding ?? /data-personal-binding="([^"]+)"/.exec(rendered)?.[1],
+          organization: fields.organization ?? null,
+          consent: [KILO_MCP_CATALOG_READ_SCOPE],
+        },
       },
       { cookie: COOKIE }
     );
-  expect((await handleDeviceDecision(decision('link'), deps)).status).toBe(404);
-  expect((await handleDeviceDecision(decision('typed'), deps)).status).toBe(200);
+  expect((await handleDeviceDecision(decision(html, { source: 'link' }), deps)).status).toBe(404);
+  expect((await handleDeviceDecision(decision(html, { deviceCodeId: crypto.randomUUID() }), deps)).status).toBe(404);
+  const added = crypto.randomUUID();
+  organizations.push({ id: added, lastConsented: true });
+  expect((await handleDeviceDecision(decision(html, { organization: added }), deps)).status).toBe(404);
+  const updatedHtml = await (await lookup()).text();
+  const optionBinding = new RegExp('<option value="' + added + '" selected data-approval-binding="([^"]+)"').exec(updatedHtml)?.[1];
+  expect((await handleDeviceDecision(decision(updatedHtml, { organization: added, binding: optionBinding }), deps)).status).toBe(200);
+  organizations.pop();
+  expect((await handleDeviceDecision(decision(updatedHtml, { organization: added, binding: optionBinding }), deps)).status).toBe(403);
   const fields = { client_id: CLIENT_ID, device_code: issued.device_code };
   const poll = deviceCodeGrant(
     {

@@ -376,7 +376,11 @@ export function deviceApprovalPage(
   rpId: string,
   approvalSession: string,
   thirdParty?: {
-    binding: string;
+    deviceCodeId: string;
+    page: string;
+    deny: string;
+    personal: string | undefined;
+    organizations: ReadonlyMap<string, string>;
     lines: ConsentView['lines'];
     picker: OrganizationPicker;
   }
@@ -419,8 +423,8 @@ ${thirdParty === undefined ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 ${
   thirdParty === undefined
     ? ''
-    : `<div id="device-consent" data-approval-binding="${escapeHtml(thirdParty.binding)}">
-${organizationPicker(thirdParty.picker)}
+    : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
+${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
 </div>`
 }
@@ -524,13 +528,13 @@ export type OrganizationPicker = {
   allowPersonal: boolean;
 };
 
-function organizationPicker(picker: OrganizationPicker): string {
+function organizationPicker(picker: OrganizationPicker, bindings?: ReadonlyMap<string, string>): string {
   if (picker.organizations.length === 0) return '';
   const options = picker.organizations
-    .map(
-      ({ id }) =>
-        `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}>${escapeHtml(id)}</option>`
-    )
+    .map(({ id }) => {
+      const binding = bindings?.get(id);
+      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(id)}</option>`;
+    })
     .join('');
   const empty = picker.allowPersonal
     ? '<option value="">Personal account</option>'

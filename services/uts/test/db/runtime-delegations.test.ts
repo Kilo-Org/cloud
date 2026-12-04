@@ -83,6 +83,7 @@ import {
 
 async function waitForAppLock(type: 'advisory' | 'transactionid') {
   await vi.waitFor(async () => {
+    await owner.query('SELECT pg_stat_clear_snapshot()');
     const pending = await owner.query(
       `SELECT 1 FROM pg_locks AS lock JOIN pg_stat_activity AS backend USING (pid)
        WHERE backend.datname = current_database() AND backend.usename = 'uts_app_a'
@@ -833,8 +834,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     await owner.query('COMMIT');
   } finally {
     await owner.query('ROLLBACK');
-    await invalidGrant(await launchWaitingForStop);
   }
+  await invalidGrant(await launchWaitingForStop);
   expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
   await invalidGrant(await act(ordinary.id, { botRuntime }));
   expect(publish).not.toHaveBeenCalled();
@@ -1125,8 +1126,8 @@ it.each(
       await owner.query('COMMIT');
     } finally {
       await owner.query('ROLLBACK');
-      expect(await renewal).toBeNull();
     }
+    expect(await renewal).toBeNull();
   }
   const disabledSigner = vi.fn(sign);
   const disabledAutomation: BotRuntime = {
@@ -1261,8 +1262,8 @@ describe('Cloud Agent runtime delegation', () => {
       await owner.query('COMMIT');
     } finally {
       await owner.query('ROLLBACK');
-      expect(await renewal).toBeNull();
     }
+    expect(await renewal).toBeNull();
   });
 
   it('refuses renewal after a signing-key revocation has left the feed', async () => {

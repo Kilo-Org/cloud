@@ -130,11 +130,14 @@ export function botRuntimeDelegations(
               current.organizationId !== link.organizationId) return { status: 'invalid_grant' };
         }
         const launchScope = source?.scope ?? scope;
-        await tx.insert(leases).values({
-          id, environment, workGrantId: link.grantId, launchScope, launchKid: kid,
-          launchIssuedAt: issuedAt.toISOString(), deadline: deadline.toISOString(),
-          pepperGeneration: pepper.generation, pepperTag: Buffer.from(pepper.tag), automationSource: source,
-        }).onConflictDoNothing({ target: leases.id });
+        await tx.execute(sql`
+          insert into ${leases} (id, environment, work_grant_id, launch_scope, launch_kid, launch_issued_at,
+            deadline, pepper_generation, pepper_tag, automation_source)
+          values (${id}, ${environment}, ${link.grantId}, ${launchScope}, ${kid}, ${issuedAt.toISOString()},
+            ${deadline.toISOString()}, ${pepper.generation}, ${Buffer.from(pepper.tag)},
+            ${source === null ? null : JSON.stringify(source)}::jsonb)
+          on conflict (id) do nothing
+        `);
         const [existing] = await tx.select({ id: leases.id }).from(leases).where(and(
           eq(leases.id, id), eq(leases.environment, environment), eq(leases.workGrantId, link.grantId),
           eq(leases.launchScope, launchScope), eq(leases.deadline, deadline.toISOString()),

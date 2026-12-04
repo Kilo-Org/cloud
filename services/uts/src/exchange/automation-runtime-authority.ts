@@ -26,7 +26,7 @@ const actors = {
   'cloud-agent-next:webhook.personal.execute': 'cloudflare-webhook-agent-ingest',
   'cloud-agent-next:webhook.creator.execute': 'cloudflare-webhook-agent-ingest',
   'cloud-agent-next:webhook.org-bot.execute': 'cloudflare-webhook-agent-ingest',
-} satisfies Record<AutomationRuntimeSource['scope'], string>;
+} satisfies Record<Exclude<AutomationRuntimeSource['scope'], 'cloud-agent-next:review-session.resume'>, string>;
 
 const accounts = alias(accountRows, 'runtime_authorizer');
 const grant = alias(workflowGrants, 'runtime_grant');
@@ -38,6 +38,7 @@ export async function automationRuntimePurpose(
   environment: UtsEnvironment,
   source: AutomationRuntimeSource
 ) {
+  if (source.scope === 'cloud-agent-next:review-session.resume') return null;
   const actor = actors[source.scope];
   const rule = utsExchangeRules(actor).find(
     (entry): entry is WorkGrantExchangeRule =>

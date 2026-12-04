@@ -8,7 +8,7 @@ import {
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 
-type Exchange = Omit<DelegatedExchangeInput, 'subjectIssuedAt'> & { subjectIssuedAt: string };
+type Exchange = Omit<DelegatedExchangeInput, 'subjectIssuedAt' | 'clientKind'> & { subjectIssuedAt: string };
 type GrantAuthority = {
   boundOrg: string | null;
   live: boolean;

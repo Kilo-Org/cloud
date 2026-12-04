@@ -239,6 +239,7 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
     expect(events[0]).toMatchObject({
       level: 'warning',
       message: 'Active sessions refresh storm',
+      captureAsEvent: true,
       fingerprint: ['active-sessions-refresh-storm'],
     });
     expect(events[0]?.extra).toEqual({

@@ -7,7 +7,9 @@ import { SENTRY_DSN } from '@/lib/sentry-dsn';
 import { sentryOptionsForConsent } from '@/lib/sentry-consent';
 import { applySentryContext } from '@/lib/sentry-context';
 import { resolveSentryEnvironment } from '@/lib/sentry-environment';
+import { isActiveSessionsStormEvent } from '@/lib/telemetry/active-sessions-storm';
 import { beforeSendScrubbedEvent } from '@/lib/telemetry/sentry-before-send';
+import { type DedupeIntegrationLike, stormAwareDedupe } from '@/lib/telemetry/sentry-storm-dedupe';
 import { scrubBreadcrumb } from '@/lib/telemetry/sentry-scrub';
 import { scrubTransactionEvent } from '@/lib/telemetry/sentry-scrub-transaction';
 
@@ -126,13 +128,22 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
         Sentry.deeplinkIntegration(),
       ];
 
+  // The default Dedupe integration runs before `beforeSend` and drops a
+  // consecutive event with the same message, fingerprint and stack. The storm
+  // diagnostic keeps all three fixed on purpose, so its second report would be
+  // lost. Keep one Dedupe for every other event and exempt this diagnostic:
+  // the default is filtered out below and this wrapper takes its place.
+  const stormDedupe = stormAwareDedupe(
+    Sentry.dedupeIntegration() as DedupeIntegrationLike
+  ) as SentryIntegration;
+  userIntegrations.push(stormDedupe);
+
   Sentry.init({
     dsn: SENTRY_DSN,
 
     enabled: true,
 
     sendDefaultPii: false,
-
     enableTombstone: true,
     // The tombstone integration covers native crashes on Android 12+ and the
     // NDK in-process handler duplicates it there. The handler's unwinder aborts
@@ -165,7 +176,12 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
       // the native SDK writes the scope to disk on each change (MetricKit
       // MXDiskWriteException, 1 GB in 24 h, KILO-APP-PT).
       ...defaults.flatMap(integration => {
-        if (integration.name === 'HermesProfiling' || integration.name === 'TurboModuleContext') {
+        if (
+          integration.name === 'HermesProfiling' ||
+          integration.name === 'TurboModuleContext' ||
+          // Replaced by the storm-aware Dedupe in `userIntegrations`.
+          integration.name === 'Dedupe'
+        ) {
           return [];
         }
         // The same default tracing integration, limited to Kilo request spans.
@@ -180,6 +196,10 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
     beforeSend: beforeSendScrubbedEvent as NonNullable<
       Parameters<typeof Sentry.init>[0]
     >['beforeSend'],
+    // A diagnostic that must stay counts-only never takes the screen with it,
+    // even if a capture path gives it an exception and the screenshot
+    // integration runs before `beforeSend`.
+    beforeScreenshot: event => !isActiveSessionsStormEvent(event),
     // Core sends transactions through this hook, never through `beforeSend`.
     beforeSendTransaction: scrubTransactionEvent,
     beforeBreadcrumb: scrubBreadcrumb as NonNullable<

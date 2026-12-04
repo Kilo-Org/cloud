@@ -63,6 +63,10 @@ const reactNativeTracingIntegration = vi.fn((options: Record<string, unknown>) =
   name: 'ReactNativeTracing',
   options,
 }));
+const dedupeIntegration = vi.fn(() => ({
+  name: 'Dedupe',
+  processEvent: (event: unknown) => event,
+}));
 
 // This file's own transport-routing client shadows the shared one; the other
 // file-local doubles join it in one merge, so every `hoisted.<name>.*`
@@ -80,6 +84,7 @@ const hoisted = {
   expoRouterIntegration,
   extraErrorDataIntegration,
   reactNativeTracingIntegration,
+  dedupeIntegration,
 };
 
 vi.mock('posthog-react-native', () => ({
@@ -157,6 +162,7 @@ vi.mock('@sentry/react-native', () => ({
   expoRouterIntegration: hoisted.expoRouterIntegration,
   extraErrorDataIntegration: hoisted.extraErrorDataIntegration,
   reactNativeTracingIntegration: hoisted.reactNativeTracingIntegration,
+  dedupeIntegration: hoisted.dedupeIntegration,
   setUser: vi.fn(),
   setTag: vi.fn(),
   captureException: vi.fn(),
@@ -373,6 +379,7 @@ function resolveIntegrations(initOptions: Record<string, unknown> | undefined): 
     | ((defaults: IntegrationLike[]) => (IntegrationLike | undefined)[])
     | undefined;
   const merged = integrations?.([
+    { name: 'Dedupe' },
     { name: 'HermesProfiling' },
     { name: 'TurboModuleContext' },
     { name: 'DeviceContext' },

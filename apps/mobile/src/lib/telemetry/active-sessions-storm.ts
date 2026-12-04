@@ -94,6 +94,7 @@ export function reportActiveSessionsRefreshStorm(report: ActiveSessionsStormRepo
   captureTelemetry({
     level: 'warning',
     message: ACTIVE_SESSIONS_STORM_MESSAGE,
+    captureAsEvent: true,
     fingerprint: STORM_FINGERPRINT,
     extra: {
       triggers: report.triggers,

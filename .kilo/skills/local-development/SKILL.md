@@ -59,19 +59,7 @@ Admin pages ask for a passkey when `ADMIN_STEP_UP_ENABLED=true`. Exporting the v
 
 ## Browser testing
 
-Run browsers headless. Open a visible browser window only when the user asks for one.
-
-The agent's built-in browser tools (`browser_open` and the `browser_*` automation tools) drive a visible browser that the user watches, so they count as a visible window. Do not use them for local testing or screenshots unless the user asks to watch. Write a Playwright script outside the repository instead. `@playwright/test` resolves only from `apps/web`, so load it through `createRequire`:
-
-```js
-import { createRequire } from 'node:module';
-
-const require = createRequire('<repo-root>/apps/web/package.json');
-const { chromium } = require('@playwright/test');
-const browser = await chromium.launch(); // headless by default
-```
-
-Run it with `node <script>.mjs`. Sign in with the fake login URL above. New fake users stop at account verification and land on `/profile`, so wait until the URL leaves `/users/` and `/account-verification`, then go to the destination page.
+Run Playwright headless. Open a visible browser window only when the user asks for one. The agent's built-in browser tools (`browser_*`) open a visible browser, so use a Playwright script instead; `@playwright/test` resolves from `apps/web`.
 
 Organization request log details show provider routing only when `R2_ACCOUNT_ID` and the `R2_AI_PROVIDER_METADATA_*` variables in `.env.local` are set; there is no local emulator.
 

@@ -23,7 +23,9 @@ describe('withKiloEditorCookie', () => {
   test('writes no cookie on the state-free UTS start route', async () => {
     for (const url of [
       'http://localhost:3000/api/auth/uts/start?source=vscode',
+      'http://localhost:3000/api/auth/uts/start/?source=vscode',
       'http://localhost:3000/api/auth/uts/start?source=vscode&callbackPath=%2Fprofile',
+      'http://localhost:3000/api/auth/uts/start/?source=vscode&callbackPath=%2Fprofile',
     ]) {
       const response = await run(url);
       expect(response?.headers.getSetCookie() ?? []).toEqual([]);

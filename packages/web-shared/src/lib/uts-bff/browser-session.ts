@@ -496,6 +496,15 @@ export type BrowserCallbackOutcome =
       /** The refused account, when the app has one. */
       userId?: string;
       setCookies: string[];
+    }
+  | {
+      /**
+       * The ramp will not publish a new session for this sign-in. The fresh handle is ended and no
+       * predecessor session was touched (the decision runs before any irreversible prior end).
+       */
+      kind: 'stage_refused';
+      userId: string;
+      setCookies: string[];
     };
 
 /** Whether the app lets the UTS subject hold a web session, and the pepper it binds to. */
@@ -559,7 +568,14 @@ export async function completeBrowserSignIn(
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
-  >
+  >,
+  /**
+   * Consulted after the app admits the subject and before any irreversible predecessor end. A
+   * false answer ends only the fresh handle and returns `stage_refused`; the browser's existing
+   * session is untouched. A reauth (`reauth` true) is always admitted so a rollback cannot sign a
+   * live UTS browser out.
+   */
+  beforePriorEnd?: (session: BrowserSession, reauth: boolean) => Promise<boolean>
 ): Promise<BrowserCallbackOutcome> {
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
@@ -711,6 +727,21 @@ export async function completeBrowserSignIn(
       ...(admission.userId === undefined ? {} : { userId: admission.userId }),
       setCookies: [clearTransaction],
     };
+  }
+
+  if (
+    beforePriorEnd !== undefined &&
+    !(await beforePriorEnd(session, reauthSubject !== undefined))
+  ) {
+    // Only the fresh handle ends; any predecessor session stays live. A reauth never reaches here.
+    const ended = await setup.client.endSession(handle);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'session_end_unavailable',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
+    }
+    return { kind: 'stage_refused', userId: admission.userId, setCookies: [clearTransaction] };
   }
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a

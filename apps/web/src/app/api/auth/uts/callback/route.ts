@@ -5,12 +5,11 @@ import {
   browserSessionSetup,
   clearedCookie,
   completeBrowserSignIn,
-  endBrowserSession,
   nextAuthSessionCookieWrite,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   readBrowserSignInStage,
-  utsPublicationAdmitsAccount,
+  utsCallbackMayPublish,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { runAfterResponse } from '@/lib/after-response';
@@ -186,7 +185,20 @@ export async function GET(request: NextRequest): Promise<Response> {
             : null,
     };
   };
-  const outcome = await completeBrowserSignIn(setup, request, undefined, reserve).catch(() => ({
+  const stage = await readBrowserSignInStage();
+  const outcome = await completeBrowserSignIn(
+    setup,
+    request,
+    undefined,
+    reserve,
+    async (session, reauth) => {
+      const account =
+        !reauth && stage.kind === 'internal'
+          ? ((await findUserById(session.subject)) ?? null)
+          : null;
+      return utsCallbackMayPublish(stage, account, reauth);
+    }
+  ).catch(() => ({
     kind: 'retry' as const,
     retryAfterSeconds: null,
     setCookies: [],
@@ -200,45 +212,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       const [credential] = cookieValues(outcome.setCookies[0] ?? null, setup.cookies.session);
       const generation = crypto.randomUUID();
       const priorHandles = outcome.priorHandlesToEnd ?? [];
-      // Stage 0's account gate (design §4.2): a non-internal identity is ended before any cookie is
-      // published and sent back to the sign-in page. No UTS cookie is set, so a NextAuth cookie the
-      // browser already had is untouched and nobody is signed out.
-      let endedByStage: Response | null = null;
-      const stage = await readBrowserSignInStage();
-      const stageAccount =
-        stage.kind === 'internal' ? ((await findUserById(outcome.userId)) ?? null) : null;
-      if (!(await utsPublicationAdmitsAccount(stage, stageAccount))) {
-        let endFailure: unknown = undefined;
-        if (credential !== undefined) {
-          try {
-            const ended = await endBrowserSession(setup, `${setup.cookies.session}=${credential}`);
-            if (ended.kind === 'retry') endFailure = ended.reason;
-          } catch (error) {
-            endFailure = error;
-          }
-        }
-        if (endFailure !== undefined) {
-          endedByStage = browserSessionResponse({
-            status: 503,
-            text: 'This browser could not confirm its sign-in.',
-          });
-        } else {
-          if (claim !== undefined) {
-            await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
-          }
-          await recordAuthEvent(audit, {
-            action: 'auth.sign_in',
-            outcome: 'failure',
-            method: 'uts',
-            failureReason: 'not_internal',
-          }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
-          endedByStage = browserSessionResponse({
-            status: 303,
-            location: `${setup.appOrigin}/users/sign_in`,
-          });
-        }
-      }
-      if (endedByStage !== null) return endedByStage;
       let setCookies: readonly string[] | null = null;
       try {
         if (claim && credential) {
@@ -292,6 +265,22 @@ export async function GET(request: NextRequest): Promise<Response> {
             ? [clearedCookie(setup, setup.cookies.session)]
             : []),
         ],
+      });
+    }
+    case 'stage_refused': {
+      if (claim !== undefined) {
+        await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+      }
+      await recordAuthEvent(audit, {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: 'uts',
+        failureReason: stage.kind === 'internal' ? 'not_internal' : 'stage_off',
+      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      return browserSessionResponse({
+        status: 303,
+        location: `${setup.appOrigin}/users/sign_in`,
+        setCookies: [...outcome.setCookies],
       });
     }
     case 'retry':

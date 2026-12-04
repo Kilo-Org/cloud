@@ -300,6 +300,37 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
+  test('a beforePriorEnd refusal ends only the fresh handle and leaves the prior session live', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    let seenReauth = false;
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      }),
+      // The callback's policy always admits a reauth; a false answer here proves the decision runs
+      // before the predecessor end, so a refusal can never sign the existing session out.
+      async (_session, reauth) => {
+        seenReauth = reauth;
+        return false;
+      }
+    );
+    expect(seenReauth).toBe(true);
+    expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
     const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');

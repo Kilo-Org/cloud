@@ -8,8 +8,11 @@ export const withKiloEditorCookie: MiddlewareFactory = (nextMiddleware: NextMidd
     const result = await nextMiddleware(request, nextFetchEvent);
     const source = request.nextUrl.searchParams.get('source');
     // The UTS start route answers HEAD/prefetch/Continue/refused starts with zero writes; an
-    // editor `source` query must not make it set a cookie on those state-free responses.
-    if (source && result && request.nextUrl.pathname !== '/api/auth/uts/start') {
+    // editor `source` query must not make it set a cookie on those state-free responses. Next's
+    // `skipTrailingSlashRedirect` lets the trailing-slash form reach the same handler.
+    const pathname = request.nextUrl.pathname;
+    const isUtsStart = pathname === '/api/auth/uts/start' || pathname === '/api/auth/uts/start/';
+    if (source && result && !isUtsStart) {
       // Wrap in NextResponse if needed so we can use the cookie API
       const response =
         result instanceof NextResponse ? result : NextResponse.next({ headers: result.headers });

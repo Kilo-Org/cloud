@@ -588,11 +588,21 @@ describe('BitbucketCodeReviewService.getPullRequest', () => {
 });
 
 describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
+  const pullRequestUrl = 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42';
   const commentsUrl =
     'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments?pagelen=50';
 
+  function summaryFetch(...responses: (() => Response)[]) {
+    const fetchMock = vi.fn<typeof fetch>();
+    fetchMock.mockResolvedValueOnce(jsonResponse(pullRequestPayload()));
+    for (const response of responses) {
+      fetchMock.mockResolvedValueOnce(response());
+    }
+    return fetchMock;
+  }
+
   it('returns the newest durable workspace-access-token summary without its body', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(
+    const fetchMock = summaryFetch(() =>
       jsonResponse(
         commentPage([
           commentPayload({
@@ -622,8 +632,10 @@ describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
     });
     expect(JSON.stringify(result)).not.toContain('Code Review Summary');
     expect(JSON.stringify(result)).not.toContain(accessToken);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, pullRequestUrl, expect.objectContaining({}));
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
       commentsUrl,
       expect.objectContaining({
         headers: {
@@ -636,17 +648,15 @@ describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
   });
 
   it('returns a null summary after a complete read with no candidate', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(
-          commentPage([
-            commentPayload({ id: 1, user: { kind: 'team_member' } }),
-            commentPayload({ id: 2, inline: { path: 'src/a.ts', to: 2 } }),
-            commentPayload({ id: 3, deleted: true }),
-          ])
-        )
-      );
+    const fetchMock = summaryFetch(() =>
+      jsonResponse(
+        commentPage([
+          commentPayload({ id: 1, user: { kind: 'team_member' } }),
+          commentPayload({ id: 2, inline: { path: 'src/a.ts', to: 2 } }),
+          commentPayload({ id: 3, deleted: true }),
+        ])
+      )
+    );
 
     await expect(
       service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
@@ -654,13 +664,9 @@ describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
   });
 
   it('returns a stale summary unchanged so the caller can attribute it to the attempt', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(
-          commentPage([commentPayload({ id: 9, updated_on: '2026-05-01T00:00:00.000Z' })])
-        )
-      );
+    const fetchMock = summaryFetch(() =>
+      jsonResponse(commentPage([commentPayload({ id: 9, updated_on: '2026-05-01T00:00:00.000Z' })]))
+    );
 
     await expect(
       service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
@@ -672,10 +678,10 @@ describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
 
   it('follows a bounded next link to a later comments page', async () => {
     const next = `${commentsUrl}&page=2`;
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse(commentPage([], next)))
-      .mockResolvedValueOnce(jsonResponse(commentPage([commentPayload({ id: 11 })])));
+    const fetchMock = summaryFetch(
+      () => jsonResponse(commentPage([], next)),
+      () => jsonResponse(commentPage([commentPayload({ id: 11 })]))
+    );
 
     await expect(
       service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
@@ -683,8 +689,100 @@ describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
       success: true,
       summary: { commentId: 11, updatedAt: '2026-06-24T13:30:45.123Z' },
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenNthCalledWith(2, next, expect.objectContaining({}));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenNthCalledWith(3, next, expect.objectContaining({}));
+  });
+
+  it('accepts a human comment without a kind and still finds the summary', async () => {
+    const fetchMock = summaryFetch(() =>
+      jsonResponse(
+        commentPage([
+          commentPayload({
+            id: 1,
+            user: { uuid: authorUuid, display_name: 'Human reviewer' },
+            content: { raw: 'A normal human comment' },
+          }),
+          commentPayload({ id: 6 }),
+        ])
+      )
+    );
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({
+      success: true,
+      summary: { commentId: 6, updatedAt: '2026-06-24T13:30:45.123Z' },
+    });
+  });
+
+  it('skips a human comment without a kind on an earlier page and reads the summary later', async () => {
+    const next = `${commentsUrl}&page=2`;
+    const fetchMock = summaryFetch(
+      () =>
+        jsonResponse(
+          commentPage(
+            [
+              commentPayload({
+                id: 1,
+                user: { uuid: authorUuid, display_name: 'Human reviewer' },
+                content: { raw: 'A normal human comment' },
+              }),
+            ],
+            next
+          )
+        ),
+      () => jsonResponse(commentPage([commentPayload({ id: 6 })]))
+    );
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({
+      success: true,
+      summary: { commentId: 6, updatedAt: '2026-06-24T13:30:45.123Z' },
+    });
+  });
+
+  it('answers unknown when a workspace-token comment has no body', async () => {
+    const fetchMock = summaryFetch(() =>
+      jsonResponse(commentPage([commentPayload({ id: 4, content: undefined })]))
+    );
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({ success: false, reason: 'temporarily_unavailable' });
+  });
+
+  it('answers unknown when a summary-shaped comment has no author', async () => {
+    const fetchMock = summaryFetch(() =>
+      jsonResponse(
+        commentPage([
+          commentPayload({ id: 4, user: undefined, content: { raw: '## Code Review Summary' } }),
+        ])
+      )
+    );
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({ success: false, reason: 'temporarily_unavailable' });
+  });
+
+  it('refuses a pull request whose repository UUID differs from the stored identity', async () => {
+    const mismatched = pullRequestPayload({
+      source: {
+        repository: pullRequestRepositoryPayload({
+          uuid: '{00000000-0000-4000-8000-000000000098}',
+        }),
+        branch: { name: 'feature/semantic-provider' },
+        commit: { hash: sourceSha },
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(mismatched));
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({ success: false, reason: 'repository_mismatch' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(pullRequestUrl, expect.objectContaining({}));
   });
 
   it.each([
@@ -730,13 +828,32 @@ describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
   ])(
     'answers unknown for $name and never claims a missing summary',
     async ({ response, reason }) => {
-      const fetchMock = vi.fn().mockResolvedValueOnce(response());
+      const fetchMock = summaryFetch(response);
 
       await expect(
         service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
       ).resolves.toEqual({ success: false, reason });
     }
   );
+
+  it('does not invalidate the integration when the comments read is rejected', async () => {
+    const fetchMock = summaryFetch(() => new Response(null, { status: 401 }));
+    const { codeReviewService, invalidateAuthorization } = service(fetchMock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(codeReviewService.getCodeReviewSummary(pullRequestTarget)).resolves.toEqual({
+        success: false,
+        reason: 'reconnect_required',
+      });
+      expect(invalidateAuthorization).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('bitbucket_code_review_summary_read_failure')
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   it('refuses a workspace that does not match the granted integration before any provider call', async () => {
     const fetchMock = vi.fn();

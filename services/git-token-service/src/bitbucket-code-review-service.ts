@@ -218,7 +218,12 @@ const BitbucketCommentPayloadSchema = z
       .passthrough()
       .optional(),
     user: z
-      .object({ kind: z.string().min(1).max(100) })
+      .object({
+        // Bitbucket's human-user object has no `kind`; only the app-user object
+        // carries the `workspace_access_token` kind. An absent kind is handled
+        // as an ambiguous author below, never as a parse failure.
+        kind: z.string().min(1).max(100).optional(),
+      })
       .passthrough()
       .optional(),
   })
@@ -516,26 +521,53 @@ function validateCommentNextLink(value: string, commentsEndpoint: string): strin
   return value;
 }
 
+type BitbucketSummaryCommentClassification = 'candidate' | 'not_candidate' | 'incomplete_candidate';
+
 /**
- * The durable summary is a non-deleted, top-level, non-inline comment authored
- * by the workspace access token account whose body carries the summary heading
- * or the legacy Bitbucket marker. This mirrors the CLI's own summary check, so
- * another author's heading comment never counts as publication evidence.
+ * Classify one comment against the CLI's durable-summary shape. A deleted,
+ * reply, inline or known other-author comment is a definite non-candidate and
+ * is skipped. A comment whose body could be the summary but whose author or
+ * body is missing is incomplete: it could be the summary, so the caller must
+ * answer `unknown` instead of recording a false `missing`. The workspace
+ * access token is the only author the CLI accepts; an absent kind is ambiguous
+ * because Bitbucket's human-user object carries no `kind`.
  */
-function isBitbucketReviewSummaryComment(
+function classifyBitbucketReviewSummaryComment(
   comment: z.infer<typeof BitbucketCommentPayloadSchema>
-): boolean {
-  if (comment.deleted === true) return false;
-  if (comment.parent !== undefined && comment.parent !== null) return false;
-  if (comment.inline !== undefined && comment.inline !== null) return false;
-  if (comment.user?.kind !== BITBUCKET_SUMMARY_AUTHOR_KIND) return false;
+): BitbucketSummaryCommentClassification {
+  if (comment.deleted === true) return 'not_candidate';
+  if (comment.parent !== undefined && comment.parent !== null) return 'not_candidate';
+  if (comment.inline !== undefined && comment.inline !== null) return 'not_candidate';
+
+  const kind = comment.user?.kind;
+  if (kind !== undefined && kind !== BITBUCKET_SUMMARY_AUTHOR_KIND) return 'not_candidate';
+
   const body = comment.content?.raw;
-  if (typeof body !== 'string') return false;
-  const trimmed = body.trimStart();
-  return (
-    trimmed.startsWith(BITBUCKET_SUMMARY_HEADING) ||
-    trimmed.includes(BITBUCKET_LEGACY_SUMMARY_MARKER)
-  );
+  const bodyMatches =
+    typeof body === 'string' &&
+    (body.trimStart().startsWith(BITBUCKET_SUMMARY_HEADING) ||
+      body.includes(BITBUCKET_LEGACY_SUMMARY_MARKER));
+
+  if (kind === BITBUCKET_SUMMARY_AUTHOR_KIND) {
+    if (typeof body !== 'string') return 'incomplete_candidate';
+    return bodyMatches ? 'candidate' : 'not_candidate';
+  }
+
+  // The author kind is absent: Bitbucket's human-user object has no kind, and
+  // a missing user could be the workspace account. Only a body that cannot be
+  // a summary is a safe skip.
+  if (typeof body !== 'string') return 'incomplete_candidate';
+  return bodyMatches ? 'incomplete_candidate' : 'not_candidate';
+}
+
+function providerFailureReason(
+  error: BitbucketCodeReviewProviderError,
+  notFoundReason?: 'pull_request_not_found'
+): BitbucketCodeReviewFailureReason {
+  if (error.code === 'authentication_rejected') return 'reconnect_required';
+  if (error.code === 'insufficient_permissions') return 'insufficient_permissions';
+  if (error.code === 'not_found' && notFoundReason) return notFoundReason;
+  return 'temporarily_unavailable';
 }
 
 function mapAuthorizationFailure(
@@ -640,6 +672,37 @@ export class BitbucketCodeReviewService {
   }
 
   /**
+   * Prove that the slug-based pull-request endpoint resolves to the exact
+   * repository UUID the review stored. The comments URL can only use slugs, so
+   * this check runs before any comment is read.
+   */
+  private async verifyPullRequestRepository(
+    target: BitbucketPullRequestRequest,
+    authorization: BitbucketWorkspaceAccessTokenAuthorization
+  ): Promise<{ success: true } | { success: false; reason: BitbucketCodeReviewFailureReason }> {
+    const repositorySlug = target.repositoryFullName.slice(target.workspaceSlug.length + 1);
+    const endpoint = `${BITBUCKET_API_PREFIX}/repositories/${encodeURIComponent(target.workspaceSlug)}/${encodeURIComponent(repositorySlug)}/pullrequests/${target.pullRequestId}`;
+
+    let payload: unknown;
+    try {
+      payload = await this.requestJson(endpoint, authorization.token);
+    } catch (error) {
+      return this.mapSummaryProviderFailure(error);
+    }
+
+    const pullRequest = BitbucketPullRequestPayloadSchema.safeParse(payload);
+    if (!pullRequest.success || pullRequest.data.id !== target.pullRequestId) {
+      return { success: false, reason: 'temporarily_unavailable' };
+    }
+    const source = normalizePullRequestSide(pullRequest.data.source, target);
+    const destination = normalizePullRequestSide(pullRequest.data.destination, target);
+    if (!source || !destination) {
+      return { success: false, reason: 'repository_mismatch' };
+    }
+    return { success: true };
+  }
+
+  /**
    * Read the durable Code Reviewer summary for one pull request. The scan is
    * complete or it fails: any unreadable page, malformed candidate timestamp or
    * bound overflow answers `temporarily_unavailable`, so the caller records
@@ -658,6 +721,15 @@ export class BitbucketCodeReviewService {
 
     const authorized = await this.authorizeWorkspace(parsed.data);
     if (!authorized.success) return authorized;
+
+    // The comments URL is slug-based. Prove the slug currently resolves to the
+    // exact repository UUID the review stored before reading any comment, so a
+    // repository replaced at the same slug can never serve this review.
+    const repositoryCheck = await this.verifyPullRequestRepository(
+      parsed.data,
+      authorized.workspace.authorization
+    );
+    if (!repositoryCheck.success) return repositoryCheck;
 
     const repositorySlug = parsed.data.repositoryFullName.slice(
       parsed.data.workspaceSlug.length + 1
@@ -683,7 +755,7 @@ export class BitbucketCodeReviewService {
           BITBUCKET_COMMENT_PAGE_MAX_BYTES
         );
       } catch (error) {
-        return this.mapProviderFailure(error, authorized.workspace.authorization);
+        return this.mapSummaryProviderFailure(error);
       }
 
       const commentsPage = BitbucketCommentPageSchema.safeParse(payload);
@@ -696,7 +768,11 @@ export class BitbucketCodeReviewService {
       for (const value of commentsPage.data.values) {
         const comment = BitbucketCommentPayloadSchema.safeParse(value);
         if (!comment.success) return { success: false, reason: 'temporarily_unavailable' };
-        if (!isBitbucketReviewSummaryComment(comment.data)) continue;
+        const classification = classifyBitbucketReviewSummaryComment(comment.data);
+        if (classification === 'not_candidate') continue;
+        if (classification === 'incomplete_candidate') {
+          return { success: false, reason: 'temporarily_unavailable' };
+        }
         if (comment.data.id === undefined || comment.data.updated_on === undefined) {
           return { success: false, reason: 'temporarily_unavailable' };
         }
@@ -1172,14 +1248,7 @@ export class BitbucketCodeReviewService {
     notFoundReason?: 'pull_request_not_found'
   ): Promise<{ success: false; reason: BitbucketCodeReviewFailureReason }> {
     if (!(error instanceof BitbucketCodeReviewProviderError)) throw error;
-    const mappedReason =
-      error.code === 'authentication_rejected'
-        ? 'reconnect_required'
-        : error.code === 'insufficient_permissions'
-          ? 'insufficient_permissions'
-          : error.code === 'not_found' && notFoundReason
-            ? notFoundReason
-            : 'temporarily_unavailable';
+    const mappedReason = providerFailureReason(error, notFoundReason);
     console.warn('[bitbucket-code-review] Provider failure', {
       providerErrorCode: error.code,
       providerStatus: error.status ?? null,
@@ -1190,12 +1259,30 @@ export class BitbucketCodeReviewService {
       await this.authorizationService.invalidateAuthorization(authorization, 'provider_rejected');
       return { success: false, reason: 'reconnect_required' };
     }
-    if (error.code === 'insufficient_permissions') {
-      return { success: false, reason: 'insufficient_permissions' };
-    }
-    if (error.code === 'not_found' && notFoundReason) {
-      return { success: false, reason: notFoundReason };
-    }
-    return { success: false, reason: 'temporarily_unavailable' };
+    return { success: false, reason: mappedReason };
+  }
+
+  /**
+   * A summary read is record-only: an authentication rejection must not
+   * invalidate the integration or fence its work grants, because that would
+   * disable later Bitbucket work from a verification the review does not
+   * depend on. The failure still gets its own stable, countable event.
+   */
+  private mapSummaryProviderFailure(error: unknown): {
+    success: false;
+    reason: BitbucketCodeReviewFailureReason;
+  } {
+    if (!(error instanceof BitbucketCodeReviewProviderError)) throw error;
+    const mappedReason = providerFailureReason(error);
+    console.warn(
+      JSON.stringify({
+        event: 'bitbucket_code_review_summary_read_failure',
+        providerErrorCode: error.code,
+        providerStatus: error.status ?? null,
+        mappedReason,
+        providerTransportFailure: error.transportFailure ?? null,
+      })
+    );
+    return { success: false, reason: mappedReason };
   }
 }

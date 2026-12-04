@@ -5202,6 +5202,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
   describe('publication recording', () => {
     const attemptId = '00000000-0000-0000-0000-000000000101';
+    const flushBackgroundTasks = () => new Promise(resolve => setImmediate(resolve));
 
     const makeKiloReview = (overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCodeReview =>
       makeReview({
@@ -5229,6 +5230,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         repo_full_name: 'acme/widgets',
         pr_number: 42,
         check_run_id: null,
+        provider_repository_id: '00000000-0000-4000-8000-000000000099',
         ...overrides,
       });
 
@@ -5583,6 +5585,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
 
       expect(response.status).toBe(200);
       expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledWith({
@@ -5618,6 +5621,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({ kind: 'missing' });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
 
       expect(response.status).toBe(200);
       expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
@@ -5657,6 +5661,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
 
       expect(response.status).toBe(200);
       expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
@@ -5680,6 +5685,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
 
       await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
 
       mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview({ status: 'completed' }));
       mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
@@ -5692,6 +5698,31 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(response.status).toBe(200);
       expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledTimes(1);
       expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('acknowledges and dispatches while a stalled Bitbucket summary read is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockGetBotUserId.mockResolvedValue('bitbucket-review-bot');
+      let resolveVerification!: (value: unknown) => void;
+      mockVerifyBitbucketReviewSummaryForCompletion.mockReturnValue(
+        new Promise(resolve => {
+          resolveVerification = resolve;
+        })
+      );
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+
+      resolveVerification({ kind: 'published', commentId: 7 });
+      await flushBackgroundTasks();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
     });
 
     it('still runs provider effects then returns 500 when the publication write fails', async () => {

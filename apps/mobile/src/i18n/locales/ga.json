@@ -5454,7 +5454,6 @@
     "inputDescription": "Scanann sé gach ionchur le Enkrypt AI, lena n-áirítear torthaí uirlisí. Nuair nach bhfuil Enkrypt ar fáil, seoltar iarratais gan scanadh seachas iad a dhiúltú.",
     "outputTitle": "Ráillí cosanta aschuir",
     "outputDescription": "Scanann sé freagraí le Enkrypt AI sula bhfaigheann comhaltaí iad. Tá sé as mura gcuireann tú ar siúl é.",
-    "outputUnavailable": "Níor chumasaigh Kilo scanadh aschuir don eagraíocht seo, mar sin ní dhéantar freagraí a sheiceáil agus níl aon rud le socrú anseo. Déan teagmháil le {{supportEmail}} chun é a iarraidh.",
     "detectorsHint": "Diúltaíonn Bloc d’iarratas atá marcáilte. Ní dhéanann Logáil amháin ach é a thaifeadadh gan moill a chur ar an iarratas.",
     "detectorsHintOutput": "Diúltaíonn Bloc d’fhreagra atá marcáilte. Ní dhéanann Logáil amháin ach é a thaifeadadh gan moill a chur ar an bhfreagra.",
     "choiceLog": "Logáil amháin",

@@ -5084,7 +5084,6 @@
     "inputDescription": "使用 Enkrypt AI 扫描每个输入，包括工具结果。当 Enkrypt 不可用时，请求不会被拒绝，而是在未经扫描的情况下发送。",
     "outputTitle": "输出护栏",
     "outputDescription": "在成员收到响应之前，使用 Enkrypt AI 扫描响应。除非你将其开启，否则处于关闭状态。",
-    "outputUnavailable": "Kilo 尚未为这个组织启用输出扫描，因此响应不会被检查，这里也没有可设置的内容。如需申请启用，请联系 {{supportEmail}}。",
     "detectorsHint": "阻止会拒绝被标记的请求。仅记录会将其记录下来，但不会延迟请求。",
     "detectorsHintOutput": "阻止会让被标记的响应失败。仅记录会将其记录下来，但不会延迟响应。",
     "choiceLog": "仅记录",

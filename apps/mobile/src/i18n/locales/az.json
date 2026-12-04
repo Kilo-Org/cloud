@@ -5172,7 +5172,6 @@
     "inputDescription": "Alət nəticələri daxil olmaqla hər girişi Enkrypt AI ilə yoxlayır. Enkrypt əlçatan olmadıqda sorğular rədd edilmək əvəzinə yoxlanılmadan göndərilir.",
     "outputTitle": "Çıxış üçün qoruyucu qaydalar",
     "outputDescription": "Cavabları üzvlərə çatmazdan əvvəl Enkrypt AI ilə yoxlayır. Siz aktivləşdirməyincə söndürülüdür.",
-    "outputUnavailable": "Kilo bu təşkilat üçün çıxış yoxlamasını aktivləşdirməyib, ona görə cavablar yoxlanmır və burada qurulacaq heç nə yoxdur. Bunu istəmək üçün {{supportEmail}} ilə əlaqə saxlayın.",
     "detectorsHint": "\"Blokla\" işarələnmiş sorğunu rədd edir. \"Yalnız qeydə al\" sorğunu ləngitmədən onu sadəcə qeydə alır.",
     "detectorsHintOutput": "\"Blokla\" işarələnmiş cavabı uğursuz edir. \"Yalnız qeydə al\" cavabı ləngitmədən onu sadəcə qeydə alır.",
     "choiceLog": "Yalnız qeydə al",

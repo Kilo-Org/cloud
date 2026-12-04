@@ -5088,7 +5088,6 @@
     "inputDescription": "Memindai setiap masukan dengan Enkrypt AI, termasuk hasil alat. Saat Enkrypt tidak tersedia, permintaan dikirim tanpa dipindai alih-alih ditolak.",
     "outputTitle": "Pagar pengaman keluaran",
     "outputDescription": "Memindai respons dengan Enkrypt AI sebelum anggota menerimanya. Nonaktif kecuali Anda mengaktifkannya.",
-    "outputUnavailable": "Kilo belum mengaktifkan pemindaian keluaran untuk organisasi ini, jadi respons tidak diperiksa dan tidak ada yang perlu diatur di sini. Hubungi {{supportEmail}} untuk memintanya.",
     "detectorsHint": "Blokir menolak permintaan yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda permintaan.",
     "detectorsHintOutput": "Blokir menggagalkan respons yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda respons.",
     "choiceLog": "Catat saja",

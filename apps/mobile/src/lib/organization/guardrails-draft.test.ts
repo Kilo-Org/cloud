@@ -102,21 +102,19 @@ describe('draft round trip', () => {
         injection_attack: a.detectors.injection_attack,
       },
     };
-    expect(configKey(a, true)).toBe(configKey(reordered, true));
+    expect(configKey(a)).toBe(configKey(reordered));
     const changed: OrgGuardrailsConfig = {
       ...reordered,
       output: { ...reordered.output, enabled: true },
     };
-    expect(configKey(a, true)).not.toBe(configKey(changed, true));
-    // Output guardrails are left out where they are unavailable.
-    expect(configKey(a, false)).toBe(configKey(changed, false));
+    expect(configKey(a)).not.toBe(configKey(changed));
   });
 
   it('reports a dirty draft only while it differs from the baseline', () => {
     const baseline = toDraft(config());
-    expect(draftsEqual(baseline, toDraft(config()), true)).toBe(true);
+    expect(draftsEqual(baseline, toDraft(config()))).toBe(true);
     const changed = { ...baseline, inputEnabled: true };
-    expect(draftsEqual(changed, baseline, true)).toBe(false);
+    expect(draftsEqual(changed, baseline)).toBe(false);
   });
 
   it('treats a detector action change as an edit, on both guards', () => {
@@ -131,11 +129,11 @@ describe('draft round trip', () => {
 
     const blockedInput = structuredClone(baseline);
     blockedInput.detectors.pii.action = 'block';
-    expect(draftsEqual(blockedInput, baseline, true)).toBe(false);
+    expect(draftsEqual(blockedInput, baseline)).toBe(false);
 
     const blockedOutput = structuredClone(baseline);
     blockedOutput.outputDetectors.keyword_detector.action = 'block';
-    expect(draftsEqual(blockedOutput, baseline, true)).toBe(false);
+    expect(draftsEqual(blockedOutput, baseline)).toBe(false);
   });
 });
 
@@ -186,25 +184,21 @@ describe('applyKiloDefaultPreset', () => {
 
 describe('guardrailsIssues', () => {
   it('requires a detector while the input guardrail is on', () => {
-    expect(guardrailsIssues(toDraft(config()), true)).toEqual([]);
-    expect(guardrailsIssues(toDraft(config({ enabled: true })), true)).toEqual([
-      'inputDetectorRequired',
-    ]);
+    expect(guardrailsIssues(toDraft(config()))).toEqual([]);
+    expect(guardrailsIssues(toDraft(config({ enabled: true })))).toEqual(['inputDetectorRequired']);
     // Only the two gateway-enforced input detectors satisfy the rule.
     const piiOnly = config({ enabled: true });
     piiOnly.detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
-    expect(guardrailsIssues(toDraft(piiOnly), true)).toEqual(['inputDetectorRequired']);
+    expect(guardrailsIssues(toDraft(piiOnly))).toEqual(['inputDetectorRequired']);
     const injection = config({ enabled: true });
     injection.detectors.injection_attack = { enabled: true, action: 'log' };
-    expect(guardrailsIssues(toDraft(injection), true)).toEqual([]);
+    expect(guardrailsIssues(toDraft(injection))).toEqual([]);
   });
 
   it('requires an output detector while the output guardrail is on', () => {
     const saved = config();
     saved.output.enabled = true;
-    expect(guardrailsIssues(toDraft(saved), true)).toEqual(['outputDetectorRequired']);
-    // The output guardrail is not saved where its UI is unavailable.
-    expect(guardrailsIssues(toDraft(saved), false)).toEqual([]);
+    expect(guardrailsIssues(toDraft(saved))).toEqual(['outputDetectorRequired']);
   });
 
   it('rejects a rule with no text, a bad id, or more rules than the cap', () => {
@@ -215,18 +209,18 @@ describe('guardrailsIssues', () => {
       action: 'log',
       rules: [rule({ text: '  ' })],
     };
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('ruleTextRequired');
+    expect(guardrailsIssues(toDraft(saved))).toContain('ruleTextRequired');
 
     saved.detectors.policy_violation.rules = [rule({ text: 'No PII', id: 'bad id' })];
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('ruleIdInvalid');
+    expect(guardrailsIssues(toDraft(saved))).toContain('ruleIdInvalid');
 
     saved.detectors.policy_violation.rules = [rule({ text: 'No PII', id: ' ' })];
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('ruleIdRequired');
+    expect(guardrailsIssues(toDraft(saved))).toContain('ruleIdRequired');
 
     saved.detectors.policy_violation.rules = Array.from({ length: 6 }, (_unused, index) =>
       rule({ id: `rule-${index}`, text: 'No PII' })
     );
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('rulesTooMany');
+    expect(guardrailsIssues(toDraft(saved))).toContain('rulesTooMany');
   });
 
   it('rejects an output keyword past the server’s per-entry cap', () => {
@@ -236,7 +230,7 @@ describe('guardrailsIssues', () => {
       action: 'block',
       banned_keywords: ['x'.repeat(101)],
     };
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('keywordTooLong');
+    expect(guardrailsIssues(toDraft(saved))).toContain('keywordTooLong');
   });
 
   it('accepts a maximal keyword list of distinct entries at both caps', () => {
@@ -251,7 +245,7 @@ describe('guardrailsIssues', () => {
       ),
     };
     const draft = toDraft(saved);
-    expect(guardrailsIssues(draft, true)).toEqual([]);
+    expect(guardrailsIssues(draft)).toEqual([]);
   });
 
   it('rejects a detector list past its cap, a duplicate rule id, and an empty entity list', () => {
@@ -266,7 +260,7 @@ describe('guardrailsIssues', () => {
       action: 'block',
       topic: Array.from({ length: 51 }, (_unused, index) => `topic-${index}`),
     };
-    const issues = guardrailsIssues(toDraft(saved), true);
+    const issues = guardrailsIssues(toDraft(saved));
     expect(issues).toContain('keywordsTooMany');
     expect(issues).toContain('topicsTooMany');
 
@@ -276,10 +270,10 @@ describe('guardrailsIssues', () => {
       action: 'log',
       rules: [rule({ id: 'rule-1', text: 'No PII' }), rule({ id: 'rule-1', text: 'No PII' })],
     };
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('ruleIdDuplicate');
+    expect(guardrailsIssues(toDraft(saved))).toContain('ruleIdDuplicate');
 
     saved.detectors.pii = { enabled: true, action: 'block', entities: [] };
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('piiEntityRequired');
+    expect(guardrailsIssues(toDraft(saved))).toContain('piiEntityRequired');
   });
 
   it('requires the list and the policy text a turned-on detector saves', () => {
@@ -293,7 +287,7 @@ describe('guardrailsIssues', () => {
       format: 'policy_text',
       policy_text: '   ',
     };
-    const issues = guardrailsIssues(toDraft(saved), true);
+    const issues = guardrailsIssues(toDraft(saved));
     expect(issues).toContain('keywordRequired');
     expect(issues).toContain('topicRequired');
     expect(issues).toContain('policyTextRequired');
@@ -303,15 +297,14 @@ describe('guardrailsIssues', () => {
       format: 'rules',
       rules: [],
     };
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('ruleRequired');
+    expect(guardrailsIssues(toDraft(saved))).toContain('ruleRequired');
   });
 });
 
 describe('buildUpdateInput', () => {
-  it('leaves output guardrails out where they are unavailable', () => {
+  it('always includes the output guardrail', () => {
     const draft = toDraft(config());
-    expect('output' in buildUpdateInput(draft, true)).toBe(true);
-    expect('output' in buildUpdateInput(draft, false)).toBe(false);
+    expect(buildUpdateInput(draft).output).toEqual(fromDraft(draft).output);
   });
 });
 
@@ -344,7 +337,7 @@ describe('isGuardrailsFormDraft', () => {
   it('accepts a draft that breaks a policy limit, which Save reports instead', () => {
     const saved = config();
     saved.detectors.pii = { enabled: true, action: 'block', entities: [] };
-    expect(guardrailsIssues(toDraft(saved), true)).toContain('piiEntityRequired');
+    expect(guardrailsIssues(toDraft(saved))).toContain('piiEntityRequired');
     expect(isGuardrailsFormDraft(toDraft(saved))).toBe(true);
   });
 

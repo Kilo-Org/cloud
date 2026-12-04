@@ -5360,7 +5360,6 @@
     "inputDescription": "Analisa cada entrada com a Enkrypt AI, incluindo os resultados das ferramentas. Quando a Enkrypt AI não está disponível, os pedidos são enviados sem análise em vez de rejeitados.",
     "outputTitle": "Proteções de saída",
     "outputDescription": "Analisa as respostas com a Enkrypt AI antes de os membros as receberem. Desativadas, a menos que as ative.",
-    "outputUnavailable": "O Kilo não ativou a análise de saída para esta organização, por isso as respostas não são verificadas e não há nada para configurar aqui. Contacte {{supportEmail}} para o pedir.",
     "detectorsHint": "Bloquear rejeita um pedido sinalizado. A opção Registar apenas regista-o sem atrasar o pedido.",
     "detectorsHintOutput": "Bloquear faz falhar uma resposta sinalizada. A opção Registar apenas regista-a sem atrasar a resposta.",
     "choiceLog": "Registar apenas",

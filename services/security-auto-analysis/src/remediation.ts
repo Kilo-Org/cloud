@@ -49,6 +49,7 @@ import {
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  productionWebInternalAuth,
   webInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
@@ -2443,8 +2444,10 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
     const backendUrl = params.env.KILOCODE_BACKEND_BASE_URL;
     if (!backendUrl) return;
     // A push is best effort; without a credential it is dropped like any other failed push.
+    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the lifecycle token or the
+    // internal secret.
     const credential = await webInternalCredential(
-      params.env,
+      productionWebInternalAuth(params.env, params.env.ENVIRONMENT === 'production'),
       STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
       {
         header: 'X-Internal-Secret',

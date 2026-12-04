@@ -44,6 +44,7 @@ import {
 } from '@kilocode/sts-contracts';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const MINT_URL = `${STS_ISSUERS.production}/v1/token`;
 const nativeFetch = globalThis.fetch;
 // Every client here calls `fetch` with a string URL.
@@ -87,12 +88,12 @@ type WebClients = {
 };
 
 /** Fresh modules, so each test starts with a cold token client and installs its own sender. */
-async function loadWeb(): Promise<WebClients> {
+async function loadWeb(runtime: Record<string, string> = PRODUCTION): Promise<WebClients> {
   jest.resetModules();
   const { installAutoRoutingSender } =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-sender');
   const { createWebAutoRoutingSender } = await import('./auto-routing-sender');
-  installAutoRoutingSender(createWebAutoRoutingSender(PRODUCTION));
+  installAutoRoutingSender(createWebAutoRoutingSender(runtime));
   const admin = await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client');
   const benchmark =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client');
@@ -195,28 +196,21 @@ afterEach(() => {
 });
 
 describe.each(EDGES)('the web sender on $name', edge => {
-  it('sends the internal secret and mints nothing while the switch is unset', async () => {
-    const clients = await loadWeb();
-    await edge.call(clients);
+  it.each([undefined, 'legacy', 'STS', 'dual'])(
+    'mints one token in production whatever the switch says (%j)',
+    async value => {
+      mockSwitches[edge.variable] = value;
+      const clients = await loadWeb();
+      await edge.call(clients);
 
-    expect(mintCalls()).toHaveLength(0);
-    expect(workerCalls()).toHaveLength(1);
-    expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
-    expect(sentAuthorization()).toBe('Bearer legacy-internal-secret');
-  });
-
-  it('sends exactly one STS token of the route scope, and no secret, under sts', async () => {
-    mockSwitches[edge.variable] = 'sts';
-    const clients = await loadWeb();
-    await edge.call(clients);
-
-    expect(mintCalls()).toHaveLength(1);
-    expect(JSON.parse(mintCalls()[0]?.[1]?.body as string)).toEqual({ tokens: [edge.request] });
-    expect(workerCalls()).toHaveLength(1);
-    expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
-    expect(sentAuthorization()).toBe('Bearer minted-token-1');
-    expect(workerCalls()[0]?.[1]?.redirect).toBe('error');
-  });
+      expect(mintCalls()).toHaveLength(1);
+      expect(JSON.parse(mintCalls()[0]?.[1]?.body as string)).toEqual({ tokens: [edge.request] });
+      expect(workerCalls()).toHaveLength(1);
+      expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
+      expect(sentAuthorization()).toBe('Bearer minted-token-1');
+      expect(workerCalls()[0]?.[1]?.redirect).toBe('error');
+    }
+  );
 
   it('holds the token: two calls, one mint', async () => {
     mockSwitches[edge.variable] = 'sts';
@@ -229,14 +223,6 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(sentAuthorization(1)).toBe('Bearer minted-token-1');
   });
 
-  it.each(['STS', 'dual', 'true'])('sends nothing for the switch value %j', async value => {
-    mockSwitches[edge.variable] = value;
-    const clients = await loadWeb();
-
-    await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it('sends nothing, and never the secret, when STS refuses the token', async () => {
     mockSwitches[edge.variable] = 'sts';
     mintAnswer = 'deny';
@@ -246,12 +232,33 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(mintCalls()).toHaveLength(1);
     expect(workerCalls()).toHaveLength(0);
   });
+
+  it('keeps the legacy secret outside production while the switch is unset', async () => {
+    const clients = await loadWeb(PREVIEW);
+    await edge.call(clients);
+
+    expect(mintCalls()).toHaveLength(0);
+    expect(workerCalls()).toHaveLength(1);
+    expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
+    expect(sentAuthorization()).toBe('Bearer legacy-internal-secret');
+  });
+
+  it.each(['STS', 'dual', 'true'])(
+    'sends nothing outside production for the switch value %j',
+    async value => {
+      mockSwitches[edge.variable] = value;
+      const clients = await loadWeb(PREVIEW);
+
+      await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('the web sender', () => {
   it('never reads the gateway routing-table switch', async () => {
     mockSwitches.GATEWAY_ROUTING_TABLES_SENDER_AUTH = 'sts';
-    const clients = await loadWeb();
+    const clients = await loadWeb(PREVIEW);
     await clients.routingTable();
 
     expect(mintCalls()).toHaveLength(0);
@@ -291,7 +298,7 @@ describe('the web sender', () => {
 
   it('logs a refused switch once, not on every request', async () => {
     mockSwitches.AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH = 'STS';
-    const clients = await loadWeb();
+    const clients = await loadWeb(PREVIEW);
 
     await expect(clients.benchmarkRead()).resolves.toMatchObject({ status: 500 });
     await expect(clients.benchmarkWrite()).resolves.toMatchObject({ status: 500 });

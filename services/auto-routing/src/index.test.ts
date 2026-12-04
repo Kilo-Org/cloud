@@ -138,6 +138,21 @@ const env = {
           missing: analyticsToken === undefined ? ['O11Y_CF_AE_API_TOKEN'] : [],
         };
       },
+      // The production deployment pins STS on the outbound web and benchmark senders, so the
+      // suite's fixture issues each requested token instead of relying on the shared secret.
+      async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+        return {
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued' as const,
+            audience,
+            scope,
+            token: `sts-${scope}`,
+            jti: `jti-${scope}`,
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        };
+      },
     };
   },
   HYPERDRIVE: {
@@ -1956,9 +1971,9 @@ describe('auto routing worker', () => {
       expect(JSON.parse(body)).toEqual(
         toUsageRecordWireBody(UsageRecordRequestSchema.parse(usage))
       );
-      expect(mockedFetch.mock.calls[0]?.[1]?.headers).toMatchObject({
-        'x-internal-api-key': 'classifier-token',
-      });
+      const headers = new Headers(mockedFetch.mock.calls[0]?.[1]?.headers);
+      expect(headers.get('authorization')).toBe('Bearer sts-web:usage.classifier.record');
+      expect(headers.has('x-internal-api-key')).toBe(false);
     }
   );
 

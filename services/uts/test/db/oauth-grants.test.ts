@@ -753,23 +753,24 @@ describe('first-party refresh', () => {
       ...overrides,
     });
 
-  it.each([true, false])('omits retired scopes when a stored grant refreshes (profile kept: %s)', async keepProfile => {
+  it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
     const accountId = await insertAccount(owner);
     const grantId = randomUUID();
     const refreshToken = firstPartyRefreshToken(grantId, token());
     const key = await generateKeyPair('EdDSA', { extractable: true });
     const jwk = await exportJWK(key.publicKey);
     const jkt = Buffer.from(await calculateJwkThumbprint(jwk), 'base64url');
-    const scopes = keepProfile ? ['uts:probe.read', KILO_API_PROFILE_READ_SCOPE] : ['uts:probe.read'];
+    const scopes = keepProfile
+      ? [KILO_API_PROFILE_READ_SCOPE, 'uts:probe.read']
+      : ['uts:probe.read'];
     const code = await issueFirstPartyCode(
       accountId,
       { client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt } },
       scopes
     );
-    const seeded = await grants.exchangeCode(exchangeInput({ ...code, jkt }, {
-      grantId,
-      refreshTokenHash: sha256(refreshToken),
-    }));
+    const seeded = await grants.exchangeCode(
+      exchangeInput({ ...code, jkt }, { grantId, refreshTokenHash: sha256(refreshToken) })
+    );
     expect(seeded).toMatchObject({ outcome: 'issued', scopes });
 
     const endpoint = `${UTS_ENDPOINTS.development.issuer}/token`;
@@ -832,7 +833,11 @@ describe('first-party refresh', () => {
     const { payload } = await jwtVerify(body.access_token, signingKey.publicKey, {
       audience: 'kilo-api',
     });
-    expect(payload).toMatchObject({ scope: KILO_API_PROFILE_READ_SCOPE, sub: accountId, sid: grantId });
+    expect(payload).toMatchObject({
+      scope: KILO_API_PROFILE_READ_SCOPE,
+      sub: accountId,
+      sid: grantId,
+    });
     const audit = z.object({ scopes: z.array(z.string()), tokenRefs: z.array(z.string()) });
     const issued = audit.parse((await auditRows(accountId)).at(-1)?.event.data.attributes);
     expect(payload.jti).toBe(issued.tokenRefs[issued.scopes.indexOf(KILO_API_PROFILE_READ_SCOPE)]);

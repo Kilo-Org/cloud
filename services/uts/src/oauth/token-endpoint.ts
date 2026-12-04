@@ -342,7 +342,7 @@ async function observeMint(
   }
 }
 
-function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted {
+function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted | null {
   const firstRetired = minted.scopes.findIndex(scope => registry(scope) === null);
   if (firstRetired === -1) return minted;
 
@@ -354,7 +354,7 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
     scopes.push(scope);
     tokenIds.push(minted.tokenIds[index]);
   }
-  return { ...minted, scopes, tokenIds };
+  return scopes.length === 0 ? null : { ...minted, scopes, tokenIds };
 }
 
 /** Signs the minted tokens and answers the token response. */
@@ -368,7 +368,7 @@ export async function completeMint(
 ): Promise<Response> {
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
   const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
-  if (current.scopes.length === 0) return oauthError('invalid_scope', 400, 'no registered scopes remain');
+  if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
   const signed = await signMinted(deps, client, grantId, current);
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {

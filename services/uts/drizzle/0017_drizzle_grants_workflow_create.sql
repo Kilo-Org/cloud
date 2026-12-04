@@ -64,4 +64,3 @@ GRANT INSERT (id, account_id, purpose, requesting_workload, client_id, allowed_s
   ON uts.workflow_grants TO uts_app;
 GRANT INSERT (grant_id, environment, kind, audience, target, principal, sso_connection_id,
   sso_organization_id, parent_grant_id, derivation_scope) ON uts.work_sources TO uts_app;
-GRANT INSERT (jkt, jti, expires_at) ON uts.dpop_proofs TO uts_app;

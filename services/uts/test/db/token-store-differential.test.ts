@@ -97,7 +97,7 @@ async function capture(db: TestDatabase, arm: 'legacy' | 'drizzle', t: Date) {
   })();
   if (!botId) throw new Error('bot success fixture did not create');
   await owner.query(`UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = $1 WHERE id = $2`, [t, botId]);
-  const botAction = { environment, accountId: subject, grantId, orgId, keyId: botId };
+  const botAction = { environment, accountId: subject, grantId, orgId, keyId: botId } as const;
   const kept = arm === 'drizzle' ? await account.keepBotKey(botAction) : (
     await login.query<{ outcome: string }>('SELECT outcome FROM uts.keep_bot_key($1,$2,$3,$4,$5)',
       [environment, subject, grantId, orgId, botId])

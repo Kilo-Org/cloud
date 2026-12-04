@@ -104,7 +104,7 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   let source: typeof authorizationCodes.$inferSelect | undefined;
   if (selected) {
     [source] = await tx.select().from(authorizationCodes).where(and(key, selected))
-      .for('update', { noWait: binding.kind !== 'third_party' });
+      .for('update', binding.kind === 'third_party' ? undefined : { noWait: true });
     if (source) {
       if (binding.kind === 'third_party') {
         const proof = source.browserSessionId !== null && source.orgId !== null

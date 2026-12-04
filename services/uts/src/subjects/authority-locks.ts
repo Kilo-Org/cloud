@@ -35,6 +35,6 @@ export function lockAccount(tx: UtsDb, id: string, mode: RowLockMode) {
 }
 
 export function lockMembership(tx: UtsDb, orgId: string, accountId: string, mode: RowLockMode) {
-  return tx.select({ accountId: orgMemberships.accountId }).from(orgMemberships)
+  return tx.select({ status: orgMemberships.status, role: orgMemberships.role }).from(orgMemberships)
     .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId))).for(mode);
 }

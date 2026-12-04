@@ -1,6 +1,5 @@
 SET LOCAL ROLE uts_owner;
 
-GRANT SELECT (org_id, state) ON uts.web_organization_authority_holds TO uts_app;
 GRANT SELECT (environment, generation), UPDATE (generation)
   ON uts.runtime_delegation_pepper_generations TO uts_app;
 GRANT SELECT (kid) ON uts.runtime_delegation_revoked_keys TO uts_app;

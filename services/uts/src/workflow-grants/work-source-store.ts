@@ -6,6 +6,7 @@ import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources as sources } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
 import { organizationAuthorityUnheld } from '../subjects/selected-sso';
 import { createWorkflowGrant, lockWorkflowAuthorizer, readWorkflowAuthorizer, type CreateWorkflowGrantResult, type WorkflowGrantInput } from './store';
 
@@ -311,15 +312,28 @@ export async function revokeGitForgeGrant(
   grantId: string,
   scope: string
 ) {
-  return withIdentityStore(connectionString, context, async store => {
-    const result = await store.maybeOne(
-      {
-        text: 'SELECT * FROM uts.revoke_git_forge_grant($1, $2, $3)',
-        values: [environment, grantId, scope],
-      },
-      Revoked
-    );
-    if (result === null) throw new Error('Git forge retirement returned no row');
-    return result;
-  });
+  return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
+    const id = grantId.toLowerCase();
+    const where = eq(workflowGrants.id, id);
+    const [grant] = await tx.select({
+      accountId: workflowGrants.accountId,
+      status: workflowGrants.status,
+      purpose: workflowGrants.purpose,
+      requestingWorkload: workflowGrants.requestingWorkload,
+      scopes: workflowGrants.allowedScopes,
+    }).from(workflowGrants).where(where).for('update');
+    if (grant && (grant.purpose !== 'git-forge' || grant.requestingWorkload !== 'web' ||
+      scope !== 'git-token-service:github-user-authorizations.read' ||
+      grant.scopes.length !== 1 || grant.scopes[0] !== scope)) {
+      return { outcome: 'not_found' as const, feed_entries: [] };
+    }
+    if (grant?.status === 'active') {
+      await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` }).where(where);
+      await writeAuditEvent(tx, {
+        environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002, activityId: 2,
+        outcome: 'success', accountId: grant.accountId, attributes: { grantId: id, requestingWorkload: 'web' },
+      });
+    }
+    return { outcome: 'revoked' as const, feed_entries: await liveFeedEntries(tx, 'workflow_grant', id) };
+  }));
 }

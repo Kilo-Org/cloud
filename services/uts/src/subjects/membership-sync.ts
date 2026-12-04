@@ -97,7 +97,7 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
     .from(r).where(eq(r.operationId, operationId));
   if (absent) {
     if (absent.subject !== subject || !absent.matches) rejectAuthorityEffect('22023');
-    return { outcome: 'no_subject', feedEntries: [] } as const;
+    return { outcome: 'no_subject' as const, feedEntries: [] };
   }
   const kind = 'membership';
   const effect = await beginAuthorityEffect(tx, {

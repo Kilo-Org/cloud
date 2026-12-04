@@ -1,8 +1,8 @@
 SET LOCAL ROLE uts_owner;
 
-GRANT SELECT (id, deadline), UPDATE (id), DELETE ON uts.runtime_delegations TO uts_app;
+GRANT UPDATE (id) ON uts.runtime_delegations TO uts_app;
 GRANT DELETE ON uts.bot_runtime_delegations TO uts_app;
-GRANT SELECT (environment, id, expires_at), UPDATE (id), DELETE ON uts.bot_runtime_stops TO uts_app;
+GRANT UPDATE (id), DELETE ON uts.bot_runtime_stops TO uts_app;
 
 CREATE TRIGGER runtime_lease_id_read_only
 BEFORE UPDATE OF id ON uts.runtime_delegations

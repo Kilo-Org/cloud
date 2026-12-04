@@ -1,14 +1,11 @@
-import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
-import { auditClientId, writeAuditEvent } from '../audit/write';
-import { IdentityStoreError, type UtsDb } from '../db/client';
-import {
-  accounts, authorityHolds, deviceSessions, orgMemberships, refreshGrants, revocations,
-  runtimeDelegationRevokedKeys as revokedKeys, ssoConnections, webOrganizationAuthorityHolds,
-} from '../db/schema';
-import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
+import type { UtsDb } from '../db/client';
+import { accounts, deviceSessions, refreshGrants, revocations, runtimeDelegationRevokedKeys as revokedKeys } from '../db/schema';
+import type { DelegatedExchangeInput } from '../grants/store';
+import { selectedOrgSsoIsCurrent } from '../subjects/selected-sso';
 
-type Exchange = Omit<DelegatedExchangeInput, 'subjectIssuedAt' | 'clientKind'> & { subjectIssuedAt: string };
+type Exchange = DelegatedExchangeInput;
 type GrantAuthority = {
   boundOrg: string | null;
   live: boolean;
@@ -64,79 +61,8 @@ export async function selectedOrgCurrent(
   grant: GrantAuthority | undefined
 ) {
   if (clientId !== 'kilo-extension' || orgId === null) return true;
-  if (grant === undefined || grant.boundOrg !== orgId || grant.connection === null ||
-      grant.organization === null || grant.activation === null) return false;
-  const { rows: [lock] } = await tx.execute<{ available: boolean }>(sql`
-    select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${accountId}, 0))
-      and pg_try_advisory_xact_lock_shared(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))
-      and not exists (select 1 from ${authorityHolds} where ${authorityHolds.subject} = ${accountId} and ${authorityHolds.state} = 'prepared')
-      and not exists (select 1 from ${webOrganizationAuthorityHolds}
-        where ${webOrganizationAuthorityHolds.orgId} = ${orgId} and ${webOrganizationAuthorityHolds.state} = 'prepared') as available
-  `);
-  if (!lock.available) throw new IdentityStoreError('retryable', {
-    sqlState: '40001', constraint: undefined, table: undefined, systemCode: undefined,
-  });
-  const [current] = await tx.select({ id: ssoConnections.id }).from(ssoConnections)
-    .innerJoin(orgMemberships, eq(orgMemberships.orgId, ssoConnections.orgId))
-    .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
-    .where(and(
-      eq(ssoConnections.orgId, orgId), eq(ssoConnections.workosConnectionId, grant.connection),
-      eq(ssoConnections.workosOrganizationId, grant.organization), eq(ssoConnections.selectedSsoActivation, grant.activation),
-      eq(ssoConnections.status, 'active'), eq(orgMemberships.accountId, accountId),
-      eq(orgMemberships.status, 'active'), eq(accounts.status, 'active'),
-    )).for('share', { noWait: true });
-  return current !== undefined;
+  return grant?.boundOrg === orgId && selectedOrgSsoIsCurrent(
+    tx, accountId, orgId, grant.connection, grant.organization, grant.activation,
+  );
 }
 
-export async function personalExchange(tx: UtsDb, input: Exchange): Promise<DelegatedExchangeResult> {
-  if (!Number.isInteger(input.lifetimeSeconds) || input.lifetimeSeconds < 1 || input.lifetimeSeconds > 300) {
-    throw new IdentityStoreError('permanent', {
-      sqlState: '22023', constraint: undefined, table: undefined, systemCode: undefined,
-    });
-  }
-  const grant = await grantAuthority(tx, input);
-  if (!await selectedOrgCurrent(tx, input, grant)) return { outcome: 'invalid_grant' };
-  let refusal: 'invalid_grant' | 'invalid_scope' | null = null;
-  if (!grant?.live) {
-    refusal = 'invalid_grant';
-  } else {
-    const { rows: [revocation] } = await tx.execute<{ revoked: boolean }>(sql`
-      select exists (select 1 from ${revocations} where
-        (${revocations.kind} = 'subject' and ${revocations.subjectId} = ${input.accountId}
-          and date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt}::timestamptz)
-        or (${revocations.kind} = 'kid' and ${revocations.subjectId} = ${input.subjectKid})) as revoked
-    `);
-    if (revocation.revoked) refusal = 'invalid_grant';
-    else if (!grant.scopeHeld) refusal = 'invalid_scope';
-  }
-  const common = {
-    environment: input.environment, classUid: 6003, activityId: 1, accountId: input.accountId,
-  };
-  if (refusal !== null) {
-    const [claimed] = await tx.update(refreshGrants).set({ deniedAuditedAt: sql`now()` })
-      .where(and(eq(refreshGrants.id, input.grantId), or(isNull(refreshGrants.deniedAuditedAt),
-        lte(refreshGrants.deniedAuditedAt, sql`now() - interval '1 minute'`))))
-      .returning({ id: refreshGrants.id });
-    if (claimed !== undefined) {
-      await writeAuditEvent(tx, {
-        ...common, type: 'ai.kilo.uts.token.exchange_refused', outcome: 'denied', outcomeDetail: refusal,
-        attributes: {
-          grantType: 'token_exchange', clientId: await auditClientId(input.clientId), clientKind: 'first_party',
-          grantId: input.grantId, actor: input.actor, subjectTokenRef: input.subjectTokenId, scopes: [input.scope],
-        },
-      });
-    }
-    return { outcome: refusal };
-  }
-  const tokenId = crypto.randomUUID();
-  await writeAuditEvent(tx, {
-    ...common, type: 'ai.kilo.uts.token.exchanged', outcome: 'success',
-    attributes: {
-      grantType: 'token_exchange', clientId: await auditClientId(input.clientId), clientKind: 'first_party',
-      grantId: input.grantId, actor: input.actor, subjectTokenRef: input.subjectTokenId,
-      subjectScope: input.subjectScope, scopes: [input.scope], tokenRefs: [tokenId],
-      audiences: [KILO_GATEWAY_AUDIENCE], tokenLifetimeSeconds: [String(input.lifetimeSeconds)], org: input.orgId,
-    },
-  });
-  return { outcome: 'issued', tokenId };
-}

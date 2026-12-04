@@ -137,6 +137,7 @@ export async function authorityHold(store: IdentityStore, input: AuthorityHoldIn
     });
   } catch (error) {
     if (error !== readinessExpired) throw error;
-    return { ...refuse('heartbeat_stale'), intent_id: intentId };
+    const refusal = { ...refuse('heartbeat_stale'), intent_id: intentId };
+    return refusal;
   }
 }

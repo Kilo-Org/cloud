@@ -5,9 +5,10 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { deviceSessions, refreshGrants, runtimeDelegations as leases } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import type { UtsSecrets } from '../secrets';
+import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
-import { activeGrant, grantAuthority, grantIdentity, leaseAuthority, personalExchange, selectedOrgCurrent } from './personal-runtime-authority';
+import { activeGrant, grantAuthority, grantIdentity, leaseAuthority, selectedOrgCurrent } from './personal-runtime-authority';
 
 const RenewedSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -58,17 +59,17 @@ export function runtimeDelegations(
       }).from(refreshGrants)
         .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
         .where(and(grantIdentity(input), activeGrant()));
-      const exchange = { ...input, subjectIssuedAt: input.subjectIssuedAt.toISOString() };
+      const subjectIssuedAt = input.subjectIssuedAt.toISOString();
       if (current === undefined || Date.parse(current.deadline) < input.tokenExpiresAt.getTime() ||
-          !await leaseAuthority(tx, input.accountId, exchange.subjectIssuedAt, input.subjectKid, input.tokenExpiresAt.toISOString())) {
+          !await leaseAuthority(tx, input.accountId, subjectIssuedAt, input.subjectKid, input.tokenExpiresAt.toISOString())) {
         return { outcome: 'invalid_grant' };
       }
-      const issuance = await personalExchange(tx, exchange);
+      const issuance = await exchangeDelegated(tx, input);
       if (issuance.outcome !== 'issued') return issuance;
       await tx.insert(leases).values({
         id: input.id, actor: input.actor, environment: input.environment, accountId: input.accountId,
         grantId: input.grantId, clientId: input.clientId, orgId: input.orgId,
-        subjectScope: input.subjectScope, subjectIssuedAt: exchange.subjectIssuedAt,
+        subjectScope: input.subjectScope, subjectIssuedAt,
         subjectTokenId: input.subjectTokenId, subjectKid: input.subjectKid, scope: input.scope,
         deadline: current.deadline, pepperGeneration: input.pepper.generation,
         pepperTag: Buffer.from(input.pepper.tag),
@@ -99,7 +100,9 @@ export function runtimeDelegations(
             ? { outcome: 'pepper_unavailable' } : null;
         }
         if (!lease.tagMatches) return null;
-        const issuance = await personalExchange(tx, { ...lease, environment, actor });
+        const issuance = await exchangeDelegated(tx, {
+          ...lease, environment, actor, clientKind: 'first_party', subjectIssuedAt: new Date(lease.subjectIssuedAt),
+        });
         if (issuance.outcome !== 'issued') return null;
         return RenewedSchema.parse({
           outcome: 'issued', token_id: issuance.tokenId, account_id: lease.accountId,

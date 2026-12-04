@@ -147,9 +147,7 @@ async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primary
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }
-  await lockMembership(tx, orgId, accountId, 'update');
-  const [membership] = await tx.select({ status: orgMemberships.status, role: orgMemberships.role })
-    .from(orgMemberships).where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId)));
+  const [membership] = await lockMembership(tx, orgId, accountId, 'update');
   if (membership !== undefined) {
     return {
       ensured: membership.status === 'active' && membership.role === 'member',

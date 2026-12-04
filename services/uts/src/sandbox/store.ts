@@ -7,6 +7,7 @@ import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { lockMembership, lockSubject } from '../subjects/authority-locks';
 
 export type SandboxGrantInput = {
   accountId: string;
@@ -88,14 +89,14 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
         const [retired] = await tx.select({ key: retiredSandboxSessions.sandboxSessionId })
           .from(retiredSandboxSessions).where(eq(retiredSandboxSessions.sandboxSessionId, input.sessionId));
         if (retired !== undefined) return { outcome: 'session_conflict' };
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${input.accountId}, 0))`);
+        await lockSubject(tx, input.accountId);
         const [account] = await tx.select({
           status: accounts.status,
           reset: sql<boolean>`${accounts.revokedBefore} >= least(${input.requestedAt.toISOString()}::timestamptz, now())`,
         }).from(accounts).where(eq(accounts.id, input.accountId));
-        const membership = input.orgId === null ? undefined : (await tx.execute<{ status: string; role: string }>(
-          sql`select * from uts.lock_sandbox_mint_membership(${input.accountId}, ${input.orgId}::uuid)`
-        )).rows[0];
+        const membership = input.orgId === null
+          ? undefined
+          : (await lockMembership(tx, input.orgId, input.accountId, 'share'))[0];
         if (account?.status !== 'active') return { outcome: 'account_inactive' };
         if (account.reset) return { outcome: 'subject_reset' };
         if (input.orgId !== null && membership?.status !== 'active') return { outcome: 'membership_denied' };

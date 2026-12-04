@@ -1,11 +1,7 @@
 SET LOCAL ROLE uts_owner;
 
-GRANT SELECT (subject, state) ON uts.authority_holds TO uts_app;
-GRANT UPDATE (denied_audited_at) ON uts.refresh_grants TO uts_app;
-
 -- Row locks need UPDATE privilege; none of these identifiers may change under an app login.
-GRANT UPDATE (id) ON uts.accounts, uts.sso_connections TO uts_app;
-GRANT UPDATE (account_id) ON uts.org_memberships TO uts_app;
+GRANT UPDATE (id) ON uts.sso_connections TO uts_app;
 CREATE TRIGGER account_runtime_lock_only
 BEFORE UPDATE OF id ON uts.accounts
 FOR EACH ROW WHEN (current_user <> 'uts_owner')

@@ -1037,9 +1037,16 @@ describe('table privileges', () => {
       ...['sandbox_session_id', 'authorization_id', 'allocation_id'].map(col =>
         app(`uts.retired_sandbox_sessions(${col})`, 'INSERT')
       ),
-      app('uts.runtime_delegations', 'DELETE'),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.runtime_delegations', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.bot_runtime_stops', privilege)),
+      ...['id', 'environment', 'work_grant_id', 'launch_scope', 'launch_issued_at', 'launch_kid',
+        'deadline', 'pepper_generation', 'pepper_tag', 'automation_source'].map(col =>
+          app(`uts.bot_runtime_delegations(${col})`, 'INSERT')
+      ),
+      app('uts.bot_runtime_delegations(pepper_tag)', 'SELECT'),
+      app('uts.bot_runtime_delegations(revoked_at)', 'UPDATE'),
+      app('uts.sso_connections(id)', 'UPDATE'),
       app('uts.runtime_delegations(id)', 'UPDATE'),
-      ...['id', 'deadline'].map(col => app(`uts.runtime_delegations(${col})`, 'SELECT')),
       app('uts.bot_runtime_delegations', 'DELETE'),
       app('uts.bot_runtime_delegations(id)', 'UPDATE'),
       ...[
@@ -1054,19 +1061,12 @@ describe('table privileges', () => {
         'revoked_at',
         'automation_source',
       ].map(col => app(`uts.bot_runtime_delegations(${col})`, 'SELECT')),
-      app('uts.bot_runtime_stops', 'DELETE'),
       app('uts.bot_runtime_stops(id)', 'UPDATE'),
-      ...['environment', 'id', 'expires_at'].map(col =>
-        app(`uts.bot_runtime_stops(${col})`, 'SELECT')
-      ),
       app('uts.runtime_delegation_pepper_generations(generation)', 'UPDATE'),
       ...['environment', 'generation'].map(col =>
         app(`uts.runtime_delegation_pepper_generations(${col})`, 'SELECT')
       ),
       app('uts.runtime_delegation_revoked_keys(kid)', 'SELECT'),
-      ...['org_id', 'state'].map(col =>
-        app(`uts.web_organization_authority_holds(${col})`, 'SELECT')
-      ),
       app('uts.worktree_runtime_grants', 'SELECT'),
       app('uts.worktree_runtime_grants', 'INSERT'),
       app('uts.worktree_runtime_grants(id)', 'UPDATE'),
@@ -1181,7 +1181,6 @@ describe('functions', () => {
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
       { routine: 'lock_credential_account', grantee: 'uts_app' },
       { routine: 'lock_credential_member', grantee: 'uts_app' },
-      { routine: 'lock_sandbox_mint_membership', grantee: 'uts_app' },
       { routine: 'lock_session_ingest_mint_membership', grantee: 'uts_app' },
       { routine: 'lock_session_ingest_mint_parent', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },

@@ -1,4 +1,4 @@
-import type { TRPCError } from '@trpc/server';
+import type { AnyTRPCProcedure, TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   KILO_API_MCP_CALL_SCOPE,
@@ -23,9 +23,11 @@ import {
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { utsSignedOrganizationId } from './uts-signed-organization';
 
-// The root router uses TRPCMeta; tRPC erases it from its flattened procedure collection.
+// At runtime tRPC flattens procedures by dotted path, but its type describes the nested record.
+const procedures = rootRouter._def.procedures as typeof rootRouter._def.procedures &
+  Readonly<Partial<Record<string, AnyTRPCProcedure>>>;
+
 function procedureMeta(path: string): TRPCMeta | undefined {
-  const procedures = rootRouter._def.procedures;
   return Object.hasOwn(procedures, path)
     ? (procedures[path]?._def.meta as TRPCMeta | undefined)
     : undefined;
@@ -34,7 +36,7 @@ function procedureMeta(path: string): TRPCMeta | undefined {
 /** The primary scope of each procedure that opts in to the UTS bearer transport. */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Partial<Record<string, KiloApiUtsScope>>> =
   Object.fromEntries(
-    Object.keys(rootRouter._def.procedures).flatMap(path => {
+    Object.keys(procedures).flatMap(path => {
       const scope = procedureMeta(path)?.uts;
       return scope === undefined ? [] : [[path, scope]];
     })

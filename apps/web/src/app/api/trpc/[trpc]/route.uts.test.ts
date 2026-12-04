@@ -191,6 +191,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
 import { rootRouter } from '@/routers/root-router';
+import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import { UTS_SCOPE_SAMPLES } from '@/lib/trpc/first-party-uts-procedures.fixture';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
@@ -339,6 +340,9 @@ type BatchItem = {
     };
   };
 };
+
+const procedureKinds = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf.type]));
+
 test.each(UTS_SCOPE_SAMPLES)(
   '%s admits its procedure and rejects another scope',
   async (scope, path) => {
@@ -348,7 +352,7 @@ test.each(UTS_SCOPE_SAMPLES)(
     mockFailingAccountReads.add(subject);
     const claims = { sub: subject, client_id: KILO_MOBILE_CLIENT_ID, sid: crypto.randomUUID() };
     const call = (token: string) =>
-      rootRouter._def.procedures[path]?._def.type === 'mutation'
+      procedureKinds.get(path) === 'mutation'
         ? trpcPostBatch([path], [null], token)
         : trpcBatch([path], token);
     const allowed = await call(await policyFixture.token({ ...claims, scope }));

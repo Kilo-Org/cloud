@@ -342,6 +342,21 @@ async function observeMint(
   }
 }
 
+function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted {
+  const firstRetired = minted.scopes.findIndex(scope => registry(scope) === null);
+  if (firstRetired === -1) return minted;
+
+  const scopes = minted.scopes.slice(0, firstRetired);
+  const tokenIds = minted.tokenIds.slice(0, firstRetired);
+  for (let index = firstRetired + 1; index < minted.scopes.length; index += 1) {
+    const scope = minted.scopes[index];
+    if (registry(scope) === null) continue;
+    scopes.push(scope);
+    tokenIds.push(minted.tokenIds[index]);
+  }
+  return { ...minted, scopes, tokenIds };
+}
+
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
@@ -351,7 +366,10 @@ export async function completeMint(
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
-  const signed = await signMinted(deps, client, grantId, minted);
+  // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
+  const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
+  if (current.scopes.length === 0) return oauthError('invalid_scope', 400, 'no registered scopes remain');
+  const signed = await signMinted(deps, client, grantId, current);
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
       // This is coverage evidence only. No signed response was prepared and no receipt is written.

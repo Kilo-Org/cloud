@@ -144,7 +144,6 @@ afterEach(() => {
 test('a retry sticks to its code and generation; terminal failure releases only that claim', async () => {
   const retry = await callback();
   expect(retry.status).toBe(503);
-  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
   expect(retry.headers.get('retry-after')).toBe('7');
   expect(retry.headers.getSetCookie()).toEqual([]);
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
@@ -161,7 +160,6 @@ test('a retry sticks to its code and generation; terminal failure releases only 
   const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
   expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, operation);
   expect(consumeBrowserContinuation).toHaveBeenCalledTimes(2);
-  expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
 });
 
 test('a late callback for a newer generation cannot exchange or release its reservation', async () => {

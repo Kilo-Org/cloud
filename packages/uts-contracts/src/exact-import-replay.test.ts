@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createUtsAccountOperator } from './account-operator';
-import {
-  UTS_EXACT_IMPORT_REPLAY,
-  UTS_EXACT_MAILBOX_REPLAY,
-  type AccountImportRequest,
-} from './subjects';
+import { UTS_EXACT_PORTABLE_REPLAY, type AccountImportRequest } from './subjects';
 
 const snapshot: AccountImportRequest = {
   app_user_id: 'oauth/google:fixture',
@@ -14,7 +10,6 @@ const snapshot: AccountImportRequest = {
     {
       provider: 'google',
       provider_subject: 'fixture-subject',
-      legacy_provider_subject: 'fixture-subject',
       verified_email: 'fixture@example.com',
       workos_connection_id: null,
       linked_at: '2025-01-02T03:04:05Z',
@@ -26,13 +21,13 @@ const snapshot: AccountImportRequest = {
 };
 
 const ordinary = { outcome: 'already_imported', account_id: snapshot.app_user_id };
-const attested = { ...ordinary, replay_attestation: 'exact_active_import' };
-const opts = { exactReplay: UTS_EXACT_IMPORT_REPLAY } as const;
+const attested = { ...ordinary, replay_attestation: UTS_EXACT_PORTABLE_REPLAY };
+const opts = { exactReplay: UTS_EXACT_PORTABLE_REPLAY } as const;
 
 function operator(
   body: object,
   status = 200,
-  expectedHeader: string | null = UTS_EXACT_IMPORT_REPLAY,
+  expectedHeader: string | null = UTS_EXACT_PORTABLE_REPLAY,
   expectedSnapshot = snapshot
 ) {
   return createUtsAccountOperator({
@@ -46,10 +41,10 @@ function operator(
 }
 
 describe('an exact replay receipt', () => {
-  it('only preserves the discriminator for a successful same-ID aliased replay', async () => {
+  it('only preserves a portable attestation for a successful replay of the same account', async () => {
     expect(await operator(attested).importAccount(snapshot, opts)).toEqual({
       outcome: 'already_imported',
-      replay_attestation: 'exact_active_import',
+      replay_attestation: UTS_EXACT_PORTABLE_REPLAY,
     });
     expect(await operator(ordinary).importAccount(snapshot, opts)).toEqual({
       outcome: 'already_imported',
@@ -68,72 +63,6 @@ describe('an exact replay receipt', () => {
     ]) {
       expect(await response.importAccount(snapshot, opts)).toEqual({ outcome: 'unavailable' });
     }
-  });
-
-  it.each(['imported', 'already_imported'] as const)(
-    'distinguishes a qualified mailbox %s response from a bare or mismatched response',
-    async outcome => {
-      const mailboxSnapshot = { ...snapshot, verified_identities: [] };
-      const answer = { ...ordinary, outcome };
-      const mailboxOpts = { exactReplay: UTS_EXACT_MAILBOX_REPLAY } as const;
-      const send = (body: object) =>
-        operator(body, 200, UTS_EXACT_MAILBOX_REPLAY, mailboxSnapshot).importAccount(
-          mailboxSnapshot,
-          mailboxOpts
-        );
-      expect(await send({ ...answer, replay_attestation: UTS_EXACT_MAILBOX_REPLAY })).toEqual({
-        outcome,
-        replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
-      });
-      expect(await send(answer)).toEqual({ outcome });
-      expect(await send({ ...answer, replay_attestation: UTS_EXACT_IMPORT_REPLAY })).toEqual({
-        outcome: 'unavailable',
-      });
-    }
-  );
-
-  it('sends claimed replacement evidence only with explicit exact replay', async () => {
-    const replacementSnapshot: AccountImportRequest = {
-      ...snapshot,
-      verified_identities: [
-        ...snapshot.verified_identities,
-        {
-          provider: 'linkedin',
-          provider_subject: 'new-subject',
-          legacy_provider_subject: 'old-subject',
-          verified_email: null,
-          workos_connection_id: null,
-          linked_at: '2025-01-02T03:04:05Z',
-        },
-      ],
-    };
-    const guidedImport = {
-      web_flow_id: 'f637e232-4487-49fd-99fc-5103e00b5ce7',
-      attempts: [
-        {
-          intent_id: '0a67261e-33de-43b9-822c-e3c195dfe5d3',
-          provider: 'linkedin' as const,
-          legacy_provider_subject: 'old-subject',
-          registration: 'fixture-registration',
-          issuer: 'https://fixture.example.com',
-        },
-      ],
-    };
-    const expected = { ...replacementSnapshot, guided_import: guidedImport };
-    const transport = operator(attested, 200, UTS_EXACT_IMPORT_REPLAY, expected);
-    expect(await transport.importAccount(replacementSnapshot, { ...opts, guidedImport })).toEqual({
-      outcome: 'already_imported',
-      replay_attestation: UTS_EXACT_IMPORT_REPLAY,
-    });
-    expect(await transport.importAccount(replacementSnapshot, { guidedImport })).toEqual({
-      outcome: 'unsupported_snapshot',
-    });
-    expect(await transport.importAccount(expected, opts)).toEqual({
-      outcome: 'unsupported_snapshot',
-    });
-    expect((await transport.deliverAccountImport(expected)).result).toEqual({
-      outcome: 'unsupported_snapshot',
-    });
   });
 
   it('keeps bulk delivery on the ordinary contract', async () => {

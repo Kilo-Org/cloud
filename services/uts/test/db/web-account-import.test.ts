@@ -8,9 +8,6 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ENDPOINTS,
-  UTS_EXACT_IMPORT_REPLAY,
-  UTS_EXACT_MAILBOX_REPLAY,
-  UTS_IMPORT_REPLAY_HEADER,
   createUtsAccountOperator,
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
@@ -530,147 +527,10 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     ).toEqual([{ provider_subject: subject, verified_email: null }]);
   }
 
-  // Ordinary import requires provider mailbox evidence; exact mailbox replay has its own gate.
-  const openaiPair = pairs.openai;
-  if (openaiPair === undefined) throw new Error('fixture pair missing');
-  const replayPasskey = (): AccountImportRequest['passkeys'][number] => ({
-    credential_id: randomBytes(32).toString('base64url'),
-    public_key: randomBytes(64).toString('base64url'),
-    sign_count: 0,
-    transports: ['internal'],
-    backup_eligible: false,
-    backed_up: false,
-    aaguid: null,
-    name: 'Guided replay passkey',
-    user_handle: createHash('sha256').update(randomUUID()).digest('base64url'),
-    created_at: '2025-03-04T05:06:07.000Z',
-  });
-  const mailboxSnapshot = (id: string, email: string): AccountImportRequest => ({
-    app_user_id: id,
-    primary_email: email,
-    status: 'active',
-    verified_identities: [
-      {
-        provider: 'openai',
-        provider_subject: 'public-openai-replay',
-        legacy_provider_subject: 'https://auth.openai.com#public-openai-replay',
-        verified_email: null,
-        workos_connection_id: null,
-        linked_at: '2025-03-04T05:06:07.000Z',
-        continuity: openaiPair,
-      },
-    ],
-    sso_authority: null,
-    passkeys: [replayPasskey()],
-    source_version: 1,
-  });
-  async function replayImport(
-    snapshot: AccountImportRequest,
-    mode: string
-  ) {
-    const now = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({
-      client_id: 'web',
-      req: 'web',
-      scope: UTS_ACCOUNT_IMPORT_SCOPE,
-      env: 'production',
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-      .setIssuer(STS_ISSUERS.production)
-      .setAudience('uts')
-      .setSubject(serviceSubject('web'))
-      .setJti(randomUUID())
-      .setIssuedAt(now)
-      .setExpirationTime(now + 300)
-      .sign(key.privateKey);
-    return await handleInternalRequest(
-      new Request('https://uts-import.test.invalid' + UTS_ACCOUNT_IMPORT_PATH, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, [UTS_IMPORT_REPLAY_HEADER]: mode },
-        body: JSON.stringify(snapshot),
-      }),
-      UTS_ACCOUNT_IMPORT_PATH,
-      {
-        authoritySyncEnabled: true,
-        bulkRequested: false,
-        exactReplayEnabled: true,
-        serviceTokens,
-        canary,
-        subjects,
-        readImportContinuity: continuity.read,
-      }
-    );
-  }
-  continuity = makeContinuity(qualified);
-  const ordinaryId = randomUUID();
-  canary.appUserId = ordinaryId;
-  expect(
-    await operator.importAccount(mailboxSnapshot(ordinaryId, 'guided.ordinary@example.test'))
-  ).toEqual(denied);
-  expect(await operator.checkAccount(ordinaryId)).toEqual({ exists: false });
-
-  // The authorized exact mailbox replay reaches SQL 0035 without an email method.
-  const mailboxId = randomUUID();
-  canary.appUserId = mailboxId;
-  const mailboxResponse = await replayImport(
-    mailboxSnapshot(mailboxId, 'guided.mailbox@example.test'),
-    UTS_EXACT_MAILBOX_REPLAY
-  );
-  expect(mailboxResponse?.status).toBe(200);
-  expect(await mailboxResponse?.json()).toEqual({
-    outcome: 'imported',
-    account_id: mailboxId,
-    replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
-  });
-  expect(
-    (
-      await owner.query(
-        'SELECT provider, provider_subject FROM uts.sign_in_methods WHERE account_id = $1',
-        [mailboxId]
-      )
-    ).rows
-  ).toEqual([{ provider: 'openai', provider_subject: 'public-openai-replay' }]);
-  expect(
-    (
-      await owner.query('SELECT 1 FROM uts.guided_mailbox_import_proofs WHERE account_id = $1', [
-        mailboxId,
-      ])
-    ).rowCount
-  ).toBe(1);
-
-  // A stale registration still refuses before SQL, even with the authorized header.
-  const staleId = randomUUID();
-  canary.appUserId = staleId;
-  continuity = makeContinuity({
-    ...qualified,
-    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({
-      ...versions,
-      openai: nextVersion,
-    }),
-  });
-  const staleResponse = await replayImport(
-    mailboxSnapshot(staleId, 'guided.stale@example.test'),
-    UTS_EXACT_MAILBOX_REPLAY
-  );
-  expect(staleResponse?.status).toBe(409);
-  expect(await staleResponse?.json()).toEqual(denied);
-  expect(await operator.checkAccount(staleId)).toEqual({ exists: false });
-
-  // Only the exact mailbox mode replaces the mailbox predicate; the exact alias mode does not.
-  continuity = makeContinuity(qualified);
-  const aliasId = randomUUID();
-  canary.appUserId = aliasId;
-  const aliasResponse = await replayImport(
-    mailboxSnapshot(aliasId, 'guided.alias@example.test'),
-    UTS_EXACT_IMPORT_REPLAY
-  );
-  expect(aliasResponse?.status).toBe(409);
-  expect(await aliasResponse?.json()).toEqual(denied);
-
-  // An unscoped snapshot keeps its ordinary mail method and needs no replay evidence.
+  // An unscoped snapshot keeps its ordinary mail method.
   const plainId = randomUUID();
   canary.appUserId = plainId;
-  const plainEmail = 'guided.plain@example.test';
+  const plainEmail = 'ordinary-mail@example.test';
   expect(
     await operator.importAccount({
       app_user_id: plainId,
@@ -679,7 +539,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       verified_identities: [
         {
           provider: 'google',
-          provider_subject: 'guided-google',
+          provider_subject: 'plain-google',
           verified_email: plainEmail,
           workos_connection_id: null,
           linked_at: '2025-03-04T05:06:07.000Z',

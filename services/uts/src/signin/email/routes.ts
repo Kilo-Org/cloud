@@ -27,7 +27,7 @@ import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
 import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
-import { mailAddress } from './address';
+import { mailAddress, maskedAddress } from './address';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 
@@ -101,12 +101,6 @@ export async function emailHashes(
     emailHash: await keyedHash(key, 'kilo-uts-email', email),
     codeHash: await keyedHash(key, 'kilo-uts-email-code', `${email}:${code}`),
   };
-}
-
-/** `a…@example.com`: enough for the owner to recognise the address, little for anyone else. */
-function maskedAddress(email: string): string {
-  const [local, domain] = email.split('@');
-  return `${local.slice(0, 1)}…@${domain}`;
 }
 
 /** The binder cookie of one sign-in email, named after its link hash, like a flow's. */

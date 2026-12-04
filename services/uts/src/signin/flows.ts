@@ -14,6 +14,7 @@ import { readBoundedText } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import type { EmailSignIn } from './email/delivery';
+import { mailAddress, maskedAddress } from './email/address';
 import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
@@ -330,11 +331,11 @@ export function lazyImportRefusal(
   const back = plainReturnPath(returnTo);
   if (outcome === 'retry') return unavailablePage(true);
   if (outcome === 'email_in_use') {
-    const masked = email?.replace(/^(.).*(@[^@]+)$/, '$1•••$2');
+    const address = mailAddress(email ?? null);
     return messagePage(
       'Sign in to Kilo',
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
-        (masked && masked !== email ? ` to ${masked}.` : '.'),
+        (address ? ` to ${maskedAddress(address)}.` : '.'),
       409,
       back
     );

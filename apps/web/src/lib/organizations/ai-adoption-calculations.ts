@@ -299,27 +299,34 @@ export function calculateCoverageScore(metricsForDay: Map<string, UserMetrics>):
   );
 }
 
+/** A day's scores, or nulls when no member was active that day. */
+export type AdoptionTimeseriesPoint = {
+  datetime: string;
+  frequency: number | null;
+  depth: number | null;
+  coverage: number | null;
+};
+
+/**
+ * One point per day, a day apart from `startDate`, before the exclusive
+ * `endDate`: a range ending at midnight does not add the next day.
+ */
 export function generateDailyTimeseries(
   startDate: string,
   endDate: string,
   members: MemberInfo[],
   activityData: DailyActivityData
 ): {
-  timeseries: Array<{
-    datetime: string;
-    frequency: number;
-    depth: number;
-    coverage: number;
-  }>;
+  timeseries: AdoptionTimeseriesPoint[];
   userMetricsByDate: Map<string, Map<string, UserMetrics>>;
 } {
   const userMetricsByDate = new Map<string, Map<string, UserMetrics>>();
   const start = new Date(startDate);
   const end = new Date(endDate);
-  const timeseries = [];
+  const timeseries: AdoptionTimeseriesPoint[] = [];
   const currentDate = new Date(start);
 
-  while (currentDate <= end) {
+  while (currentDate < end) {
     const timestamp = currentDate.toISOString();
     const dateStr = currentDate.toISOString().split('T')[0];
 
@@ -334,6 +341,12 @@ export function generateDailyTimeseries(
 
     const metricsForDay = userMetricsByDate.get(dateStr);
     if (!metricsForDay) {
+      currentDate.setDate(currentDate.getDate() + 1);
+      continue;
+    }
+
+    if (![...metricsForDay.values()].some(hasActivity)) {
+      timeseries.push({ datetime: timestamp, frequency: null, depth: null, coverage: null });
       currentDate.setDate(currentDate.getDate() + 1);
       continue;
     }
@@ -459,13 +472,25 @@ export function calculateUserScore(
   };
 }
 
-export function calculateWeeklyTrends(
-  data: Array<{ frequency: number; depth: number; coverage: number }>
-) {
-  if (data.length < MIN_DATA_POINTS_FOR_TRENDS) return null;
+type ScoredPoint = { frequency: number; depth: number; coverage: number };
 
-  const firstDay = data[0];
-  const lastDay = data[data.length - 1];
+function isScored(point: {
+  frequency: number | null;
+  depth: number | null;
+  coverage: number | null;
+}): point is ScoredPoint {
+  return point.frequency !== null && point.depth !== null && point.coverage !== null;
+}
+
+/** Compares the first and last days with activity; days without any are skipped. */
+export function calculateWeeklyTrends(
+  data: Array<{ frequency: number | null; depth: number | null; coverage: number | null }>
+) {
+  const scored = data.filter(isScored);
+  if (scored.length < MIN_DATA_POINTS_FOR_TRENDS) return null;
+
+  const firstDay = scored[0];
+  const lastDay = scored[scored.length - 1];
 
   const calculateChange = (current: number, previous: number) => {
     if (previous === 0) return current > 0 ? 100 : 0;

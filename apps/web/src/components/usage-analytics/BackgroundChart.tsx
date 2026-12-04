@@ -3,8 +3,11 @@ import { useMemo } from 'react';
 import { AreaChart, Area, ResponsiveContainer } from 'recharts';
 import styles from './BackgroundChart.module.css';
 
+/** X values and Y values; a null Y is a gap. */
+export type BackgroundChartData = [number[], (number | null)[]];
+
 type Props = {
-  data: [number[], number[]];
+  data: BackgroundChartData;
   color?: string;
   className?: string;
 };

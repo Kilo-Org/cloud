@@ -107,9 +107,10 @@ const AIAdoptionTimeseriesOutputSchema = z.object({
   timeseries: z.array(
     z.object({
       datetime: z.string().datetime(),
-      frequency: z.number(),
-      depth: z.number(),
-      coverage: z.number(),
+      // Null on a day with no member activity, so it shows as a gap rather than a zero score.
+      frequency: z.number().nullable(),
+      depth: z.number().nullable(),
+      coverage: z.number().nullable(),
     })
   ),
   weeklyTrends: z

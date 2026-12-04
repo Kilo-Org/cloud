@@ -32,7 +32,7 @@ import {
   Info,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { BackgroundChart } from './BackgroundChart';
+import { BackgroundChart, type BackgroundChartData } from './BackgroundChart';
 import { AIAdoptionDistribution } from './AIAdoptionDistribution';
 import { MetricDetailDrawer } from './MetricDetailDrawer';
 import { AIAdoptionEmptyState } from './AIAdoptionEmptyState';
@@ -64,48 +64,59 @@ export function AIAdoptionChart({
   const chartData = useMemo(() => {
     if (!timeseries || timeseries.length === 0) return [];
 
-    return timeseries.map(point => ({
-      date: new Date(point.datetime).toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      }),
-      timestamp: new Date(point.datetime).getTime(),
-      Frequency: Math.round(point.frequency),
-      Depth: Math.round(point.depth),
-      Coverage: Math.round(point.coverage),
-      total: Math.round(point.frequency + point.depth + point.coverage),
-    }));
+    return timeseries.map(point => {
+      const scored =
+        point.frequency !== null && point.depth !== null && point.coverage !== null
+          ? { frequency: point.frequency, depth: point.depth, coverage: point.coverage }
+          : null;
+      return {
+        // Points are UTC days, so label them in UTC rather than the viewer's time zone.
+        date: new Date(point.datetime).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC',
+        }),
+        timestamp: new Date(point.datetime).getTime(),
+        Frequency: scored && Math.round(scored.frequency),
+        Depth: scored && Math.round(scored.depth),
+        Coverage: scored && Math.round(scored.coverage),
+        total: scored && Math.round(scored.frequency + scored.depth + scored.coverage),
+      };
+    });
   }, [timeseries]);
 
-  // Calculate current total score
-  const currentScore = useMemo(() => {
-    if (!chartData || chartData.length === 0) return 0;
-    const latest = chartData[chartData.length - 1];
-    return latest?.total || 0;
-  }, [chartData]);
+  // The latest day with activity; days without any are gaps, not zero scores.
+  const currentScore = useMemo(
+    () => chartData.findLast(point => point.total !== null)?.total ?? null,
+    [chartData]
+  );
+  const hasActivity = currentScore !== null;
 
   // Prepare sparkline data for weekly trends
   const sparklineData = useMemo(() => {
     if (!chartData || chartData.length < 7) {
       return {
-        frequency: [[], []] as [number[], number[]],
-        depth: [[], []] as [number[], number[]],
-        coverage: [[], []] as [number[], number[]],
+        frequency: [[], []] as BackgroundChartData,
+        depth: [[], []] as BackgroundChartData,
+        coverage: [[], []] as BackgroundChartData,
       };
     }
 
     const last7Days = chartData.slice(-7);
 
     return {
-      frequency: [last7Days.map(d => d.timestamp), last7Days.map(d => d.Frequency)] as [
-        number[],
-        number[],
-      ],
-      depth: [last7Days.map(d => d.timestamp), last7Days.map(d => d.Depth)] as [number[], number[]],
-      coverage: [last7Days.map(d => d.timestamp), last7Days.map(d => d.Coverage)] as [
-        number[],
-        number[],
-      ],
+      frequency: [
+        last7Days.map(d => d.timestamp),
+        last7Days.map(d => d.Frequency),
+      ] satisfies BackgroundChartData,
+      depth: [
+        last7Days.map(d => d.timestamp),
+        last7Days.map(d => d.Depth),
+      ] satisfies BackgroundChartData,
+      coverage: [
+        last7Days.map(d => d.timestamp),
+        last7Days.map(d => d.Coverage),
+      ] satisfies BackgroundChartData,
     };
   }, [chartData]);
 
@@ -115,7 +126,7 @@ export function AIAdoptionChart({
     if (!active || !payload || !payload.length) return null;
 
     const dataPoint = payload[0]?.payload;
-    const total = dataPoint?.total || 0;
+    const total = dataPoint?.total;
 
     return (
       <div
@@ -126,44 +137,48 @@ export function AIAdoptionChart({
         }}
       >
         <p className="mb-2 text-xs font-medium text-gray-400">{dataPoint?.date}</p>
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <div
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: SERIES_COLORS.coverage }}
-              />
-              <span className="text-sm text-gray-100">Coverage:</span>
-            </div>
-            <span className="text-sm font-medium text-gray-100">{dataPoint?.Coverage}</span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <div
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: SERIES_COLORS.depth }}
-              />
-              <span className="text-sm text-gray-100">Depth:</span>
-            </div>
-            <span className="text-sm font-medium text-gray-100">{dataPoint?.Depth}</span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <div
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: SERIES_COLORS.frequency }}
-              />
-              <span className="text-sm text-gray-100">Frequency:</span>
-            </div>
-            <span className="text-sm font-medium text-gray-100">{dataPoint?.Frequency}</span>
-          </div>
-          <div className="mt-2 border-t border-gray-700 pt-2">
+        {total === null || total === undefined ? (
+          <p className="text-sm text-gray-100">No AI activity</p>
+        ) : (
+          <div className="space-y-1">
             <div className="flex items-center justify-between gap-4">
-              <span className="text-sm font-medium text-gray-100">Total Score:</span>
-              <span className="text-sm font-bold text-gray-100">{total}%</span>
+              <div className="flex items-center gap-2">
+                <div
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: SERIES_COLORS.coverage }}
+                />
+                <span className="text-sm text-gray-100">Coverage:</span>
+              </div>
+              <span className="text-sm font-medium text-gray-100">{dataPoint?.Coverage}</span>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2">
+                <div
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: SERIES_COLORS.depth }}
+                />
+                <span className="text-sm text-gray-100">Depth:</span>
+              </div>
+              <span className="text-sm font-medium text-gray-100">{dataPoint?.Depth}</span>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2">
+                <div
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: SERIES_COLORS.frequency }}
+                />
+                <span className="text-sm text-gray-100">Frequency:</span>
+              </div>
+              <span className="text-sm font-medium text-gray-100">{dataPoint?.Frequency}</span>
+            </div>
+            <div className="mt-2 border-t border-gray-700 pt-2">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-sm font-medium text-gray-100">Total Score:</span>
+                <span className="text-sm font-bold text-gray-100">{total}%</span>
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     );
   };
@@ -213,13 +228,15 @@ export function AIAdoptionChart({
               <div className="flex flex-col gap-1">
                 <div className="flex w-32 items-center justify-between">
                   <span className="text-muted-foreground text-xs">Current</span>
-                  <span className="text-sm font-medium text-gray-300">{currentScore}%</span>
+                  <span className="text-sm font-medium text-gray-300">
+                    {hasActivity ? `${currentScore}%` : '—'}
+                  </span>
                 </div>
                 <div className="relative h-2 w-32 overflow-hidden rounded-full bg-gray-800">
                   <div
                     className="h-full bg-gradient-to-r from-blue-600 via-blue-500 to-green-500 transition-all duration-500 ease-out"
                     style={{
-                      width: `${currentScore}%`,
+                      width: `${currentScore ?? 0}%`,
                     }}
                   />
                 </div>
@@ -247,6 +264,10 @@ export function AIAdoptionChart({
               ) : chartData.length === 0 ? (
                 <div className="flex h-full items-center justify-center">
                   <p className="text-muted-foreground text-sm">No data available</p>
+                </div>
+              ) : !hasActivity ? (
+                <div className="flex h-full items-center justify-center">
+                  <p className="text-muted-foreground text-sm">No AI activity in this period</p>
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%" className="pt-4">

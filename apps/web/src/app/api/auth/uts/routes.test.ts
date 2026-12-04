@@ -603,6 +603,69 @@ describe('UTS browser session routes', () => {
     ).toBe(true);
   });
 
+  test('a NextAuth sign-out clears the initial UTS binding a conversion created', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    const binding = firstPair(await createBrowserBinding(false));
+    mockNextAuthHttpHandler.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    const response = await nextAuthPost(
+      new NextRequest(`${APP}/api/auth/signout`, {
+        method: 'POST',
+        headers: {
+          cookie: binding,
+          host: 'localhost:3000',
+          origin: APP,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=fixture',
+      }),
+      { params: Promise.resolve({ nextauth: ['signout'] }) }
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([
+      `${pairName(binding)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`,
+    ]);
+  });
+
+  test('an in-flight conversion cannot publish after a NextAuth sign-out', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const cookie = await scopedNextAuthSessionCookie(owner);
+    browserSends(cookie);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    await revokeWebSessions(owner.id);
+    const refused = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            owner.id,
+            REDIRECT_URI,
+            createHash('sha256').update(verifier).digest('base64url')
+          ),
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    browserSends(cookie);
+    const ended = await session();
+    expect(ended.status).toBe(401);
+  });
+
   test('a failed recovery publication answers 503 and the user can sign in again', async () => {
     const user = await insertTestUser();
     const { cookie, binding } = await signIn(user.id);

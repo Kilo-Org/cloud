@@ -157,6 +157,27 @@ const issuesNextAuthSession = (response: Response) =>
  * not select UTS (switch off, or a deployment without a registered UTS callback). A browser held
  * by a scoped (app-bound) authority keeps its scoped answers and reauthentication.
  */
+/** The UTS binding cookies a NextAuth sign-out clears: the initial binding and its authority. */
+function clearedBindingCookies(cookieHeader: string | null, secure: boolean): readonly string[] {
+  if (cookieHeader === null) return [];
+  return cookieHeader
+    .split(';')
+    .map(pair => pair.slice(0, Math.max(pair.indexOf('='), 0)).trim())
+    .filter(name => name.startsWith('kilo-web-binding-') || name.startsWith('kilo-web-authority-'))
+    .map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
+}
+
+function withClearedCookies(response: Response, cookies: readonly string[]): Response {
+  if (cookies.length === 0) return response;
+  const headers = new Headers(response.headers);
+  for (const value of cookies) headers.append('Set-Cookie', value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function nextAuthHandler(
   request: NextRequest,
   context: { params: Promise<{ nextauth: string[] }> }
@@ -190,7 +211,7 @@ async function nextAuthHandler(
   // A sign-in completed by this request sets the browser device cookie on
   // the response NextAuth builds.
   const authRequest = stripGitHubIssParam(request);
-  return withWebSignInDevice(
+  const response = await withWebSignInDevice(
     request,
     async () => {
       if (!scopedReauth) return nextAuthHttpHandler(authRequest, context);
@@ -208,6 +229,14 @@ async function nextAuthHandler(
     },
     issuesNextAuthSession
   );
+  if (action !== 'signout' || !hasBrowserBinding(cookie)) return response;
+  // A conversion start may have already created an initial binding for this browser. Signing out
+  // of NextAuth clears it, so a started conversion can never finish after an explicit sign-out.
+  const secure = NEXTAUTH_URL.startsWith('https://');
+  const selected = await readBrowserAuthority(cookie, secure);
+  return selected.kind === 'initial' || selected.kind === 'unbound'
+    ? withClearedCookies(response, clearedBindingCookies(cookie, secure))
+    : response;
 }
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {

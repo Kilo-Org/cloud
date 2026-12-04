@@ -208,7 +208,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
   // stage-internal session answers exactly as the app itself would. Without any session cookie
   // the answer is signed out, and the app's auth must not log a failure for every anonymous start.
-  let conversionUserId: string | null = null;
+  let conversion: { userId: string; webSessionId: string | null } | null = null;
   let endedSession = false;
   const liveRedirect = () => {
     const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
@@ -232,7 +232,10 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       ) {
         return liveRedirect();
       }
-      conversionUserId = auth.user.id;
+      conversion = {
+        userId: auth.user.id,
+        webSessionId: auth.webSessionId ?? null,
+      };
     }
     if (state.status === 'ended') endedSession = true;
     if (state.status === 'unavailable') {
@@ -287,9 +290,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       authority !== undefined &&
       (recover
         ? isAppOriginSubmission(setup, request)
-        : missingCredential ||
-          conversionUserId !== null ||
-          endedSession ||
+        : missingCredential || conversion !== null || endedSession ||
           !browserReservationIsLive(authority))
     ) {
       const returnTo = params.getAll('callbackPath');
@@ -318,13 +319,20 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           await storeBrowserContinuation(
             state,
             authority,
-            {
-              kind: 'uts_start',
-              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-              ...(conversionUserId === null
-                ? {}
-                : { facts: { expected_subject: conversionUserId } }),
-            },
+            conversion === null
+              ? {
+                  kind: 'uts_start',
+                  ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+                }
+              : {
+                  kind: 'conversion',
+                  facts: {
+                    expected_subject: conversion.userId,
+                    nextauth_generation: authority.generation,
+                    nextauth_credential_hash: authority.credential_hash,
+                    nextauth_web_session_id: conversion.webSessionId,
+                  },
+                },
             600
           );
         }

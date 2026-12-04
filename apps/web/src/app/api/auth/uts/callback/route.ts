@@ -31,7 +31,10 @@ import {
   prepareBrowserSessionRetirement,
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromAuth,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 
 const ROUTE = '/api/auth/uts/callback';
 
@@ -79,6 +82,42 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
+    // A conversion was started for a signed-in NextAuth account. It may only publish if that
+    // original session is still the request's, still valid, and still the expected account; a
+    // sign-out (or any session replacement) refuses before the code is exchanged.
+    const conversion = reauth ? undefined : await readBrowserContinuation(state, 'conversion');
+    if (conversion !== undefined) {
+      const facts = conversion.facts;
+      const fact = (name: string): string | null => {
+        if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
+        const value = (facts as Record<string, unknown>)[name];
+        return typeof value === 'string' ? value : null;
+      };
+      const expected = expectedSubjectOf(conversion);
+      const generation = fact('nextauth_generation');
+      const credentialHash = fact('nextauth_credential_hash');
+      const webSessionId = fact('nextauth_web_session_id');
+      if (
+        expected === null ||
+        selected.kind !== 'current' ||
+        authority.family !== 'nextauth' ||
+        authority.user_id !== expected ||
+        generation === null ||
+        authority.generation !== generation ||
+        (credentialHash !== null && authority.credential_hash !== credentialHash)
+      ) {
+        return { kind: 'stale' as const };
+      }
+      const auth = await getUserFromAuth({ adminOnly: false });
+      if (
+        auth.user?.id !== expected ||
+        auth.authFailedResponse !== undefined ||
+        (webSessionId !== null && auth.webSessionId !== webSessionId)
+      ) {
+        return { kind: 'stale' as const };
+      }
+    }
+    const continuationKind = conversion === undefined ? 'uts_start' : 'conversion';
     const reauthSubject =
       reauth && selected.kind === 'current' && authority.family === 'uts'
         ? authority.user_id
@@ -119,13 +158,13 @@ export async function GET(request: NextRequest): Promise<Response> {
         consumeBrowserContinuation(
           state,
           authority,
-          'uts_start',
+          continuationKind,
           'issue',
           reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim }
         );
       let consumed = await consume();
       if (!consumed) {
-        const pending = await readBrowserContinuation(state, 'uts_start');
+        const pending = await readBrowserContinuation(state, continuationKind);
         if (
           pending?.generation !== authority.generation ||
           (!reauth && pending.binding_hash !== authority.binding_hash)

@@ -714,6 +714,9 @@ describe('table privileges', () => {
         'verified_email',
         'sso_verified_domain',
         'claimed_at',
+        'import_account_id',
+        'import_web_flow_id',
+        'import_legacy_provider_subject',
       ].map(column => app(`uts.guided_provider_attempts(${column})`, 'SELECT')),
       ...[
         'environment',

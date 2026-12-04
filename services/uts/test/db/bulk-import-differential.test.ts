@@ -8,13 +8,15 @@ const original: AccountImportRequest = {
   app_user_id: '11111111-1111-4111-8111-111111111111',
   primary_email: 'copy@example.test',
   status: 'active',
-  verified_identities: [{
-    provider: 'github',
-    provider_subject: '12345',
-    verified_email: 'copy@example.test',
-    workos_connection_id: null,
-    linked_at: '2026-01-01T00:00:00.000Z',
-  }],
+  verified_identities: [
+    {
+      provider: 'github',
+      provider_subject: '12345',
+      verified_email: 'copy@example.test',
+      workos_connection_id: null,
+      linked_at: '2026-01-01T00:00:00.000Z',
+    },
+  ],
   sso_authority: null,
   passkeys: [],
   source_version: 1,
@@ -27,11 +29,25 @@ async function capture(arm: 'old' | 'new') {
     const owner = await fixture.connectAsOwner();
     const store = identityStoreSubjects(new IdentityStore(login), undefined, []);
     const run = async (request: AccountImportRequest) => {
-      if (arm === 'new') return await store.importAccount({ environment: 'development', workload: 'web', request, rpId: 'example.test' });
-      const { rows: [result] } = await login.query<{ outcome: string; error: string | null }>(
+      if (arm === 'new')
+        return await store.importAccount({
+          environment: 'development',
+          workload: 'web',
+          request,
+          rpId: 'example.test',
+        });
+      const {
+        rows: [result],
+      } = await login.query<{ outcome: string; error: string | null }>(
         `SELECT * FROM uts.import_bulk_account('development','web',$1,$2,$3,$4,NULL,$5,'example.test',$6,ARRAY[]::text[])`,
-        [request.app_user_id, request.primary_email, request.status,
-          JSON.stringify(request.verified_identities), JSON.stringify(request.passkeys), request.source_version]
+        [
+          request.app_user_id,
+          request.primary_email,
+          request.status,
+          JSON.stringify(request.verified_identities),
+          JSON.stringify(request.passkeys),
+          request.source_version,
+        ]
       );
       return result.error === null ? { outcome: result.outcome } : result;
     };
@@ -44,8 +60,13 @@ async function capture(arm: 'old' | 'new') {
     const unverified = await run({ ...original, primary_email: 'wrong@example.test' });
     const created = await run(original);
     const replay = await run(original);
-    const collision = await run({ ...original, app_user_id: '22222222-2222-4222-8222-222222222222' });
-    const { rows: [effects] } = await owner.query(`SELECT
+    const collision = await run({
+      ...original,
+      app_user_id: '22222222-2222-4222-8222-222222222222',
+    });
+    const {
+      rows: [effects],
+    } = await owner.query(`SELECT
       (SELECT jsonb_agg(to_jsonb(a) - ARRAY['created_at','updated_at','imported_at']) FROM uts.accounts a) AS accounts,
       (SELECT jsonb_agg(to_jsonb(m) - 'id') FROM uts.sign_in_methods m) AS methods,
       (SELECT jsonb_agg(event - ARRAY['time','id'] ORDER BY id) FROM uts.audit_events) AS audits,

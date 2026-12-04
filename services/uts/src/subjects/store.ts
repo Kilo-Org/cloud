@@ -12,26 +12,31 @@ import {
   type GuidedImportEvidence,
   type SubjectOperation,
   type UtsEnvironment,
+  UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
   UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
-import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
   accounts,
   appAccountEvents,
   authorityHolds,
+  guidedProviderAttempts,
   orgSsoPolicies,
+  signInMethods,
   ssoConnections,
   ssoDomains,
   subjectTombstones,
 } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { ssoConnection } from '../signin/guided-store';
 import type { ImportContinuity } from './import-continuity';
 import { freshReadiness } from './readiness-store';
 
 const READINESS_EXPIRED = Symbol('authority readiness expired');
+const BOUND_REPLACEMENT_LOST = Symbol('bound replacement no longer attested');
 
 async function lockSubject(tx: UtsDb, subject: string) {
   await tx.execute(
@@ -45,6 +50,103 @@ async function lockSsoDomain(tx: UtsDb, mailbox: string) {
     sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('uts.sso_domain:' || ${domain}, 0))`
   );
   return domain;
+}
+
+async function boundGuidedImport(
+  tx: UtsDb,
+  input: Pick<ImportInput, 'environment' | 'workload' | 'request' | 'replayMode'>,
+  evidence: GuidedImportEvidence,
+  bulk: boolean,
+  attestedArgs: readonly unknown[]
+): Promise<ImportRow> {
+  const { environment, workload, request, replayMode } = input;
+  if (workload !== 'web' || (replayMode !== UTS_EXACT_IMPORT_REPLAY && replayMode !== UTS_EXACT_MAILBOX_REPLAY)) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22004', constraint: undefined, table: undefined, systemCode: undefined,
+    });
+  }
+  await lockSubject(tx, request.app_user_id);
+  if (bulk && (await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
+
+  const intentKey = (ref: GuidedImportEvidence['attempts'][number]) => ref.intent_id.toLowerCase();
+  const aliasKey = (provider: string, subject: string) => `${provider}\0${subject}`;
+  const aliases = new Set(evidence.attempts.map(ref => aliasKey(ref.provider, ref.legacy_provider_subject)));
+  const mismatch: ImportRow = { outcome: 'refused', error: 'provider_continuity_mismatch' };
+  if (aliases.size !== evidence.attempts.length || new Set(evidence.attempts.map(intentKey)).size !== evidence.attempts.length ||
+      request.verified_identities.some(identity => identity.legacy_provider_subject !== undefined &&
+        identity.continuity === undefined && !aliases.has(aliasKey(identity.provider, identity.legacy_provider_subject)))) {
+    return mismatch;
+  }
+
+  const domain = await lockSsoDomain(tx, request.primary_email);
+  const attempts = guidedProviderAttempts;
+  const locked = [];
+  for (const ref of evidence.attempts.toSorted((first, second) => {
+    const a = intentKey(first);
+    const b = intentKey(second);
+    return a < b ? -1 : a > b ? 1 : 0;
+  })) {
+    const identity = request.verified_identities.find(candidate =>
+      candidate.provider === ref.provider && candidate.legacy_provider_subject === ref.legacy_provider_subject);
+    const [attempt] = await tx.select({
+      provider: attempts.provider,
+      subject: attempts.subject,
+      registration: attempts.registration,
+      issuer: attempts.issuer,
+      claimedAt: attempts.claimedAt,
+      settledAt: attempts.settledAt,
+      expiresAt: attempts.expiresAt,
+      accountId: attempts.importAccountId,
+      webFlowId: attempts.importWebFlowId,
+      legacySubject: attempts.importLegacyProviderSubject,
+      appOrg: attempts.appOrganizationId,
+      workosOrg: attempts.workosOrganizationId,
+      connection: attempts.workosConnectionId,
+      domain: attempts.ssoVerifiedDomain,
+    }).from(attempts).where(and(eq(attempts.environment, environment), eq(attempts.intentId, ref.intent_id)))
+      .for('share');
+    if (attempt === undefined || identity === undefined || identity.verified_email !== null ||
+      attempt.claimedAt === null || attempt.settledAt === null || attempt.accountId !== request.app_user_id ||
+      attempt.webFlowId !== evidence.web_flow_id.toLowerCase() || attempt.legacySubject !== ref.legacy_provider_subject ||
+      attempt.provider !== ref.provider || attempt.registration !== ref.registration || attempt.issuer !== ref.issuer ||
+      attempt.subject !== identity.provider_subject) return mismatch;
+    const { rows: [clock] } = await tx.execute<{ live: boolean }>(sql`SELECT ${attempt.expiresAt}::timestamptz > clock_timestamp() AS live`);
+    if (!clock.live) return mismatch;
+    if (attempt.provider === 'workos') {
+      const sso = request.sso_authority;
+      const [current] = await ssoConnection(tx, sql`${attempt.appOrg}::uuid`, sql`${attempt.workosOrg}::text`, domain);
+      const primaryDomain = request.primary_email.slice(request.primary_email.indexOf('@') + 1);
+      if (sso === null || attempt.appOrg !== sso.app_organization_id.toLowerCase() ||
+        attempt.workosOrg !== sso.workos_organization_id || attempt.connection !== sso.workos_connection_id ||
+        attempt.connection !== identity.workos_connection_id || attempt.domain !== primaryDomain ||
+        attempt.connection !== current.connection) return { outcome: 'refused', error: 'sso_authority_mismatch' };
+    }
+    locked.push({ provider: attempt.provider, subject: identity.provider_subject, legacySubject: ref.legacy_provider_subject });
+  }
+
+  const { rows } = await tx.execute(sql`
+    SELECT outcome, error FROM uts.import_account_attested(${sql.join(attestedArgs.map(value => sql`${value}`), sql`, `)})
+  `);
+  const result = ImportRowSchema.parse(rows[0]);
+  if (result.outcome === 'imported' || result.outcome === 'imported_mailbox' ||
+    result.outcome === 'replayed_exact' || result.outcome === 'replayed_mailbox') {
+    for (const attempt of locked) {
+      const [method] = await tx.select({ accountId: signInMethods.accountId }).from(signInMethods).where(and(
+        eq(signInMethods.accountId, request.app_user_id),
+        eq(signInMethods.provider, attempt.provider),
+        eq(signInMethods.providerSubject, attempt.subject),
+        eq(signInMethods.legacyCredentialRef, sql`sha256(convert_to('identity:' || ${attempt.provider}::text || ':' || ${attempt.legacySubject}::text, 'UTF8'))`),
+      ));
+      if (method === undefined) throw BOUND_REPLACEMENT_LOST;
+    }
+    const [expired] = await tx.select({ intent: attempts.intentId }).from(attempts).where(and(
+      eq(attempts.environment, environment),
+      inArray(attempts.intentId, evidence.attempts.map(ref => ref.intent_id)),
+      sql`${attempts.expiresAt} <= clock_timestamp()`,
+    )).limit(1);
+    if (expired !== undefined) throw BOUND_REPLACEMENT_LOST;
+  }
+  return result;
 }
 
 async function guardedImport(
@@ -535,12 +637,14 @@ export function identityStoreSubjects(
       if (replayMode !== undefined) {
         values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
         if (guidedImport !== undefined) {
-          values.push(JSON.stringify(guidedImport));
-          return await one(
-            'SELECT result.outcome, result.error FROM uts.import_bound_guided_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) AS result',
-            values,
-            ImportRowSchema
-          );
+          try {
+            return await store.transaction(tx => boundGuidedImport(tx,
+              { environment, workload, request, replayMode }, guidedImport,
+              additionalBulkProviders !== undefined, values));
+          } catch (error) {
+            if (error === BOUND_REPLACEMENT_LOST) return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+            throw error;
+          }
         }
         return await one(
           'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',

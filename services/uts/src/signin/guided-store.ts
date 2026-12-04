@@ -28,7 +28,7 @@ function bytea(bytes: Uint8Array) {
     : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-function ssoConnection(db: UtsDb, org: SQL, workosOrg: SQL, domain: SQL = sql`NULL::text`) {
+export function ssoConnection(db: UtsDb, org: SQL, workosOrg: SQL, domain: SQL = sql`NULL::text`) {
   return db
     .select({
       connection: sql<

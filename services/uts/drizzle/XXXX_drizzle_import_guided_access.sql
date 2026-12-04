@@ -3,7 +3,7 @@ SET LOCAL ROLE uts_owner;
 GRANT SELECT (environment, intent_id, provider, registration, launch_hash, workos_connection_id,
   workos_organization_id, app_organization_id, state_hash, flow_id, binder_hash, expires_at,
   callback_started_at, settled_at, completion_hash, subject, issuer, verified_email, sso_verified_domain,
-  claimed_at),
+  claimed_at, import_account_id, import_web_flow_id, import_legacy_provider_subject),
   INSERT (environment, intent_id, provider, registration, launch_hash, expires_at,
     app_organization_id, workos_organization_id, workos_connection_id, flow_id,
     import_account_id, import_web_flow_id, import_legacy_provider_subject),
@@ -107,7 +107,6 @@ CREATE POLICY operation_expiry ON uts.subject_operations FOR DELETE TO uts_app U
 
 ALTER TABLE uts.unconfirmed_mailbox_receipts ENABLE ROW LEVEL SECURITY;
 CREATE POLICY receipt_read ON uts.unconfirmed_mailbox_receipts FOR SELECT TO uts_app USING (true);
-CREATE POLICY receipt_insert ON uts.unconfirmed_mailbox_receipts FOR INSERT TO uts_app WITH CHECK (true);
 CREATE POLICY receipt_expiry ON uts.unconfirmed_mailbox_receipts FOR DELETE TO uts_app USING (expires_at < now());
 
 GRANT SELECT (intent_id, subject, state, batch_digest, applied_count) ON uts.authority_holds TO uts_app;

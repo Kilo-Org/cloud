@@ -69,9 +69,8 @@ it('binds launch and callback once and can safely retry the exact receipt', asyn
     verified_email: observation.email,
     observed_at: expect.any(String),
   });
-  expect(await sqlStateOf(() => first.query('SELECT * FROM uts.guided_provider_attempts'))).toBe(
-    '42501'
-  );
+  expect(await sqlStateOf(() => first.query("UPDATE uts.guided_provider_attempts SET expires_at = now() + interval '1 hour'"))).toBe('42501');
+  expect(await sqlStateOf(() => first.query('UPDATE uts.guided_provider_attempts SET callback_started_at = NULL'))).toBe('23514');
 });
 
 it('refuses expired attempts and purges them without exposing an observation', async () => {

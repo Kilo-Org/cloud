@@ -3,7 +3,6 @@ import aiGatewayPolicy from '../../policy/ai-gateway.yaml';
 import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
 import autoRoutingPolicy from '../../policy/auto-routing.yaml';
-import bouncerPolicy from '../../policy/bouncer.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
 import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
@@ -95,7 +94,6 @@ const sources: Record<PolicyFile, string> = {
   'audit-relay.yaml': auditRelayPolicy,
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
-  'bouncer.yaml': bouncerPolicy,
   'bouncer-watch.yaml': bouncerWatchPolicy,
   'ci-vercel-stage-production-app.yaml': ciVercelStageProductionAppPolicy,
   'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,

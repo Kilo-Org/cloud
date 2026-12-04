@@ -77,7 +77,7 @@ export type StoredPasskey = {
 };
 
 export type AssertionRead =
-  | ({ outcome: 'ok'; webImported?: true } & StoredPasskey)
+  | ({ outcome: 'ok' } & StoredPasskey)
   | { outcome: 'unknown_challenge' | 'unknown_passkey' };
 
 /** The counter move of a verified assertion. */
@@ -127,6 +127,7 @@ export type RegistrationResult =
   | {
       outcome:
         | 'no_session'
+        | 'account_managed_by_web'
         | 'challenge_used'
         | 'gate_required'
         | 'already_registered'

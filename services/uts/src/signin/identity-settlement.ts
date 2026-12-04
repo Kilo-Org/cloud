@@ -4,10 +4,8 @@ import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
-  credentialRemovalFences,
   orgMemberships,
   orgSsoPolicies,
-  pendingMailboxMoves,
   signInMethods,
   ssoConnections,
   ssoDomains,
@@ -27,7 +25,6 @@ type Identity = {
   provider: Provider;
   subject: string;
   email: string | null;
-  emailProven: boolean;
   connectionId: string | null;
 };
 type SessionInput = {
@@ -36,9 +33,6 @@ type SessionInput = {
   sessionTokenHash: Uint8Array;
 };
 type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
-type Settlement =
-  | { outcome: 'ok'; accountId: string; accountCreated: boolean; methodLinked: boolean }
-  | { outcome: AccountRefusal };
 
 export function dbInputError(sqlState: '22004' | '22023') {
   return new IdentityStoreError('permanent', {
@@ -198,115 +192,11 @@ export async function addSignInMethod(
     auditId
   );
 }
-
-async function settleNewMethod(
-  tx: UtsDb,
-  environment: UtsEnvironment,
-  identity: Identity,
-  newAccountId: string
-): Promise<Settlement> {
-  const { email, provider, subject, emailProven, connectionId } = identity;
-  if (email !== null) {
-    await lockMailbox(tx, email);
-    const pending = await tx
-      .select({ subject: pendingMailboxMoves.subject })
-      .from(pendingMailboxMoves)
-      .where(eq(pendingMailboxMoves.primaryEmail, email))
-      .limit(1);
-    if (pending.length !== 0) return { outcome: 'link_required' };
-  }
-  if (newAccountId === '') return { outcome: 'account_missing' };
-  if (email === null) return { outcome: 'email_required' };
-
-  const ref = sql`sha256(convert_to(${'identity:' + provider + ':' + subject}, 'UTF8'))`;
-  const fences = await tx
-    .select({ subject: credentialRemovalFences.subject })
-    .from(credentialRemovalFences)
-    .innerJoin(accounts, eq(accounts.id, credentialRemovalFences.subject))
-    .where(
-      and(
-        eq(accounts.primaryEmail, email),
-        or(
-          eq(credentialRemovalFences.targetRef, ref),
-          eq(credentialRemovalFences.effectiveRef, ref)
-        )
-      )
-    )
-    .limit(1);
-  if (fences.length !== 0) return { outcome: 'link_required' };
-  if (!/^uts_[a-z2-7]{26}$/.test(newAccountId)) throw dbInputError('22023');
-
-  const attributes = {
-    method: provider === 'workos' ? 'sso' : provider === 'email' ? 'email' : 'oauth',
-    provider,
-  } as const;
-  const required = await ssoRequired(tx, email);
-  const holders = await tx
-    .select({ id: accounts.id, status: accounts.status })
-    .from(accounts)
-    .where(eq(accounts.primaryEmail, email))
-    .limit(2);
-  const holder = holders.length === 1 ? holders[0] : undefined;
-  if (provider !== 'workos' && required) {
-    if (holder) await accountSignInDenied(tx, environment, holder.id, 'sso_required', attributes);
-    return { outcome: 'sso_required' };
-  }
-  if (holders.length !== 0) {
-    if (!holder) return { outcome: 'link_required' };
-    if (provider === 'workos' ? !required : provider !== 'email' || !emailProven) {
-      await accountSignInDenied(tx, environment, holder.id, 'link_required', attributes);
-      return { outcome: 'link_required' };
-    }
-    if (holder.status !== 'active') {
-      await accountSignInDenied(tx, environment, holder.id, 'account_blocked', attributes);
-      return { outcome: 'account_blocked' };
-    }
-    await addSignInMethod(
-      tx,
-      environment,
-      {
-        accountId: holder.id,
-        provider,
-        providerSubject: subject,
-        verifiedEmail: email,
-        ssoConnectionId: connectionId,
-      },
-      provider === 'workos' ? 'sso_required_domain' : 'verified_email'
-    );
-    return { outcome: 'ok', accountId: holder.id, methodLinked: true, accountCreated: false };
-  }
-  if (!emailProven && provider !== 'workos') return { outcome: 'email_unverified' };
-
-  await tx.execute(
-    sql`insert into ${accounts} (${col(accounts.id)}, ${col(accounts.primaryEmail)}) values (${newAccountId}, ${email})`
-  );
-  await writeSignInAudit(
-    tx,
-    environment,
-    'ai.kilo.uts.account.created',
-    3001,
-    1,
-    'success',
-    null,
-    newAccountId,
-    attributes
-  );
-  await insertMethod(tx, {
-    accountId: newAccountId,
-    provider,
-    providerSubject: subject,
-    verifiedEmail: email,
-    ssoConnectionId: connectionId,
-  });
-  return { outcome: 'ok', accountId: newAccountId, accountCreated: true, methodLinked: false };
-}
-
 export async function signInWithMethod(
   tx: UtsDb,
   input: SessionInput,
   identity: Identity,
   method: AuthMethod,
-  newAccountId: string,
   expectedAccount?: string
 ): Promise<Result> {
   const { environment } = input;
@@ -319,66 +209,46 @@ export async function signInWithMethod(
     .select({ id: m.id, accountId: m.accountId })
     .from(m)
     .where(matchingMethod);
-  if (expectedAccount !== undefined && located?.accountId !== expectedAccount)
+  if (!located) return { outcome: 'account_missing' };
+  const { accountId } = located;
+  if (expectedAccount !== undefined && accountId !== expectedAccount)
     return { outcome: 'link_required' };
-  let settled: Settlement;
-  if (located) {
-    await lockAccount(tx, located.accountId);
-    const [known] = await tx
-      .select({
-        status: accounts.status,
-        email: accounts.primaryEmail,
-        ssoConnectionId: m.ssoConnectionId,
-        verifiedEmail: m.verifiedEmail,
-      })
-      .from(m)
-      .innerJoin(accounts, eq(accounts.id, m.accountId))
-      .where(and(eq(m.id, located.id), eq(m.accountId, located.accountId), matchingMethod));
-    if (!known) return { outcome: 'link_required' };
-    if (expectedAccount !== undefined &&
-      ((identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
-        (identity.provider === 'email' && known.verifiedEmail !== identity.subject)))
-      return { outcome: 'link_required' };
-    const attributes = { method, provider: identity.provider };
-    if (known.status !== 'active') {
-      await accountSignInDenied(tx, environment, located.accountId, 'account_blocked', attributes);
-      return { outcome: 'account_blocked' };
-    }
-    if (expectedAccount !== undefined && identity.provider === 'workos' &&
-      !located.accountId.startsWith('uts_')) {
-      const membership = orgMemberships;
-      const connection = ssoConnections;
-      const [current] = await tx.select({ orgId: membership.orgId }).from(membership)
-        .innerJoin(connection, eq(membership.orgId, connection.orgId))
-        .where(and(eq(membership.accountId, located.accountId), eq(membership.status, 'active'),
-          eq(connection.id, sql`${identity.connectionId}`), eq(connection.status, 'active')));
-      if (!current || identity.email === null || mailboxDomain(known.email) !== mailboxDomain(identity.email))
-        return { outcome: 'sso_required' };
-    }
-    if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {
-      await accountSignInDenied(tx, environment, located.accountId, 'sso_required', attributes);
-      return { outcome: 'sso_required' };
-    }
-    await tx
-      .update(m)
-      .set({ lastUsedAt: now })
-      .where(
-        and(
-          eq(m.id, located.id),
-          or(isNull(m.lastUsedAt), lt(m.lastUsedAt, sql`now() - interval '1 hour'`))
-        )
-      );
-    settled = {
-      outcome: 'ok',
-      accountId: located.accountId,
-      accountCreated: false,
-      methodLinked: false,
-    };
-  } else {
-    settled = await settleNewMethod(tx, environment, identity, newAccountId);
+  await lockAccount(tx, accountId);
+  const [known] = await tx.select({
+    status: accounts.status,
+    email: accounts.primaryEmail,
+    ssoConnectionId: m.ssoConnectionId,
+    verifiedEmail: m.verifiedEmail,
+    importedAt: accounts.importedAt,
+  }).from(m).innerJoin(accounts, eq(accounts.id, m.accountId))
+    .where(and(eq(m.id, located.id), eq(m.accountId, accountId), matchingMethod));
+  if (!known || (identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
+    (identity.provider === 'email' && known.verifiedEmail !== identity.subject))
+    return { outcome: 'link_required' };
+  const attributes = { method, provider: identity.provider };
+  if (known.status !== 'active') {
+    await accountSignInDenied(tx, environment, accountId, 'account_blocked', attributes);
+    return { outcome: 'account_blocked' };
   }
-  if (settled.outcome !== 'ok') return settled;
-  const { accountId, accountCreated, methodLinked } = settled;
+  if (known.importedAt !== null && identity.provider === 'workos') {
+    const membership = orgMemberships;
+    const connection = ssoConnections;
+    const [current] = await tx.select({ orgId: membership.orgId }).from(membership)
+      .innerJoin(connection, eq(membership.orgId, connection.orgId))
+      .where(and(eq(membership.accountId, accountId), eq(membership.status, 'active'),
+        eq(connection.id, sql`${identity.connectionId}`), eq(connection.status, 'active')));
+    if (!current || identity.email === null || mailboxDomain(known.email) !== mailboxDomain(identity.email))
+      return { outcome: 'sso_required' };
+  }
+  if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {
+    await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+    return { outcome: 'sso_required' };
+  }
+  await tx.update(m).set({ lastUsedAt: now }).where(and(
+    eq(m.id, located.id), or(isNull(m.lastUsedAt), lt(m.lastUsedAt, sql`now() - interval '1 hour'`))
+  ));
+  const accountCreated = false;
+  const methodLinked = false;
   const session = await openBrowserSession(tx, input, accountId, method, {
     provider: identity.provider,
     accountCreated,

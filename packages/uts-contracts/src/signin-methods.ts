@@ -63,7 +63,6 @@ export const UtsSignInResolveRequestSchema = z.union([
     emailHint: z.email().max(320).optional(),
   }),
   z.strictObject({ provider: z.literal('email'), subject: z.email().max(254) }),
-  z.strictObject({ provider: z.literal('email_collision'), subject: z.email().max(320) }),
   z.strictObject({
     provider: z.literal('workos'),
     subject: ExactSubject,

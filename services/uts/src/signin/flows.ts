@@ -41,7 +41,6 @@ export type SignInMethods = {
   store: ProviderSignInAccess;
   email: EmailSignIn;
   resolve?: SignInResolver;
-  checkWebEmailCollision?: (email: string) => Promise<boolean | null>;
 };
 
 const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -210,6 +209,7 @@ export type SignInRefusal =
   | 'sso_required'
   | 'sso_refused'
   | 'account_blocked'
+  | 'account_managed_by_web'
   | 'no_session'
   | 'gate_required'
   | 'method_in_use'
@@ -232,6 +232,7 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
     message:
       'An account with this email address already exists. Sign in with a method that account already uses, then add this one in your account settings.',
   },
+  account_managed_by_web: { status: 409, message: 'Manage sign-in methods from your Kilo account settings.' },
   email_required: {
     status: 400,
     message: 'The provider did not share an email address. Use another sign-in method.',
@@ -293,36 +294,6 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   },
 };
 
-const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
-
-/**
- * The id of an account a sign-in creates: `uts_` and 26 lower-case base32 characters (RFC 4648
- * alphabet) of 128 random bits. No app user id has this form, so accounts imported from the app
- * keep their own ids without a collision.
- */
-export function newAccountId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  let bits = 0;
-  let value = 0;
-  let text = '';
-  for (const byte of bytes) {
-    value = ((value << 8) | byte) & 0xfff;
-    bits += 8;
-    while (bits >= 5) {
-      text += BASE32[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  // 128 bits leave 3; the last character carries them, padded with zeros.
-  text += BASE32[(value << (5 - bits)) & 31];
-  return `uts_${text}`;
-}
-
-export function legacyNewAccountId(config: UtsConfig): string {
-  // An empty ID prevents settlement from creating a UTS-only account.
-  return config.webBrowserSignIn ? '' : newAccountId();
-}
-
 export function lazyImportRefusal(
   config: UtsConfig,
   outcome: 'missing' | 'email_in_use' | 'refused' | 'retry' | 'credential',
@@ -341,7 +312,7 @@ export function lazyImportRefusal(
       back
     );
   }
-  if (outcome !== 'missing' || address === null) return refusalPage('link_required', back);
+  if (outcome !== 'missing') return refusalPage('link_required', back);
   const origin =
     clientReturnOrigin(back, config.environment) ??
     resourceOriginOf(config.environment, KILO_API_AUDIENCE);
@@ -533,7 +504,6 @@ export async function finishFlow(
     return response;
   };
   const resolve = methods.resolve;
-  const checkCollision = provider === 'workos' ? undefined : methods.checkWebEmailCollision;
   const binder = flowBinder(request, cookieName);
   if (binder === null) {
     logSignInOutcome('flow', provider, 'no_binder');
@@ -542,7 +512,7 @@ export async function finishFlow(
   const secrets = await flowSecrets(binder);
   const binderHash = await sha256(binder);
   let flow;
-  if (resolve !== undefined || checkCollision !== undefined) {
+  if (resolve !== undefined) {
     try {
       flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
     } catch (error) {
@@ -565,19 +535,10 @@ export async function finishFlow(
   let expectedAccount: string | undefined;
   const proved = identity.identity;
   const email = proved.emailProven ? proved.email ?? undefined : undefined;
-  if (flow?.intent === 'sign_in' && (resolve !== undefined || email !== undefined)) {
+  if (flow?.intent === 'sign_in' && resolve !== undefined) {
     try {
-      const local = await methods.store(store => store.localSignInOwner(provider, proved.subject, email));
-      if (resolve === undefined) {
-        if (email !== undefined && !local.exact && local.nativeId === undefined && checkCollision) {
-          const collision = local.emailInUse || await checkCollision(email);
-          if (collision !== false)
-            return withCleared(lazyImportRefusal(methods.config,
-              collision ? 'email_in_use' : 'retry', flow.returnTo, email));
-        }
-      } else if (local.nativeId !== undefined) {
-        expectedAccount = local.nativeId;
-      } else {
+      expectedAccount = await methods.store(store => store.localSignInOwner(provider, proved.subject));
+      if (expectedAccount === undefined) {
         let result;
         if (provider === 'workos') {
           const domain = proved.email?.split('@')[1];
@@ -595,10 +556,8 @@ export async function finishFlow(
         } else {
           result = await resolve({ provider, subject: proved.subject, emailHint: email });
         }
-        if (result.outcome !== 'ready') {
-          const outcome = result.outcome === 'missing' && local.emailInUse ? 'email_in_use' : result.outcome;
-          return withCleared(lazyImportRefusal(methods.config, outcome, flow.returnTo, email));
-        }
+        if (result.outcome !== 'ready')
+          return withCleared(lazyImportRefusal(methods.config, result.outcome, flow.returnTo, email));
         expectedAccount = result.accountId;
       }
     } catch (error) {
@@ -616,7 +575,6 @@ export async function finishFlow(
         provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
-        newAccountId: legacyNewAccountId(methods.config),
         expectedAccount,
         network: requestNetwork(request),
       })
@@ -636,11 +594,6 @@ export async function finishFlow(
     }
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
-    case 'link_required':
-      if (flow?.intent === 'sign_in' && provider !== 'workos' && identity.identity.emailProven &&
-        identity.identity.email && expectedAccount === undefined)
-        return withCleared(lazyImportRefusal(methods.config, 'email_in_use', result.returnTo, identity.identity.email));
-      return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));

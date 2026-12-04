@@ -305,13 +305,6 @@ export const WebMirrorImportRequestSchema = z.union([
 ]);
 export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
 
-export const WebMailboxImportCheckSchema = z.strictObject({
-  mode: z.literal('web_mailbox_check'),
-  app_user_id: AccountImportRequestSchema.shape.app_user_id,
-  email: EmailSchema,
-});
-export const WebMailboxImportCheckAnswerSchema = z.strictObject({ admissible: z.boolean() });
-
 export function canAttestPortableImport(snapshot: AccountImportRequest): boolean {
   return (
     snapshot.status === 'active' &&

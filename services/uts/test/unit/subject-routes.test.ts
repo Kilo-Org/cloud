@@ -77,9 +77,6 @@ function deps(stub: Stub = {}): InternalDeps & {
       if (stub.mirror) return stub.mirror;
       throw new Error('Unexpected Web reconcile');
     },
-    async checkWebMailboxImport() {
-      throw new Error('Unexpected Web mailbox preflight');
-    },
     async syncPrimaryEmail() {
       return { outcome: 'retry_later', error: 'email_taken' };
     },

@@ -112,6 +112,7 @@ type Refusal =
   | 'limit_reached'
   | 'no_passkey'
   | 'account_inactive'
+  | 'account_managed_by_web'
   | 'sso_required';
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
@@ -125,6 +126,7 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   limit_reached: 409,
   no_passkey: 409,
   account_inactive: 403,
+  account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
   sso_required: 403,
 };
@@ -282,8 +284,8 @@ async function verifySignIn(
     sessionTokenHash,
   };
   let local = await store.readAssertion(assertion);
-  const resolve = body.ceremony === 'sign_in' && local.outcome !== 'unknown_challenge' &&
-    (local.outcome !== 'ok' || local.webImported === true) ? deps.methods.resolve : undefined;
+  const resolve = body.ceremony === 'sign_in' && local.outcome === 'unknown_passkey'
+    ? deps.methods.resolve : undefined;
   const exact = {
     provider: 'passkey' as const,
     subject: body.response.rawId,

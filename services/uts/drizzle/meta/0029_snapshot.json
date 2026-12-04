@@ -1,5 +1,5 @@
 {
-  "id": "97208f6a-0b00-4958-a40c-86ff97b69e65",
+  "id": "fe89403f-895a-45a6-bc6f-41ec3496a93c",
   "prevId": "42a14663-5e27-4f8d-bd23-ac926d8afecb",
   "version": "7",
   "dialect": "postgresql",
@@ -306,6 +306,7 @@
             }
           ],
           "isUnique": true,
+          "where": "\"uts\".\"accounts\".\"status\" IN ('active', 'blocked')",
           "concurrently": false,
           "method": "btree",
           "with": {}

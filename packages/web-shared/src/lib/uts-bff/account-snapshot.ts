@@ -24,7 +24,7 @@ import {
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -243,23 +243,25 @@ export function loadUtsAccountSnapshot(
 
 export function loadWebAccountMirror(
   userId: string,
-  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
+  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader(),
+  writer?: DrizzleTransaction
 ): Promise<WebMirrorSnapshotResult> {
-  return readQualifiedSnapshot(userId, 'mirror', readContinuity);
+  return readQualifiedSnapshot(userId, 'mirror', readContinuity, writer);
 }
 
 function readQualifiedSnapshot(userId: string, mode: 'manual' | 'bulk', read: UtsImportContinuityReader): Promise<AccountSnapshotResult>;
-function readQualifiedSnapshot(userId: string, mode: 'mirror', read: UtsImportContinuityReader): Promise<WebMirrorSnapshotResult>;
+function readQualifiedSnapshot(userId: string, mode: 'mirror', read: UtsImportContinuityReader, writer?: DrizzleTransaction): Promise<WebMirrorSnapshotResult>;
 async function readQualifiedSnapshot(
   userId: string,
   mode: SnapshotMode,
-  readContinuity: UtsImportContinuityReader
+  readContinuity: UtsImportContinuityReader,
+  writer?: DrizzleTransaction
 ): Promise<AccountSnapshotResult | WebMirrorSnapshotResult> {
   const continuity = continuityContextFromEnv(process.env, {
     openai: OPENAI_ISSUER,
     claude: CLAUDE_OIDC_ISSUER,
   });
-  const first = await readSnapshot(userId, mode, continuity);
+  const first = await readSnapshot(userId, mode, continuity, writer);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
   if (result.status === 'unavailable') {
@@ -273,7 +275,7 @@ async function readQualifiedSnapshot(
     return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
   }
   // Re-read primary authority after the remote wait; a new hold or withdrawal must still win.
-  const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations });
+  const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations }, writer);
   if (qualified.outcome === 'needs_registration')
     throw new Error('Missing continuity qualification');
   return qualified;
@@ -282,10 +284,11 @@ async function readQualifiedSnapshot(
 function readSnapshot(
   userId: string,
   mode: SnapshotMode,
-  continuity: ContinuityContext
+  continuity: ContinuityContext,
+  writer?: DrizzleTransaction
 ): Promise<SnapshotRead | MirrorRead> {
   const mirror = mode === 'mirror';
-  return db.transaction(async (tx): Promise<SnapshotRead | MirrorRead> => {
+  const read = async (tx: DrizzleTransaction): Promise<SnapshotRead | MirrorRead> => {
     const deletion = (version: number): WebMirrorSnapshotResult => ({
       outcome: 'snapshot',
       snapshot: { mode: 'web_mirror', app_user_id: userId, status: 'deleted', source_version: version },
@@ -528,5 +531,8 @@ function readSnapshot(
         : { outcome: 'unsupported_snapshot', reason: 'invalid_snapshot_contract' };
     }
     return { outcome: 'snapshot', snapshot };
-  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  };
+  return writer === undefined
+    ? db.transaction(read, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    : read(writer);
 }

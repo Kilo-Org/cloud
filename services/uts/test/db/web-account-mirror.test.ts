@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
+import { registerPasskey } from '../../src/signin/passkey/store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { runWebMirrorImport } from '../../src/subjects/operations';
 import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from './harness';
@@ -118,6 +119,45 @@ it('publishes a fresh subject revocation when a previously blocked account is de
   expect((await owner.query('select 1 from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
 
+it('reserves the mailbox while blocked and releases it only after erasure', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  expect(await write({ ...first, status: 'blocked' })).toMatchObject({ outcome: 'imported' });
+  const second = {
+    ...account(),
+    primary_email: first.primary_email,
+    verified_identities: [first.verified_identities[1]],
+  };
+  await expect(sqlStateOf(() => owner.query(
+    'insert into uts.accounts (id, primary_email) values ($1,$2)',
+    [second.app_user_id, first.primary_email.toUpperCase()]
+  ))).resolves.toBe('23505');
+  expect(await write({ mode: 'web_mirror', app_user_id: subject, status: 'deleted', source_version: 101 }))
+    .toMatchObject({ outcome: 'imported' });
+  expect(await write(second)).toMatchObject({ outcome: 'imported' });
+  expect(await write({ ...first, source_version: 102 })).toEqual({ outcome: 'refused', error: 'deleted' });
+  expect((await owner.query('select id from uts.accounts where primary_email=$1', [first.primary_email])).rows)
+    .toEqual([{ id: second.app_user_id }]);
+});
+
+it('publishes the new block and unblock feed entries across repeated cycles', async () => {
+  const first = account();
+  const id = first.app_user_id;
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  for (const [status, kind, source_version] of [
+    ['blocked', 'blocked_account', 101], ['active', 'unblocked_account', 102],
+    ['blocked', 'blocked_account', 103], ['active', 'unblocked_account', 104],
+  ] as const) {
+    if (status === 'active')
+      await owner.query(`update uts.accounts set blocked_at = now() - interval '61 seconds' where id = $1`, [id]);
+    expect(await write({ ...first, status, source_version })).toMatchObject({
+      outcome: 'imported', feedEntries: expect.arrayContaining([expect.objectContaining({ kind, id })]),
+    });
+  }
+  await expect(sqlStateOf(() => owner.query(`update uts.revocations set revoked_at = revoked_at - interval '1 second'
+    where subject_id = $1 and kind = 'unblocked_account'`, [id]))).resolves.toBe('40001');
+});
+
 it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
@@ -159,7 +199,7 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
     environment, provider: 'workos', stateHash, binderHash,
     identity: { subject, email: snapshot.primary_email, emailProven: true,
       workosConnectionId: connection, workosOrganizationId: externalOrg },
-    sessionTokenHash: randomBytes(32), newAccountId: '', expectedAccount: snapshot.app_user_id,
+    sessionTokenHash: randomBytes(32), expectedAccount: snapshot.app_user_id,
     network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
   })).resolves.toMatchObject({ outcome: 'signed_in', signedIn: { accountId: snapshot.app_user_id, accountCreated: false } });
 });
@@ -241,17 +281,33 @@ it('sets the stale snapshot floor when Web ends browser sessions without a block
   expect(await write(first)).toEqual({ outcome: 'refused', error: 'stale' });
   await expect(ordinary.applyOperation({ ...end, sourceVersion: 200 })).rejects.toMatchObject({ sqlState: '22023' });
   expect(await write({ ...first, source_version: 101 })).toMatchObject({ outcome: 'imported' });
+  await expect(sqlStateOf(() => owner.query(`update uts.web_invalidation_floors
+    set source_version = 100 where subject = $1`, [subject]))).resolves.toBe('23514');
+  await expect(sqlStateOf(() => owner.query(`update uts.web_invalidation_floors
+    set source_version = 105 where subject = $1`, [subject]))).resolves.toBe('23514');
 });
 
-it('checks reservations in the issuer before Web can enroll a verified mailbox', async () => {
+it('refuses mirror enrollment whenever the confirmed mailbox has a pending reservation in UTS', async () => {
   const first = account();
-  const check = () => app.checkWebMailboxImport(first.app_user_id, first.primary_email, 'development');
-  expect(await check()).toBe(true);
   await owner.query('insert into uts.pending_mailbox_moves (subject, primary_email, source_version) values ($1,$2,101)',
     [first.app_user_id, first.primary_email]);
-  expect(await check()).toBe(false);
-  const other = account();
-  expect(await app.checkWebMailboxImport(other.app_user_id, first.primary_email, 'development')).toBe(false);
+  expect(await write(first)).toEqual({ outcome: 'refused', error: 'credential_recovery_required' });
+  expect(await write({ ...first, app_user_id: randomUUID() })).toEqual({ outcome: 'refused', error: 'email_taken' });
+});
+
+it('refuses UTS-native passkey enrollment on an imported account', async () => {
+  const first = account();
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  const sessionId = await insertBrowserSession(owner, first.app_user_id);
+  const { rows: [session] } = await owner.query<{ token_hash: Buffer }>(
+    'select token_hash from uts.browser_sessions where id=$1', [sessionId]
+  );
+  const ordinary = new IdentityStore(await db.connect('uts_app_a'));
+  expect(await ordinary.transaction(tx => registerPasskey(tx, {
+    environment: 'development', challengeHash: randomBytes(32), sessionTokenHash: session.token_hash,
+    credentialId: randomBytes(32), publicKey: Buffer.from([1, 2, 3]), signCount: 0n,
+    aaguid: null, transports: ['internal'], backupEligible: false, backedUp: false, name: 'New key',
+  }))).toEqual({ outcome: 'account_managed_by_web' });
 });
 
 it('adopts an exact overlapping method and republishes subject revocation for each Web removal', async () => {
@@ -310,7 +366,7 @@ it('keeps a native passkey through an exact lazy replay', async () => {
     environment, provider: 'google', stateHash, binderHash,
     identity: { subject: snapshot.verified_identities[0].provider_subject, email: snapshot.primary_email,
       emailProven: true, workosConnectionId: null, workosOrganizationId: null },
-    sessionTokenHash: randomBytes(32), newAccountId: '', expectedAccount: snapshot.app_user_id,
+    sessionTokenHash: randomBytes(32), expectedAccount: snapshot.app_user_id,
     network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
   })).resolves.toMatchObject({ outcome: 'signed_in', signedIn: { accountId: snapshot.app_user_id, accountCreated: false } });
 });

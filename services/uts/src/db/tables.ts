@@ -250,7 +250,9 @@ export const accounts = uts.table(
   },
   table => [
     index('accounts_primary_email_idx').using('btree', table.primaryEmail),
-    uniqueIndex('accounts_normalized_primary_email_key').on(sql`lower(btrim(${table.primaryEmail}))`),
+    uniqueIndex('accounts_normalized_primary_email_key')
+      .on(sql`lower(btrim(${table.primaryEmail}))`)
+      .where(sql`${table.status} IN ('active', 'blocked')`),
     check('accounts_event_version_check', sql`(event_version >= 0)`),
     check(
       'accounts_status_shape',
@@ -290,6 +292,7 @@ export const webAccountMirrors = uts.table('web_account_mirrors', {
 export const webInvalidationFloors = uts.table('web_invalidation_floors', {
   subject: text().primaryKey(),
   sourceVersion: bigintString('source_version').notNull(),
+  operationId: uuid('operation_id').notNull(),
 }, table => [
   check('web_invalidation_floors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
 ]);

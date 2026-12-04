@@ -7,7 +7,7 @@ CREATE TABLE "uts"."account_import_receipts" (
 );
 --> statement-breakpoint
 ALTER TABLE "uts"."account_import_receipts" ADD CONSTRAINT "account_import_receipts_method_fkey" FOREIGN KEY ("provider","provider_subject") REFERENCES "uts"."sign_in_methods"("provider","provider_subject") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE UNIQUE INDEX "accounts_normalized_primary_email_key" ON "uts"."accounts" USING btree (lower(btrim("primary_email")));
+CREATE UNIQUE INDEX "accounts_normalized_primary_email_key" ON "uts"."accounts" USING btree (lower(btrim("primary_email"))) WHERE "uts"."accounts"."status" IN ('active', 'blocked');
 --> statement-breakpoint
 GRANT USAGE ON SCHEMA uts TO uts_import;
 --> statement-breakpoint

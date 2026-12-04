@@ -232,6 +232,7 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
     INSERT INTO ${r} (kind, subject_id, feed_expires_at)
     VALUES ('blocked_account', ${subject}, now() + make_interval(mins => ${keepMinutes}))
     ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_at = now(),
       feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
   `);
 }
@@ -313,7 +314,8 @@ async function applyUnheld(
         await tx.execute(sql`
           INSERT INTO ${r} (kind, subject_id, feed_expires_at)
           VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
-          ON CONFLICT (kind, subject_id) DO UPDATE SET feed_expires_at = excluded.feed_expires_at
+          ON CONFLICT (kind, subject_id) DO UPDATE SET
+            revoked_at = now(), feed_expires_at = excluded.feed_expires_at
         `);
         await tx
           .update(r)

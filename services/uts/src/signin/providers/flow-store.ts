@@ -121,8 +121,7 @@ export async function completeFlow(
     provider,
     identity.subject,
     identity.emailProven,
-    input.sessionTokenHash,
-    input.newAccountId
+    input.sessionTokenHash
   );
   const [flow] = await tx
     .update(f)
@@ -177,7 +176,7 @@ export async function completeFlow(
       throw new Error('a link flow has no session or pass');
     const b = browserSessions;
     const [live] = await tx
-      .select({ id: b.id, accountId: b.accountId })
+      .select({ id: b.id, accountId: b.accountId, importedAt: accounts.importedAt })
       .from(b)
       .innerJoin(accounts, eq(accounts.id, b.accountId))
       .where(
@@ -196,6 +195,7 @@ export async function completeFlow(
       .from(m)
       .where(and(eq(m.provider, provider), eq(m.providerSubject, identity.subject)));
     if (owner?.id === live.accountId) return { outcome: 'linked', returnTo };
+    if (live.importedAt !== null) return { outcome: 'account_managed_by_web', returnTo };
     if (owner) {
       if (await claimAccountDeniedAudit(tx, live.accountId)) {
         await writeSignInAudit(
@@ -244,11 +244,9 @@ export async function completeFlow(
       provider,
       subject: identity.subject,
       email: identity.email,
-      emailProven: identity.emailProven,
       connectionId: flow.connectionId,
     },
     provider === 'workos' ? 'sso' : 'oauth',
-    input.newAccountId,
     input.expectedAccount
   );
   if (result.outcome === 'signed_in' && provider === 'workos') {

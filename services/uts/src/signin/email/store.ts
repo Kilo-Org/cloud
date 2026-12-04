@@ -108,8 +108,7 @@ export async function verifyEmailCode(
     input.environment,
     input.emailHash,
     input.codeHash,
-    input.sessionTokenHash,
-    input.newAccountId
+    input.sessionTokenHash
   );
   const ip = input.network.clientIp;
   if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
@@ -209,8 +208,7 @@ export async function completeEmailLink(
     input.environment,
     input.linkHash,
     input.otherBrowser,
-    input.sessionTokenHash,
-    input.newAccountId
+    input.sessionTokenHash
   );
   const [row] = await tx
     .select({ ...emailProjection, id: emailCodes.id })
@@ -235,7 +233,7 @@ export async function completeEmailLink(
 
 export async function finishEmailSignIn(
   tx: UtsDb,
-  input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network' | 'newAccountId'>,
+  input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
   proof: { email: string; returnTo: string },
   method: 'email_code' | 'email_link',
   expectedAccount?: string
@@ -247,11 +245,9 @@ export async function finishEmailSignIn(
       provider: 'email',
       subject: proof.email,
       email: proof.email,
-      emailProven: true,
       connectionId: null,
     },
     method,
-    input.newAccountId,
     expectedAccount
   );
   return result.outcome === 'signed_in'

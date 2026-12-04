@@ -259,7 +259,7 @@ const AUTHORITY_CREDENTIAL_DELETES = ['sign_in_methods', 'passkey_credentials'];
 
 const AUTHORITY_COLUMN_GRANTS = {
   accounts: {
-    SELECT: ['credential_import_version', 'credential_recovery_required'],
+    SELECT: ['credential_import_version', 'credential_recovery_required', 'imported_at'],
     INSERT: [
       'id',
       'primary_email',
@@ -1401,6 +1401,7 @@ describe('relation privileges', () => {
       app('uts.web_invalidation_floors', 'SELECT'),
       app('uts.web_invalidation_floors', 'INSERT'),
       app('uts.web_invalidation_floors(source_version)', 'UPDATE'),
+      app('uts.web_invalidation_floors(operation_id)', 'UPDATE'),
       app('uts.revocations(revoked_at)', 'UPDATE'),
       app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
       app('uts.app_account_events', 'DELETE'),

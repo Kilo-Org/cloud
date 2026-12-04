@@ -47,6 +47,7 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
       authTime: b.authTime,
       amr: b.amr,
       email: accounts.primaryEmail,
+      importedAt: accounts.importedAt,
       recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
     })
     .from(b)
@@ -172,7 +173,6 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
       signCount: p.signCount,
       userHandle: p.userHandle,
       transports: p.transports,
-      webImported: sql<boolean>`${p.importedAt} IS NOT NULL`,
     })
     .from(p)
     .where(
@@ -183,12 +183,10 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
       )
     );
   if (!key) return { outcome: 'unknown_passkey' };
-  const { webImported, ...credential } = key;
   return {
     outcome: 'ok',
-    ...credential,
-    signCount: BigInt(credential.signCount),
-    ...(webImported ? { webImported: true } : {}),
+    ...key,
+    signCount: BigInt(key.signCount),
   };
 }
 
@@ -321,6 +319,7 @@ export async function registerPasskey(
   input: RegistrationInput
 ): Promise<RegistrationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
+  if (live?.importedAt != null) return { outcome: 'account_managed_by_web' };
   if (!live) return { outcome: 'no_session' };
   const [challenge] = await tx
     .select({ rpId: c.rpId, userHandle: c.userHandle })

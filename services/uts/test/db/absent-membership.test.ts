@@ -8,12 +8,14 @@ import { TestDatabase } from './harness';
 let db: TestDatabase;
 let owner: pg.Client;
 let subjects: SubjectStore;
+let importer: SubjectStore;
 const caller = { environment: 'development', workload: 'web' } as const;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db.drop());
 
@@ -33,7 +35,7 @@ it('preserves the initial absence across import and exact replay until account e
   const absent = { outcome: 'no_subject', feedEntries: [] };
   expect(await subjects.syncMembership(missing)).toEqual(absent);
   expect(
-    await subjects.importAccount({
+    await importer.importAccount({
       ...caller,
       rpId: 'localhost',
       request: {

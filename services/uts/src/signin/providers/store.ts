@@ -1,6 +1,6 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import { and, eq } from 'drizzle-orm';
-import { accounts, signInMethods } from '../../db/schema';
+import { signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import { completeEmailLink, finishEmailSignIn, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
 import type { NetworkContext } from '../store';
@@ -58,9 +58,7 @@ export type CompleteFlowInput = {
   identity: ProviderIdentity;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
-  /** The id an account created by this sign-in takes (`newAccountId`, src/signin/flows.ts). */
   expectedAccount?: string;
-  newAccountId: string;
 };
 
 /** A sign-in that ended in a new browser session. */
@@ -71,7 +69,7 @@ export type SignedIn = {
   methodLinked: boolean;
 };
 
-/** Refusals of a sign-in that the account settlement decides (`uts.settle_new_method`). */
+/** Refusals of sign-in by an exact stored method. */
 export type AccountRefusal =
   | 'link_required'
   | 'email_required'
@@ -85,7 +83,7 @@ export type CompleteFlowResult =
   | { outcome: 'linked'; returnTo: string }
   | { outcome: 'invalid_state' }
   | {
-      outcome: AccountRefusal | 'sso_refused' | 'no_session' | 'gate_required' | 'method_in_use';
+      outcome: AccountRefusal | 'sso_refused' | 'no_session' | 'gate_required' | 'method_in_use' | 'account_managed_by_web';
       returnTo: string;
     };
 
@@ -113,7 +111,7 @@ export type RedeemedEmail = {
   email: string;
 };
 
-export type ResolvedEmailSignIn = Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network' | 'newAccountId'> & {
+export type ResolvedEmailSignIn = Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'> & {
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
   expectedAccount: string;
@@ -125,7 +123,6 @@ export type VerifyCodeInput = {
   codeHash: Uint8Array;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
-  newAccountId: string;
   redeemOnly?: boolean;
 };
 
@@ -148,7 +145,6 @@ export type EmailLinkInput = {
   otherBrowser: boolean;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
-  newAccountId: string;
   redeemOnly?: boolean;
 };
 
@@ -173,7 +169,7 @@ export type ProviderSignInStore = {
     provider: FlowProvider
   ): Promise<{ intent: 'sign_in' | 'link'; returnTo: string; connection: string | null } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
-  localSignInOwner(provider: FlowProvider | 'email', subject: string, email?: string): Promise<{ nativeId?: string; exact?: true; emailInUse: boolean }>;
+  localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
@@ -200,15 +196,11 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
-    localSignInOwner: (provider, subject, email) => store.drizzle(async db => {
+    localSignInOwner: (provider, subject) => store.drizzle(async db => {
       const m = signInMethods;
-      const [owner] = await db.select({ id: m.accountId, legacyRef: m.legacyCredentialRef })
+      const [owner] = await db.select({ id: m.accountId })
         .from(m).where(and(eq(m.provider, provider), eq(m.providerSubject, subject)));
-      if (owner)
-        return { nativeId: owner.legacyRef === null ? owner.id : undefined, exact: true, emailInUse: false };
-      if (email === undefined) return { emailInUse: false };
-      const [holder] = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.primaryEmail, email)).limit(1);
-      return { emailInUse: holder !== undefined };
+      return owner?.id;
     }),
 
     startEmail: input => store.transaction(tx => startEmail(tx, input)),

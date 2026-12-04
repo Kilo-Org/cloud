@@ -19,7 +19,6 @@ import {
   type AccountImportAnswer,
   WebMirrorImportRequestSchema,
   type WebMirrorImportRequest,
-  WebMailboxImportCheckAnswerSchema,
   type ImportReplayMode,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
@@ -139,16 +138,6 @@ export function createUtsAccountOperator({
       deadline?: AbortSignal
     ) {
       return deliverImport(snapshot, deadline);
-    },
-    async checkMailboxImport(appUserId: string, email: string): Promise<boolean | null> {
-      const response = await send(UTS_ACCOUNT_IMPORT_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {
-        mode: 'web_mailbox_check',
-        app_user_id: appUserId,
-        email,
-      });
-      return response?.status === 200
-        ? (WebMailboxImportCheckAnswerSchema.safeParse(response.body).data?.admissible ?? null)
-        : null;
     },
     async readImportContinuity(
       this: void,

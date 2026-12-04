@@ -1,6 +1,6 @@
 {
-  "id": "cf51c799-5d6a-44bd-ad53-5682a27469a6",
-  "prevId": "97208f6a-0b00-4958-a40c-86ff97b69e65",
+  "id": "98c5fe44-b105-417f-9001-0756216b684a",
+  "prevId": "fe89403f-895a-45a6-bc6f-41ec3496a93c",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -306,6 +306,7 @@
             }
           ],
           "isUnique": true,
+          "where": "\"uts\".\"accounts\".\"status\" IN ('active', 'blocked')",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -8491,6 +8492,12 @@
         "source_version": {
           "name": "source_version",
           "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         }

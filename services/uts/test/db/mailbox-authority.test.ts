@@ -9,6 +9,7 @@ import { TestDatabase } from './harness';
 let db: TestDatabase;
 let owner: pg.Client;
 let subjects: SubjectStore;
+let importer: SubjectStore;
 const caller = { environment: 'development', workload: 'web' } as const;
 const actor = 'system:scim';
 
@@ -16,6 +17,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db.drop());
 
@@ -39,7 +41,7 @@ function snapshot(): AccountImportRequest {
   };
 }
 const receive = (request: AccountImportRequest) =>
-  subjects.importAccount({ ...caller, request, rpId: 'localhost' });
+  importer.importAccount({ ...caller, request, rpId: 'localhost' });
 
 async function signIn(email: string, provider: 'google' | 'email', methodSubject: string) {
   const result = await owner.query<{ outcome: string; session_account: string | null }>(

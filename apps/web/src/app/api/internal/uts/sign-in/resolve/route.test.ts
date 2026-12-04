@@ -13,10 +13,9 @@ jest.mock('@/lib/internal-api-auth', () => ({
   verifyServiceToken: jest.fn(),
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
-const mockCheck = jest.fn<Promise<boolean | null>, [string, string]>();
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
-  webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend, checkMailboxImport: mockCheck }),
+  webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend }),
 }));
 
 const users: string[] = [];
@@ -30,7 +29,6 @@ const call = (body: object) => POST(new Request('http://localhost:3000/api/inter
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  mockCheck.mockReset().mockResolvedValue(true);
   mockSend.mockReset().mockImplementation(async snapshot => ({ status: 200, retryAfterMs: 0,
     result: { outcome: 'imported', source_version: snapshot.source_version } }));
 });
@@ -94,15 +92,27 @@ it('does not enroll an unconfirmed primary, even when the proof address matches 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
-it('does not enroll a Web email method when the issuer refuses the mailbox reservation check', async () => {
+it('rolls back the Web method if the issuer rejects the snapshot containing it', async () => {
   const fixture = await seed('linkedin');
-  mockCheck.mockResolvedValue(false);
+  mockSend.mockResolvedValue({ status: 409, retryAfterMs: 0,
+    result: { outcome: 'refused', error: 'credential_recovery_required' } });
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'refused' });
-  expect(mockCheck).toHaveBeenCalledWith(fixture.id, fixture.email);
-  expect(mockSend).not.toHaveBeenCalled();
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ verified_identities: [
+    expect.objectContaining({ provider: 'email', provider_subject: fixture.email }),
+  ] }));
   const methods = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
   expect(methods).toEqual([{ provider: 'linkedin' }]);
+});
+
+it('finds and enrolls a mixed-case primary with no normalized email', async () => {
+  const fixture = await seed('linkedin');
+  await db.update(kilocode_users).set({ google_user_email: fixture.email.toUpperCase(), normalized_email: null })
+    .where(eq(kilocode_users.id, fixture.id));
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json())
+    .toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: fixture.id,
+    primary_email: fixture.email }));
 });
 
 it('requires service authorization and enables exact copy at browser cutover', async () => {
@@ -113,10 +123,6 @@ it('requires service authorization and enables exact copy at browser cutover', a
   delete process.env.UTS_WEB_ACCOUNT_COPY;
   process.env.UTS_BROWSER_SESSIONS = 'off';
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(404);
-  expect(await (await call({ provider: 'email_collision', subject: fixture.email })).json())
-    .toEqual({ outcome: 'email_in_use' });
-  expect(await (await call({ provider: 'email_collision', subject: `${randomUUID()}@gmail.com` })).json())
-    .toEqual({ outcome: 'missing' });
   expect(mockSend).not.toHaveBeenCalled();
   process.env.UTS_BROWSER_SESSIONS = 'on';
   expect(await (await call({ provider: 'google', subject: fixture.subject })).json())

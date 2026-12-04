@@ -227,11 +227,7 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
-        ...(config.webBrowserSignIn ? { resolve } : {}),
-        checkWebEmailCollision: async email => {
-          const { outcome } = await resolve({ provider: 'email_collision', subject: email });
-          return outcome === 'missing' ? false : outcome === 'email_in_use' ? true : null;
-        },
+        resolve,
         email: emailSignIn(
           settings,
           config.endpoints.issuer,

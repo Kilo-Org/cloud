@@ -75,36 +75,6 @@ async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnap
   await lockMailboxes(tx, request.primary_email);
 }
 
-export async function checkWebMailboxImport(tx: UtsDb, subject: string, email: string) {
-  await lockSubject(tx, subject);
-  const domain = mailboxDomain(email);
-  await lockSsoDomain(tx, domain, 'shared');
-  await lockMailboxes(tx, email);
-  const p = pendingMailboxMoves;
-  const [reservation] = await tx.select({ subject: p.subject }).from(p)
-    .where(or(eq(p.subject, subject), eq(p.primaryEmail, email))).limit(1);
-  if (reservation || await requiredSsoOrganization(tx, email) !== undefined) return false;
-  const [heldDomain] = await tx.select({ domain: webOrganizationAuthorityDomains.domain })
-    .from(webOrganizationAuthorityDomains).where(eq(webOrganizationAuthorityDomains.domain, domain)).limit(1);
-  if (heldDomain) return false;
-  const h = authorityHolds;
-  const [hold] = await tx.select({ id: h.intentId }).from(h)
-    .where(and(eq(h.subject, subject), eq(h.state, 'prepared'))).limit(1);
-  if (hold) return false;
-  const [tombstone] = await tx.select({ reason: t.reason }).from(t).where(eq(t.subject, subject))
-    .orderBy(desc(t.sourceVersion), desc(t.id)).limit(1);
-  if (tombstone?.reason === 'account_deleted' || tombstone?.reason === 'access_block') return false;
-  const [conflict] = await tx.select({ id: a.id }).from(a).where(or(
-    and(eq(a.primaryEmail, email), ne(a.id, subject)),
-    and(eq(a.id, subject), or(ne(a.status, 'active'), eq(a.credentialRecoveryRequired, true)))
-  )).limit(1);
-  if (conflict) return false;
-  const [owner] = await tx.select({ id: m.id }).from(m).where(and(
-    eq(m.provider, 'email'), eq(m.providerSubject, email), ne(m.accountId, subject)
-  )).limit(1);
-  return owner === undefined;
-}
-
 export async function reconcileWebAccount(
   tx: UtsDb,
   request: WebMirrorImportRequest,

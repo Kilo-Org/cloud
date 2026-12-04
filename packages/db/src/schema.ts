@@ -5299,6 +5299,7 @@ export const user_github_app_tokens = pgTable(
     refresh_token_encrypted: text(),
     refresh_token_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
     credential_version: integer().notNull().default(1),
+    connection_generation: uuid(),
     revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
     revocation_reason: text(),
     last_used_at: timestamp({ withTimezone: true, mode: 'string' }),
@@ -5334,6 +5335,29 @@ export const user_github_app_tokens = pgTable(
 
 export type UserGitHubAppToken = typeof user_github_app_tokens.$inferSelect;
 export type NewUserGitHubAppToken = typeof user_github_app_tokens.$inferInsert;
+
+// Keep retired bindings until UTS acknowledges revocation. A reconnect always advances the
+// connection generation; an OAuth refresh changes only credential_version.
+export const user_github_forge_grants = pgTable(
+  'user_github_forge_grants',
+  {
+    grant_id: uuid().primaryKey(),
+    authorization_id: uuid().notNull(),
+    connection_generation: uuid().notNull().unique('UQ_user_github_forge_grants_generation'),
+    environment: text().notNull(),
+    next_retire_attempt_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  table => [
+    index('idx_user_github_forge_grants_retirement').on(
+      table.environment,
+      table.next_retire_attempt_at,
+      table.grant_id
+    ),
+    index('idx_user_github_forge_grants_authorization').on(table.authorization_id),
+  ]
+);
 
 export const platform_oauth_credentials = pgTable(
   'platform_oauth_credentials',
@@ -5496,6 +5520,41 @@ export const platform_access_token_credentials = pgTable(
 export type PlatformAccessTokenCredential = typeof platform_access_token_credentials.$inferSelect;
 export type NewPlatformAccessTokenCredential =
   typeof platform_access_token_credentials.$inferInsert;
+
+/**
+ * The Bitbucket Code Reviewer's UTS workflow grant, bound to the integration and workspace it was
+ * given for. An owner, admin or billing manager gives it when enabling Code Reviewer;
+ * `kilo_user_id` records the person who consented. The organization's Code Reviewer bot acts on
+ * the grant. git-token-service accepts its token only for the live binding to the integration and
+ * workspace. Disabling or disconnecting ends the grant; deleting the integration deletes the row.
+ */
+export const bitbucket_code_review_grants = pgTable(
+  'bitbucket_code_review_grants',
+  {
+    id: idPrimaryKeyColumn,
+    grant_id: uuid().notNull(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    platform_integration_id: uuid()
+      .notNull()
+      .references(() => platform_integrations.id, { onDelete: 'cascade' }),
+    workspace_uuid: uuid().notNull(),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_bitbucket_code_review_grants_grant').on(table.grant_id),
+    uniqueIndex('UQ_bitbucket_code_review_grants_live_integration')
+      .on(table.platform_integration_id)
+      .where(isNull(table.revoked_at)),
+    index('IDX_bitbucket_code_review_grants_organization').on(table.organization_id),
+    index('IDX_bitbucket_code_review_grants_user').on(table.kilo_user_id),
+  ]
+);
 
 /**
  * Encrypted Slack bot credentials, one row per Slack `platform_integrations` row.

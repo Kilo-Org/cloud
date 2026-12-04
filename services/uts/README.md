@@ -35,10 +35,9 @@ The issuer, key set URL and local ports of each environment live in
   not used: it places only after it has seen traffic from several locations, and it can leave a
   request where it arrived. Placement does not apply to RPC methods or named entrypoints, so token
   minting stays a fetch handler.
-- The account API for PATs and org bot keys and the PAT probe route (`src/account/`, `src/pat/`,
-  see "Account API, PATs and org bot keys") run in this fetch handler too, with RFC 9728
-  protected-resource metadata at `/.well-known/oauth-protected-resource`; PAT lookups for verifiers
-  run in the named entrypoint `PatLookup`.
+- The account API for PATs and org bot keys runs in the fetch handler, with RFC 9728 metadata
+  at `/.well-known/oauth-protected-resource`. The Gateway uses the scoped HTTPS PAT lookup;
+  local Worker verifiers use the named entrypoint `PatLookup`.
 - Traces stay off in every block: a trace records Durable Object storage calls, and the signer
   objects hold private keys. Logs stay on.
 
@@ -308,8 +307,8 @@ development fixture scope (`src/scopes/development-fixtures.ts`) that only the d
 adds on top of the registry, since the registry holds no third-party-safe scope yet. `test/repo`
 checks that the deployed entry's imports never reach the fixtures and that `UTS_SCOPE_REGISTRY`
 holds no `fixture:*` scope. `scripts/pat-e2e.ts` (`UTS_E2E_BASE_URL`,
-`UTS_E2E_ADMIN_URL`) signs the CLI in, creates a PAT, uses it on the probe route, lists and
-revokes it and times until the probe refuses it, creates, lists and revokes an org bot key, shows
+`UTS_E2E_ADMIN_URL`) signs the CLI in, creates, lists and revokes an inference PAT, checks
+the local hash lookup before and after revocation, creates, lists and revokes an org bot key, shows
 the tier B refusal once the sign-in is 11 minutes old, refuses a web-app-only scope to the CLI at
 `/authorize`, refuses an owner-or-member scope to an org admin at `/authorize`, mints it for a
 member with the `org` claim and refuses its refresh once the member is an admin again (neither
@@ -746,8 +745,8 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   workflow entries of the policy's own repository, each on a listed ref; events from `push`,
   `schedule`, `workflow_dispatch` and `workflow_run` only, `workflow_run` alone and never in
   production; production accepts only `refs/heads/main`; `legacySubject` only for
-  Kilo-Org/kilocode (decision Q62a). Every scope must be registered, PAT-eligible and need no
-  organization claim, so a CI token never holds more than a PAT of the same account could.
+  Kilo-Org/kilocode (decision Q62a). CI access tokens may carry `kilo-api:profile.read` or
+  `kilo-gateway:inference` (the latter only under the exact approved Gateway workflows).
 - **Subject.** Each policy names a dedicated UTS account, not an org bot. The token carries `sub`,
   `client_id` (the policy name), `scope`, `aud`, `env`, `jti` and expiry; no `sid`, `org`, `act` or
   refresh token is issued. Gateway CI inference has a separate admission rule below.
@@ -832,8 +831,10 @@ It replaces the web app's `/api/internal/bot-token` and its shared
 - **Switch and allow-list.** The policies are the Worker var `BOT_TOKEN_POLICIES`, a JSON array
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
   that breaks a load rule keeps it off and logs `uts.bot_token.misconfigured` with the rules it
-  breaks. The workloads the policies name are the route's whole caller allow-list. Production sets
-  none, and `test/repo/worker-configs.test.ts` keeps it that way and checks every configured list.
+  breaks. The workloads the policies name are the route's whole caller allow-list. Production
+  names two: the auto-routing benchmark and Bouncer Watch (Gateway inference and its own
+  organization's model catalog, 10 minutes); `test/repo/worker-configs.test.ts` pins exactly those
+  and checks every configured list.
 - **Policy.** One entry per workload and bot account:
 
   ```json
@@ -1015,7 +1016,6 @@ organization a request names against the subject itself.
 | `GET /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | The live keys; a flagged key shows when it stops | `uts.list_bot_keys` |
 | `DELETE /account/orgs/<org>/bot-keys/<id>` | `uts:bot-keys.manage` | Revokes; 15-minute feed entry | `uts.revoke_bot_key` |
 | `POST /account/orgs/<org>/bot-keys/<id>/keep` | `uts:bot-keys.manage` | Keeps a flagged key before its 7-day cutoff; tier B gate, since keeping restores long-lived access | `uts.keep_bot_key` |
-| `GET /probe/pat` | `uts:probe.read` on the PAT | Answers whose PAT it is: the offline format check, a client address, 20 lookups per second per client (an IPv4 address or an IPv6 /64) per isolate, then the lookup with no cache, so a revoked PAT fails on its next use | `uts.lookup_pat` (PAT config) |
 
 - The CLI and the web BFF `kilo-web` hold `uts:pats.manage` and `uts:bot-keys.manage` (design
   5.5). A `kilo-web` token names its browser session in `sid`: `uts.account_session` (migration
@@ -1067,19 +1067,18 @@ organization a request names against the subject itself.
   isolate (see "Deploys"), and sends one statement through the PAT config. A lookup that has not
   answered in 5 seconds, connecting included, answers `unavailable` (`pg`'s connect timeout cannot
   end a hung connect on a Workers socket), and a lookup's slot lapses after 10 seconds even if its
-  promise never settles, as when Workers cancels a request whose client went away. The probe route
-  uses the same cap.
+  promise never settles, as when Workers cancels a request whose client went away.
 - The scope registry is `UTS_SCOPE_REGISTRY` in `@kilocode/uts-contracts`; `test/repo` checks every
   entry against the rules of design 5.3 (no PAT carries a privileged, step-up, staff,
   credential-changing or session-bound scope; a privileged scope needs a step-up and lives at most
   5 minutes; a scope needs the `org` claim exactly when its subjects are organization members, in
   any role or in listed roles; no delegated token carries a privileged, step-up, staff or
   credential-changing scope; a scope limited to listed roles is neither third-party-safe nor
-  PAT-eligible). It lists the account API scopes (`uts:pats.manage`, `uts:bot-keys.manage`,
-  session-bound, for the CLI and the web BFF), `uts:probe.read` (PATs, and the CLI),
+  PAT-eligible). Only `kilo-gateway:inference` is PAT-eligible. The account API scopes
+  (`uts:pats.manage`, `uts:bot-keys.manage`) require a CLI or web BFF session. Other scopes include
   `uts:security.read` (the web app's security view,
   session-bound), `uts:browser-session.read` (the web app's bootstrap at its code exchange,
-  session-bound, no account change), `kilo-api:profile.read` (CLI and PATs), the CLI's Kilo API
+  session-bound, no account change), `kilo-api:profile.read` (access tokens only), the CLI's Kilo API
   route scopes
   (`kilo-api:notifications.read`, `organizations.read`, `auto-routing.read`; session-bound
   `organizations.write` for organization members, `auto-routing.write`, `sessions.write`,
@@ -1810,7 +1809,7 @@ feed object answers, terminal deletion, the user-created event and the audit row
   endpoint against a recording grant store and feed publisher, the feed objects (keys kept across
   restarts, no head without a good backfill, refused names), the publisher and the `FeedReads`
   caller check, the PAT and bot key format against fixed vectors, every account route against a
-  recording account store with tokens from the real signers, the probe route, the PAT lookup and
+  recording account store with tokens from the real signers, the PAT lookup and
   its entrypoint over real service bindings, and the runtime secrets of both sources (a stand-in
   STS binding: delivered, missing, refused, unavailable and stale bundles, and the routes that must
   not wait for it); unit tests cover feed entries, list serialization and
@@ -2693,44 +2692,54 @@ The second command is a dry run. Dry run and apply both require the exact ordere
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
 An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
 migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
-unless that repository's `main` is the checkout's commit. Both are checked again under the lock,
-right before the first write, so a refusal leaves the ledger unchanged.
+unless that repository's `main` still carries the files this run applies, byte for byte, and adds
+no migration that sorts before one of them (a newer migration on `main` waits for its own run).
+Both are checked again under the lock, right before the first write, so a refusal leaves the
+ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
 
 #### Production migrations from CI
 
-The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`) is
-the operator machine for production. It runs only by manual dispatch on `main`; no deploy or
-push workflow runs it.
+The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
+applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
+`uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
+commit's migrations are applied before CI reports success. The production deploy
+(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
+commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
+failed apply fails CI, and with it the deploy.
 
-- `mode: status` prints each migration on `main` as `applied <name>` or `pending <name>`, read-only.
-- `mode: apply` with `expect_top: <NNNN_name>` and `window_end: <YYYY-MM-DDTHH:MMZ>` applies
-  exactly that migration, which must be a file in `migrations/` on `main` and the next pending one.
-  The run refuses before writing when `window_end` has passed or is more than 20 minutes after the
-  dispatch, when it is a rerun (a new window needs a new dispatch), or when `main` has moved past
-  the dispatched commit. The launcher waits for the migration lock only until `window_end`, and
-  checks the window and `main` again under the lock, right before it writes; any refusal leaves
-  the ledger unchanged. While the launcher applies, the later migrations are moved out of the
-  checkout, so it sees a release that ends at the approved migration; they are put back before the
-  run prints the whole ledger again.
-- CI does not limit a window to one apply. The operator dispatches one migration per recorded
-  window, in order.
+- `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
+  read-only.
+- `mode: apply` (what the CI call runs) applies every pending migration in order, each in its own
+  transaction, and stops at the first failure; the migrations already committed stay applied.
+  `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
+  launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
+  it, and fetches `main`, so it refuses without writing when the list changed, a file this run
+  applies changed on `main`, or `main` inserted a migration before one of them (a newer migration
+  waits for its own run). A refusal is retried once; the run succeeds only when the final ledger
+  has nothing pending and every applied checksum is this checkout's file.
+
+Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
+ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy
+(`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
+its migrations are already applied.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
-deployments from `main` only and has no required reviewers. The decision to run is the operator's
-dispatch inside an approved migration window, in place of the secret admin's approval of a manual
-break-glass read.
-The job installs the committed target (`production-migration-target.json`, pinning the project
-reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA file
-`services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies the
-pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+deployments from `main` only and has no required reviewers. The `build` job installs the
+launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
+nothing. It installs the committed target (`production-migration-target.json`,
+pinning the project reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA
+file `services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies
+the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 `scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
 `scripts/migrate.sh`; it never prints either.
 
 The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
 as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
 production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
-password changes. The runner must reach the session pooler on port 5432: the job checks this before
-it reads the password.
+password changes. The policy admits a `push` to `main` and a manual dispatch on `main`; land the
+policy change and its STS deployment before this workflow change (merge it first, wait for the STS
+deploy, then merge this). The runner must reach the session pooler on port 5432: the job checks
+this before it reads the password.

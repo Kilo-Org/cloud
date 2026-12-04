@@ -434,6 +434,12 @@ export function deviceMessagePage(message: string, status: number): Response {
   );
 }
 
+function confirmationField(binding: string | undefined): string {
+  return binding === undefined
+    ? ''
+    : `<input type="hidden" name="confirmation" value="${escapeHtml(binding)}">`;
+}
+
 /**
  * The confirm page of a native app, which receives its code on a loopback address or a
  * private-use URI scheme (RFC 8252 section 8.6): the form posts the same authorization URL back
@@ -456,17 +462,13 @@ export function confirmAppPage(
     selected === undefined
       ? ''
       : `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`;
-  const binding =
-    selected === undefined
-      ? ''
-      : `<input type="hidden" name="confirmation" value="${escapeHtml(selected.binding)}">`;
   const response = page(
     'Continue to the app',
     'confirm-app',
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
 ${organization}${access}<form method="post" id="confirm-app-form">
-${binding}
+${confirmationField(selected?.binding)}
 <button type="submit" id="confirm-app">Continue</button>
 </form>`
   );
@@ -510,6 +512,7 @@ export type ConsentView = {
   orgId: string | null;
   redirectUri: string;
   rpId: string;
+  confirmation?: string;
   /**
    * `ask`: the first view. `untick`: the form came back without every box ticked. `gate`: the
    * session's sign-in is older than 10 minutes, so allowing needs a passkey check first.
@@ -552,7 +555,7 @@ export function consentPage(view: ConsentView): Response {
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
-${boxes}
+${confirmationField(view.confirmation)}${boxes}
 <div class="actions">
 <button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

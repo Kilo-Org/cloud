@@ -125,7 +125,6 @@ export type GuardRoute =
   | 'badges_mark_read'
   | 'v1_other'
   | 'dispatch'
-  | 'low_balance_dispatch'
   | 'glanceable_refresh';
 
 /** Why a guard had no expected value. Every value is fixed here; none comes from an error. */

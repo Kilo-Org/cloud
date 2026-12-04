@@ -25,6 +25,9 @@ export default defineConfig({
           // profile, where these switches still admit the shared secret.
           STS_ENVIRONMENT: 'staging',
           INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
+          // The Gateway low-balance contract is STS-only and off in the unit profile; the
+          // production value is `sts-only` (asserted in src/wrangler-config.node.test.ts).
+          LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'disabled',
           USER_BEARER_ACCEPT: 'legacy-only',
         },
         // Worker unit tests resolve the STS binding to a local stub, never the

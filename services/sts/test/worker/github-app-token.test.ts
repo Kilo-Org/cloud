@@ -725,39 +725,42 @@ describe('mint', () => {
       run_id: '8001',
     };
     // Entry 1: write on kilocode succeeds.
-    const kilo = await mint(splitClaims, {
-      repositories: ['Kilo-Org/kilocode'],
-      permissions: { contents: 'write' },
-    });
+    const kilo = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/kilocode'], permissions: { contents: 'write' } })
+    );
     expect(kilo.status).toBe(200);
     issued(kilo.result);
     // Entry 2: metadata:read on cloud succeeds.
-    const cloudRead = await mint(splitClaims, {
-      repositories: ['Kilo-Org/cloud'],
-      permissions: { metadata: 'read' },
-    });
+    const cloudRead = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/cloud'], permissions: { metadata: 'read' } })
+    );
     expect(cloudRead.status).toBe(200);
     issued(cloudRead.result);
     const callsBeforeDenials = installed.calls.length;
 
     // Cross-repo write escalation (cloud contents:write) is refused before any GitHub call.
-    const cloudWrite = await mint(splitClaims, {
-      repositories: ['Kilo-Org/cloud'],
-      permissions: { contents: 'write' },
-    });
+    const cloudWrite = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/cloud'], permissions: { contents: 'write' } })
+    );
     expect(cloudWrite.status).toBe(403);
     expect(cloudWrite.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
 
     // Unioning repositories across entries is refused.
-    const unionRepos = await mint(splitClaims, {
-      repositories: ['Kilo-Org/kilocode', 'Kilo-Org/cloud'],
-      permissions: { metadata: 'read' },
-    });
+    const unionRepos = await mint(
+      splitClaims,
+      JSON.stringify({
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/cloud'],
+        permissions: { metadata: 'read' },
+      })
+    );
     expect(unionRepos.status).toBe(403);
     expect(unionRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
 
     // Omitting repositories on a multi-entry policy is refused.
-    const omittedRepos = await mint(splitClaims, {});
+    const omittedRepos = await mint(splitClaims, '{}');
     expect(omittedRepos.status).toBe(403);
     expect(omittedRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(installed.calls.length).toBe(callsBeforeDenials);

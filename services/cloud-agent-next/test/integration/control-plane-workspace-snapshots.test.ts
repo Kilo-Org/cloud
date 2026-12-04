@@ -74,6 +74,14 @@ const prompt = (messageId: string) => ({
   agent: { mode: 'code', model: 'test/model' },
 });
 
+async function nextHeartbeatAck(wrapper: FakeWrapper): Promise<void> {
+  for (;;) {
+    const frame = await wrapper.next(5_000);
+    if (frame === null) throw new Error('Missing heartbeat ack');
+    if (frame.type === 'heartbeat_ack') return;
+  }
+}
+
 async function setup(
   options: {
     enabled?: boolean;
@@ -1197,13 +1205,6 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({ heartbeatAck: true });
     const wrapper = await test.start();
     const fields = vi.spyOn(logger, 'withFields');
-    const nextHeartbeatAck = async () => {
-      for (;;) {
-        const frame = await wrapper.next(5_000);
-        if (frame === null) throw new Error('Missing heartbeat ack');
-        if (frame.type === 'heartbeat_ack') return;
-      }
-    };
     const disk = () =>
       runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
     const busy = () =>
@@ -1219,14 +1220,14 @@ describe('idle workspace disk checkpoint', () => {
         );
 
     await test.idle(wrapper);
-    await nextHeartbeatAck();
+    await nextHeartbeatAck(wrapper);
     const before = await disk();
     expect(before?.idleConnectionId).toBeTruthy();
     const generation = before?.invalidationGeneration ?? 0;
 
     for (let heartbeat = 0; heartbeat < 3; heartbeat += 1) {
       busy();
-      await nextHeartbeatAck();
+      await nextHeartbeatAck(wrapper);
     }
     const fenced = await disk();
     expect(fenced?.invalidationGeneration).toBe(generation + 1);
@@ -1242,10 +1243,10 @@ describe('idle workspace disk checkpoint', () => {
     expect(await test.snapshot()).toBeUndefined();
 
     idle();
-    await nextHeartbeatAck();
+    await nextHeartbeatAck(wrapper);
     expect((await disk())?.idleConnectionId).toBeTruthy();
     busy();
-    await nextHeartbeatAck();
+    await nextHeartbeatAck(wrapper);
     expect((await disk())?.invalidationGeneration).toBe(generation + 2);
     expect(busyFences().map(fence => fence.generation)).toEqual([generation + 1, generation + 2]);
     test.wrappers.forEach(wrapper => wrapper.close());
@@ -1254,13 +1255,6 @@ describe('idle workspace disk checkpoint', () => {
   it('restarts the idle wait when a busy episode longer than one minute ends', async () => {
     const test = await setup({ heartbeatAck: true });
     const wrapper = await test.start();
-    const nextHeartbeatAck = async () => {
-      for (;;) {
-        const frame = await wrapper.next(5_000);
-        if (frame === null) throw new Error('Missing heartbeat ack');
-        if (frame.type === 'heartbeat_ack') return;
-      }
-    };
     const disk = () =>
       runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
     const busy = () =>
@@ -1268,9 +1262,9 @@ describe('idle workspace disk checkpoint', () => {
     const idle = () => wrapper.send({ type: 'heartbeat', active: false, degraded: false });
 
     await test.idle(wrapper);
-    await nextHeartbeatAck();
+    await nextHeartbeatAck(wrapper);
     busy();
-    await nextHeartbeatAck();
+    await nextHeartbeatAck(wrapper);
     // The busy period lasted longer than the idle wait: move the fence that
     // opened it back, which a real busy episode would have produced.
     await runInDurableObject(test.sandbox, instance => {
@@ -1286,7 +1280,7 @@ describe('idle workspace disk checkpoint', () => {
 
     const idleAt = Date.now();
     idle();
-    await nextHeartbeatAck();
+    await nextHeartbeatAck(wrapper);
     const restored = await disk();
     expect(restored?.idleConnectionId).toBeTruthy();
     expect(restored?.lastMutationAt).toBeGreaterThanOrEqual(idleAt);
@@ -1315,6 +1309,52 @@ describe('idle workspace disk checkpoint', () => {
       snapshotId: 'session-snapshot',
       workspaceId: test.workspaceId,
     });
+    test.wrappers.forEach(wrapper => wrapper.close());
+  });
+
+  it('keeps the idle wait across a wrapper reconnect', async () => {
+    const test = await setup({ heartbeatAck: true });
+    const wrapper = await test.start();
+    const disk = () =>
+      runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
+
+    await test.idle(wrapper);
+    await nextHeartbeatAck(wrapper);
+    const before = await disk();
+    expect(before?.idleConnectionId).toBeTruthy();
+    expect(before?.lastMutationAt).toBeLessThan(Date.now() - WORKSPACE_SNAPSHOT_IDLE_MS);
+
+    const launch = test.launchEnvs[0];
+    const replacement = await FakeWrapper.connect({
+      sandboxId: test.registration.sandboxId,
+      credential: launch.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    test.wrappers.push(replacement);
+    await replacement.hello({
+      wrapperId: 'replacement',
+      allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+      workspaceSnapshots: true,
+      heartbeatAck: true,
+    });
+    const reconnected = await test.sandbox.getAllocationState();
+    expect(reconnected.connectionId).not.toBe(before?.idleConnectionId);
+
+    replacement.send({ type: 'session.ready', sessionId: test.sessionId });
+    await waitFor(async () => {
+      const route = await runInDurableObject(test.sandbox, instance =>
+        readRoute(instance['db'], test.sessionId)
+      );
+      expect(route?.state).toBe('ready');
+    });
+    replacement.heartbeat(false);
+    await nextHeartbeatAck(replacement);
+    const restored = await disk();
+    expect(restored?.idleConnectionId).toBe(reconnected.connectionId);
+    expect(restored?.lastMutationAt).toBe(before?.lastMutationAt);
+
+    await test.alarm();
+    expect(test.captures).toHaveLength(1);
+    expect(await test.snapshot()).toMatchObject({ workspaceId: test.workspaceId });
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 

@@ -8421,15 +8421,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
         state.connectionId !== null
       ) {
         /*
-         * The idle wait starts when the workspace stops being busy. Otherwise a
-         * long busy period counts toward the wait and a capture can run at once
-         * when the terminal closes. Repeated idle heartbeats keep the timestamp,
-         * so the wait does not restart.
+         * The idle wait starts when the workspace stops being busy. A fence
+         * clears the idle candidate, so a missing candidate means the workspace
+         * changed or the allocation is new and the wait must restart. A
+         * reconnect keeps the candidate, so it refreshes the connection without
+         * restarting the wait. Repeated idle heartbeats keep both values.
          */
         writeWorkspaceSnapshotAllocation(this.db, {
           ...disk,
           idleConnectionId: state.connectionId,
-          ...(disk.idleConnectionId === state.connectionId ? {} : { lastMutationAt: at }),
+          ...(disk.idleConnectionId === undefined ? { lastMutationAt: at } : {}),
         });
       }
       await this.armAlarm(await this.readAllocation());

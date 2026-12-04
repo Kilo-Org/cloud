@@ -12,7 +12,9 @@ import {
   RuntimeProxyAttestationAudienceSchema,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { NextResponse } from 'next/server';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -221,7 +223,8 @@ function acceptsBrowserSessions(): boolean {
  */
 async function readSession(
   cookieHeader: string | null,
-  onVerifiedToken?: (token: Record<string, unknown>) => void
+  onVerifiedToken?: (token: Record<string, unknown>) => void,
+  requestHeaders?: Headers
 ): Promise<Session | null> {
   if (
     !acceptsBrowserSessions() ||
@@ -244,7 +247,20 @@ async function readSession(
       }
     : options;
   try {
-    return await getServerSession(selectedOptions);
+    if (requestHeaders === undefined) return await getServerSession(selectedOptions);
+    // NextAuth's one-argument overload reads ambient request headers and cookies. Give it
+    // the caller's captured snapshot instead, so a read that outlives the response never
+    // touches the request store that Next.js forbids inside `after()`.
+    const request = new NextRequest(NEXTAUTH_URL, { headers: requestHeaders });
+    const legacyRequest = Object.assign(new IncomingMessage(new Socket()), {
+      headers: Object.fromEntries(request.headers),
+      cookies: Object.fromEntries(request.cookies.getAll().map(({ name, value }) => [name, value])),
+    });
+    return await getServerSession(
+      legacyRequest,
+      new ServerResponse(legacyRequest),
+      selectedOptions
+    );
   } catch (error) {
     if (!isCookieValidationError(error)) throw error;
     warnExceptInTest(
@@ -267,14 +283,21 @@ function isCookieValidationError(error: unknown): boolean {
  * `exp` is when the presented session ends. It is captured for this read only; NextAuth still
  * encodes its rolling token internally, but this read sends no renewed cookie.
  */
-async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promise<{
+async function readSessionWithVerifiedExpiry(
+  cookieHeader: string | null,
+  requestHeaders?: Headers
+): Promise<{
   session: Session;
   expires: string;
 } | null> {
   let verifiedExp: unknown;
-  const session = await readSession(cookieHeader, token => {
-    verifiedExp = token.exp;
-  });
+  const session = await readSession(
+    cookieHeader,
+    token => {
+      verifiedExp = token.exp;
+    },
+    requestHeaders
+  );
   if (session === null) return null;
   if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
     throw new Error('NextAuth session read returned a session without a verified expiry');
@@ -1057,6 +1080,8 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
   return result;
 }
 
+type SessionReadOptions = { includeVerifiedExpiry?: true; requestHeaders?: Headers };
+
 /**
  * Reads the browser session only. A request that presents a credential is
  * refused, never downgraded to its session, because these callers mint or
@@ -1069,14 +1094,14 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
  */
 async function resolveSessionOnly(
   opts: RequiredPermissions,
-  includeVerifiedExpiry = false
+  options?: SessionReadOptions
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  const headersList = await headers();
+  const headersList = options?.requestHeaders ?? (await headers());
   if (authViaTokenFromHeaders(headersList)) {
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), includeVerifiedExpiry);
+  return resolveUserFromSession(opts, db, headersList.get('cookie'), options);
 }
 
 /**
@@ -1107,10 +1132,10 @@ function requestProof(
   };
 }
 
-export async function getUserFromSessionForCredentialIssuance(options?: {
-  includeVerifiedExpiry: true;
-}): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
+export async function getUserFromSessionForCredentialIssuance(
+  options?: SessionReadOptions
+): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
+  return resolveSessionOnly({ adminOnly: false }, options);
 }
 
 /**
@@ -2013,13 +2038,10 @@ async function resolveUserFromAuth(
   // An admin request reads the row from the primary: the staff admission needs
   // the current role and pepper, and this read then serves both.
   const cookieHeader = headersList.get('cookie');
-  return resolveUserFromSession(
-    opts,
-    opts.adminOnly ? db : readDb,
-    cookieHeader,
-    false,
-    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined
-  );
+  return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
+    discoveryCookieHeader:
+      opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
+  });
 }
 
 /**
@@ -2031,8 +2053,11 @@ async function resolveUserFromSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   cookieHeader: string | null,
-  includeVerifiedExpiry = false,
-  discoveryCookieHeader?: string | null
+  {
+    includeVerifiedExpiry,
+    discoveryCookieHeader,
+    requestHeaders,
+  }: SessionReadOptions & { discoveryCookieHeader?: string | null } = {}
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
@@ -2063,13 +2088,13 @@ async function resolveUserFromSession(
     // Where UTS is selected `readSession` reads no bare NextAuth cookie: it is the retired
     // credential and never authenticates, so such a request is anonymous.
     if (includeVerifiedExpiry) {
-      const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
+      const legacy = await readSessionWithVerifiedExpiry(cookieHeader, requestHeaders);
       const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
       return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
     }
 
     return resolveNextAuthSession(
-      await readSession(cookieHeader),
+      await readSession(cookieHeader, undefined, requestHeaders),
       opts,
       fromDb,
       discoveryCookieHeader

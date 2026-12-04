@@ -350,7 +350,7 @@ export async function getResourceDelegationAuthority(
     if (authorizationPresent) {
       unauthorized();
     }
-    const session = await getUserFromSessionForCredentialIssuance();
+    const session = await getUserFromSessionForCredentialIssuance({ requestHeaders });
     if (!session.user || session.user.id !== expectedUser.id) {
       unauthorized();
     }
@@ -599,7 +599,10 @@ export async function createControlTokenForRequest(
       };
     }
   }
-  const authority = await getResourceDelegationAuthority(user, options);
+  const authority = await getResourceDelegationAuthority(user, {
+    headers: requestHeaders,
+    organizationId: options?.organizationId,
+  });
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');
   }

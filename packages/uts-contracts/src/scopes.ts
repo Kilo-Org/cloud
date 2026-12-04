@@ -14,7 +14,7 @@ import {
  * `services/uts` checks every entry against the rules below.
  */
 
-/** The audience of the UTS account API and the PAT probe route, both on the issuer origin. */
+/** The audience of the UTS account API, on the issuer origin. */
 export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
@@ -118,8 +118,6 @@ const SHORT_LIFETIME_SECONDS = 300;
 export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 /** The scope the account API needs to manage an organization's bot keys. */
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
-/** The scope of the PAT probe route, which answers who a PAT belongs to and nothing else. */
-export const UTS_PROBE_READ_SCOPE = 'uts:probe.read';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
  * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
@@ -504,13 +502,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
-  // A PAT carries it; of the grant clients, only the CLI may hold it.
-  [UTS_PROBE_READ_SCOPE]: {
-    ...ACCOUNT_API,
-    allowedClients: [CLI],
-    patEligible: true,
-    requiresSession: false,
-  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
@@ -524,7 +515,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
-    patEligible: true,
+    patEligible: false,
     privileged: false,
     requiresSession: false,
     requiresOrgClaim: false,

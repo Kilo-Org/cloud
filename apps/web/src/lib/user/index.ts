@@ -20,6 +20,7 @@ import {
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
 import {
@@ -726,6 +727,9 @@ export async function createOrUpdateUser(
     if (shouldLink) {
       let linkedUser = userByEmail;
       if (args.provider === 'workos') {
+        if (isBlockedAccount(userByEmail)) {
+          return failureResult('BLOCKED');
+        }
         if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
         // A sign-in that settles onto the WorkOS row it already has is a
         // no-op re-link, which stays silent (.specs/account-linking.md).
@@ -758,10 +762,12 @@ export async function createOrUpdateUser(
               hosted_domain: args.hosted_domain,
             })
             .returning({ created_at: user_auth_provider.created_at });
+          const hostedDomainChanged = userByEmail.hosted_domain !== args.hosted_domain;
           const [updatedUser] = await tx
             .update(kilocode_users)
             .set({
               web_session_pepper: randomUUID(),
+              ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
               ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
               ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
             })
@@ -1209,6 +1215,17 @@ export async function linkAccountToExistingUser(
     }
 
     return linkResult;
+  }
+
+  if (
+    authProviderData.hosted_domain !== null &&
+    existingUser.hosted_domain !== authProviderData.hosted_domain
+  ) {
+    await db
+      .update(kilocode_users)
+      .set({ hosted_domain: authProviderData.hosted_domain })
+      .where(eq(kilocode_users.id, existingUser.id));
+    existingUser.hosted_domain = authProviderData.hosted_domain;
   }
 
   await tryVerifyDiscordGuildMembership(

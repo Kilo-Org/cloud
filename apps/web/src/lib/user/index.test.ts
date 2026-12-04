@@ -191,6 +191,7 @@ import {
   getAllUserProviders,
   getCrossAccountEmailConflicts,
   getUserAuthProviders,
+  linkAccountToExistingUser,
   linkAuthProviderToUser,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
@@ -1124,6 +1125,18 @@ describe('User', () => {
         provider_account_id: `google-${existingUser.id}`,
       });
       expect(placeholderSync?.google_user_name).toBe('');
+
+      // Distinct linked-identity email whose local-part equals the incoming name
+      // must also be rejected (exercises the second backfillSearchableDisplayName check).
+      const linkedLocalPartSync = await findAndSyncExistingUser({
+        google_user_email: 'linked.alias@other.example',
+        google_user_name: 'linked.alias',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(linkedLocalPartSync?.google_user_name).toBe('');
 
       const persistedUser = await db.query.kilocode_users.findFirst({
         where: eq(kilocode_users.id, existingUser.id),
@@ -2421,6 +2434,67 @@ describe('User', () => {
       expect(updatedUser?.google_user_image_url).toBe(
         'https://idp.example.com/avatars/new-photo.png'
       );
+      expect(updatedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('refuses a blocked user before WorkOS relink without mutating provider rows, pepper, or profile', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-blocked-relink@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/original',
+        hosted_domain: null,
+        blocked_reason: 'abuse',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'Blocked Person',
+          google_user_image_url: 'https://idp.example.com/avatars/new.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-blocked-stale-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result).toEqual({ success: false, error: 'BLOCKED' });
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original'
+      );
+      expect(persistedUser?.hosted_domain).toBeNull();
+      expect(persistedUser?.web_session_pepper).toBe(existingUser.web_session_pepper);
+      const providers = await getUserAuthProviders(existingUser.id);
+      expect(providers.map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('syncs hosted_domain on first email-settled link through linkAccountToExistingUser', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'legacy-hosted-domain@example.com',
+        hosted_domain: null,
+      });
+
+      const result = await linkAccountToExistingUser(existingUser.id, {
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'github',
+        provider_account_id: `github-legacy-${existingUser.id}`,
+      });
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.hosted_domain).toBe('example.com');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.hosted_domain).toBe('example.com');
     });
 
     it('ignores non-HTTPS incoming image URLs and backfills blank or email-shaped names on WorkOS relink', async () => {

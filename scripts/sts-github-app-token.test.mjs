@@ -39,7 +39,7 @@ else
   n=$(($(cat "$dir/oidc.count" 2>/dev/null || echo 0) + 1))
   echo "$n" >"$dir/oidc.count"
   prefix="$dir/oidc.$n"
-  [[ -f $prefix.status ]] || prefix="$dir/oidc"
+  [[ -f $prefix.status ]] || prefix="$dir/oidc.1"
 fi
 if [[ -f $prefix.exit ]]; then exit "$(cat "$prefix.exit")"; fi
 [[ -z $output ]] || cp "$prefix.body" "$output"
@@ -199,7 +199,9 @@ test('fails immediately on 403/429 refusals without printing arbitrary response 
 
 test('refuses unexpected response shapes and still masks any token field before failing', () => {
   const result = run({
-    sts: [{ status: 200, body: { status: 'ok', token: APP_TOKEN, expiresAt: EXPIRES_AT, extra: 1 } }],
+    sts: [
+      { status: 200, body: { status: 'ok', token: APP_TOKEN, expiresAt: EXPIRES_AT, extra: 1 } },
+    ],
   });
   assert.equal(result.status, 1);
   assert.equal(result.output, '');

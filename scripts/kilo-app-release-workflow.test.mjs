@@ -2093,7 +2093,9 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
     false,
     'open-pr mints its token directly from STS'
   );
-  const appMint = openJob.steps.find(item => item.uses === './.github/actions/sts-github-app-token');
+  const appMint = openJob.steps.find(
+    item => item.uses === './.github/actions/sts-github-app-token'
+  );
   assert.ok(appMint, 'open-pr must mint its PR token from STS');
   assert.equal(appMint.if, undefined, 'the STS mint has no legacy arm in this workflow');
   assert.equal(appMint.with.repositories, 'Kilo-Org/cloud');

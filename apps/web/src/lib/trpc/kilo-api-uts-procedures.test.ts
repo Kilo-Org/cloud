@@ -1,11 +1,17 @@
 import { describe, expect, test } from '@jest/globals';
-import { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  MCP_INVOKE_PROCEDURES_V1,
+} from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_MIXED_SCOPES,
   KILO_API_UTS_SCOPES,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
-import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
+import { CATALOG_JSON_PATH, collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
+import { readFileSync } from 'node:fs';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
   hostedRepositoryUtsPolicy,
@@ -18,9 +24,28 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
   kiloApiBearerFamily: () => 'uts',
 }));
 
-const calls = (type: 'query' | 'mutation', ...paths: string[]) => ({
+type Kind = 'query' | 'mutation';
+
+const calls = (type: Kind, ...paths: string[]): ControlPlaneRequestInfo => ({
   type,
+  method: type === 'query' ? 'GET' : 'POST',
+  isBatchCall: paths.length > 1,
+  methodOverride: null,
   calls: paths.map(path => ({ path })),
+});
+
+const single = (
+  type: Kind,
+  path: string,
+  input?: unknown,
+  overrides: Partial<ControlPlaneRequestInfo> = {}
+): ControlPlaneRequestInfo => ({
+  type,
+  method: type === 'query' ? 'GET' : 'POST',
+  isBatchCall: false,
+  methodOverride: null,
+  calls: [{ path, ...(input === undefined ? {} : { getRawInput: async () => input }) }],
+  ...overrides,
 });
 
 describe('kiloApiUtsProcedurePolicy', () => {
@@ -51,6 +76,26 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('a mutation request never takes the MCP read scope', () => {
     expect(kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'))).toBeUndefined();
+  });
+
+  test('one ordinary read takes the target-bound call scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'models.list'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'models.list',
+      requiresSession: true,
+    });
+  });
+
+  test('one ordinary mutation takes the target-bound call scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'agentProfiles.create',
+      requiresSession: true,
+    });
   });
 
   test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
@@ -84,6 +129,28 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
   });
 
+  test('an explicit one-entry batch never takes the call scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        { ...single('query', 'models.list'), isBatchCall: true },
+        KILO_API_MCP_CALL_SCOPE
+      )
+    ).toBeUndefined();
+  });
+
+  test.each([
+    ['a method override', { methodOverride: 'GET' }],
+    ['a raw method that is not the procedure kind', { method: 'POST' }],
+    ['a kind the router leaf does not have', { type: 'mutation' as const }],
+  ])('%s keeps the legacy bearer only', (_label, overrides) => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        { ...single('query', 'models.list'), ...overrides },
+        KILO_API_MCP_CALL_SCOPE
+      )
+    ).toBeUndefined();
+  });
+
   test.each([
     ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
     ['models.list, which reads the caller country', calls('query', 'models.list')],
@@ -91,6 +158,27 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBeUndefined();
+  });
+
+  test.each([
+    ['a debug procedure', single('query', 'debug.badInputError')],
+    ['an internal procedure', single('query', 'admin.users.list')],
+    ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
+    [
+      'unlisted procedures',
+      {
+        type: 'query' as const,
+        method: 'GET' as const,
+        isBatchCall: false,
+        methodOverride: null,
+        calls: [{ path: 'user.listDeviceSessions' }, { path: 'admin.users.list' }],
+      },
+    ],
+    ['a non-query invocation of a global model read', calls('mutation', 'models.preferred')],
+    ['no procedure', calls('query')],
+    ['no request info', undefined],
+  ])('a call token on %s keeps the legacy bearer only', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE)).toBeUndefined();
   });
 
   test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
@@ -107,6 +195,26 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('a path that only resembles an approved one is unlisted', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
+  });
+
+  test('a call token prefers its target even for a listed procedure', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'user.getMe',
+      requiresSession: true,
+    });
+  });
+
+  test('a legacy bearer keeps an unlisted procedure out of the call scope', () => {
+    expect(kiloApiUtsProcedurePolicy(single('query', 'models.list'), null)).toBeUndefined();
+  });
+
+  test('a legacy bearer keeps a listed procedure on its own scope', () => {
+    expect(kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), null)).toEqual({
+      scope: KILO_API_UTS_SCOPES.profileRead,
+    });
   });
 
   test.each([
@@ -354,7 +462,7 @@ describe('hosted CLI GitHub inventory authorization', () => {
     });
     expect(hostedRepositoryUtsPolicy('POST', info)).toBeUndefined();
     expect(
-      hostedRepositoryUtsPolicy('GET', { ...info, calls: [...info.calls, { path }] })
+      hostedRepositoryUtsPolicy('GET', { ...info, calls: [...(info.calls ?? []), { path }] })
     ).toBeUndefined();
     url.searchParams.set('batch', '1');
     expect(hostedRepositoryUtsPolicy('GET', info)).toBeUndefined();
@@ -392,5 +500,15 @@ describe('policy table against the router', () => {
       .map(([path]) => path);
     expect(paths).toEqual(['models.preferred', 'models.providerNames']);
     for (const path of paths) expect(leaves.get(path)?.type).toBe('query');
+  });
+
+  test('every consented invoke target is a published ordinary procedure with the same kind', () => {
+    const catalog: unknown = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8'));
+    for (const [path, { kind }] of Object.entries(MCP_INVOKE_PROCEDURES_V1)) {
+      expect(leaves.get(path)).toMatchObject({ type: kind });
+      expect(catalog).toHaveProperty([path], expect.objectContaining({ kind }));
+      expect(catalog).not.toHaveProperty([path, 'admin']);
+      expect(catalog).not.toHaveProperty([path, 'debug']);
+    }
   });
 });

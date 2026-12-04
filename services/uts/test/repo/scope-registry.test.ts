@@ -5,10 +5,12 @@ import {
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   PAGES_DEV_TOOLS_USE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
@@ -493,6 +495,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:exa.search',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
+      'kilo-api:mcp.call',
       'kilo-api:mcp.read',
       'kilo-api:model-preferences.read',
       'kilo-api:model-preferences.write',
@@ -545,8 +548,32 @@ describe('the UTS scope registry', () => {
     ).toEqual([
       ['kilo-api:cloud-agent.sessions.write', ['kilo-gateway:inference']],
       [KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]],
+      [KILO_MCP_CATALOG_INVOKE_SCOPE, [KILO_API_MCP_CALL_SCOPE]],
     ]);
     expect(credentialScopeCheck(KILO_MCP_CATALOG_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
+  });
+
+  it('requires third-party consent for the only grant that can obtain a call token', () => {
+    const app = {
+      kind: 'third_party',
+      clientId: 'https://client.example.com/oauth/client.json',
+    } as const;
+    expect(clientScopeRefusal([KILO_MCP_CATALOG_INVOKE_SCOPE], app, utsScopeEntry)).toBeNull();
+    expect(clientScopeRefusal([KILO_API_MCP_CALL_SCOPE], app, utsScopeEntry)).toBe(
+      KILO_API_MCP_CALL_SCOPE
+    );
+    for (const { clientId } of UTS_FIRST_PARTY_CLIENTS) {
+      expect(
+        clientScopeRefusal(
+          [KILO_MCP_CATALOG_INVOKE_SCOPE],
+          { kind: 'first_party', clientId },
+          utsScopeEntry
+        )
+      ).toBe(KILO_MCP_CATALOG_INVOKE_SCOPE);
+    }
+    expect(credentialScopeCheck(KILO_MCP_CATALOG_INVOKE_SCOPE, null)).toEqual({
       status: 'not_pat_eligible',
     });
   });
@@ -610,7 +637,7 @@ describe('the UTS scope registry', () => {
     const consentable = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(([, entry]) => entry.consentText !== null)
       .map(([scope]) => scope);
-    expect(consentable).toEqual([KILO_MCP_CATALOG_READ_SCOPE]);
+    expect(consentable).toEqual([KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE]);
   });
 
   it('names the membership roles of the identity store', () => {

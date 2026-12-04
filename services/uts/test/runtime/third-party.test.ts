@@ -1,5 +1,6 @@
 import {
   KILO_MCP_CATALOG_CONSENT_TEXT,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -394,6 +395,37 @@ describe('the consent screen', () => {
     );
     expect(result.response.headers.get('Cache-Control')).toBe('no-store');
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
+  });
+
+  it('discloses catalog writes and only approves them with the invoke box selected', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const invoke = { ...pending, scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE] };
+    const handoff = step(store.access);
+    const page = await handoff(new Request(authorizeUrl), invoke, session);
+    if (page.status !== 'interaction') throw new Error('expected new write consent');
+    const html = await page.response.text();
+    expect(html).toContain('change your profile, agent profiles, and model preferences');
+    expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" required`);
+    const readOnly = await handoff(
+      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      invoke,
+      session
+    );
+    expect(readOnly.status).toBe('interaction');
+    expect(store.calls.map(call => call.method)).toEqual(['findConsent']);
+    const approved = await handoff(
+      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_INVOKE_SCOPE }),
+      invoke,
+      session
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
+    expect(store.calls.at(-1)).toMatchObject({
+      method: 'grantConsent',
+      input: { scopes: invoke.scopes },
+    });
   });
 
   it('writes the consent from a same-origin POST with every box ticked, and approves with it', async () => {

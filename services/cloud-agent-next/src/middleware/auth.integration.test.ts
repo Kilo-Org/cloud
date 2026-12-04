@@ -31,8 +31,10 @@ vi.mock('../logger.js', () => {
     warn: vi.fn(),
     error: vi.fn(),
     withFields: logging.withFields,
+    withTags: vi.fn(),
   };
   logger.withFields.mockReturnValue(logger);
+  logger.withTags.mockReturnValue(logger);
   return {
     logger,
     withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),

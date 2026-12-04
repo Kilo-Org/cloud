@@ -169,7 +169,7 @@ async function sessionSso(tokenValue: string) {
 }
 
 describe('provider sign-in', () => {
-  it('allows only the exact imported method during guided intake, regardless of mailbox', async () => {
+  it('allows only the exact imported method when account creation is off', async () => {
     const email = address();
     const accountId = await accountWithEmail(email);
     const subject = randomUUID();
@@ -195,7 +195,7 @@ describe('provider sign-in', () => {
         unknown.binder,
         ''
       );
-      expect(refusal.result.outcome).toBe('migration_required');
+      expect(refusal.result.outcome).toBe('account_missing');
       expect(await sessionRow(refusal.sessionToken)).toBeUndefined();
     }
     expect(
@@ -712,7 +712,7 @@ describe('WorkOS SSO', () => {
   );
 
   it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {
-    const email = `guided-${randomUUID()}@${domain}`;
+    const email = `unknown-${randomUUID()}@${domain}`;
     const accountId = await accountWithEmail(email);
     const flow = await ssoFlow();
     const refusal = await complete(
@@ -721,7 +721,7 @@ describe('WorkOS SSO', () => {
       flow.binder,
       ''
     );
-    expect(refusal.result.outcome).toBe('migration_required');
+    expect(refusal.result.outcome).toBe('account_missing');
     expect(await sessionRow(refusal.sessionToken)).toBeUndefined();
     expect(
       (await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId]))
@@ -903,11 +903,11 @@ describe('email sign-in', () => {
     const accountId = await accountWithEmail(email);
     const { link: codeLink } = await sendEmail(email);
     const verified = await enter(email, '123456', network, '');
-    expect(verified.result.outcome).toBe('migration_required');
+    expect(verified.result.outcome).toBe('account_missing');
     expect(await sessionRow(verified.sessionToken)).toBeUndefined();
     expect((await follow(codeLink)).outcome).toBe('invalid_link');
     const { link } = await sendEmail(email);
-    expect((await follow(link, 'same', '')).outcome).toBe('migration_required');
+    expect((await follow(link, 'same', '')).outcome).toBe('account_missing');
     expect((await follow(link)).outcome).toBe('invalid_link');
     expect(
       (await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [accountId]))

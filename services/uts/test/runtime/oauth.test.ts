@@ -1150,7 +1150,7 @@ describe('authorization endpoint', () => {
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
     // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
     const deps = oauthDeps(grants.access, {
-      config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+      config: { ...config, webBrowserSignIn: true },
       handoff: inOrg,
     });
     deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };

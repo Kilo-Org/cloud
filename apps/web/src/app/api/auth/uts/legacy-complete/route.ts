@@ -45,17 +45,6 @@ import {
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
 import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
-import {
-  GUIDED_ENROLLMENT_RESUME_PATH,
-  guidedLegacyIntent,
-  guidedMigrationEnvironment,
-  guidedLegacyReturn,
-  guidedPagePath,
-  guidedRefusalPath,
-  MOVE_ACCOUNT_PATH,
-} from '@/lib/auth/guided-migration-config';
-import { completeGuidedEnrollment } from '@/lib/auth/guided-enrollment';
-import { verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import {
   getImpactTrackingContextFromAuthFlow,
@@ -123,76 +112,31 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
-    const movingAccount = guidedLegacyReturn(location);
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
-    const enrollment = facts.data.guidedProof === true ? guidedLegacyIntent(location) : null;
-    if (enrollment?.kind === 'enroll') {
-      // "Create an account" from the guided move: a verified email creates the account here and
-      // the issuer flow resumes as that account. It never settles as an ordinary sign-in. Only a
-      // signed-out browser enrolls: a binding never used (initial) or signed out normally (ended).
-      const moveAccount = guidedPagePath(MOVE_ACCOUNT_PATH, enrollment.flow ?? undefined);
-      const domain = getLowerDomainFromEmail(account.google_user_email);
-      if (
-        attempt === undefined ||
-        reauth ||
+    const signup = facts.data.signup === true;
+    if (
+      signup &&
+      (reauth ||
         (selected.kind !== 'initial' && selected.kind !== 'ended') ||
-        provider !== 'email' ||
-        !verifiedEmail ||
-        !domain ||
-        (await isEmailBlacklisted(account.google_user_email)) ||
-        (await isBlockedTLD(account.google_user_email))
-      ) {
-        return refused(409, 'fresh_sign_in_required', moveAccount);
-      }
-      const sso = await resolveSsoAuthorityForDomain(domain);
-      if (sso.status === 'misconfigured') return unavailable();
-      if (sso.status === 'required') return refused(409, 'fresh_sign_in_required', moveAccount);
-      const enrolled = await completeGuidedEnrollment({
-        receipt,
-        proof,
-        facts: facts.data,
-        headers: request.headers,
-      });
-      if (enrolled.status !== 'completed') {
-        return enrolled.status === 'unavailable'
-          ? unavailable()
-          : refused(409, 'fresh_sign_in_required', moveAccount);
-      }
-      // The resume route prepares the issuer grant and hands over its token only after it binds
-      // the interrupted Web sign-in to the new account.
-      const resume = new URLSearchParams({ attempt, flow: enrollment.flow ?? '' });
-      return browserSessionResponse({
-        status: 200,
-        json: {
-          outcome: 'guided_enrollment_completed',
-          location:
-            enrollment.flow === null
-              ? '/users/sign_in'
-              : `${GUIDED_ENROLLMENT_RESUME_PATH}?${resume}`,
-        },
-      });
+        provider === 'fake-login' ||
+        provider === 'workos' ||
+        !verifiedEmail)
+    ) {
+      return refused(409, 'fresh_sign_in_required');
     }
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
-    // A guided proof keeps its purpose while parked: once the move is paused or the receipt no
-    // longer names it, the receipt is refused rather than settled as an ordinary sign-in.
-    if (facts.data.guidedProof === true && movingAccount === null)
-      return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
-    if (movingAccount && (!existing || provider === 'fake-login'))
-      return refused(
-        403,
-        'fresh_sign_in_required',
-        guidedRefusalPath('another-method', movingAccount.flowId)
-      );
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
     const browserState = reauth
       ? ({ status: 'signed_out' } as const)
       : await getBrowserSessionState();
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
+    if (signup && browserState.status === 'signed_in')
+      return refused(409, 'fresh_sign_in_required');
     if (browserState.status === 'signed_in' && browserState.family === 'uts') {
       const current = await getUserFromAuth({ adminOnly: false });
       if (current.sessionCheckUnavailable)
@@ -310,38 +254,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     claim = { authority, receipt };
 
-    if (movingAccount && existing) {
-      const guidedWorkos =
-        provider === 'workos'
-          ? await verifyGuidedWorkosAccount(existing, facts.data.guidedWorkosProfile)
-          : undefined;
-      if (provider === 'workos' && !guidedWorkos)
-        return refused(
-          403,
-          'fresh_sign_in_required',
-          guidedRefusalPath('company-help', movingAccount.flowId)
-        );
-      const response = await publishLegacyBrowserSignIn(
-        request,
-        authority,
-        receipt,
-        {
-          user: existing,
-          method: provider,
-          providerSubject: account.provider_account_id,
-          isNewUser: false,
-          guidedWorkos,
-          ssoSourceOrganizationId: guidedWorkos?.appOrganizationId,
-          returnPath: location,
-        },
-        secure
-      );
-      if (!response.ok) return refused(409, 'fresh_sign_in_required');
-      claim = undefined;
-      await recordAcceptedUtsAccountImport(existing.id, account, handoffId);
-      return response;
-    }
-
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
       request.headers
     );
@@ -369,11 +281,6 @@ export async function POST(request: NextRequest): Promise<Response> {
         {
           user,
           method: provider,
-          providerSubject: account.provider_account_id,
-          guidedWorkos:
-            guidedMigrationEnvironment() === null
-              ? undefined
-              : await verifyGuidedWorkosAccount(user, facts.data.guidedWorkosProfile),
           isNewUser: false,
           ssoSourceOrganizationId: sso.sourceOrganizationId,
           returnPath: location,
@@ -396,7 +303,11 @@ export async function POST(request: NextRequest): Promise<Response> {
       trackingContext,
       true,
       undefined,
-      githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
+      signup
+        ? { newAccountOnly: true }
+        : githubMailboxProof === null
+          ? {}
+          : { resolveEmailProof: async () => githubMailboxProof }
     );
     if (!result.success) {
       const pending =
@@ -428,7 +339,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       {
         user: result.user,
         method: provider,
-        providerSubject: account.provider_account_id,
         isNewUser: result.isNew,
         returnPath: location,
       },

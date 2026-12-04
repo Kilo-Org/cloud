@@ -41,7 +41,7 @@ export function bulkReadinessDeps(
     env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE !== 'on' ||
     env.UTS_AUTHORITY_HOLD_MODE !== 'on' ||
     env.UTS_WEB_AUTHORITY_CALLERS !== 'on' ||
-    !config.guidedMigration?.webOrigin
+    !config.webBrowserSignIn
   ) {
     return null;
   }

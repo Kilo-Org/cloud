@@ -1,7 +1,8 @@
 import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
-  UTS_GUIDED_WEB_PATH,
+  KILO_API_AUDIENCE,
+  resourceOriginOf,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
@@ -20,12 +21,9 @@ import { requestNetwork } from './network';
 import {
   type SignInChoices,
   continuePage,
-  escapeHtml,
   messagePage,
-  page,
   unavailablePage,
 } from './pages';
-import type { GuidedSignInAccess } from './guided-store';
 import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
@@ -41,7 +39,6 @@ export type SignInMethods = {
   settings: SignInConfig;
   store: ProviderSignInAccess;
   email: EmailSignIn;
-  guided?: GuidedSignInAccess;
   resolve?: SignInResolver;
 };
 
@@ -60,7 +57,6 @@ const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
 /** What the sign-in page offers: every configured method, returning to `returnTo`. */
 export function signInChoices(methods: SignInMethods, returnTo: string): SignInChoices {
   const { settings, config } = methods;
-  const guidedOrigin = config.guidedMigration?.webOrigin;
   return {
     returnTo,
     clientOrigin: clientReturnOrigin(returnTo, config.environment),
@@ -77,7 +73,6 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
           },
     sso: settings.sso.status === 'on',
     device: null,
-    ...(guidedOrigin ? { guidedPreviousSignIn: true } : {}),
   };
 }
 
@@ -322,36 +317,35 @@ export function newAccountId(): string {
 }
 
 export function legacyNewAccountId(config: UtsConfig): string {
-  // An empty id instructs the SQL settlement to accept existing methods only.
-  return config.guidedMigration === undefined ? newAccountId() : '';
+  // An empty ID prevents settlement from creating a UTS-only account.
+  return config.webBrowserSignIn ? '' : newAccountId();
 }
 
-export const guidedContinuationCookieName = (flowId: string) => `__Host-uts_guided_${flowId}`;
-
-export async function guidedMigrationPage(
-  methods: SignInMethods,
-  returnTo: string
-): Promise<Response> {
-  const origin = methods.config.guidedMigration?.webOrigin;
-  if (!origin || methods.guided === undefined) return unavailablePage(true);
-  const binder = randomCredential();
-  const flowId = crypto.randomUUID();
-  try {
-    const hash = await sha256(binder);
-    await methods.guided(store => store.saveContinuation(flowId, hash, returnTo));
-  } catch (error) {
-    return unavailablePage(classifyFailure(error, 'guided_save_continuation') === 'retryable');
+export function lazyImportRefusal(
+  config: UtsConfig,
+  outcome: string,
+  returnTo: string,
+  email?: string | null
+): Response {
+  const back = plainReturnPath(returnTo);
+  if (outcome === 'retry') return unavailablePage(true);
+  if (outcome === 'email_in_use') {
+    const masked = email?.replace(/^(.).*(@[^@]+)$/, '$1•••$2');
+    return messagePage(
+      'Sign in to Kilo',
+      'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
+        (masked && masked !== email ? ` to ${masked}.` : '.'),
+      409,
+      back
+    );
   }
-  const target = new URL(UTS_GUIDED_WEB_PATH, origin);
-  target.searchParams.set('flow', flowId);
-  const response = page(
-    'Finish moving your account',
-    'guided-migration',
-    `<p>We're moving to a new sign-in system. Use your previous sign-in method once to move your account.</p><a class="button" href="${escapeHtml(target.toString())}">Use previous sign-in</a>`,
-    409
-  );
-  response.headers.append('Set-Cookie', flowCookie(guidedContinuationCookieName(flowId), binder));
-  return response;
+  if (outcome !== 'missing') return refusalPage('link_required', back);
+  const origin =
+    clientReturnOrigin(back, config.environment) ??
+    resourceOriginOf(config.environment, KILO_API_AUDIENCE);
+  return origin === null
+    ? refusalPage('link_required', back)
+    : redirectWithCookies(new URL('/users/sign_in?signup=true', origin).href, []);
 }
 
 /** The page of a refused sign-in, with a way back to where the sign-in started. */
@@ -630,9 +624,8 @@ export async function finishFlow(
       const back = continuedReturnPath(result.returnTo);
       return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
     }
-    case 'migration_required':
-      if (resolve !== undefined) return withCleared(lazyImportRefusal(methods.config, 'refused', result.returnTo));
-      return withCleared(await guidedMigrationPage(methods, result.returnTo));
+    case 'account_missing':
+      return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));
@@ -642,13 +635,3 @@ export async function finishFlow(
   }
 }
 
-export function lazyImportRefusal(outcome: string, returnTo: string): Response {
-  if (outcome === 'retry') return unavailablePage(true);
-  if (outcome !== 'missing') return refusalPage('link_required', plainReturnPath(returnTo));
-  return messagePage(
-    'Create or recover your Kilo account',
-    'This sign-in method is not linked to a Kilo account. Create an account on Kilo, or recover an existing account with a method you already linked.',
-    404,
-    plainReturnPath(returnTo)
-  );
-}

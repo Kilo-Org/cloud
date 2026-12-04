@@ -71,8 +71,8 @@ function deps(stub: Stub = {}): InternalDeps & {
     async importAccount() {
       return { outcome: 'imported' };
     },
-    async readGuidedImportStatus() {
-      return false;
+    async reconcileWebAccount() {
+      throw new Error('Unexpected Web reconcile');
     },
     async syncPrimaryEmail() {
       return { outcome: 'retry_later', error: 'email_taken' };

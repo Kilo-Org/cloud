@@ -76,7 +76,7 @@ export type AccountRefusal =
   | 'link_required'
   | 'email_required'
   | 'email_unverified'
-  | 'migration_required'
+  | 'account_missing'
   | 'sso_required'
   | 'account_blocked';
 

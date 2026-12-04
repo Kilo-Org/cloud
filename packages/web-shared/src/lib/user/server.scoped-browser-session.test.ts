@@ -134,17 +134,6 @@ test('where UTS is selected the retired NextAuth cookie signs no browser in', as
   expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
-test('an initial binding does not authorize the retired credential for guided migration', async () => {
-  mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
-  mockReadBrowserAuthority.mockResolvedValue({
-    kind: 'initial',
-    authority: { ...row(), state: 'initial', family: null, user_id: null, credential_hash: null },
-  });
-  mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
-  expect(await server.readLegacyMigrationSession()).toBeNull();
-  expect(mockGetServerSession).not.toHaveBeenCalled();
-});
-
 test('scoped legacy identity, pepper, and provenance come from primary authority and strict claims', async () => {
   const original = { ...row(), family: 'nextauth' as const };
   const user = defineTestUser({

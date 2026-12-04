@@ -364,7 +364,6 @@ export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
 export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
-
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
  * exactly the given id. It reads the read replica's `uts_read.accounts` view, so it reports what

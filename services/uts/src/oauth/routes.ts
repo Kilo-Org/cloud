@@ -55,10 +55,7 @@ import {
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
-import { handleGuidedContinuation, handleGuidedLaunch } from '../signin/guided-routes';
-import { identityStoreGuidedSignIn } from '../signin/guided-store';
 import { signInResolver } from '../signin/lazy-import';
-import { withIdentityStore } from '../db/client';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
@@ -232,14 +229,6 @@ export function oauthService(
         ...(env.UTS_LAZY_SIGN_IN_IMPORT === 'on'
           ? { resolve: signInResolver(env.STS, config, ctx) }
           : {}),
-        ...(config.guidedMigration === undefined
-          ? {}
-          : {
-              guided: work =>
-                withIdentityStore(binding.connectionString, ctx, store =>
-                  work(identityStoreGuidedSignIn(store, config.environment))
-                ),
-            }),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,
@@ -431,8 +420,6 @@ export async function handleOAuthRequest(
   const secret = await deps.secretDeps();
   const { signIn } = secret;
   const signInMethod =
-    (await handleGuidedContinuation(request, pathname, signIn.methods)) ??
-    (await handleGuidedLaunch(request, pathname, signIn.methods)) ??
     (await handleProviderRequest(request, pathname, signIn.methods)) ??
     (await handleSsoRequest(request, pathname, signIn.methods)) ??
     (await handleEmailRequest(request, pathname, signIn.methods));

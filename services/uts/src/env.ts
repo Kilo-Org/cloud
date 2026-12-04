@@ -133,12 +133,8 @@ export type UtsConfig = {
   extensionReleaseClient: boolean;
   /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
   extensionSelectedOrg?: true;
-  /**
-   * The Web browser sign-in cutover (`UTS_BROWSER_SESSIONS=on`, the switch Web reads under the same
-   * name): the `kilo-web` authorization is served, and an unknown subject cannot attach or create.
-   * A missing Web origin fails closed.
-   */
-  guidedMigration?: { webOrigin: string | null };
+  /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
+  webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -234,11 +230,10 @@ export type Env = {
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
   /**
-   * `on` serves the `kilo-web` browser sign-in with guided account migration (`guidedMigration`);
+   * `on` serves the `kilo-web` browser sign-in;
    * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
    */
   UTS_BROWSER_SESSIONS?: string;
-  UTS_GUIDED_WEB_ORIGIN?: string;
   UTS_LAZY_SIGN_IN_IMPORT?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
@@ -313,28 +308,13 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
-function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment): string | null {
-  if (value === undefined || !OriginSchema.safeParse(value).success) return null;
-  const url = new URL(value);
-  return url.protocol === 'https:' ||
-    (environment === 'development' && url.protocol === 'http:' && url.hostname === 'localhost')
-    ? value
-    : null;
-}
-
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(env.UTS_BROWSER_SESSIONS === 'on'
-      ? {
-          guidedMigration: {
-            webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
-          },
-        }
-      : {}),
+    ...(env.UTS_BROWSER_SESSIONS === 'on' ? { webBrowserSignIn: true as const } : {}),
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined

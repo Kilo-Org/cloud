@@ -24,10 +24,10 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
   lockWebAuthoritySenderFence,
-  ssoAuthorityIntentSchema,
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { ssoAuthorityIntentSchema } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   createWebAuthoritySender,
   drainWebAuthority,

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   STS_WEB_SCIM_SYNC,
   STS_WEB_USER_DATA_EXPORT_READY,
+  productionWebInternalAuth,
   webInternalAuthMode,
   webInternalCredential,
 } from './web-internal-credential';
@@ -55,6 +56,18 @@ describe('webInternalAuthMode', () => {
     expect(webInternalAuthMode('STS')).toBeNull();
     expect(webInternalAuthMode('secrets-store')).toBeNull();
     expect(webInternalAuthMode('dual')).toBeNull();
+  });
+});
+
+describe('productionWebInternalAuth', () => {
+  it('pins sts in production, whatever the switch says', () => {
+    const env = { WEB_INTERNAL_AUTH: 'legacy', STS: issuing() };
+    expect(productionWebInternalAuth(env, true)).toMatchObject({ WEB_INTERNAL_AUTH: 'sts' });
+  });
+
+  it('leaves a non-production deployment to its switch', () => {
+    const env = { WEB_INTERNAL_AUTH: 'legacy', STS: issuing() };
+    expect(productionWebInternalAuth(env, false)).toBe(env);
   });
 });
 

@@ -14,6 +14,7 @@ import {
 } from '@kilocode/worker-utils/usage-writer-client';
 import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
+  productionWebInternalAuth,
   resolveWebInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -38,7 +39,7 @@ export type ClassifierUsageIdentity = {
 type ClassifierUsageEnv = Pick<
   Env,
   'AUTO_ROUTING_DECISION_CACHE' | 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'
->;
+> & { STS_ENVIRONMENT?: string };
 
 function clean(value: string | null): string | null {
   return value?.replaceAll('\u0000', '') ?? null;
@@ -128,16 +129,19 @@ export async function buildClassifierUsage(
 }
 
 export async function writeClassifierUsage(
-  env: Pick<ClassifierUsageEnv, 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'> &
+  env: Pick<
+    ClassifierUsageEnv,
+    'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'
+  > &
     WebInternalAuthEnv,
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
   try {
-    // `WEB_INTERNAL_AUTH`: the internal secret unless set to `sts`, then a
+    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
     // `web:usage.classifier.record` STS token. Without either the DO keeps the event and retries.
     const credential = await resolveWebInternalCredential(
-      env,
+      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_USAGE_RECORD_CLASSIFIER,
       () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx)
     );

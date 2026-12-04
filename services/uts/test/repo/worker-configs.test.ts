@@ -957,6 +957,7 @@ describe('the UTS configs themselves', () => {
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
             CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
+            BENCH_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })

@@ -663,6 +663,29 @@ describe('response classes', () => {
       }
     });
 
+    it('sends a web:scim.sync STS token in production whatever WEB_INTERNAL_AUTH says', async () => {
+      const target = stub('sts-production-pin');
+      const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
+      const configured = env as StsEnv;
+      const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      configured.ENVIRONMENT = 'production';
+      configured.WEB_INTERNAL_AUTH = 'legacy';
+      configured.STS = fakeSts;
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(result.eventsApplied).toBe(1);
+        expect(io.calls.length).toBeGreaterThan(0);
+        expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
+        expect(io.calls.every(c => c.apiKey === null)).toBe(true);
+      } finally {
+        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.ENVIRONMENT = originalEnvironment;
+        configured.STS = originalSts;
+      }
+    });
+
     it('holds the cursor without calling the app when STS cannot mint', async () => {
       const target = stub('sts-no-binding');
       const io = harness({ pages: [[directoryEvent('evt_1')]] });

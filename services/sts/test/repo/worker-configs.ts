@@ -699,7 +699,6 @@ type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
 
 const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
   'cloudflare-webhook-agent-ingest': {
-    '': ['cloud-agent-next'],
     WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
   },
   'security-auto-analysis': { '': ['cloud-agent-next'] },
@@ -718,12 +717,6 @@ type BindingEdge = {
 };
 
 const BINDING_EDGES: readonly BindingEdge[] = [
-  {
-    caller: 'cloud-agent-next',
-    binding: 'WEBHOOK_AGENT_INGEST',
-    service: 'cloudflare-webhook-agent-ingest',
-    envs: [null],
-  },
   {
     caller: 'cloud-agent-next',
     binding: 'WEBHOOK_RUNTIME_ADMISSION',

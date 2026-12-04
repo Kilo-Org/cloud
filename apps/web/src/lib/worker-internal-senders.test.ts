@@ -40,6 +40,14 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
 const SECRET = 'legacy-internal-secret';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
+/** Edges whose production receiver is STS-only: Vercel production ignores their switch. */
+const PRODUCTION_PINNED: Record<string, true> = {
+  SECURITY_AUTO_ANALYSIS_SENDER_AUTH: true,
+  MODEL_EVAL_INGEST_SENDER_AUTH: true,
+  WEBHOOK_AGENT_INGEST_SENDER_AUTH: true,
+  SESSION_SYNC_SENDER_AUTH: true,
+};
 const URLS = {
   SECURITY_SYNC_WORKER_URL: 'https://security-sync.kilosessions.ai',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.kilosessions.ai',
@@ -462,20 +470,88 @@ afterEach(() => {
 });
 
 describe.each(EDGES)('$name', edge => {
-  test('legacy (unset) sends the internal secret and mints nothing', async () => {
-    mockFetch.mockImplementation(async () => edge.answer());
-    const call = await load(edge, undefined);
-    await call();
+  if (PRODUCTION_PINNED[edge.variable] === true) {
+    test('production pins STS: unset sends only the token and never the secret', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, undefined);
+      await call();
 
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const [url, init] = mockFetch.mock.calls[0] ?? [];
-    expect(String(url)).toBe(edge.url);
-    const headers = new Headers(init?.headers);
-    expect(headers.get(edge.legacyHeader)).toBe(SECRET);
-    expect(headers.has('authorization')).toBe(false);
-    expect(init?.redirect).toBeUndefined();
-    expect(mockMint).not.toHaveBeenCalled();
-  });
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      expect(mockMint.mock.calls[0]?.[0]).toEqual({ tokens: [edge.target] });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [url, init] = mockFetch.mock.calls[0] ?? [];
+      expect(String(url)).toBe(edge.url);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe(`Bearer token:${edge.target.scope}`);
+      expect(headers.has(edge.legacyHeader)).toBe(false);
+      expect(JSON.stringify(init)).not.toContain(SECRET);
+      expect(init?.redirect).toBe('error');
+    });
+
+    test('production pins STS even for an explicit legacy switch', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, 'legacy');
+      await call();
+
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
+      expect(headers.get('authorization')).toBe(`Bearer token:${edge.target.scope}`);
+      expect(headers.has(edge.legacyHeader)).toBe(false);
+    });
+
+    test('outside production an unset switch keeps the internal secret', async () => {
+      setRuntime(STAGING);
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, undefined);
+      await call();
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
+      expect(headers.get(edge.legacyHeader)).toBe(SECRET);
+      expect(headers.has('authorization')).toBe(false);
+      expect(mockMint).not.toHaveBeenCalled();
+    });
+
+    test('outside production an unknown switch value sends nothing and logs the refusal', async () => {
+      setRuntime(STAGING);
+      const call = await load(edge, 'STS');
+      await edge.expectFailure(call(), 'refused');
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('invalid sender configuration; request refused'),
+        { reason: 'invalid_auth' }
+      );
+    });
+  } else {
+    test('legacy (unset) sends the internal secret and mints nothing', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, undefined);
+      await call();
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [url, init] = mockFetch.mock.calls[0] ?? [];
+      expect(String(url)).toBe(edge.url);
+      const headers = new Headers(init?.headers);
+      expect(headers.get(edge.legacyHeader)).toBe(SECRET);
+      expect(headers.has('authorization')).toBe(false);
+      expect(init?.redirect).toBeUndefined();
+      expect(mockMint).not.toHaveBeenCalled();
+    });
+
+    test('an unknown switch value sends nothing and logs the refusal', async () => {
+      const call = await load(edge, 'STS');
+      await edge.expectFailure(call(), 'refused');
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('invalid sender configuration; request refused'),
+        { reason: 'invalid_auth' }
+      );
+    });
+  }
 
   test('sts sends exactly one bearer for the route scope and never the secret', async () => {
     mockFetch.mockImplementation(async () => edge.answer());
@@ -507,18 +583,6 @@ describe.each(EDGES)('$name', edge => {
         `Bearer token:${edge.target.scope}`
       );
     }
-  });
-
-  test('an unknown switch value sends nothing and logs the refusal', async () => {
-    const call = await load(edge, 'STS');
-    await edge.expectFailure(call(), 'refused');
-
-    expect(mockFetch).not.toHaveBeenCalled();
-    expect(mockMint).not.toHaveBeenCalled();
-    expect(consoleError).toHaveBeenCalledWith(
-      expect.stringContaining('invalid sender configuration; request refused'),
-      { reason: 'invalid_auth' }
-    );
   });
 
   test('sts outside Vercel production sends nothing and logs the refusal', async () => {
@@ -673,7 +737,8 @@ describe.each(
     expect(init?.redirect).toBe('error');
   });
 
-  test('explicit legacy rollback still works at the configured origin', async () => {
+  test('explicit legacy outside production still works at the configured origin', async () => {
+    setRuntime(STAGING);
     mockFetch.mockImplementation(async () => edge.answer());
     const call = await load(edge, 'legacy', SECRET, { [variable]: 'https://other.example.test' });
     await call();
@@ -705,7 +770,8 @@ describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_SENDER_AUTH'
 
 describe.each(EDGES.filter(edge => edge.security))('$name, legacy', edge => {
   test('an empty internal secret is the not-configured precondition; nothing is sent', async () => {
-    const call = await load(edge, undefined, '');
+    setRuntime(STAGING);
+    const call = await load(edge, 'legacy', '');
     await securityFailure(call(), 'secret_missing');
 
     expect(mockFetch).not.toHaveBeenCalled();

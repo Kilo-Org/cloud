@@ -515,3 +515,44 @@ describe('unconfigured webhook agent worker', () => {
     );
   });
 });
+
+describe('webhook agent client credential in Vercel production', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    jest.dontMock('@kilocode/web-shared/lib/service-sender-sts');
+    jest.restoreAllMocks();
+  });
+
+  it('pins the STS credential even when the switch is unset', async () => {
+    jest.resetModules();
+    const mint =
+      jest.fn<
+        (environment: string, request: unknown) => Promise<{ kind: 'token'; token: string }>
+      >();
+    mint.mockResolvedValue({ kind: 'token', token: 'webhook-token' });
+    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
+      serviceSenderToken: mint,
+    }));
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    process.env.INTERNAL_API_SECRET = 'test-secret';
+    const { getWorkerTrigger: get } = await import('./webhook-agent-client');
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true, data: { triggerId: 'trigger-1' } }), {
+        status: 200,
+      })
+    );
+
+    await expect(get(undefined, 'org-id', 'trigger-1')).resolves.toMatchObject({ found: true });
+
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'webhook-agent-ingest',
+      scope: 'webhook-agent-ingest:internal.call',
+    });
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer webhook-token');
+    expect(headers.has('x-internal-api-key')).toBe(false);
+  });
+});

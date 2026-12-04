@@ -53,14 +53,31 @@ export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClie
   return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
 }
 
+/** The bench workloads bill a dedicated payer organization, separate from the other CI jobs. */
+export const BENCH_CI_BOT_WORKLOAD_PREFIX = 'ci-kilo-bench-';
+
 export const GATEWAY_CI_BOT_WORKLOADS = [
   'ci-kilocode-docs-sync',
   'ci-kilocode-v2-port-tracker',
   'ci-kilocode-landing-review-bot',
+  'ci-kilocode-publish-version',
+  'ci-kilo-bench-eval',
+  'ci-kilo-bench-deepswe',
+  'ci-kilo-bench-frontier',
+  'ci-kilo-bench-smoke',
+  'ci-handbook-weekly-digest',
+  'ci-handbook-kilo-review',
 ] as const;
 
 export function isGatewayCiBotWorkload(value: string): boolean {
   return GATEWAY_CI_BOT_WORKLOADS.some(workload => workload === value);
+}
+
+export function gatewayCiBotMaxLifetimeSeconds(workload: string): number {
+  // Bench jobs may spend the CI token's full hour; every other CI job keeps the Gateway's ten minutes.
+  return workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)
+    ? UTS_CI_TOKEN_MAX_LIFETIME_SECONDS
+    : GATEWAY_CI_INFERENCE.lifetimeSeconds;
 }
 
 export function gatewayCiBotAccountId(organizationId: string): string {

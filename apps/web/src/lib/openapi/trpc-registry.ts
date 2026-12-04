@@ -78,7 +78,7 @@ export const publicTrpcOpenApiProcedures = [
     tags: ['Usage Analytics'],
     summary: 'Return usage analytics grouped into time buckets',
     description:
-      'Returns usage analytics grouped into time buckets. Use this for trend charts and optional split-by series views.',
+      'Returns usage analytics grouped into time buckets. An optional split dimension can include taskType or subtaskType, with missing or unrecognized values grouped as unknown.',
     errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
     input: TimeseriesInputSchema,
     output: TimeseriesOutputSchema,
@@ -89,7 +89,7 @@ export const publicTrpcOpenApiProcedures = [
     tags: ['Usage Analytics'],
     summary: 'Return top usage values grouped by dimension',
     description:
-      'Returns top usage values grouped by a single selected dimension. Use this for dedicated breakdown charts such as features, models, projects, or users.',
+      'Returns top usage values for a single selected dimension, including taskType and subtaskType. The total and percentages use the returned rows. Unrecognized or missing task values are grouped as unknown.',
     errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
     input: BreakdownInputSchema,
     output: BreakdownOutputSchema,
@@ -100,7 +100,7 @@ export const publicTrpcOpenApiProcedures = [
     tags: ['Usage Analytics'],
     summary: 'Return aggregated tabular usage rows',
     description:
-      'Returns aggregated tabular usage rows grouped by time bucket and optional dimensions. Use this for the detailed breakdown table and CSV export view.',
+      'Returns usage rows grouped by time bucket and up to three dimensions, including taskType and subtaskType. Missing or unrecognized task values are grouped as unknown.',
     errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
     input: TableInputSchema,
     output: TableOutputSchema,

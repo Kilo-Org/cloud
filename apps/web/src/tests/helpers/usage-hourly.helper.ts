@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
-import { usage_hourly } from '@kilocode/db/schema';
+import { routing_usage_hourly, usage_hourly } from '@kilocode/db/schema';
+import type { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 type LookupTable = {
@@ -69,8 +70,16 @@ export type UsageHourlyFixture = {
   generationTimeCount?: number;
 };
 
-export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<void> {
-  await db.insert(usage_hourly).values({
+export type RoutingUsageHourlyFixture = UsageHourlyFixture & {
+  taskType?: number | null;
+  subtaskType?: number | null;
+  routingOutcome?: (typeof ROUTING_OUTCOME_CODES)[keyof typeof ROUTING_OUTCOME_CODES] | null;
+};
+
+async function hourlyFixtureValues(
+  fixture: UsageHourlyFixture
+): Promise<Omit<typeof usage_hourly.$inferInsert, 'is_free' | 'is_user_byok'>> {
+  return {
     hour: fixture.hour,
     user_numeric_id: fixture.userNumericId ?? null,
     organization_numeric_id: fixture.organizationNumericId ?? null,
@@ -82,8 +91,6 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
     mode_id: await lookupId('mode', fixture.mode),
     auto_model_id: await lookupId('autoModel', fixture.autoModel),
     project_id: await lookupId('project', fixture.project),
-    is_free: fixture.isFree ?? false,
-    is_user_byok: fixture.isUserByok ?? false,
     request_count: fixture.requestCount ?? 1,
     error_count: fixture.errorCount ?? 0,
     cancelled_count: fixture.cancelledCount ?? 0,
@@ -97,6 +104,27 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
     latency_count: fixture.latencyCount ?? 0,
     generation_time_ms_sum: fixture.generationTimeMsSum ?? 0,
     generation_time_count: fixture.generationTimeCount ?? 0,
+  };
+}
+
+export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<void> {
+  await db.insert(usage_hourly).values({
+    ...(await hourlyFixtureValues(fixture)),
+    is_free: fixture.isFree ?? false,
+    is_user_byok: fixture.isUserByok ?? false,
+  });
+}
+
+export async function insertRoutingUsageHourly(fixture: RoutingUsageHourlyFixture): Promise<void> {
+  const row = await hourlyFixtureValues(fixture);
+  await db.insert(routing_usage_hourly).values({
+    ...row,
+    task_type: fixture.taskType,
+    subtask_type: fixture.subtaskType,
+    routing_outcome: fixture.routingOutcome,
+    eligible_answer_count: row.request_count,
+    eligible_answer_cost_microdollars: row.cost_microdollars,
+    classifier_cost_microdollars: 0,
   });
 }
 

@@ -101,6 +101,9 @@ export type {
   UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 
+// The built usage window does not establish when task labels became available.
+const TASK_DATA_AVAILABLE_SINCE = null;
+
 // ---------------------------------------------------------------------------
 // Authorization
 // ---------------------------------------------------------------------------
@@ -248,7 +251,7 @@ async function authorizeAndResolveWindow(
 }
 
 /**
- * Runs one read of `usage_hourly` on a replica under the scope's statement
+ * Runs one usage read on a replica under the scope's statement
  * timeout. Text ids in the scope and filters are mapped to numeric ids first,
  * in the same transaction, so the main statement filters on indexed integers.
  */
@@ -529,7 +532,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTimeseries';
       const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return { timeseries: [], effectiveGranularity: input.granularity };
+      const metadata = {
+        effectiveGranularity: input.granularity,
+        dataAvailableSince: TASK_DATA_AVAILABLE_SINCE,
+      };
+      if (!window) return { timeseries: [], ...metadata };
 
       const { splitBy } = input;
       const rows = await queryUsage(
@@ -560,7 +567,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
             label: typeof label === 'string' ? label : undefined,
           };
         }),
-        effectiveGranularity: input.granularity,
+        ...metadata,
       };
     }),
 
@@ -570,9 +577,14 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getBreakdown';
       const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
+      const metadata = {
+        effectiveGranularity: input.granularity,
+        dataAvailableSince: TASK_DATA_AVAILABLE_SINCE,
+      };
+      if (!window) return { breakdown: [], totalValue: 0, ...metadata };
 
       const keyColumn = `dim_${input.dimension}`;
+      const limit = input.limit ?? (input.dimension === 'subtaskType' ? 100 : 15);
       const rows = await queryUsage(
         {
           ctx,
@@ -589,14 +601,14 @@ export const usageAnalyticsRouter = createTRPCRouter({
             dimensions: [input.dimension],
             select: sql`${metricSql(input.metric)} AS value`,
             orderBy: sql`value DESC, 1`,
-            limit: input.limit,
+            limit,
           })
       );
 
       const values = rows.map(row => {
         return { key: stringValue(row[keyColumn]), value: toSafeNumber(row.value) };
       });
-      // Percentages are relative to the *returned* rows (limited by input.limit).
+      // Percentages are relative to the *returned* rows (limited by limit).
       // They will not reflect the true share when the result set is capped.
       const totalValue = values.reduce((s, r) => s + r.value, 0);
 
@@ -608,7 +620,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
           percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
         })),
         totalValue,
-        effectiveGranularity: input.granularity,
+        ...metadata,
       };
     }),
 
@@ -618,7 +630,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTable';
       const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return { rows: [], effectiveGranularity: input.granularity };
+      const metadata = {
+        effectiveGranularity: input.granularity,
+        dataAvailableSince: TASK_DATA_AVAILABLE_SINCE,
+      };
+      if (!window) return { rows: [], ...metadata };
 
       const groupBy: Dimension[] = [...new Set(input.groupBy)];
       const rows = await queryUsage(
@@ -666,7 +682,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
             errorCount: toSafeNumber(row.error_count),
           };
         }),
-        effectiveGranularity: input.granularity,
+        ...metadata,
       };
     }),
 

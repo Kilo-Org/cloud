@@ -40424,6 +40424,8 @@
             "project",
             "autoModel",
             "inferenceProvider",
+            "taskType",
+            "subtaskType",
             "organization"
           ]
         },
@@ -40436,7 +40438,7 @@
           ]
         },
         "limit": {
-          "default": 15,
+          "description": "Defaults to 100 for subtaskType and 15 for other dimensions.",
           "type": "integer",
           "minimum": 1,
           "maximum": 1000
@@ -40994,7 +40996,9 @@
               "provider",
               "project",
               "autoModel",
-              "inferenceProvider"
+              "inferenceProvider",
+              "taskType",
+              "subtaskType"
             ]
           }
         },
@@ -41273,7 +41277,9 @@
             "provider",
             "project",
             "autoModel",
-            "inferenceProvider"
+            "inferenceProvider",
+            "taskType",
+            "subtaskType"
           ]
         }
       },

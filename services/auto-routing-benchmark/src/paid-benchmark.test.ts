@@ -1424,6 +1424,45 @@ describe('receipt reconciliation', () => {
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 
+    it('mints the receipts token in production whatever WEB_INTERNAL_AUTH says', async () => {
+      seedOne();
+      const seen: Headers[] = [];
+      const readBundle = vi.fn();
+      const minted: unknown[] = [];
+      const summary = await reconcilePaidUsageReceipts(
+        {
+          ...paidBindings(db),
+          STS_ENVIRONMENT: 'production',
+          WEB_INTERNAL_AUTH: 'legacy',
+          STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
+            async mintTokens(request) {
+              minted.push(request);
+              return {
+                status: 'ok',
+                tokens: request.tokens.map(({ audience, scope }) => ({
+                  status: 'issued',
+                  audience,
+                  scope,
+                  token: 'sts-receipts-token',
+                  jti: 'jti-receipts',
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              };
+            },
+          },
+        },
+        { fetchImpl: receiptsFetch(seen) }
+      );
+      expect(summary.recorded).toBe(1);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
+      expect(seen[0]?.has('x-internal-api-key')).toBe(false);
+      expect(readBundle).not.toHaveBeenCalled();
+      expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
+    });
+
     it('books nothing and sends nothing when sts has no STS binding', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       seedOne();

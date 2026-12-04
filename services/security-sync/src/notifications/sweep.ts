@@ -26,6 +26,7 @@ import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
+  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalAuthEnv,
   type WebInternalCredential,
@@ -1219,10 +1220,14 @@ export async function runSecurityNotificationSweep(
     // (MAX_DISPATCH_PER_TICK in batches, each within DISPATCH_TIMEOUT_MS); a token that expires in
     // a pathologically slow tick is refused by the app and retried like any unexpected answer.
     const credential = backendUrl
-      ? await webInternalCredential(env, STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH, {
-          header: 'X-Internal-Secret',
-          secret: () => readInternalSecret(env),
-        })
+      ? await webInternalCredential(
+          productionWebInternalAuth(env, env.ENVIRONMENT === 'production'),
+          STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
+          {
+            header: 'X-Internal-Secret',
+            secret: () => readInternalSecret(env),
+          }
+        )
       : undefined;
     if (!backendUrl || credential?.kind !== 'ready') {
       console.warn(

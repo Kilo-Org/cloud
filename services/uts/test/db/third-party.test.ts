@@ -6,14 +6,15 @@ import {
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { IdentityStore } from '../../src/db/client';
+import { createUtsDb, IdentityStore } from '../../src/db/client';
 import {
   type DelegatedExchangeInput,
   type GrantStore,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import { TestDatabase, insertAccount, insertGatePass } from './harness';
 
@@ -842,63 +843,44 @@ describe('selected organization MCP delegation', () => {
     const withdrawer = await db.connectAsOwner();
     const pidOf = async (connection: pg.Client) =>
       z.number().parse((await connection.query('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
-    const blockedBy = async (waiter: number, holder: number) => {
-      for (let attempt = 0; attempt < 2000; attempt += 1) {
-        const waiting = await owner.query(
-          'SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND $2 = ANY(pg_blocking_pids(pid))',
-          [waiter, holder]
-        );
-        if (waiting.rowCount === 1) return true;
-      }
-      return false;
-    };
     const rotated = token();
-    let refreshing: Promise<unknown> = Promise.resolve();
     try {
       const [refresherPid, withdrawerPid] = [await pidOf(refresher), await pidOf(withdrawer)];
       await withdrawer.query('BEGIN');
       await withdrawer.query('SELECT 1 FROM uts.third_party_consents WHERE id = $1 FOR UPDATE', [
         freshConsent.consentId,
       ]);
-      await refresher.query('BEGIN');
-      let refreshed: unknown;
-      let refreshSettled = false;
-      refreshing = identityStoreGrants(new IdentityStore(refresher))
-        .refreshThirdParty({
-          environment,
-          tokenHash: freshRefresh,
-          clientId,
-          newTokenHash: sha256(rotated),
-          selectedMcpEnabled: true,
-          scopes: null,
-          resources: null,
-        })
-        .then(result => {
-          refreshed = result;
-        })
-        .finally(() => {
-          refreshSettled = true;
-        });
-      let refreshWaited = false;
-      for (let attempt = 0; attempt < 2000 && !refreshSettled && !refreshWaited; attempt += 1) {
-        refreshWaited = await blockedBy(refresherPid, withdrawerPid);
-      }
-      expect(refreshWaited).toBe(false);
-      await refreshing;
+      await refresher.query("BEGIN; SET LOCAL lock_timeout = '1s'");
+      const refreshed = await refreshThirdParty(createUtsDb(refresher), {
+        environment,
+        tokenHash: freshRefresh,
+        clientId,
+        newTokenHash: sha256(rotated),
+        selectedMcpEnabled: true,
+        scopes: null,
+        resources: null,
+      });
       expect(refreshed).toMatchObject({ outcome: 'issued', familyId: freshGrantId });
 
       const withdrawing = withdrawer.query(
         'SELECT * FROM uts.withdraw_third_party_consent($1, $2, $3)',
         [environment, freshBrowserToken, freshConsent.consentId]
       );
-      expect(await blockedBy(withdrawerPid, refresherPid)).toBe(true);
+      void withdrawing.catch(() => undefined);
+      await vi.waitFor(async () => {
+        const blocked = await owner.query('SELECT $2 = ANY(pg_blocking_pids($1)) AS blocked', [
+          withdrawerPid,
+          refresherPid,
+        ]);
+        expect(blocked.rows).toEqual([{ blocked: true }]);
+      }, { timeout: 1_000, interval: 10 });
       await refresher.query('COMMIT');
       expect((await withdrawing).rows).toEqual([{ outcome: 'withdrawn', ended_families: 1 }]);
       await withdrawer.query('COMMIT');
     } finally {
-      await withdrawer.query('ROLLBACK');
-      await refreshing.catch(() => undefined);
+      // Release the family before rolling back a withdrawal that may still be waiting for it.
       await refresher.query('ROLLBACK');
+      await withdrawer.query('ROLLBACK');
       await Promise.all([refresher.end(), withdrawer.end()]);
     }
 

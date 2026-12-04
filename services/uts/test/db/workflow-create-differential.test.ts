@@ -194,7 +194,7 @@ it('matches unbound issuance, denial precedence and audit payload across readers
   expect(await audit(fresh.grantId)).toEqual(legacyAudit);
 });
 
-it('only admits provisioning inserts for the fixed bot and matching member identity', async () => {
+it('restricts reserved bot provisioning to its fixed identity and matching membership', async () => {
   const owner = await db.connectAsOwner();
   const app = await db.connect('uts_app_a');
   const org = randomUUID();
@@ -202,7 +202,16 @@ it('only admits provisioning inserts for the fixed bot and matching member ident
   const ensure = (id: string, email: string) => app.query(
     'insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]
   );
-  await expect(ensure('ordinary-account', 'ordinary@example.test')).rejects.toMatchObject({ code: '42501' });
+  // The same app role registers ordinary accounts through the sign-in flow.
+  await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
+    rowCount: 1,
+  });
+  await expect(ensure('bot-ci-unknown', 'ci-bot-unknown@kilocode.internal')).rejects.toMatchObject({
+    code: '42501',
+  });
+  await expect(ensure('bot-internal-unknown', 'unknown@kilocode.internal')).rejects.toMatchObject({
+    code: '42501',
+  });
   await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
   expect(await ensureCiBotAccount(db.url('uts_app_b'), ctx, org)).toBe(true);
   await expect(app.query(`insert into uts.org_memberships (org_id,account_id,role,event_version)

@@ -349,18 +349,18 @@ describe('uts.mint_sandbox_token', () => {
     const issued = await store.issue(input({ accountId }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');
     await owner.query(
-      "UPDATE uts.accounts SET revoked_before = now() + interval '1 minute' WHERE id = $1",
-      [accountId]
-    );
-    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
-      outcome: 'reset_pending',
-    });
-    await owner.query(
       "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
       [accountId]
     );
     expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
       outcome: 'issued',
+    });
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() + interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'reset_pending',
     });
   });
 

@@ -542,6 +542,116 @@ it('copies Apple and LinkedIn rows without a proof when UTS attests Web registra
   }
 });
 
+it('mirrors without pre-cutoff rows and never verifies a mailbox after a receipt-only observation', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: 'registration-cutoff@example.test',
+    hosted_domain: 'example.test',
+  });
+  const openaiKey = 'https://auth.openai.com#openai-early';
+  await db.insert(user_auth_provider).values([
+    {
+      kilo_user_id: user.id,
+      provider: 'linkedin',
+      provider_account_id: 'linkedin-early',
+      email: user.google_user_email,
+      avatar_url: '',
+      created_at: '2026-01-20T00:00:00.000Z',
+    },
+    {
+      kilo_user_id: user.id,
+      provider: 'openai',
+      provider_account_id: openaiKey,
+      email: user.google_user_email,
+      avatar_url: '',
+      created_at: '2026-09-18T12:31:46.000Z',
+    },
+    {
+      kilo_user_id: user.id,
+      provider: 'anaconda',
+      provider_account_id: 'anaconda-receipt',
+      email: user.google_user_email,
+      avatar_url: '',
+      // A callback observed this method without asserting it: a receipt, not a proof.
+      uts_import_proof: {
+        observedAt: '2026-12-04T10:00:00.000Z',
+        receiptOrder: '1',
+        sourceEnvironment: 'production',
+      },
+    },
+  ]);
+  const names = [
+    'NODE_ENV',
+    'VERCEL',
+    'VERCEL_ENV',
+    'VERCEL_TARGET_ENV',
+    'UTS_ACCOUNT_IMPORT_PROVIDERS',
+    'LINKEDIN_CLIENT_ID',
+    'OPENAI_CLIENT_ID',
+    'ANACONDA_CLIENT_ID',
+  ] as const;
+  const saved = names.map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, {
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_PROVIDERS: 'linkedin,openai,anaconda',
+    LINKEDIN_CLIENT_ID: 'linkedin-fixture',
+    OPENAI_CLIENT_ID: 'openai-fixture',
+    ANACONDA_CLIENT_ID: 'anaconda-fixture',
+  });
+  const same = (issuer: string, clientId: string) => {
+    const registration = { issuer, clientId, teamId: null };
+    return {
+      status: 'attested',
+      pair: {
+        sourceEnvironment: 'production',
+        basis: 'same_registration',
+        legacy: registration,
+        uts: registration,
+        evidence: 'fixture',
+        utsRegistrationVersion: `sha256:${'c'.repeat(64)}`,
+      },
+    } as const;
+  };
+  const read = jest.mocked(utsAccountOperator.readImportContinuity);
+  read.mockResolvedValue({
+    status: 'read',
+    registrations: {
+      linkedin: same('https://www.linkedin.com/oauth', 'linkedin-fixture'),
+      openai: same('https://auth.openai.com', 'openai-fixture'),
+      anaconda: same('https://auth.anaconda.com/api/auth', 'anaconda-fixture'),
+    },
+  });
+  try {
+    const mirrored = await loadWebAccountMirror(user.id);
+    if (mirrored.outcome !== 'snapshot') throw new Error(`mirror refused: ${mirrored.reason}`);
+    expect(mirrored.snapshot.verified_identities.map(identity => identity.provider).sort()).toEqual(
+      ['anaconda', 'google']
+    );
+    expect(mirrored.snapshot.verified_identities).toContainEqual(
+      expect.objectContaining({
+        provider: 'anaconda',
+        provider_subject: 'anaconda-receipt',
+        verified_email: null,
+      })
+    );
+    // An ordinary import still refuses the account: the early methods need a callback proof.
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'proof_required_before_registration',
+    });
+  } finally {
+    read.mockReset();
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else Reflect.set(process.env, name, value);
+    }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it.each([undefined, 'staging'] as const)(
   'requires fresh production mailbox evidence for %s provenance even without continuity approvals',
   async sourceEnvironment => {

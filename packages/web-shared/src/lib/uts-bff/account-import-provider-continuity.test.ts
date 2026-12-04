@@ -83,7 +83,7 @@ function unproven(
   providerAccountId: string,
   email = 'fixture@example.test'
 ): ContinuityMethodRow {
-  return { provider, providerAccountId, email, createdAt: LINKED_UNDER_CURRENT };
+  return { provider, providerAccountId, email, createdAt: LINKED_UNDER_CURRENT, observed: false };
 }
 
 const workosAuthority = {
@@ -97,7 +97,7 @@ function row(
   providerAccountId: string,
   email = 'fixture@example.test'
 ): ContinuityMethodRow {
-  return { provider, providerAccountId, email, createdAt: LINKED_AT };
+  return { provider, providerAccountId, email, createdAt: LINKED_AT, observed: false };
 }
 
 function proof(
@@ -569,6 +569,19 @@ it('copies an Anaconda row without a proof on a public subject, with its Web-ver
       linked_at: LINKED_UNDER_CURRENT,
       continuity: uts.anaconda.pair,
     },
+  });
+});
+
+it('never carries the Anaconda row mailbox after a callback observed the method without asserting it', () => {
+  expect(
+    resolveContinuityIdentity(
+      { ...unproven('anaconda', 'anaconda-subject', 'Fixture@Example.test'), observed: true },
+      null,
+      context(['anaconda'])
+    )
+  ).toMatchObject({
+    status: 'importable',
+    identity: { provider: 'anaconda', provider_subject: 'anaconda-subject', verified_email: null },
   });
 });
 

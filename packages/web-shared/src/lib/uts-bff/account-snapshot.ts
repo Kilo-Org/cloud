@@ -156,6 +156,7 @@ function identityFor(
         providerAccountId: row.provider_account_id,
         email: row.email,
         createdAt: new Date(row.created_at).toISOString(),
+        observed: row.uts_import_proof !== null,
       },
       continuityProofFor(row.uts_import_proof),
       continuity
@@ -470,6 +471,9 @@ function readSnapshot(
           continue;
         const identity = identityFor(row, continuity, checks);
         if (mirror && identity === 'unverified_email_method') continue;
+        // A row linked before Web's current registration stays out of the mirror, as before the
+        // registration proof, instead of refusing the whole account.
+        if (mirror && identity === 'proof_required_before_registration') continue;
         if (typeof identity === 'string') {
           if (identity === 'uts_registration_unavailable') {
             return { outcome: 'temporarily_unavailable', reason: identity, retryAfterMs: 0 };

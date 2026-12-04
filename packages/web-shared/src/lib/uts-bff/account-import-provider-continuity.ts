@@ -77,18 +77,23 @@ const REGISTRATION_LINKED_SINCE: Partial<Record<ContinuityProvider, number>> = {
   // Vercel updated the production OPENAI_CLIENT_ID at 2026-09-18T14:54:21Z, after the first rows
   // were linked; the first production deployment built after it was ready at 15:00:42Z.
   openai: Date.parse('2026-09-18T15:00:42Z'),
-  // Production LINKEDIN_CLIENT_ID was created again at 2026-02-03T14:45:44Z, when production moved
-  // to this repository; older rows came from the previous deployment's environment, which no record
-  // ties to this app. The first production deployment built after it was ready at 17:18:18Z.
-  linkedin: Date.parse('2026-02-03T17:18:18Z'),
+  // Production LINKEDIN_CLIENT_ID was created again at 2026-02-03T14:45:44Z, and production moved
+  // from the previous repository to this one at 2026-02-04T07:56:48Z, when the first production
+  // deployment from this repository was ready. No record ties earlier rows to this app, so the
+  // cutoff is the later of the two.
+  linkedin: Date.parse('2026-02-04T07:56:48Z'),
 };
 
-/** The legacy row fields continuity needs. `created_at` is the row's link time. */
+/**
+ * The legacy row fields continuity needs. `created_at` is the row's link time. `observed` is
+ * whether the row holds any stored callback observation, including one that asserted nothing.
+ */
 export type ContinuityMethodRow = {
   provider: string;
   providerAccountId: string;
   email: string;
   createdAt: string;
+  observed: boolean;
 };
 
 /**
@@ -295,12 +300,13 @@ function registrationIdentity(
   if (uts.status === 'attested' && !registrationIsProof(provider, uts.pair.basis)) {
     return refuse('proof_missing');
   }
-  // No callback asserted a mailbox, so only an address every legacy Web writer verified travels.
+  // No callback asserted a mailbox, so only an address every legacy Web writer verified travels,
+  // and never after a callback observed the method without asserting it.
   const identity = importedIdentity(
     provider,
     subject,
     row,
-    verifiedProviderEmail({ provider, email: row.email }),
+    row.observed ? null : verifiedProviderEmail({ provider, email: row.email }),
     null,
     linkedAt,
     uts.status === 'attested' ? uts.pair : undefined

@@ -346,11 +346,20 @@ describe('provider sign-in', () => {
 
   it('accepts a flow once, for its own provider and binder only', async () => {
     const { flow } = await startFlow('google');
+    const binding = {
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      provider: flow.provider,
+    };
+    expect(await store.matchesLiveFlow(binding)).toBe(true);
+    expect(await store.matchesLiveFlow({ ...binding, stateHash: sha256(token()) })).toBe(false);
+    expect(await store.matchesLiveFlow({ ...binding, binderHash: sha256(token()) })).toBe(false);
+    expect(await store.matchesLiveFlow({ ...binding, provider: 'workos' })).toBe(false);
     expect((await complete(flow, {}, token())).result).toEqual({ outcome: 'invalid_state' });
-    // The failed attempt consumed the flow: the right binder now fails too.
-    expect((await complete(flow, { email: address(), emailProven: true })).result).toEqual({
-      outcome: 'invalid_state',
-    });
+    const identity = { email: address(), emailProven: true };
+    expect((await complete(flow, identity)).result).toMatchObject({ outcome: 'signed_in' });
+    expect(await store.matchesLiveFlow(binding)).toBe(false);
+    expect((await complete(flow, identity)).result).toEqual({ outcome: 'invalid_state' });
 
     const other = await startFlow('google');
     expect(
@@ -368,6 +377,13 @@ describe('provider sign-in', () => {
          expires_at = now() - interval '1 minute' WHERE state_hash = $1`,
       [sha256(expired.flow.state)]
     );
+    expect(
+      await store.matchesLiveFlow({
+        ...binding,
+        stateHash: sha256(expired.flow.state),
+        binderHash: sha256(expired.flow.binder),
+      })
+    ).toBe(false);
     expect((await complete(expired.flow, { email: address(), emailProven: true })).result).toEqual({
       outcome: 'invalid_state',
     });

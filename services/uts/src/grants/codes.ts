@@ -5,6 +5,7 @@ import {
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { accounts, authorizationCodes, deviceSessions, orgMemberships, orgSsoPolicies, refreshGrants, thirdPartyClients, thirdPartyConsents, thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
@@ -150,12 +151,23 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
   if (binding.kind === 'third_party') {
     if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
-    const [consent] = await tx.select({ id: thirdPartyConsents.id }).from(thirdPartyConsents)
-      .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId)).where(and(
-        eq(thirdPartyConsents.id, code.consentId), eq(thirdPartyConsents.status, 'active'),
-        eq(thirdPartyClients.status, 'active'), sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
-      ));
-    if (!consent) return { outcome: 'invalid_grant', feedEntries: [] };
+    // Withdrawal updates this row before enumerating its families. Hold the lock until the
+    // family insert commits, so a withdrawal cannot miss a concurrent exchange.
+    const consent = alias(thirdPartyConsents, 'consent');
+    const [activeConsent] = await tx
+      .select({ id: consent.id })
+      .from(consent)
+      .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
+      .where(
+        and(
+          eq(consent.id, code.consentId),
+          eq(consent.status, 'active'),
+          eq(thirdPartyClients.status, 'active'),
+          sql`${consent.scopes} @> ${sql.param(code.scopes)}::text[]`
+        )
+      )
+      .for('share', { of: consent });
+    if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 

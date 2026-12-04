@@ -10,15 +10,18 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createUtsDb, IdentityStore } from '../../src/db/client';
+import { exchangeCode } from '../../src/grants/codes';
 import {
   type DelegatedExchangeInput,
+  type ExchangeCodeInput,
   type GrantStore,
   identityStoreGrants,
 } from '../../src/grants/store';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
+import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase, insertAccount, insertGatePass } from './harness';
+import { TestDatabase, insertAccount, insertGatePass, waitForLockWaiters } from './harness';
 
 /**
  * Third-party clients, consent and the broker exchange (migration 0012) through the Worker's own
@@ -88,8 +91,12 @@ async function client(): Promise<string> {
   return clientId;
 }
 
-/** A consent family through the real statements: consent, code, code exchange. */
-async function consentFamily(accountId: string, clientId: string, consentId: string) {
+/** Issues a code without yet exchanging it for a consent family. */
+async function consentCode(
+  accountId: string,
+  clientId: string,
+  consentId: string
+): Promise<ExchangeCodeInput> {
   const code = token();
   const verifier = token();
   const challenge = sha256(verifier).toString('base64url');
@@ -109,21 +116,24 @@ async function consentFamily(accountId: string, clientId: string, consentId: str
       amr: ['passkey'],
     })
   ).toEqual({ outcome: 'issued', orgRole: null });
-  const familyId = randomUUID();
-  const exchanged = await grants.exchangeCode({
+  return {
     environment,
     codeHash: sha256(code),
     clientId,
     redirectUri: 'https://client.example.com/callback',
     codeChallenge: challenge,
     binding: { kind: 'third_party' },
-    grantId: familyId,
+    grantId: randomUUID(),
     refreshTokenHash: sha256(token()),
     scopes: null,
     resources: null,
-  });
-  expect(exchanged.outcome).toBe('issued');
-  return familyId;
+  };
+}
+
+async function consentFamily(accountId: string, clientId: string, consentId: string) {
+  const input = await consentCode(accountId, clientId, consentId);
+  expect((await grants.exchangeCode(input)).outcome).toBe('issued');
+  return input.grantId;
 }
 
 /** A first-party CLI grant holding the MCP scope, through a code exchange. */
@@ -525,6 +535,56 @@ describe('the broker exchange statement', () => {
       await thirdParty.withdrawConsent({ environment, sessionTokenHash: session, consentId })
     ).toEqual({ outcome: 'not_found' });
   });
+
+  it.each(['withdrawal', 'exchange'] as const)(
+    'serializes a code exchange and consent withdrawal when %s gets the lock first',
+    async first => {
+      const accountId = await insertAccount(owner);
+      const clientId = await client();
+      const sessionTokenHash = await browserSession(accountId);
+      const consent = await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash,
+        clientId,
+        orgId: null,
+        scopes: [SCOPE],
+      });
+      if (consent.outcome !== 'granted') throw new Error('expected a consent');
+      const withdrawal = { environment, sessionTokenHash, consentId: consent.consentId };
+      const exchange = await consentCode(accountId, clientId, consent.consentId);
+      const locker = await db.connect('uts_app_b');
+      const tx = createUtsDb(locker);
+      const { rows } = await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const pid = rows[0].pid;
+      await locker.query('BEGIN');
+      try {
+        if (first === 'withdrawal') {
+          expect(await withdrawConsent(tx, withdrawal)).toMatchObject({
+            outcome: 'withdrawn',
+            endedFamilies: 0,
+          });
+          const waiting = grants.exchangeCode(exchange);
+          void waiting.catch(() => undefined);
+          await waitForLockWaiters(owner, pid, 1);
+          await locker.query('COMMIT');
+          await expect(waiting).resolves.toMatchObject({ outcome: 'invalid_grant' });
+        } else {
+          expect(await exchangeCode(tx, exchange)).toMatchObject({ outcome: 'issued' });
+          const waiting = thirdParty.withdrawConsent(withdrawal);
+          void waiting.catch(() => undefined);
+          await waitForLockWaiters(owner, pid, 1);
+          await locker.query('COMMIT');
+          await expect(waiting).resolves.toMatchObject({
+            outcome: 'withdrawn',
+            endedFamilies: 1,
+            feedEntries: [{ kind: 'third_party_family', id: exchange.grantId }],
+          });
+        }
+      } finally {
+        await locker.query('ROLLBACK');
+      }
+    }
+  );
 
   it('refuses another account, another client, another organization and an unknown grant', async () => {
     const { accountId, clientId, familyId } = await consentedFamily();

@@ -517,9 +517,8 @@ export function logSignInOutcome(method: string, provider: string | null, outcom
 }
 
 /**
- * The end of a provider or SSO callback, shared by both: checks that the request carries the flow's
- * binder, asks the provider for the identity, and runs the one statement that consumes the flow
- * and signs in or links. Every answer clears the flow cookie.
+ * The end of a provider or SSO callback, shared by both: checks the persisted flow and its browser
+ * binder before asking the provider for the identity, then atomically consumes it to sign in or link.
  */
 export async function finishFlow(
   request: Request,
@@ -541,6 +540,15 @@ export async function finishFlow(
     logSignInOutcome('flow', provider, 'no_binder');
     return withCleared(refusalPage('invalid_state', null));
   }
+  const binding = { stateHash, binderHash: await sha256(binder), provider };
+  try {
+    if (!(await methods.store(store => store.matchesLiveFlow(binding)))) {
+      logSignInOutcome('flow', provider, 'invalid_state');
+      return withCleared(refusalPage('invalid_state', null));
+    }
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'signin_callback_lookup') === 'retryable');
+  }
   const secrets = await flowSecrets(binder);
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
@@ -560,9 +568,7 @@ export async function finishFlow(
     result = await methods.store(async store =>
       store.completeFlow({
         environment: methods.config.environment,
-        stateHash,
-        binderHash: await sha256(binder),
-        provider,
+        ...binding,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
         newAccountId: legacyNewAccountId(methods.config),

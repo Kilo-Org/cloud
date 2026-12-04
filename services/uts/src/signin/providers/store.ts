@@ -2,7 +2,7 @@ import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import { completeEmailLink, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
 import type { NetworkContext } from '../store';
-import { completeFlow, startFlow } from './flow-store';
+import { completeFlow, matchesLiveFlow, startFlow } from './flow-store';
 
 /** Persistence for provider callbacks and email sign-in. */
 
@@ -50,11 +50,14 @@ export type ProviderIdentity = {
   workosOrganizationId: string | null;
 };
 
-export type CompleteFlowInput = {
-  environment: UtsEnvironment;
+export type FlowBinding = {
   stateHash: Uint8Array;
   binderHash: Uint8Array;
   provider: FlowProvider;
+};
+
+export type CompleteFlowInput = FlowBinding & {
+  environment: UtsEnvironment;
   identity: ProviderIdentity;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
@@ -150,6 +153,7 @@ export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: s
 
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
+  matchesLiveFlow(input: FlowBinding): Promise<boolean>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
@@ -173,6 +177,7 @@ export function providerSignInAccess(
 export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
   return {
     startFlow: input => store.transaction(tx => startFlow(tx, input)),
+    matchesLiveFlow: input => store.drizzle(db => matchesLiveFlow(db, input)),
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
 
     startEmail: input => store.transaction(tx => startEmail(tx, input)),

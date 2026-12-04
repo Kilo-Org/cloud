@@ -23,6 +23,7 @@ import { writeSignInAudit } from '../store-effects';
 import type {
   CompleteFlowInput,
   CompleteFlowResult,
+  FlowBinding,
   StartFlowInput,
   StartFlowResult,
 } from './store';
@@ -104,6 +105,21 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
   return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
 }
 
+function liveFlow(binding: FlowBinding) {
+  return and(
+    eq(f.stateHash, bytes(binding.stateHash)),
+    eq(f.binderHash, bytes(binding.binderHash)),
+    eq(f.provider, binding.provider),
+    eq(f.status, 'issued'),
+    gt(f.expiresAt, now)
+  );
+}
+
+export async function matchesLiveFlow(db: UtsDb, binding: FlowBinding): Promise<boolean> {
+  const [flow] = await db.select({ state: f.stateHash }).from(f).where(liveFlow(binding));
+  return flow !== undefined;
+}
+
 export async function completeFlow(
   tx: UtsDb,
   input: CompleteFlowInput
@@ -122,12 +138,8 @@ export async function completeFlow(
   const [flow] = await tx
     .update(f)
     .set({ status: 'consumed', consumedAt: now })
-    .where(
-      and(eq(f.stateHash, bytes(input.stateHash)), eq(f.status, 'issued'), gt(f.expiresAt, now))
-    )
+    .where(liveFlow(input))
     .returning({
-      provider: f.provider,
-      binderHash: f.binderHash,
       connectionId: f.ssoConnectionId,
       returnTo: f.returnTo,
       intent: f.intent,
@@ -135,8 +147,7 @@ export async function completeFlow(
       gatePassId: f.gatePassId,
       activation: f.selectedSsoActivation,
     });
-  if (!flow || flow.provider !== provider || !flow.binderHash.equals(input.binderHash))
-    return { outcome: 'invalid_state' };
+  if (!flow) return { outcome: 'invalid_state' };
 
   const { returnTo } = flow;
   let activation: string | null = null;

@@ -25,7 +25,7 @@ import {
   refreshGrants,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { writeSignInNotice } from './store-effects';
+import { writeCodeStopNotice } from './store-effects';
 
 const now = sql<string>`now()`;
 const minuteAgo = sql<string>`now() - interval '1 minute'`;
@@ -214,7 +214,12 @@ export function exhaustSignInCodes(tx: UtsDb, emailHash: Buffer) {
     );
 }
 
-export async function countEmailCodeFailure(tx: UtsDb, emailHash: Buffer, email: string) {
+export async function countEmailCodeFailure(
+  tx: UtsDb,
+  environment: string,
+  emailHash: Buffer,
+  email: string
+) {
   const limits = emailCodeLimits;
   const address = and(eq(limits.purpose, 'sign_in'), eq(limits.emailHash, emailHash));
   const dayExpired = lte(limits.dayStartedAt, dayAgo);
@@ -239,6 +244,5 @@ export async function countEmailCodeFailure(tx: UtsDb, emailHash: Buffer, email:
   if (stopped.length === 0) return;
   await exhaustSignInCodes(tx, emailHash);
   const holder = await accountOfEmail(tx, email);
-  if (holder)
-    await writeSignInNotice(tx, holder.id, 'sign_in_code_stopped', { reason: 'failed_entries' });
+  if (holder) await writeCodeStopNotice(tx, environment, holder.id, 'failed_entries');
 }

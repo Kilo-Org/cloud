@@ -19,7 +19,7 @@ import {
   emailNetworkAtLimit,
   exhaustSignInCodes,
 } from '../rate-store';
-import { writeSignInAudit, writeSignInNotice } from '../store-effects';
+import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
 
 const now = sql<string>`now()`;
 const emailProjection = {
@@ -83,8 +83,7 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     .where(address);
   if (stopStarted) {
     const holder = await accountOfEmail(tx, input.email);
-    if (holder)
-      await writeSignInNotice(tx, holder.id, 'sign_in_code_stopped', { reason: 'code_cap' });
+    if (holder) await writeCodeStopNotice(tx, input.environment, holder.id, 'code_cap');
   }
   if (capped) return { outcome: 'send_limited' };
 
@@ -162,7 +161,7 @@ export async function verifyEmailCode(
       .update(c)
       .set({ attempts, status: entriesLeft === 0 ? 'exhausted' : 'pending' })
       .where(eq(c.id, row.id));
-    await countEmailCodeFailure(tx, hash, proof.email);
+    await countEmailCodeFailure(tx, input.environment, hash, proof.email);
     const holder = await accountOfEmail(tx, proof.email);
     if (holder) {
       const reason = entriesLeft === 0 ? 'code_locked' : 'wrong_code';

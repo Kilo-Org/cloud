@@ -827,6 +827,7 @@ describe('WorkOS SSO', () => {
     });
     expect(
       await store.startEmail({
+        environment,
         email,
         emailHash: keyed('kilo-uts-email', email),
         linkHash: sha256(token()),
@@ -852,6 +853,7 @@ describe('email sign-in', () => {
     const binder = token();
     binders.set(link, binder);
     const result = await store.startEmail({
+      environment,
       email,
       emailHash: keyed('kilo-uts-email', email),
       linkHash: sha256(link),
@@ -1303,6 +1305,7 @@ describe('privileges and maintenance', () => {
     const email = `retained-${randomUUID()}@example.test`;
     const hash = sha256(email);
     await store.startEmail({
+      environment,
       email,
       emailHash: hash,
       codeHash: sha256(token()),
@@ -1424,6 +1427,7 @@ describe('required inputs (migration 0020)', () => {
     const email = address();
     const link = token();
     const started = await store.startEmail({
+      environment,
       email,
       emailHash: keyed('kilo-uts-email', email),
       linkHash: sha256(link),

@@ -6,7 +6,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     PERFORM uts.lock_subject(NEW.subject);
-    IF NEW.state <> 'prepared' OR NEW.last_version - NEW.predecessor_version > 64
+    IF NEW.state <> 'prepared' OR NEW.subject ~ '^uts_' OR NEW.last_version - NEW.predecessor_version > 64
       OR EXISTS (SELECT 1 FROM uts.accounts WHERE id = NEW.subject
         AND greatest(status_version, email_version, credential_import_version) > NEW.predecessor_version)
       OR coalesce((SELECT max(last_version) FROM uts.authority_holds
@@ -124,6 +124,7 @@ BEGIN
       OR NEW.position > hold.last_version - hold.predecessor_version
       OR NEW.effect_kind NOT IN ('email', 'membership', 'credential-removal', 'revoke', 'unblock',
         'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials')
+      OR (NEW.effect_kind = 'membership' AND NOT EXISTS (SELECT 1 FROM uts.accounts WHERE id = hold.subject))
       OR EXISTS (SELECT 1 FROM uts.subject_operations WHERE operation_id = NEW.operation_id)
     THEN
       RAISE EXCEPTION 'invalid authority hold effect plan' USING ERRCODE = '23514';
@@ -662,13 +663,50 @@ BEGIN
           'sessionKind', history.session_kind, 'deviceKind', coalesce(device.client_class::text, 'browser'),
           'country', history.country, 'city', history.city, 'methods', history.amr)))
     WHEN 'sign_in_method_changed' THEN EXISTS (
-      SELECT 1 FROM uts.audit_events AS audit JOIN uts.subject_operations AS receipt
-        ON receipt.operation_id::text = audit.event #>> '{data,attributes,operationId}'
+      SELECT 1 FROM uts.audit_events AS audit
       WHERE audit.event_id = NEW.audit_event_id AND audit.account_id = NEW.account_id AND audit.created_at = now()
-        AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.credential_removal.synced'
-        AND audit.event #>> '{data,attributes,removed}' = 'true'
-        AND receipt.target = NEW.account_id AND receipt.operation = 'credential_removal_sync' AND receipt.created_at = now()
-        AND NEW.details = jsonb_build_object('method', audit.event #>> '{data,attributes,method}', 'change', 'removed'))
+        AND audit.txid = pg_current_xact_id() AND (
+          (audit.event_type = 'ai.kilo.uts.credential_removal.synced'
+            AND audit.event #>> '{data,attributes,removed}' = 'true'
+            AND NEW.details = jsonb_build_object('method', audit.event #>> '{data,attributes,method}', 'change', 'removed')
+            AND EXISTS (SELECT 1 FROM uts.subject_operations AS receipt
+              WHERE receipt.operation_id::text = audit.event #>> '{data,attributes,operationId}'
+                AND receipt.target = NEW.account_id AND receipt.operation = 'credential_removal_sync'
+                AND receipt.created_at = now()))
+          OR (audit.event_type = 'ai.kilo.uts.sign_in_method.linked'
+            AND NEW.details = jsonb_build_object('change', 'added', 'provider', audit.event #>> '{data,attributes,provider}')
+            AND EXISTS (SELECT 1 FROM uts.sign_in_methods AS method WHERE method.account_id = NEW.account_id
+              AND method.id::text = audit.event #>> '{data,attributes,methodId}'
+              AND method.provider::text = NEW.details ->> 'provider' AND method.added_at = now()))
+          OR (audit.event_type = 'ai.kilo.uts.passkey.registered'
+            AND NEW.details = jsonb_build_object('change', 'passkey_added', 'passkeyId', audit.event #>> '{data,attributes,passkeyId}')
+            AND EXISTS (SELECT 1 FROM uts.passkey_credentials AS key WHERE key.account_id = NEW.account_id
+              AND key.id::text = NEW.details ->> 'passkeyId' AND key.added_at = now()))))
+    WHEN 'device_sign_in_approved' THEN EXISTS (
+      SELECT 1 FROM uts.audit_events AS audit JOIN uts.device_codes AS code
+        ON code.id::text = audit.event #>> '{data,attributes,deviceCodeId}' AND code.account_id = NEW.account_id
+      WHERE audit.event_id = NEW.audit_event_id AND audit.account_id = NEW.account_id AND audit.created_at = now()
+        AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.device_code.approved'
+        AND code.approved_at = now() AND code.status = 'approved'
+        AND NEW.details = jsonb_strip_nulls(jsonb_build_object('clientId', code.client_id,
+          'country', code.country, 'city', code.city)))
+    WHEN 'credential_created' THEN EXISTS (
+      SELECT 1 FROM uts.audit_events AS audit
+      WHERE audit.event_id = NEW.audit_event_id AND audit.account_id = NEW.account_id AND audit.created_at = now()
+        AND audit.txid = pg_current_xact_id() AND (
+          (audit.event_type = 'ai.kilo.uts.pat.created' AND EXISTS (
+            SELECT 1 FROM uts.personal_access_tokens AS pat WHERE pat.account_id = NEW.account_id
+              AND pat.id::text = audit.event #>> '{data,attributes,patId}' AND pat.created_at = now()
+              AND NEW.details = jsonb_build_object('credential', 'pat', 'patId', pat.id, 'scope', pat.scope)))
+          OR (audit.event_type = 'ai.kilo.uts.bot_key.created' AND EXISTS (
+            SELECT 1 FROM uts.org_bot_keys AS key WHERE key.created_by = NEW.account_id
+              AND key.id::text = audit.event #>> '{data,attributes,botKeyId}' AND key.created_at = now()
+              AND NEW.details = jsonb_build_object('credential', 'bot_key', 'botKeyId', key.id, 'org', key.org_id)))))
+    WHEN 'sign_in_code_stopped' THEN EXISTS (
+      SELECT 1 FROM uts.audit_events AS audit
+      WHERE audit.event_id = NEW.audit_event_id AND audit.account_id = NEW.account_id AND audit.created_at = now()
+        AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.sign_in_code.stopped'
+        AND NEW.details = jsonb_build_object('reason', audit.event #>> '{data,attributes,reason}'))
     WHEN 'third_party_client_approved' THEN EXISTS (
       SELECT 1 FROM uts.audit_events AS audit JOIN uts.third_party_consents AS consent
         ON consent.id::text = audit.event #>> '{data,attributes,consentId}' AND consent.account_id = NEW.account_id

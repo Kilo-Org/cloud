@@ -40,3 +40,24 @@ export async function writeSignInNotice(
     values (${accountId}, ${kind}, ${JSON.stringify(details)}::jsonb, ${auditId})
   `);
 }
+
+export async function writeCodeStopNotice(
+  tx: UtsDb,
+  environment: string,
+  accountId: string,
+  reason: 'failed_entries' | 'code_cap'
+) {
+  const details = { reason };
+  const eventId = await writeSignInAudit(
+    tx,
+    environment,
+    'ai.kilo.uts.sign_in_code.stopped',
+    3002,
+    99,
+    'success',
+    null,
+    accountId,
+    details
+  );
+  await writeSignInNotice(tx, accountId, 'sign_in_code_stopped', details, eventId);
+}

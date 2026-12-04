@@ -87,6 +87,7 @@ export type CompleteFlowResult =
     };
 
 export type StartEmailInput = {
+  environment: UtsEnvironment;
   email: string;
   emailHash: Uint8Array;
   linkHash: Uint8Array;

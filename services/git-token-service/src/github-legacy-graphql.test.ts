@@ -169,21 +169,69 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     }
   });
 
-  it('enforces strict search qualifier, type, resource, and fragment checks', () => {
+  it('allows root __type introspection for gh feature detection while keeping __schema denied', () => {
+    expect(
+      graphql({
+        query: `query PullRequest_fields {
+          PullRequest: __type(name: "PullRequest") { fields { name } }
+          StatusCheckRollupContextConnection: __type(name: "StatusCheckRollupContextConnection") { fields { name } }
+          WorkflowRun: __type(name: "WorkflowRun") { fields { name } }
+        }`,
+      })
+    ).toEqual({ allowed: true, repositoryNodeIds: [] });
     expect(
       graphql({
         query:
-          'query { search(query: "repo:acme/repo is:pr", type: ISSUE, first: 5) { issueCount } }',
+          'query Search_fields($name: String!) { SearchType: __type(name: $name) { enumValues { name } } }',
+        variables: { name: 'SearchType' },
       })
     ).toEqual({ allowed: true, repositoryNodeIds: [] });
+    expect(graphql({ query: 'query { __schema { types { name } } }' })).toEqual({
+      allowed: false,
+      reason: 'operation_not_allowed',
+    });
+    expect(graphql({ query: 'query { __type(name: "") { fields { name } } }' })).toEqual({
+      allowed: false,
+      reason: 'invalid_upstream_request',
+    });
+  });
+
+  it('enforces strict quote/paren-aware search qualifier, type, resource, and fragment checks', () => {
+    // Real gh CLI queries from cli/cli pkg/search/query.go (AdvancedIssueSearchString + quote).
+    for (const allowedSearch of [
+      'repo:acme/repo is:pr',
+      '( fix bug ) repo:acme/repo is:pr is:open label:"good first issue"',
+      '( x ) repo:acme/repo is:issue is:open milestone:"v1 2"',
+      '( "exact phrase" ) repo:acme/repo is:pr author:@me draft:true',
+      '( foo OR bar ) repo:acme/repo is:pr',
+    ]) {
+      expect(
+        graphql({
+          query: 'query($q: String!) { search(query: $q, type: ISSUE, first: 5) { issueCount } }',
+          variables: { q: allowedSearch },
+        })
+      ).toEqual({ allowed: true, repositoryNodeIds: [] });
+    }
     for (const searchQuery of [
       'repo:acme/repo OR repo:other/secret',
+      'repo:acme/repo OR is:pr',
       'NOT repo:acme/repo',
+      'NOT ( fix ) repo:acme/repo',
+      '( fix ) OR repo:acme/repo',
       '"a repo:acme/repo b" is:issue',
+      '"a repo:other/secret b" repo:acme/repo',
+      'repo:acme/repo label:"repo:other/secret"',
+      'repo:acme/repo label:"org:other"',
       '(repo:acme/repo)OR(repo:other/secret)',
+      '( repo:acme/repo )',
+      '( repo:other/secret ) repo:acme/repo',
       'repo:acme/repo (org:other)',
       'org:acme is:pr',
       '-repo:acme/repo is:pr',
+      'repo:"acme/repo" is:pr',
+      '( fix bug repo:acme/repo',
+      'fix bug ) repo:acme/repo',
+      'repo:acme/repo label:"unclosed',
     ]) {
       expect(
         graphql({

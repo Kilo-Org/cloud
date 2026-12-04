@@ -136,21 +136,88 @@ function isMatchingNameWithOwner(
   return isMatchingRepositoryPair(parts[0], parts[1], repository);
 }
 
+type SearchToken =
+  | { kind: 'lparen' | 'rparen'; depth: number }
+  | { kind: 'word'; raw: string; depth: number; hasQuotes: boolean };
+
+function tokenizeSearchQuery(value: string): SearchToken[] | null {
+  const tokens: SearchToken[] = [];
+  let depth = 0;
+  let inQuote = false;
+  let current = '';
+  let currentHasQuotes = false;
+  let currentDepth = 0;
+
+  const flush = () => {
+    if (current.length > 0) {
+      tokens.push({ kind: 'word', raw: current, depth: currentDepth, hasQuotes: currentHasQuotes });
+      current = '';
+      currentHasQuotes = false;
+    }
+  };
+
+  for (let index = 0; index < value.length; index++) {
+    const ch = value[index];
+    if (inQuote) {
+      if (ch === '\\' && index + 1 < value.length) {
+        current += ch + value[++index];
+        continue;
+      }
+      current += ch;
+      if (ch === '"') inQuote = false;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    if (ch === '(') {
+      flush();
+      tokens.push({ kind: 'lparen', depth });
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      flush();
+      depth--;
+      if (depth < 0) return null;
+      tokens.push({ kind: 'rparen', depth });
+      continue;
+    }
+    if (current.length === 0) currentDepth = depth;
+    if (ch === '"') {
+      inQuote = true;
+      currentHasQuotes = true;
+    }
+    current += ch;
+  }
+  if (inQuote || depth !== 0) return null;
+  flush();
+  return tokens;
+}
+
 function isRepositoryBoundSearchQuery(
   value: unknown,
   repository: { owner: string; repo: string }
 ): boolean {
   if (typeof value !== 'string') return false;
-  // Reject quotes and parentheses so qualifiers cannot be smuggled inside phrases or grouped boolean clauses.
-  if (/["'()]/.test(value)) return false;
+  const tokens = tokenizeSearchQuery(value);
+  if (!tokens) return false;
   const expected = `repo:${repository.owner}/${repository.repo}`;
   let hasExpectedRepo = false;
-  for (const rawToken of value.trim().split(/\s+/)) {
-    if (!rawToken) continue;
-    const token = rawToken.toLowerCase();
-    if (token === 'or' || token === 'not') return false;
-    if (/(?:repo|org|user|owner):/.test(token)) {
-      if (token !== expected) return false;
+  for (const token of tokens) {
+    if (token.kind !== 'word') continue;
+    const lower = token.raw.toLowerCase();
+    // Reject top-level OR/NOT outside parenthesized keyword groups so repo:<owner>/<repo> always binds the query.
+    if (token.depth === 0 && !token.hasQuotes && (lower === 'or' || lower === 'not')) {
+      return false;
+    }
+    // Reject any repo:/org:/user:/owner: qualifier anywhere (inside groups or quotes too)
+    // except an unquoted top-level repo:<sessionOwner>/<sessionRepo>.
+    if (/(?:repo|org|user|owner):/i.test(token.raw)) {
+      if (token.depth !== 0 || token.hasQuotes || lower !== expected) {
+        return false;
+      }
       hasExpectedRepo = true;
     }
   }
@@ -494,6 +561,12 @@ export function authorizeLegacyGitHubGraphql(
       const name = field.name.value;
       const args = readArguments(field.arguments);
       if (name === '__typename') return field.selectionSet ? 'invalid_upstream_request' : null;
+      if (name === '__type') {
+        if (typeof args.name !== 'string' || args.name.length === 0 || !field.selectionSet) {
+          return 'invalid_upstream_request';
+        }
+        return checkNestedSelection(field.selectionSet, 1, new Set());
+      }
       if (name === 'rateLimit') {
         return checkScalarLeafSelection(field.selectionSet, 1, new Set());
       }

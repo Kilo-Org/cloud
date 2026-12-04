@@ -24,6 +24,7 @@ import {
   messagePage,
   unavailablePage,
 } from './pages';
+import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
 import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
@@ -38,6 +39,7 @@ export type SignInMethods = {
   settings: SignInConfig;
   store: ProviderSignInAccess;
   email: EmailSignIn;
+  resolve?: SignInResolver;
 };
 
 const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -528,12 +530,23 @@ export async function finishFlow(
     response.headers.append('Set-Cookie', cleared);
     return response;
   };
+  const resolve = methods.resolve;
   const binder = flowBinder(request, cookieName);
   if (binder === null) {
     logSignInOutcome('flow', provider, 'no_binder');
     return withCleared(refusalPage('invalid_state', null));
   }
   const secrets = await flowSecrets(binder);
+  const binderHash = await sha256(binder);
+  let flow;
+  if (resolve !== undefined) {
+    try {
+      flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
+    } catch (error) {
+      return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
+    }
+    if (flow === null) return withCleared(refusalPage('invalid_state', null));
+  }
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
     console.error(
@@ -546,6 +559,42 @@ export async function finishFlow(
     );
     return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
   }
+  let expectedAccount: string | undefined;
+  if (resolve !== undefined && flow?.intent === 'sign_in') {
+    const proved = identity.identity;
+    const email = proved.emailProven ? proved.email ?? undefined : undefined;
+    try {
+      const local = await methods.store(store => store.localSignInOwner(provider, proved.subject, email));
+      if (local.nativeId !== undefined) {
+        expectedAccount = local.nativeId;
+      } else {
+        let result;
+        if (provider === 'workos') {
+          const domain = proved.email?.split('@')[1];
+          if (!domain || !proved.workosConnectionId || !proved.workosOrganizationId ||
+            flow.connection !== proved.workosConnectionId) {
+            return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
+          }
+          result = await resolve({
+            provider,
+            subject: proved.subject,
+            connection: proved.workosConnectionId,
+            organization: proved.workosOrganizationId,
+            domain,
+          });
+        } else {
+          result = await resolve({ provider, subject: proved.subject, emailHint: email });
+        }
+        if (result.outcome !== 'ready') {
+          const outcome = result.outcome === 'missing' && local.emailInUse ? 'email_in_use' : result.outcome;
+          return withCleared(lazyImportRefusal(methods.config, outcome, flow.returnTo, email));
+        }
+        expectedAccount = result.accountId;
+      }
+    } catch (error) {
+      return withCleared(unavailablePage(classifyFailure(error, 'signin_resolve') === 'retryable'));
+    }
+  }
   const sessionToken = randomCredential();
   let result;
   try {
@@ -553,11 +602,12 @@ export async function finishFlow(
       store.completeFlow({
         environment: methods.config.environment,
         stateHash,
-        binderHash: await sha256(binder),
+        binderHash,
         provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
         newAccountId: legacyNewAccountId(methods.config),
+        expectedAccount,
         network: requestNetwork(request),
       })
     );
@@ -584,3 +634,4 @@ export async function finishFlow(
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
 }
+

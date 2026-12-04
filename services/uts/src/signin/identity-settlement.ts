@@ -303,7 +303,8 @@ export async function signInWithMethod(
   input: SessionInput,
   identity: Identity,
   method: AuthMethod,
-  newAccountId: string
+  newAccountId: string,
+  expectedAccount?: string
 ): Promise<Result> {
   const { environment } = input;
   const m = signInMethods;
@@ -315,15 +316,26 @@ export async function signInWithMethod(
     .select({ id: m.id, accountId: m.accountId })
     .from(m)
     .where(matchingMethod);
+  if (expectedAccount !== undefined && located?.accountId !== expectedAccount)
+    return { outcome: 'link_required' };
   let settled: Settlement;
   if (located) {
     await lockAccount(tx, located.accountId);
     const [known] = await tx
-      .select({ status: accounts.status, email: accounts.primaryEmail })
+      .select({
+        status: accounts.status,
+        email: accounts.primaryEmail,
+        ssoConnectionId: m.ssoConnectionId,
+        verifiedEmail: m.verifiedEmail,
+      })
       .from(m)
       .innerJoin(accounts, eq(accounts.id, m.accountId))
       .where(and(eq(m.id, located.id), eq(m.accountId, located.accountId), matchingMethod));
     if (!known) return { outcome: 'link_required' };
+    if (expectedAccount !== undefined &&
+      ((identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
+        (identity.provider === 'email' && known.verifiedEmail !== identity.subject)))
+      return { outcome: 'link_required' };
     const attributes = { method, provider: identity.provider };
     if (known.status !== 'active') {
       await accountSignInDenied(tx, environment, located.accountId, 'account_blocked', attributes);

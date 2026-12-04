@@ -9,7 +9,6 @@ import {
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
-  type GuidedImportEvidence,
   EmailSyncRequestSchema,
   type ImportReplayMode,
   MembershipSyncRequestSchema,
@@ -18,8 +17,7 @@ import {
   type SubjectOperationResult,
   SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
-  UTS_EXACT_IMPORT_REPLAY,
-  UTS_EXACT_MAILBOX_REPLAY,
+  type WebMirrorImportRequest,
   UTS_EXACT_PORTABLE_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
@@ -141,6 +139,32 @@ export type ImportResult =
 /** Seconds an import waits for the SSO sync it needs. */
 export const SSO_SYNC_RETRY_SECONDS = 60;
 
+export async function runWebMirrorImport(
+  deps: SubjectDeps,
+  request: WebMirrorImportRequest
+): Promise<ImportResult> {
+  const unavailable = { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS } as const;
+  try {
+    const row = await deps.subjects(store =>
+      store.reconcileWebAccount(request, deps.environment, deps.rpId)
+    );
+    if (row.outcome === 'unavailable') return unavailable;
+    if (row.outcome === 'refused' || row.outcome === 'retry_later') return row;
+    if ((await deps.publish(row.feedEntries)) === 'unpublished') return unavailable;
+    return { outcome: row.outcome, account_id: request.app_user_id, source_version: request.source_version };
+  } catch (error) {
+    if (error instanceof IdentityStoreError && error.sqlState === '23505') {
+      if (error.constraint === 'sign_in_methods_provider_subject_key')
+        return { outcome: 'refused', error: 'identity_taken' };
+      if (error.constraint === 'passkey_credentials_credential_id_key')
+        return { outcome: 'refused', error: 'passkey_taken' };
+    }
+    return storeFailure(error, 'accounts.web_mirror').kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : unavailable;
+  }
+}
+
 export async function runAccountImport(
   deps: SubjectDeps,
   request: AccountImportRequest,
@@ -148,11 +172,9 @@ export async function runAccountImport(
   {
     enforceSsoPolicy = false,
     replayMode,
-    guidedImport,
   }: {
     enforceSsoPolicy?: boolean;
     replayMode?: ImportReplayMode;
-    guidedImport?: GuidedImportEvidence;
   } = {}
 ): Promise<ImportResult> {
   try {
@@ -164,7 +186,6 @@ export async function runAccountImport(
         rpId: deps.rpId,
         enforceSsoPolicy,
         replayMode,
-        ...(guidedImport === undefined ? {} : { guidedImport }),
       })
     );
     switch (row.outcome) {
@@ -174,22 +195,13 @@ export async function runAccountImport(
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
       case 'replayed_exact':
-        return replayMode === UTS_EXACT_IMPORT_REPLAY || replayMode === UTS_EXACT_PORTABLE_REPLAY
+        return replayMode === UTS_EXACT_PORTABLE_REPLAY
           ? {
               outcome: 'already_imported',
               account_id: request.app_user_id,
               replay_attestation: replayMode,
             }
           : { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
-      case 'imported_mailbox':
-      case 'replayed_mailbox':
-        if (replayMode !== UTS_EXACT_MAILBOX_REPLAY)
-          return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
-        return {
-          outcome: row.outcome === 'imported_mailbox' ? 'imported' : 'already_imported',
-          account_id: request.app_user_id,
-          replay_attestation: replayMode,
-        };
       default:
         return row;
     }

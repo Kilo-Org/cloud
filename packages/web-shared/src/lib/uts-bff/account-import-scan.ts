@@ -1,9 +1,10 @@
 import 'server-only';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, lte, max, sql } from 'drizzle-orm';
 import { kilocode_users, uts_account_import_checkpoint as checkpoints } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import type { UtsImportScan } from './account-import-config';
+import { webAccountCopyEnabled, type UtsImportScan } from './account-import-config';
 import { keyUtsImportSubjects } from './account-import-key';
+import { webCopySubject } from './account-import-marker';
 import { admitUtsImportPage } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import { classifyUtsImport, type SourceRefusal } from './account-import-source';
@@ -17,12 +18,20 @@ export async function scanUtsAccounts(
   deadline: AbortSignal,
   readContinuity = createUtsImportContinuityReader(deadline)
 ) {
-  const key = and(eq(checkpoints.mode, scan.mode), eq(checkpoints.scan, scan.scan));
-  await db.insert(checkpoints).values({ mode: scan.mode, scan: scan.scan }).onConflictDoNothing();
+  const mirror = webAccountCopyEnabled();
+  const name = mirror ? `mirror:${scan.scan}` : scan.scan;
+  const key = and(eq(checkpoints.mode, scan.mode), eq(checkpoints.scan, name));
+  const highWater = db.select({ id: max(kilocode_users.user_numeric_id) }).from(kilocode_users);
+  await db.insert(checkpoints).values({
+    mode: scan.mode,
+    scan: name,
+    high_water: mirror ? sql<number>`coalesce((${highWater}), 0)` : undefined,
+  }).onConflictDoNothing();
   const [checkpoint] = await db
     .select({
       cursor: checkpoints.cursor,
       finished: checkpoints.finished,
+      highWater: checkpoints.high_water,
       refusalCounts: checkpoints.refusal_counts,
     })
     .from(checkpoints)
@@ -30,6 +39,7 @@ export async function scanUtsAccounts(
   if (!checkpoint) throw new Error('Missing UTS import checkpoint');
   const empty = { candidates: 0, eligible: 0, queued: 0, refusals: {} };
   if (checkpoint.finished) return { state: 'finished', ...empty } as const;
+  if (mirror && checkpoint.highWater === null) throw new Error('Missing Web copy scan high-water mark');
 
   const page = await db
     .select({ id: kilocode_users.id, cursor: kilocode_users.user_numeric_id })
@@ -39,6 +49,8 @@ export async function scanUtsAccounts(
         checkpoint.cursor === null
           ? undefined
           : gt(kilocode_users.user_numeric_id, checkpoint.cursor),
+        checkpoint.highWater === null ? undefined : lte(kilocode_users.user_numeric_id, checkpoint.highWater),
+        mirror ? webCopySubject(kilocode_users.id, kilocode_users.is_bot) : undefined,
         scan.mode === 'canary' ? eq(kilocode_users.id, scan.userId) : undefined
       )
     )
@@ -51,7 +63,14 @@ export async function scanUtsAccounts(
   let eligible = 0;
   for (const row of page) {
     if (deadline.aborted) break;
-    const source = await classifyUtsImport(row.id, readContinuity);
+    if (mirror && scan.mode !== 'dry-run') {
+      cursor = row.cursor;
+      candidates++;
+      eligible++;
+      admissionIds.push(row.id);
+      continue;
+    }
+    const source = await classifyUtsImport(row.id, readContinuity, mirror);
     if (source.outcome === 'temporarily_unavailable') {
       return {
         ...empty,

@@ -1,7 +1,7 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { AccountImportDelivery, AccountImportRequest } from '@kilocode/uts-contracts';
-import type { UtsImportScope } from './account-import-config';
+import type { AccountImportDelivery, AccountImportRequest, WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import { webAccountCopyEnabled, type UtsImportScope } from './account-import-config';
 import {
   acquireUtsImportDrain,
   claimUtsImport,
@@ -14,14 +14,14 @@ import {
 } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import type { SourceRefusal } from './account-import-source';
-import { loadUtsAccountSnapshot } from './account-snapshot';
+import { loadUtsAccountSnapshot, loadWebAccountMirror } from './account-snapshot';
 
 const MAX_BATCH = 300;
 const MIN_RETRY_MS = 30_000;
 
 type Refusal = SourceRefusal | UtsImportConflict | 'deleted';
 export type SendUtsImport = (
-  snapshot: AccountImportRequest,
+  snapshot: AccountImportRequest | WebMirrorImportRequest,
   deadline: AbortSignal
 ) => Promise<AccountImportDelivery>;
 
@@ -41,7 +41,7 @@ function decideDelivery(
   switch (result.outcome) {
     case 'imported':
     case 'already_imported':
-      return { settlement: { status: 'completed', reason: result.outcome } };
+      return { settlement: { status: 'completed', reason: result.outcome, version: result.source_version } };
     case 'retry_later':
       return {
         settlement: {
@@ -98,6 +98,7 @@ export async function drainUtsAccounts(
   deadline: AbortSignal
 ) {
   const readContinuity = createUtsImportContinuityReader(deadline);
+  const mirror = webAccountCopyEnabled();
   const counts = {
     claimed_count: 0,
     completed_count: 0,
@@ -117,7 +118,9 @@ export async function drainUtsAccounts(
         if (claim === null) break;
         counts.claimed_count++;
         const backoff = MIN_RETRY_MS * 2 ** Math.min(claim.attempts - 1, 5);
-        const source = await loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity);
+        const source = mirror
+          ? await loadWebAccountMirror(claim.userId, readContinuity)
+          : await loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity);
         let decision: Decision;
         if (source.outcome === 'temporarily_unavailable') {
           const retryMs = Math.max(backoff, source.retryAfterMs);
@@ -150,8 +153,15 @@ export async function drainUtsAccounts(
                 };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
+        } else if (claim.sourceVersion !== null && source.snapshot.source_version < claim.sourceVersion) {
+          decision = { settlement: { status: 'pending', reason: 'stale', retryMs: backoff } };
         } else {
-          decision = decideDelivery(await send(source.snapshot, deadline), backoff);
+          const delivery = await send(source.snapshot, deadline);
+          decision = decideDelivery(delivery, backoff);
+          if (decision.settlement.status === 'completed' && 'mode' in source.snapshot &&
+            source.snapshot.status === 'deleted') {
+            decision = { settlement: { status: 'deleted', reason: 'account_deleted' } };
+          }
         }
 
         const cooldownMs = decision.pauseMs ?? UTS_IMPORT_SPACING_MS;

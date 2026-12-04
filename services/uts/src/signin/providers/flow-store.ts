@@ -89,6 +89,26 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
   return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
 }
 
+export async function readFlow(
+  db: UtsDb,
+  state: Uint8Array,
+  binder: Uint8Array,
+  provider: CompleteFlowInput['provider']
+) {
+  const [flow] = await db
+    .select({ intent: f.intent, returnTo: f.returnTo, connection: ssoConnections.workosConnectionId })
+    .from(f)
+    .leftJoin(ssoConnections, and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active')))
+    .where(and(
+      eq(f.stateHash, bytes(state)),
+      eq(f.binderHash, bytes(binder)),
+      eq(f.provider, provider),
+      eq(f.status, 'issued'),
+      gt(f.expiresAt, now)
+    ));
+  return flow ?? null;
+}
+
 export async function completeFlow(
   tx: UtsDb,
   input: CompleteFlowInput
@@ -146,6 +166,8 @@ export async function completeFlow(
         )
       );
     if (!connection) return { outcome: 'sso_refused', returnTo };
+    if (input.expectedAccount !== undefined && !connection.orgMatches)
+      return { outcome: 'sso_refused', returnTo };
     if (connection.orgMatches && connection.activation === flow.activation)
       activation = flow.activation;
   }
@@ -226,7 +248,8 @@ export async function completeFlow(
       connectionId: flow.connectionId,
     },
     provider === 'workos' ? 'sso' : 'oauth',
-    input.newAccountId
+    input.newAccountId,
+    input.expectedAccount
   );
   if (result.outcome === 'signed_in' && provider === 'workos') {
     await tx

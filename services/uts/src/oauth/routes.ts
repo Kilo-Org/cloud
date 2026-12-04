@@ -55,6 +55,7 @@ import {
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
+import { signInResolver } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
@@ -225,6 +226,9 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        ...(env.UTS_LAZY_SIGN_IN_IMPORT === 'on'
+          ? { resolve: signInResolver(env.STS, config, ctx) }
+          : {}),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,

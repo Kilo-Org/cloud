@@ -216,6 +216,7 @@ export type Env = {
    */
   UTS_RUNTIME_DELEGATION_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  UTS_WEB_ACCOUNT_COPY?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
@@ -233,6 +234,7 @@ export type Env = {
    * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
    */
   UTS_BROWSER_SESSIONS?: string;
+  UTS_LAZY_SIGN_IN_IMPORT?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */

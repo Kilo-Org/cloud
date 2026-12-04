@@ -12,18 +12,16 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_PORTABLE_REPLAY,
-  GuidedImportStatusAnswerSchema,
-  UTS_GUIDED_IMPORT_STATUS_PATH,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_INTERNAL_AUDIENCE,
   type AccountImportRequest,
   type AccountImportAnswer,
+  WebMirrorImportRequestSchema,
+  type WebMirrorImportRequest,
   type ImportReplayMode,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
-import { GuidedAccountImportRequestSchema, type GuidedImportEvidence } from './guided-migration';
 
 type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
 
@@ -95,25 +93,17 @@ export function createUtsAccountOperator({
   }
 
   async function deliverImport(
-    snapshot: AccountImportRequest,
+    snapshot: AccountImportRequest | WebMirrorImportRequest,
     deadline?: AbortSignal,
     exactReplay?: ImportReplayMode,
-    guidedImport?: GuidedImportEvidence
   ): Promise<AccountImportDelivery> {
-    const request =
-      exactReplay !== undefined && guidedImport !== undefined
-        ? GuidedAccountImportRequestSchema.safeParse({ ...snapshot, guided_import: guidedImport })
-        : AccountImportRequestSchema.safeParse(snapshot);
-    if (
-      (guidedImport !== undefined && exactReplay === undefined) ||
-      !request.success ||
+    const mirror = 'mode' in snapshot;
+    const request = mirror
+      ? WebMirrorImportRequestSchema.safeParse(snapshot)
+      : AccountImportRequestSchema.safeParse(snapshot);
+    if (!request.success ||
       (exactReplay === UTS_EXACT_PORTABLE_REPLAY &&
-        (guidedImport !== undefined || !canAttestPortableImport(request.data))) ||
-      (exactReplay === UTS_EXACT_IMPORT_REPLAY &&
-        !request.data.verified_identities.some(
-          identity => identity.legacy_provider_subject !== undefined
-        ))
-    ) {
+        (mirror || request.data.status === 'deleted' || !canAttestPortableImport(request.data)))) {
       return { result: { outcome: 'unsupported_snapshot' }, status: null, retryAfterMs: 0 };
     }
     const response = await send(
@@ -126,9 +116,13 @@ export function createUtsAccountOperator({
     const answer = AccountImportAnswerSchema.safeParse(response?.body).data;
     let result: AccountImportResult = { outcome: 'unavailable' };
     if (answer?.outcome === 'imported' || answer?.outcome === 'already_imported') {
-      if (response?.status === 200 && answer.account_id === request.data.app_user_id) {
+      if (
+        response?.status === 200 &&
+        answer.account_id === request.data.app_user_id &&
+        answer.source_version === (mirror ? request.data.source_version : undefined)
+      ) {
         const { account_id: _accountId, ...receipt } = answer;
-        if (!receipt.replay_attestation || receipt.replay_attestation === exactReplay) {
+        if (!('replay_attestation' in receipt) || receipt.replay_attestation === exactReplay) {
           result = receipt;
         }
       }
@@ -139,7 +133,10 @@ export function createUtsAccountOperator({
   }
 
   return {
-    deliverAccountImport(snapshot: AccountImportRequest, deadline?: AbortSignal) {
+    deliverAccountImport(
+      snapshot: AccountImportRequest | WebMirrorImportRequest,
+      deadline?: AbortSignal
+    ) {
       return deliverImport(snapshot, deadline);
     },
     async readImportContinuity(
@@ -169,20 +166,9 @@ export function createUtsAccountOperator({
     },
     async importAccount(
       snapshot: AccountImportRequest,
-      {
-        exactReplay,
-        guidedImport,
-      }: { exactReplay?: ImportReplayMode; guidedImport?: GuidedImportEvidence | undefined } = {}
+      { exactReplay }: { exactReplay?: ImportReplayMode } = {}
     ) {
-      return (await deliverImport(snapshot, undefined, exactReplay, guidedImport)).result;
-    },
-    async readGuidedImportStatus(appUserId: string) {
-      const response = await send(UTS_GUIDED_IMPORT_STATUS_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {
-        app_user_id: appUserId,
-      });
-      return response?.status === 200
-        ? (GuidedImportStatusAnswerSchema.safeParse(response.body).data ?? null)
-        : null;
+      return (await deliverImport(snapshot, undefined, exactReplay)).result;
     },
     async checkAccount(appUserId: string) {
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {

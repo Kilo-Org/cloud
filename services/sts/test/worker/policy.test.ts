@@ -1686,6 +1686,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:security-analysis.principal.resolve': 'UTS',
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
+    'web:uts-sign-in.resolve': 'UTS exact Web account lookup',
     'uts:bot-token.mint': 'UTS',
     'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',

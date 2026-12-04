@@ -122,9 +122,10 @@ export async function handleModelValidationRequest(request: NextRequest) {
     const available = await isGatewayModelAvailable({
       modelId: bodyResult.data.modelId,
       countryCode,
-      payer: auth?.user
-        ? { kiloUserId: auth.user.id, organizationId: auth.organizationId ?? null }
-        : undefined,
+      payer:
+        auth?.user && !auth.publicModelsOnly
+          ? { kiloUserId: auth.user.id, organizationId: auth.organizationId ?? null }
+          : undefined,
     });
     return validationResult(available);
   } catch (error) {

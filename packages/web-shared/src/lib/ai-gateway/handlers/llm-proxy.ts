@@ -30,6 +30,7 @@ import {
   invalidPathResponse,
   extractReasoningSetting,
   paidModelAuthRequiredResponse,
+  modelDoesNotExistResponse,
   unknownModelResponse,
   lastUserPromptText,
   requestedLogprobs,
@@ -38,10 +39,13 @@ import {
 import { type BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { logUnrewrittenResponse } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse';
 import { isAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
-import { AUTO_DECISION_HEADER } from '@kilocode/auto-routing-contracts';
+import {
+  AUTO_DECISION_HEADER,
+  isCustomRouterModelId,
+  redactProviderHints,
+} from '@kilocode/auto-routing-contracts';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import { redactProviderHints } from '@kilocode/auto-routing-contracts';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   byokOwner,
@@ -185,6 +189,7 @@ export async function handleLlmProxyRequest(
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(request.headers, bearerRoute);
+  const publicModelsOnly = gatewayBearer?.kind === 'uts' && gatewayBearer.publicModelsOnly === true;
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses
@@ -221,6 +226,17 @@ export async function handleLlmProxyRequest(
   const requestProvider = requestBodyParsed.body.provider;
   const requestedModel = requestBodyParsed.body.model;
   const requestedModelLowerCased = requestedModel.toLowerCase();
+  const autoDecisionToken = request.headers.get(AUTO_DECISION_HEADER);
+  // A signed Auto decision can invoke a saved router even when the requested model looks public.
+  if (
+    publicModelsOnly &&
+    (autoDecisionToken !== null ||
+      isCustomRouterModelId(requestedModelLowerCased) ||
+      (await isOwnerByokModelId(requestedModelLowerCased)))
+  ) {
+    const caller = await callerPromise;
+    return caller.kind === 'rejected' ? caller.response : modelDoesNotExistResponse();
+  }
 
   if (benchmark) {
     // The exact signed concrete model, never a routed alias and never a virtual auto model.
@@ -285,7 +301,7 @@ export async function handleLlmProxyRequest(
   let storedByokKeys: Promise<StoredByokKeys> | undefined;
   const loadStoredByokKeys = () =>
     (storedByokKeys ??= callerPromise.then(caller =>
-      caller.kind === 'signed-in'
+      caller.kind === 'signed-in' && !publicModelsOnly
         ? getStoredByokKeys(readDb, byokOwner(caller.user.id, caller.organizationId))
         : NO_STORED_BYOK_KEYS
     ));
@@ -367,7 +383,7 @@ export async function handleLlmProxyRequest(
   const modelResolution = await resolveModel({
     request: requestBodyParsed,
     requestBodyText,
-    autoDecisionToken: request.headers.get(AUTO_DECISION_HEADER),
+    autoDecisionToken,
     ipAddress,
     headers,
     providerHints: autoRoutingProviderHints,
@@ -402,6 +418,16 @@ export async function handleLlmProxyRequest(
     });
   const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
+  if (
+    publicModelsOnly &&
+    (isPrivateCustomLlm ||
+      (effectiveModelIdLowerCased !== requestedModelLowerCased &&
+        (isCustomRouterModelId(effectiveModelIdLowerCased) ||
+          (await isOwnerByokModelId(effectiveModelIdLowerCased)))))
+  ) {
+    const caller = await callerPromise;
+    return caller.kind === 'rejected' ? caller.response : modelDoesNotExistResponse();
+  }
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
   const servedModelLowerCased = (
     await resolveOpenRouterModelAlias(effectiveModelIdLowerCased)
@@ -411,7 +437,7 @@ export async function handleLlmProxyRequest(
   const isPubliclyFreeModel =
     !isPrivateCustomLlm &&
     (await isFreeModel(servedModelLowerCased)) &&
-    !(await isOwnerByokModelId(effectiveModelIdLowerCased));
+    (publicModelsOnly || !(await isOwnerByokModelId(effectiveModelIdLowerCased)));
   // A free public custom LLM can still require authentication; signed-in callers keep the free
   // model rate limits.
   const allowsAnonymousCaller =
@@ -506,7 +532,7 @@ export async function handleLlmProxyRequest(
     effectivePrivacy,
     balanceAndSettingsPromise,
     organizationGroupPolicyPromise,
-    managedRoutesOnly: Boolean(benchmark),
+    managedRoutesOnly: Boolean(benchmark) || publicModelsOnly,
     // Only a benchmark call may rotate: an ordinary request keeps its generic 402.
     markPayerRefusal: benchmark
       ? (reason: 'payment_refused' | 'payer_unavailable') => benchmarkRefusalResponse(reason, false)

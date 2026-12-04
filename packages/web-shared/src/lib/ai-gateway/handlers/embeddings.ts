@@ -83,6 +83,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     requestedModelLowerCased,
     user,
     organizationId,
+    managedRoutesOnly,
     organizationDecision,
     gatewaySettings,
   }) {
@@ -92,6 +93,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       allowedProviders:
         decision && !decision.allowed ? new Set() : decision?.eligibleProviderRoutes,
       openRouterDisabled: gatewaySettings.openRouterDisabled,
+      ...(managedRoutesOnly ? { managedRoutesOnly } : {}),
     });
   },
 

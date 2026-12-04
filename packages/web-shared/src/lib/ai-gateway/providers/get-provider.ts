@@ -619,9 +619,9 @@ export type GetProviderInput = {
   botId?: string | undefined;
   /**
    * Serve only the route Kilo pays for: no stored key, no ChatGPT connection, no Claude
-   * billing connection, no partner route. A measurement run needs one identical transport for
-   * every payer, and a payer's own key would both change what is measured and bill a
-   * different account. Organization model and provider policy still apply.
+   * billing connection, no partner route. Benchmark measurement needs one identical
+   * transport. A third-party OAuth client may not use anyone's linked credentials.
+   * Organization model and provider policy still apply.
    */
   managedRoutesOnly?: boolean;
   /** The provider routing settings, from the organization or group policy and otherwise the
@@ -777,9 +777,7 @@ async function selectProvider(
     return rejectPrivateModel(model.providerId, reason, decision);
   }
   if (input.managedRoutesOnly) {
-    // A measurement run must use one identical transport for every payer: no stored key, no
-    // ChatGPT connection, no Claude billing connection, no partner route. Straight to Kilo's
-    // own route, whose organization policy still applies.
+    // The managed route still checks model and provider policy for the selected organization.
     return kiloRouteFor(input, requestedModel, isFree);
   }
   if (model.kind === 'direct-byok-model') {
@@ -1238,7 +1236,11 @@ export async function getEmbeddingProvider(
   requestedModel: string,
   user: User | AnonymousUserContext,
   organizationId: string | undefined,
-  options: { allowedProviders?: ReadonlySet<string>; openRouterDisabled?: boolean } = {}
+  options: {
+    allowedProviders?: ReadonlySet<string>;
+    openRouterDisabled?: boolean;
+    managedRoutesOnly?: true;
+  } = {}
 ): Promise<
   { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
 > {
@@ -1249,6 +1251,7 @@ export async function getEmbeddingProvider(
     organizationId,
     allowedProviders: options.allowedProviders,
     openRouterDisabled: options.openRouterDisabled ?? false,
+    ...(options.managedRoutesOnly ? { managedRoutesOnly: true } : {}),
   });
   if ('kind' in route) return route;
   return { ...route, isFree: await isFreeModel(requestedModel) };
@@ -1259,6 +1262,7 @@ export async function getTranscriptionProvider(input: {
   requestedModel: string;
   user: User | AnonymousUserContext;
   organizationId: string | undefined;
+  managedRoutesOnly?: true;
 }): Promise<{ provider: Provider; userByok: BYOKResult[] | null } | ByokKeysUnreadable> {
   if (isLocalFakeLlmEnabled()) {
     const localFakeProvider = getLocalFakeTranscriptionProvider();

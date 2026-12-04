@@ -37,7 +37,7 @@ type RefusedAuth = {
 export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
-  | { kind: 'uts'; subject: string; boundOrganizationId?: string }
+  | { kind: 'uts'; subject: string; boundOrganizationId?: string; publicModelsOnly?: true }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
@@ -321,10 +321,24 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
   return authorizePresentedBearer(decision, headers);
 }
 
+type GatewayCatalogAuth =
+  | {
+      user: { id: string };
+      authFailedResponse: null;
+      organizationId?: string;
+      publicModelsOnly?: true;
+    }
+  | { user: null; authFailedResponse: NextResponse<FailureResult<string>> };
+
 /** Public catalog routes preserve the legacy fallback only for the legacy path. */
-export async function getGatewayCatalogAuth(headers: Headers) {
+export async function getGatewayCatalogAuth(headers: Headers): Promise<GatewayCatalogAuth | null> {
   const bearer = await resolveGatewayBearer(headers);
-  if (bearer.kind !== 'legacy') return authorizePresentedBearer(bearer, headers);
+  if (bearer.kind !== 'legacy') {
+    const auth = await authorizePresentedBearer(bearer, headers);
+    return auth.user && bearer.kind === 'uts' && bearer.publicModelsOnly
+      ? { ...auth, publicModelsOnly: true }
+      : auth;
+  }
   try {
     const auth = await getUserFromAuth(LEGACY_AUTH);
     return auth?.user ? auth : null;

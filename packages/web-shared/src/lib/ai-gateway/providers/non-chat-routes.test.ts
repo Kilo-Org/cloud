@@ -124,6 +124,30 @@ beforeEach(() => {
   storeKeys();
 });
 
+it('embeddings and transcriptions on managed routes never decrypt the owner’s key', async () => {
+  const decrypt = storeKeys(key('openrouter'));
+  const input = {
+    requestedModel: 'openai/whisper-1',
+    user,
+    organizationId: undefined,
+  };
+  expect(
+    await getEmbeddingProvider(model, user, undefined, { managedRoutesOnly: true })
+  ).toMatchObject({ provider: OPENROUTER, userByok: null });
+  expect(await getTranscriptionProvider({ ...input, managedRoutesOnly: true })).toEqual({
+    provider: OPENROUTER,
+    userByok: null,
+  });
+  expect(decrypt).not.toHaveBeenCalled();
+
+  expect(await getEmbeddingProvider(model, user, undefined)).toMatchObject({
+    userByok: [credential('openrouter')],
+  });
+  expect(await getTranscriptionProvider(input)).toMatchObject({
+    userByok: [credential('openrouter')],
+  });
+});
+
 describe('resolveEmbeddingOrDecisionRoute', () => {
   describe('the owner’s OpenRouter key', () => {
     it('serves the model on the owner’s account', async () => {

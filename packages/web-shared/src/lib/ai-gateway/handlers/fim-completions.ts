@@ -9,7 +9,7 @@ import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
-import { getGatewayUserFromAuth } from './gateway-bearer';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import {
   countAndStoreFimUsage,
   credentialUnreadableResponse,
@@ -93,7 +93,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const requesBodyTextPromise = request.text();
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = resolveGatewayCaller(await getGatewayUserFromAuth(request.headers), {
+  const bearer = await resolveGatewayBearer(request.headers);
+  const caller = resolveGatewayCaller(await getGatewayUserFromAuth(request.headers, bearer), {
     allowAnonymous: false,
     passThroughAuthFailure: true,
   });
@@ -156,15 +157,15 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
-  const userByok = organizationId
-    ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
-    : await getBYOKforUser(readDb, user.id, byokProviderKeys);
-  if (userByok.kind === 'unreadable') return credentialUnreadableResponse('byok');
-  // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
-  // provider also selects the upstream host.
-  const userByokEntry = userByok.credentials.find(entry =>
-    byokProviderKeys.includes(entry.providerId)
-  );
+  let userByokEntry;
+  if (bearer.kind !== 'uts' || !bearer.publicModelsOnly) {
+    const userByok = organizationId
+      ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
+      : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+    if (userByok.kind === 'unreadable') return credentialUnreadableResponse('byok');
+    // The highest-ranked owner key also selects the upstream host.
+    userByokEntry = userByok.credentials.find(entry => byokProviderKeys.includes(entry.providerId));
+  }
 
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,

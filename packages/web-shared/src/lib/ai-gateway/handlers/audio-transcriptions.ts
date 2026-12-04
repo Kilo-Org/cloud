@@ -144,11 +144,12 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
     return parsed ?? { kind: 'rejected', response: invalidRequestResponse() };
   },
 
-  async resolveProvider({ requestedModelLowerCased, user, organizationId }) {
+  async resolveProvider({ requestedModelLowerCased, user, organizationId, managedRoutesOnly }) {
     const route = await getTranscriptionProvider({
       requestedModel: requestedModelLowerCased,
       user,
       organizationId,
+      ...(managedRoutesOnly ? { managedRoutesOnly } : {}),
     });
     if ('kind' in route) return route;
     return { ...route, isFree: await isFreeModel(requestedModelLowerCased) };

@@ -958,6 +958,44 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it('refuses private provider and custom router IDs for CIMD without sending upstream', async () => {
+      await runWithDualMode(async () => {
+        const directModel = 'synthetic/acme/coder';
+        mockedGetDirectByokModel.mockImplementation(async modelId =>
+          modelId === directModel
+            ? { provider: { id: 'synthetic' } as never, model: {} as never }
+            : null
+        );
+        try {
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+          });
+          for (const modelId of [
+            directModel,
+            'private-a1b2c3d4e5/acme/coder',
+            'kilo-auto/custom/fixture-router',
+            'kilo-auto/custom/org/fixture-router',
+          ]) {
+            const result = await handleLlmProxyRequest(
+              makeRequest(makeBody(modelId), { authorization: `Bearer ${bearer}` })
+            );
+            expect(result.status).toBe(404);
+          }
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          const ownToken = await fixture.token({ ...target, sub: user.id, client_id: 'kilo-cli' });
+          const ownRequest = await handleLlmProxyRequest(
+            makeRequest(makeBody(directModel), { authorization: `Bearer ${ownToken}` })
+          );
+          expect(ownRequest.status).toBe(200);
+          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+        } finally {
+          mockedGetDirectByokModel.mockReset().mockResolvedValue(null);
+        }
+      });
+    });
+
     it('checks the balance and charges personal delegated inference to the subject', async () => {
       await runWithDualMode(async () => {
         mockedGetProvider.mockResolvedValue(

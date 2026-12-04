@@ -878,7 +878,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegable: false,
     issuance: 'grant',
     delegatesTo: [],
-    consentText: 'Use AI models as you, which may spend credits you have access to.',
+    consentText: 'Use public AI models as you, which may spend credits you have access to.',
   },
   // Kilo MCP (design 5.9). A third-party grant names its consent family in `sid`, not a session.
   [KILO_MCP_CATALOG_READ_SCOPE]: {

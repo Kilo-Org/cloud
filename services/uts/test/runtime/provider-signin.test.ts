@@ -269,7 +269,9 @@ describe('provider routes', () => {
       const request = new Request(`${ISSUER}${path}?code=callback-code&state=${state}`, {
         headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
       });
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected fetch'));
       const response =
         provider === 'workos'
           ? await handleSsoRequest(request, path, methods)
@@ -313,7 +315,8 @@ describe('provider routes', () => {
     const finish = async (result: CompleteFlowResult) =>
       await finishFlow(
         callback(),
-        methodsWith({ matchesLiveFlow: async () => true, completeFlow: async () => result }).methods,
+        methodsWith({ matchesLiveFlow: async () => true, completeFlow: async () => result })
+          .methods,
         'google',
         state,
         identity

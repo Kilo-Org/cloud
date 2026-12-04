@@ -106,10 +106,13 @@ export async function applyOrganizationAuthorityHold(
         const workosOrg = effect.kind === 'bootstrap' ? null : effect.workos_organization_id;
         if (effect.kind === 'bootstrap') {
           if (await hasPolicyAuthority(tx, orgId)) throw new HoldRefusal('policy_conflict');
-          await tx.insert(orgSsoPolicies).values({ orgId, enforcement, eventVersion: String(version) })
-            .onConflictDoUpdate({ target: orgSsoPolicies.orgId,
-              set: { enforcement, eventVersion: String(version), updatedAt: sql`now()` },
-              setWhere: sql`${orgSsoPolicies.eventVersion} <= ${saved.version}` });
+          await tx.execute(sql`
+            INSERT INTO ${orgSsoPolicies} (org_id, enforcement, event_version)
+            VALUES (${orgId}, ${enforcement}, ${String(version)})
+            ON CONFLICT (org_id) DO UPDATE SET enforcement = excluded.enforcement,
+              event_version = excluded.event_version, updated_at = now()
+            WHERE ${orgSsoPolicies.eventVersion} <= ${saved.version}
+          `);
           await writeSsoReceipt(tx, saved.operationId, orgId, String(version));
         } else {
           const result = await syncSsoRows(tx, { environment, workload, orgId, sourceVersion: version,

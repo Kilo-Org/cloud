@@ -9,7 +9,6 @@ import {
   type UtsGuidedProvider,
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
-import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
   accounts,
@@ -399,14 +398,22 @@ export function identityStoreGuidedSignIn(
       });
     },
     async takeContinuation(flowId, intentId, binderHash, resumeHash) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.take_guided_signin_continuation($1, $2, $3, $4, $5)',
-          values: [environment, flowId, intentId, binderHash, resumeHash],
-        },
-        z.object({ return_to: z.string() })
-      );
-      return row?.return_to ?? null;
+      return await store.transaction(async tx => {
+        const { rows: [continuation] } = await tx.execute<{ return_to: string }>(sql`
+          UPDATE ${continuations} SET expires_at = now()
+          FROM ${grants}, ${accounts}
+          WHERE ${continuations.environment} = ${environment} AND ${continuations.flowId} = ${flowId}
+            AND ${continuations.binderHash} = ${bytea(binderHash)} AND ${continuations.expiresAt} > now()
+            AND ${grants.environment} = ${environment} AND ${grants.intentId} = ${intentId}
+            AND ${grants.flowId} = ${flowId} AND ${grants.resumeHash} = ${bytea(resumeHash)}
+            AND ${accounts.id} = ${grants.accountId} AND ${accounts.status} = 'active'
+            AND ${accounts.importedAt} IS NOT NULL
+          RETURNING ${continuations.returnTo}
+        `);
+        if (!continuation) return null;
+        await tx.delete(continuations).where(and(eq(continuations.flowId, flowId), eq(continuations.environment, environment)));
+        return continuation.return_to;
+      });
     },
     async readContinuationReturn(flowId) {
       return await store.drizzle(async db => {

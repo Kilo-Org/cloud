@@ -29,13 +29,25 @@ function audit(tx: UtsDb, input: OperationInput, event: string, classUid: number
   });
 }
 
-async function revokePats(tx: UtsDb, subject: string, reason: Reason) {
+async function revokePats(tx: UtsDb, subject: string, reason: Reason, auditContext?: { environment: string }) {
   const p = personalAccessTokens;
   const ended = await tx.update(p).set({ status: 'revoked', revokedAt: now, revokeReason: reason })
-    .where(and(eq(p.accountId, subject), eq(p.status, 'active'))).returning({ id: p.id });
-  if (ended.length) await tx.insert(revocations).values(ended.map(({ id }) => ({
-    kind: 'pat' as const, subjectId: id, feedExpiresAt: sql`now() + interval '15 minutes'`,
-  }))).onConflictDoNothing({ target: [revocations.kind, revocations.subjectId] });
+    .where(and(eq(p.accountId, subject), eq(p.status, 'active'))).returning({ id: p.id, hash: p.tokenHash });
+  if (ended.length) await tx.execute(sql`
+    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'pat', id, now() + interval '15 minutes'
+    FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING
+  `);
+  if (auditContext) {
+    for (const { id, hash } of ended) {
+      await writeAuditEvent(tx, {
+        environment: auditContext.environment, accountId: subject, type: 'ai.kilo.uts.pat.revoked',
+        classUid: 6003, activityId: 4, outcome: 'success', actor: { kind: 'system', id: 'uts' },
+        attributes: { patId: id, patRef: base64url(hash).slice(0, 8), reason },
+      });
+    }
+  }
   return ended.length;
 }
 
@@ -70,15 +82,16 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   return flagged.length;
 }
 
-async function revokeEverything(tx: UtsDb, subject: string, reason: Reason, keepMinutes: number) {
+export async function revokeEverything(tx: UtsDb, subject: string, reason: Reason, keepMinutes: number, auditContext?: { environment: string }) {
   const r = revocations;
   const { rows: [{ cutoff }] } = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
-  await tx.insert(r).values({ kind: 'subject', subjectId: subject, revokedBefore: cutoff,
-    feedExpiresAt: sql`now() + make_interval(mins => ${keepMinutes})`,
-  }).onConflictDoUpdate({ target: [r.kind, r.subjectId], set: {
-    revokedBefore: sql`greatest(${r.revokedBefore}, excluded.revoked_before)`,
-    feedExpiresAt: sql`greatest(${r.feedExpiresAt}, excluded.feed_expires_at)`,
-  } });
+  await tx.execute(sql`
+    INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
+    VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
+    ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
+      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+  `);
   await tx.update(accounts).set({ revokedBefore: cutoff, updatedAt: now }).where(eq(accounts.id, subject));
   const browserSessions = await endBrowserSessionsOf(tx, subject, reason);
   const deviceGrants = await endDeviceGrantsOf(tx, subject, reason);
@@ -86,7 +99,7 @@ async function revokeEverything(tx: UtsDb, subject: string, reason: Reason, keep
   const families = await tx.select({ id: f.id }).from(f).where(and(eq(f.accountId, subject), eq(f.status, 'active')));
   let thirdPartyFamilies = 0;
   for (const { id } of families) if (await endGrant(tx, 'third_party', id, reason) !== null) thirdPartyFamilies++;
-  const pats = await revokePats(tx, subject, reason);
+  const pats = await revokePats(tx, subject, reason, auditContext);
   const ci = ciTrustPolicies;
   const policies = await tx.update(ci).set({ status: 'revoked', revokedAt: now, updatedAt: now })
     .where(and(eq(ci.accountId, subject), eq(ci.status, 'active')));
@@ -104,6 +117,16 @@ async function revokeEverything(tx: UtsDb, subject: string, reason: Reason, keep
   return { browserSessions, deviceGrants, thirdPartyFamilies, pats, ciTrustPolicies: policies.rowCount,
     sandboxGrants: sandboxes.rowCount, deviceCodes: denied.rowCount, authorizationCodes: removed.rowCount,
     consents: consents.rowCount };
+}
+
+export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
+  const r = revocations;
+  return tx.execute(sql`
+    INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+    VALUES ('blocked_account', ${subject}, now() + make_interval(mins => ${keepMinutes}))
+    ON CONFLICT (kind, subject_id) DO UPDATE SET
+      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+  `);
 }
 
 async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string): Promise<OperationRow> {
@@ -126,13 +149,16 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
   }).from(a).where(target).for('update');
   const tombstones = subjectTombstones;
   const version = String(sourceVersion);
-  const tombstone = { subject, operation: dbOperation, reason, sourceVersion: version, operationId };
+  const tombstone = sql`
+    INSERT INTO ${tombstones} (subject, operation, reason, source_version, operation_id)
+    VALUES (${subject}, ${dbOperation}, ${reason}, ${version}, ${operationId})
+  `;
   if (!account) {
     const [deleted] = await tx.select({ subject: tombstones.subject }).from(tombstones)
       .where(and(eq(tombstones.subject, subject), eq(tombstones.reason, 'account_deleted'))).limit(1);
     if (deleted && operation === 'unblock') return { outcome: 'refused', error: 'account_deleted' };
     if (!deleted) {
-      await tx.insert(tombstones).values(tombstone);
+      await tx.execute(tombstone);
       await audit(tx, input, 'subject.tombstoned', 3001, 99, { operation: dbOperation });
     }
     await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, []);
@@ -153,9 +179,11 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
       if (changed) {
         if (account.wait > 0) return { outcome: 'retry_later', retryAfterSeconds: account.wait };
         await tx.update(a).set({ status: 'active', blockedAt: null, statusVersion: version, updatedAt: now }).where(target);
-        const expires = sql`now() + interval '20 minutes'`;
-        await tx.insert(r).values({ kind: 'unblocked_account', subjectId: subject, feedExpiresAt: expires })
-          .onConflictDoUpdate({ target: [r.kind, r.subjectId], set: { feedExpiresAt: expires } });
+        await tx.execute(sql`
+          INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+          VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
+          ON CONFLICT (kind, subject_id) DO UPDATE SET feed_expires_at = excluded.feed_expires_at
+        `);
         await tx.update(r).set({ feedExpiresAt: sql`now() + interval '10 minutes'` }).where(and(
           eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now)));
       }
@@ -173,11 +201,7 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
         counts = await revokeEverything(tx, subject, revokeReason, keep);
         if (!deleting) counts.flaggedBotKeys = await flagBotKeys(tx, input);
         if (block) await tx.update(a).set({ status: 'blocked', blockedAt: now, updatedAt: now }).where(target);
-        if (block || deleting) await tx.insert(r).values({ kind: 'blocked_account', subjectId: subject,
-          feedExpiresAt: sql`now() + make_interval(mins => ${keep})`,
-        }).onConflictDoUpdate({ target: [r.kind, r.subjectId], set: {
-          feedExpiresAt: sql`greatest(${r.feedExpiresAt}, excluded.feed_expires_at)`,
-        } });
+        if (block || deleting) await blockInFeed(tx, subject, keep);
       }
       break;
     }
@@ -208,7 +232,7 @@ async function applyUnheld(tx: UtsDb, input: OperationInput, operationId: string
   const feedEntries = await feedEntriesOfTransaction(tx);
   if (reason === 'account_deleted') {
     counts.flaggedBotKeys = await flagBotKeys(tx, input);
-    await tx.insert(tombstones).values(tombstone);
+    await tx.execute(tombstone);
     await tx.delete(a).where(target);
     await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
   }

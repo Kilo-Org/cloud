@@ -666,22 +666,31 @@ describe('UTS browser session routes', () => {
       ).toString('utf8')
     ) as { verifier: string };
     const retryLocation = new URL(retry.headers.get('Location') ?? '');
-    const published = await callback(
-      new NextRequest(
-        `${REDIRECT_URI}?${new URLSearchParams({
-          code: uts.issueCode(
-            user.id,
-            REDIRECT_URI,
-            createHash('sha256').update(retryVerifier).digest('base64url')
-          ),
-          state: retryLocation.searchParams.get('state') ?? '',
-          iss: uts.issuer,
-        })}`,
-        {
-          headers: { cookie: `${cookie}; ${retryTransaction}`, 'sec-fetch-site': 'cross-site' },
-        }
-      )
-    );
+    // Publication of the retry carries the predecessor handles into a retirement receipt.
+    const previousCohortKey = process.env.UTS_BROWSER_COHORT_KEY;
+    process.env.UTS_BROWSER_COHORT_KEY = 'test-cohort-key';
+    let published: Response;
+    try {
+      published = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code: uts.issueCode(
+              user.id,
+              REDIRECT_URI,
+              createHash('sha256').update(retryVerifier).digest('base64url')
+            ),
+            state: retryLocation.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: { cookie: `${cookie}; ${retryTransaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
+    } finally {
+      if (previousCohortKey === undefined) delete process.env.UTS_BROWSER_COHORT_KEY;
+      else process.env.UTS_BROWSER_COHORT_KEY = previousCohortKey;
+    }
     expect(published.status).toBe(303);
     expect(
       published.headers

@@ -660,7 +660,7 @@ export async function getLatestCodeReviewAttempt(
 export async function getCodeReviewAttemptForReview(
   codeReviewId: string,
   attemptId: string,
-  captureOperation = 'getCodeReviewAttemptForReview'
+  captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt | null> {
   try {
     const [attempt] = await db
@@ -677,7 +677,7 @@ export async function getCodeReviewAttemptForReview(
     return attempt ?? null;
   } catch (error) {
     captureException(error, {
-      tags: { operation: captureOperation },
+      tags: { operation: captureOperation ?? 'getCodeReviewAttemptForReview' },
       extra: { codeReviewId, attemptId },
     });
     throw error;
@@ -933,7 +933,7 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
 
 export async function updateCodeReviewAttemptForCallback(
   params: AttemptCallbackFields,
-  captureOperation = 'updateCodeReviewAttemptForCallback'
+  captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt> {
   try {
     if (params.attemptId) {
@@ -1032,8 +1032,13 @@ export async function updateCodeReviewAttemptForCallback(
     });
   } catch (error) {
     captureException(error, {
-      tags: { operation: captureOperation },
-      extra: { params },
+      tags: { operation: captureOperation ?? 'updateCodeReviewAttemptForCallback' },
+      extra: {
+        codeReviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        status: params.status,
+        terminalReason: params.terminalReason,
+      },
     });
     throw error;
   }
@@ -1527,7 +1532,7 @@ export async function updateCodeReviewStatusIfNonTerminal(
   status: CodeReviewStatus,
   updates: CodeReviewStatusUpdates = {},
   dispatchReservationId?: string,
-  captureOperation = 'updateCodeReviewStatusIfNonTerminal'
+  captureOperation?: string
 ): Promise<boolean> {
   try {
     const updateData = buildCodeReviewStatusUpdateData(status, updates);
@@ -1549,8 +1554,12 @@ export async function updateCodeReviewStatusIfNonTerminal(
     return updated.length > 0;
   } catch (error) {
     captureException(error, {
-      tags: { operation: captureOperation },
-      extra: { reviewId, status, updates },
+      tags: { operation: captureOperation ?? 'updateCodeReviewStatusIfNonTerminal' },
+      extra: {
+        reviewId,
+        status,
+        terminalReason: updates.terminalReason,
+      },
     });
     throw error;
   }
@@ -1559,7 +1568,7 @@ export async function updateCodeReviewStatusIfNonTerminal(
 export async function releaseQueuedReviewClaim(
   reviewId: string,
   dispatchReservationId: string,
-  captureOperation = 'releaseQueuedReviewClaim'
+  captureOperation?: string
 ): Promise<boolean> {
   try {
     const released = await db
@@ -1582,7 +1591,7 @@ export async function releaseQueuedReviewClaim(
     return released.length > 0;
   } catch (error) {
     captureException(error, {
-      tags: { operation: captureOperation },
+      tags: { operation: captureOperation ?? 'releaseQueuedReviewClaim' },
       extra: { reviewId, dispatchReservationId },
     });
     throw error;

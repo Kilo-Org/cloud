@@ -1845,108 +1845,123 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
-  it('reports one reconcile failure and logs no bound values when the attempt write fails', async () => {
-    const recentTimestamp = minutesAgo(1);
-    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
-    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
-    mockDispatchReview.mockRejectedValue(workerTimeout());
+  it.each([
+    ['attempt write', 'cloud_agent_code_review_attempts'],
+    ['parent review write', 'cloud_agent_code_reviews'],
+  ])(
+    'reports one safe reconcile failure when the %s fails',
+    async (_name: string, tableName: string) => {
+      const recentTimestamp = minutesAgo(1);
+      const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+      await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+      mockDispatchReview.mockRejectedValue(workerTimeout());
 
-    const [review] = await db
-      .insert(cloud_agent_code_reviews)
-      .values(
-        reviewValues({
-          owner,
-          status: 'pending',
-          createdAt: recentTimestamp,
-          updatedAt: recentTimestamp,
-        })
-      )
-      .returning({ id: cloud_agent_code_reviews.id });
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values(
+          reviewValues({
+            owner,
+            status: 'pending',
+            createdAt: recentTimestamp,
+            updatedAt: recentTimestamp,
+          })
+        )
+        .returning({ id: cloud_agent_code_reviews.id });
 
-    if (!review) {
-      throw new Error('Expected review to be inserted');
-    }
+      if (!review) {
+        throw new Error('Expected review to be inserted');
+      }
 
-    // The Worker answers with a terminal status, then a trigger makes the real
-    // attempt update fail. Drizzle puts the query and its bound values in the
-    // error message, so the test can prove the log line does not copy them.
-    mockGetReviewStatus.mockResolvedValue({
-      reviewId: review.id,
-      status: 'completed',
-      sessionId: 'session-marker',
-      errorMessage: 'error-marker',
-    });
-    await db.execute(sql`DROP TRIGGER IF EXISTS t126_reject_attempt_update
-      ON cloud_agent_code_review_attempts`);
-    await db.execute(sql`
-      CREATE OR REPLACE FUNCTION t126_reject_attempt_update() RETURNS trigger AS $$
-      BEGIN
-        RAISE EXCEPTION 'reconcile write rejected by test trigger';
-      END;
-      $$ LANGUAGE plpgsql
-    `);
-    await db.execute(sql`
-      CREATE TRIGGER t126_reject_attempt_update
-      BEFORE UPDATE ON cloud_agent_code_review_attempts
-      FOR EACH ROW EXECUTE FUNCTION t126_reject_attempt_update()
-    `);
-
-    let result: Awaited<ReturnType<typeof tryDispatchPendingReviews>>;
-    try {
-      result = await tryDispatchPendingReviews({
-        type: 'user',
-        id: testUser.id,
-        userId: testUser.id,
+      // The Worker answers with a terminal status, then a trigger makes the
+      // real write fail. Drizzle puts the query and its bound values in the
+      // error message; the synthetic markers prove neither the log line nor the
+      // error-tracker extras copy them.
+      const table = sql.identifier(tableName);
+      mockGetReviewStatus.mockImplementation(async () => {
+        await db.execute(sql`DROP TRIGGER IF EXISTS t126_reject_reconcile_write ON ${table}`);
+        await db.execute(sql`
+          CREATE OR REPLACE FUNCTION t126_reject_reconcile_write() RETURNS trigger AS $$
+          BEGIN
+            RAISE EXCEPTION 'reconcile write rejected by test trigger';
+          END;
+          $$ LANGUAGE plpgsql
+        `);
+        await db.execute(sql`
+          CREATE TRIGGER t126_reject_reconcile_write
+          BEFORE UPDATE ON ${table}
+          FOR EACH ROW EXECUTE FUNCTION t126_reject_reconcile_write()
+        `);
+        return {
+          reviewId: review.id,
+          status: 'completed',
+          sessionId: 'session-marker',
+          errorMessage: 'error-marker',
+        };
       });
-    } finally {
-      await db.execute(sql`DROP TRIGGER IF EXISTS t126_reject_attempt_update
-        ON cloud_agent_code_review_attempts`);
-      await db.execute(sql`DROP FUNCTION IF EXISTS t126_reject_attempt_update()`);
+
+      let result: Awaited<ReturnType<typeof tryDispatchPendingReviews>>;
+      try {
+        result = await tryDispatchPendingReviews({
+          type: 'user',
+          id: testUser.id,
+          userId: testUser.id,
+        });
+      } finally {
+        await db.execute(sql`DROP TRIGGER IF EXISTS t126_reject_reconcile_write ON ${table}`);
+        await db.execute(sql`DROP FUNCTION IF EXISTS t126_reject_reconcile_write()`);
+      }
+
+      const storedReview = await getStoredReview(review.id);
+
+      expect(result).toEqual({
+        dispatched: 0,
+        notDispatched: 1,
+        activeCount: 0,
+      });
+      // The Worker answered the probe. The real helper reports the database
+      // error once, under its own operation, and the dispatch timeout is not
+      // reported.
+      expect(captureException).toHaveBeenCalledTimes(1);
+      const [capturedError, capturedOptions] = jest.mocked(captureException).mock.calls[0] ?? [];
+      expect((capturedError as Error).message).not.toBe('Request timeout after 10000ms');
+      expect((capturedError as Error & { cause?: { message?: string } }).cause?.message).toContain(
+        'reconcile write rejected by test trigger'
+      );
+      expect(capturedOptions).toMatchObject({
+        tags: { operation: 'dispatch-review-probe-reconcile' },
+      });
+      const sentryExtras = JSON.stringify(
+        (capturedOptions as { extra?: unknown } | undefined)?.extra
+      );
+      expect(sentryExtras).not.toContain('session-marker');
+      expect(sentryExtras).not.toContain('error-marker');
+      expect(sentryExtras).not.toContain('reconcile write rejected by test trigger');
+
+      expect(dispatchProbeEvents()).toEqual([]);
+      const reconcileEvents = reconcileFailureEvents();
+      expect(reconcileEvents).toHaveLength(1);
+      expect(reconcileEvents[0]).toMatchObject({
+        event: 'code_review.dispatch_probe_reconcile_failed',
+        reviewId: review.id,
+        platform: 'github',
+        probeObservation: 'completed',
+        dispatchFailure: 'timeout',
+        errorName: expect.any(String),
+      });
+      const logLine = JSON.stringify(reconcileEvents[0]);
+      expect(logLine).not.toContain('session-marker');
+      expect(logLine).not.toContain('error-marker');
+      expect(logLine).not.toContain('reconcile write rejected by test trigger');
+      expect(logLine).not.toContain('params:');
+      // The failed write leaves the claim in place for stale-queued recovery.
+      expect(storedReview).toEqual(
+        expect.objectContaining({
+          status: 'queued',
+          dispatchReservationId: expect.any(String),
+        })
+      );
     }
-
-    const storedReview = await getStoredReview(review.id);
-
-    expect(result).toEqual({
-      dispatched: 0,
-      notDispatched: 1,
-      activeCount: 0,
-    });
-    // The Worker answered the probe. The real helper reports the database error
-    // once, under its own operation, and the dispatch timeout is not reported.
-    expect(captureException).toHaveBeenCalledTimes(1);
-    const [capturedError, capturedOptions] = jest.mocked(captureException).mock.calls[0] ?? [];
-    expect((capturedError as Error).message).not.toBe('Request timeout after 10000ms');
-    expect((capturedError as Error & { cause?: { message?: string } }).cause?.message).toContain(
-      'reconcile write rejected by test trigger'
-    );
-    expect(capturedOptions).toMatchObject({
-      tags: { operation: 'dispatch-review-probe-reconcile' },
-    });
-
-    expect(dispatchProbeEvents()).toEqual([]);
-    const reconcileEvents = reconcileFailureEvents();
-    expect(reconcileEvents).toHaveLength(1);
-    expect(reconcileEvents[0]).toMatchObject({
-      event: 'code_review.dispatch_probe_reconcile_failed',
-      reviewId: review.id,
-      platform: 'github',
-      probeObservation: 'completed',
-      dispatchFailure: 'timeout',
-      errorName: expect.any(String),
-    });
-    const logLine = JSON.stringify(reconcileEvents[0]);
-    expect(logLine).not.toContain('session-marker');
-    expect(logLine).not.toContain('error-marker');
-    expect(logLine).not.toContain('reconcile write rejected by test trigger');
-    expect(logLine).not.toContain('params:');
-    // The failed write leaves the claim in place for stale-queued recovery.
-    expect(storedReview).toEqual(
-      expect.objectContaining({
-        status: 'queued',
-        dispatchReservationId: expect.any(String),
-      })
-    );
-  });
+  );
 
   it('fails a manual review when the worker refuses both the dispatch and the status probe', async () => {
     const recentTimestamp = minutesAgo(1);

@@ -20,6 +20,13 @@ export const githubRepositoryAuthorizationFailureReasonSchema = z.enum([
   'invalid_org_id',
 ]);
 
+/**
+ * A capability-issuance result only, never a lookup or direct-token result:
+ * GitHub answered an installation-token request with a 403 it did not name as
+ * a known denial. Bounded and non-permanent: a later request may succeed.
+ */
+export const GITHUB_INSTALLATION_TOKEN_REJECTED = 'github_installation_token_rejected';
+
 export const githubRepositoryAuthorizationResultSchema = z.discriminatedUnion('success', [
   z.object({ success: z.literal(true) }),
   z.object({

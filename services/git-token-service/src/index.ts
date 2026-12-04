@@ -23,6 +23,7 @@ import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-po
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
   type GitHubBrokerRejectionProvenance,
   type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
@@ -246,7 +247,8 @@ export type IssueGitHubSessionCapabilityResult =
         | 'capability_configuration_error'
         | 'repository_permissions_unavailable'
         | GitHubUserAuthorizationFailure
-        | GitHubTaskResourceFailure;
+        | GitHubTaskResourceFailure
+        | typeof GITHUB_INSTALLATION_TOKEN_REJECTED;
     };
 
 export type RedeemGitHubSessionCapabilityParams = {
@@ -1048,18 +1050,32 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       )
         return { success: false, reason: 'capability_configuration_error' };
 
-      const auth =
-        params.repositoryId !== undefined && params.expectedIntegrationId !== undefined
-          ? await this.resolveRepositoryIdAuth({
-              userId: params.userId,
-              ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
-              expectedIntegrationId: params.expectedIntegrationId,
-              repositoryId: params.repositoryId,
-            })
-          : await this.resolveCloudAgentAuthForRepo({
-              ...params,
-              githubRepo: `${repository.owner}/${repository.repo}`,
-            });
+      let auth: GetCloudAgentAuthForRepoResult;
+      try {
+        auth =
+          params.repositoryId !== undefined && params.expectedIntegrationId !== undefined
+            ? await this.resolveRepositoryIdAuth({
+                userId: params.userId,
+                ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
+                expectedIntegrationId: params.expectedIntegrationId,
+                repositoryId: params.repositoryId,
+              })
+            : await this.resolveCloudAgentAuthForRepo({
+                ...params,
+                githubRepo: `${repository.owner}/${repository.repo}`,
+              });
+      } catch (error) {
+        // The provider answered the installation-token request, so this is a
+        // bounded credential denial, not an RPC failure. A named reason and a
+        // non-403 status keep their existing handling.
+        if (
+          error instanceof GitHubTokenGenerationError &&
+          error.status === 403 &&
+          error.reason === undefined
+        )
+          return { success: false, reason: GITHUB_INSTALLATION_TOKEN_REJECTED };
+        throw error;
+      }
       if (!auth.success) return auth;
 
       let taskGrant: GitHubTaskGrant | undefined;

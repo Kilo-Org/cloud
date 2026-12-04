@@ -61,7 +61,11 @@ import {
   type AgentSandboxProvider,
   type Env,
 } from '../types.js';
-import { brokerGrantFailure, type GrantDiagnostic } from './grant-diagnostic.js';
+import {
+  brokerGrantFailure,
+  createGrantDiagnostic,
+  type GrantDiagnostic,
+} from './grant-diagnostic.js';
 import { createControlPlaneCredential, parseControlPlaneCredential } from './managed-credential.js';
 import {
   additionalCredentialReplacements,
@@ -971,11 +975,15 @@ export async function refreshScmCapability(
       !('capability' in issued.value) ||
       (repository.hostedRepositoryId !== undefined && issued.value.source !== 'installation')
     ) {
+      const rejectionProvenance =
+        !issued.success && 'rejectionProvenance' in issued.error
+          ? issued.error.rejectionProvenance
+          : undefined;
       diagnostic?.record(
         brokerGrantFailure(
           'broker_issuance',
           issued.success ? 'unknown' : issued.error.reason,
-          issued.success ? undefined : issued.error.rejectionProvenance
+          rejectionProvenance
         )
       );
       throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
@@ -1563,7 +1571,8 @@ export async function prepareCredentialGrant(
     if (repository !== undefined && repository.type !== 'git') {
       const prepareScm = async (
         member: CredentialRepository,
-        existingScm: ScmGrant | undefined
+        existingScm: ScmGrant | undefined,
+        memberDiagnostic: GrantDiagnostic | undefined
       ) => {
         const scm = await refreshScmCapability(
           env,
@@ -1572,21 +1581,42 @@ export async function prepareCredentialGrant(
           outboundContainerId,
           now,
           input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
-          diagnostic
+          memberDiagnostic
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
       };
-      const launchScm = await prepareScm(repository, existing?.scm);
+      const launchScm = await prepareScm(repository, existing?.scm, diagnostic);
       grant = { ...grant, scm: launchScm };
       if (additionalRepositories.length > 0) {
-        // One failure fails the whole grant, and the error names that repository.
-        const resolved = await resolveAdditionalMembers({
-          members: additionalEntries,
-          launchScm,
-          existing: existing?.additionalRepositories,
-          refresh: prepareScm,
-        });
-        grant = { ...grant, additionalRepositories: resolved };
+        // Each member records into its own diagnostic. The attempt keeps only the
+        // decision of the member the failure names in environment order, so a
+        // late rejection cannot label an earlier repository.
+        const memberDiagnostics = new Map<CredentialRepository, GrantDiagnostic>();
+        const memberDiagnosticsByName = new Map<string, GrantDiagnostic>();
+        for (const entry of additionalEntries) {
+          const memberDiagnostic = createGrantDiagnostic();
+          memberDiagnostics.set(entry.repository, memberDiagnostic);
+          memberDiagnosticsByName.set(entry.repoFullName, memberDiagnostic);
+        }
+        try {
+          // One failure fails the whole grant, and the error names that repository.
+          const resolved = await resolveAdditionalMembers({
+            members: additionalEntries,
+            launchScm,
+            existing: existing?.additionalRepositories,
+            refresh: (member, existingScm) =>
+              prepareScm(member, existingScm, memberDiagnostics.get(member)),
+          });
+          grant = { ...grant, additionalRepositories: resolved };
+        } catch (error) {
+          const named =
+            error instanceof EnvironmentMemberCredentialError
+              ? memberDiagnosticsByName.get(error.repoFullName)
+              : undefined;
+          const snapshot = named?.snapshot();
+          if (snapshot !== undefined) diagnostic?.record(snapshot);
+          throw error;
+        }
       }
     }
   }

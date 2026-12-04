@@ -11,6 +11,7 @@ import {
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   RELEASE_SMOKE_WORKLOAD,
+  THIRD_PARTY_CLIENTS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -357,7 +358,14 @@ export async function verifyGatewayUtsAccess(
     }
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
-  if (!scopeEntry || (actor === null && !scopeEntry.allowedClients.includes(clientId))) {
+  // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
+  if (
+    !scopeEntry ||
+    (actor === null &&
+      !scopeEntry.allowedClients.some(client =>
+        client === THIRD_PARTY_CLIENTS ? clientId.startsWith('https://') : client === clientId
+      ))
+  ) {
     return insufficientScope('client_not_allowed');
   }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');

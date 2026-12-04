@@ -15,7 +15,6 @@ import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -37,6 +36,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import { readOrganizationAuthorityBinding } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -397,8 +397,8 @@ export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo:
  * The app's SSO policy for the account's primary email domain, checked against what UTS verified
  * for the session (design 5.8). The app's organizations stay the authority: a domain that requires
  * SSO admits a session only when UTS says it signed in through SSO (`amr` has `sso`) and the
- * WorkOS organization of that verified profile is the one bound (`organizations.external_org_id`)
- * to the organization the app says requires it. Gmail is exempt, as for a NextAuth sign-in.
+ * WorkOS organization matches the durable WorkOS binding for that organization, not its SCIM
+ * directory ID. Gmail is exempt, as for a NextAuth sign-in.
  */
 export type BrowserSessionSsoDecision =
   | { decision: 'admit'; ssoSourceOrganizationId?: string }
@@ -425,8 +425,11 @@ export async function browserSessionSsoDecision(
   if (!session.amr.includes('sso') || session.sso_organization === undefined) {
     return { decision: 'refuse', reason: 'sso_required' };
   }
-  const organization = await getOrganizationById(authority.sourceOrganizationId);
-  if (organization?.external_org_id !== session.sso_organization) {
+  const binding = await readOrganizationAuthorityBinding(authority.sourceOrganizationId);
+  if (binding === null || binding.workosOrganizationId === null) {
+    return { decision: 'refuse', reason: 'sso_misconfigured' };
+  }
+  if (binding.workosOrganizationId !== session.sso_organization) {
     return { decision: 'refuse', reason: 'sso_organization_mismatch' };
   }
   return { decision: 'admit', ssoSourceOrganizationId: authority.sourceOrganizationId };

@@ -2,6 +2,8 @@ import { createExecutionContext } from 'cloudflare:test';
 import {
   KILO_API_AUDIENCE,
   AuthorizationServerMetadataSchema,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   IntrospectionResponseSchema,
@@ -558,7 +560,7 @@ describe('token endpoint: refresh_token', () => {
     expect(none.calls).toEqual([]);
   });
 
-  it('rotates a third-party refresh token', async () => {
+  it('rotates a third-party refresh token and signs fresh Gateway access', async () => {
     const presented = randomCredential();
     const familyId = crypto.randomUUID();
     const grants = fakeGrants({
@@ -566,7 +568,7 @@ describe('token endpoint: refresh_token', () => {
         outcome: 'issued',
         familyId,
         refreshExpiresAt: new Date(Date.now() + 86_400_000),
-        ...minted({ scopes: ['mcp:tools.read'] }),
+        ...minted({ scopes: [KILO_GATEWAY_INFERENCE_SCOPE] }),
       }),
     });
     const response = await call(
@@ -577,12 +579,16 @@ describe('token endpoint: refresh_token', () => {
       }),
       oauthDeps(grants.access)
     );
+    expect(response.status).toBe(200);
     const body = TokenResponseSchema.parse(await response.json());
     expect(body.refresh_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(body.refresh_token).not.toBe(presented);
-    const { claims } = await verifiedClaims(body.access_token, 'mcp');
-    expect(claims).toMatchObject({ sid: familyId, client_id: THIRD_PARTY });
-    expect(grants.calls.map(({ method }) => method)).toEqual(['refreshThirdParty']);
+    const { claims } = await verifiedClaims(body.access_token, KILO_GATEWAY_AUDIENCE);
+    expect(claims).toMatchObject({
+      sid: familyId,
+      client_id: THIRD_PARTY,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
   });
 
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
@@ -1182,6 +1188,7 @@ describe('authorization endpoint', () => {
         ...base,
         client_id: THIRD_PARTY,
         redirect_uri: 'https://client.example.com/callback',
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
         dpop_jkt: '',
       }),
       oauthDeps(grants.access, { handoff: approve, clients: knownClient })

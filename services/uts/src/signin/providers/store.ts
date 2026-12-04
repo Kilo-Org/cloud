@@ -22,6 +22,8 @@ export type StartFlowInput = {
   intent: FlowIntent;
   /** The domain of the address an SSO sign-in starts with; null for other providers. */
   ssoDomain: string | null;
+  /** The connection an IdP tile names, instead of selecting by domain. */
+  ssoConnectionId?: string;
   returnTo: string;
 };
 

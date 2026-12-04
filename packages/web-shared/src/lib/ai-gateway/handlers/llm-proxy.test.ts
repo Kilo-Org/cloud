@@ -941,6 +941,23 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it('serves inference to an authorized CIMD client, but not one whose grant ended', async () => {
+      await runWithDualMode(async () => {
+        const client_id = 'https://client.example.com/oauth/client.json';
+        const send = async (sid: string) => {
+          const bearer = await fixture.token({ ...target, sub: user.id, client_id, sid });
+          return handleLlmProxyRequest(
+            makeRequest(makeBody(model), { authorization: `Bearer ${bearer}` })
+          );
+        };
+        expect((await send(randomUUID())).status).toBe(200);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+        });
+        expect((await send(revokedGrantId)).status).toBe(401);
+      });
+    });
+
     it('checks the balance and charges personal delegated inference to the subject', async () => {
       await runWithDualMode(async () => {
         mockedGetProvider.mockResolvedValue(

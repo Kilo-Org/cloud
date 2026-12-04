@@ -32,6 +32,7 @@ import {
   organizations,
   passkey_credentials,
   session_step_up_proofs,
+  uts_web_authority_versions,
   type User,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -645,14 +646,15 @@ describe('account and SSO policy', () => {
     expect(uts.touches()).toBe(1);
   });
 
-  test('a domain that requires SSO admits only the verified SSO organization', async () => {
+  test('a domain that requires SSO admits only the durably bound WorkOS organization', async () => {
     const owner = await insertTestUser();
     const domain = `sso-${randomUUID().slice(0, 8)}.example`;
     const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
+    const scimOrganization = `org_${randomUUID().replaceAll('-', '')}`;
     const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
     await db
       .update(organizations)
-      .set({ sso_domain: domain, external_org_id: workOsOrganization })
+      .set({ sso_domain: domain, external_org_id: scimOrganization })
       .where(eq(organizations.id, organization.id));
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
 
@@ -665,8 +667,22 @@ describe('account and SSO policy', () => {
     expect(
       await callbackThroughUts(member.id, {
         amr: ['sso'],
+        sso_connection: 'conn_1',
+        sso_organization: scimOrganization,
+      })
+    ).toMatchObject({ kind: 'failed', code: 'sso_misconfigured' });
+
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organization.id.toLowerCase(),
+      source_version: 1,
+      workos_organization_id: workOsOrganization,
+    });
+    expect(
+      await callbackThroughUts(member.id, {
+        amr: ['sso'],
         sso_connection: 'conn_other',
-        sso_organization: 'org_other',
+        sso_organization: scimOrganization,
       })
     ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
 

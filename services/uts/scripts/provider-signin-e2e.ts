@@ -397,6 +397,7 @@ async function main() {
 
   const vars = {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
+    UTS_BROWSER_SESSIONS: GUIDED ? 'on' : 'off',
     ...(MOBILE_SELECTED
       ? {
           UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: MOBILE_MODE === 'on' ? 'on' : 'off',
@@ -412,7 +413,6 @@ async function main() {
     ...(GUIDED
       ? {
           SIGNIN_LINKEDIN_CLIENT_ID: 'e2e-linkedin',
-          UTS_BROWSER_SESSIONS: 'on',
           UTS_GUIDED_WEB_ORIGIN: WEB,
           UTS_EXTENSION_REDIRECT_URIS: EXTENSION_REDIRECT,
           UTS_AUTHORITY_SYNC_MODE: 'on',
@@ -1757,7 +1757,8 @@ async function run(admin: pg.Client) {
     existingEmail,
   ]);
   await admin.query(
-    'INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)',
+    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+     VALUES ($1, $2, 'org_e2e')`,
     [orgId, SSO_CONNECTION]
   );
   for (const [org, domain, enforcement] of [
@@ -1860,6 +1861,43 @@ async function run(admin: pg.Client) {
       amr: session.amr,
       tokenAmr: tokens.claims.amr,
       tokens: tokens.count,
+    });
+  }
+
+  // 1d. An IdP tile selects a connection and starts a fresh, browser-bound sign-in.
+  {
+    jar.clear();
+    const tile = `/signin/sso/start?connection_id=${encodeURIComponent(SSO_CONNECTION)}`;
+    const first = await browse(tile);
+    const second = await browse(tile);
+    check(first.status === 303 && second.status === 303, 'IdP tile redirects to WorkOS');
+    const firstTarget = new URL(first.headers.get('Location') ?? '');
+    const secondTarget = new URL(second.headers.get('Location') ?? '');
+    check(secondTarget.origin === WORKOS, 'tile stays on the loopback WorkOS fixture');
+    check(
+      secondTarget.searchParams.get('connection') === SSO_CONNECTION,
+      'tile selects connection'
+    );
+    const state = secondTarget.searchParams.get('state');
+    check(
+      state !== null && state !== firstTarget.searchParams.get('state'),
+      'tile uses fresh state'
+    );
+    const email = keep(`tile-${randomBytes(3).toString('hex')}@${SSO_DOMAIN}`);
+    queued.push({ subject: `prof_${randomBytes(6).toString('hex')}`, email, verified: false });
+    const callback = await providerSignIn(secondTarget.toString());
+    check(callback.status === 303, `tile callback ${callback.status}`);
+    check((await sessionOf(email)).amr[0] === 'sso', 'tile establishes a WorkOS session');
+    const refused = await browse('/signin/sso/start?connection_id=conn_unknown');
+    check(
+      refused.status === 404 && refused.headers.get('Location') === null,
+      'unknown tile refused'
+    );
+    log('1d workos IdP tile', {
+      start: second.status,
+      freshState: true,
+      callback: callback.status,
+      unknown: refused.status,
     });
   }
 

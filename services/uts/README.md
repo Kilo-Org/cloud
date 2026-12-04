@@ -1171,9 +1171,10 @@ for the related-origin check.
 
 | Route | Behaviour | SQL |
 |---|---|---|
-| `GET /signin/oauth/<provider>/start` | Stores the flow (`state` hash, binder hash, return path) and redirects to the provider; `intent=link&gate_pass=<id>` adds the method to the signed-in account instead | `uts.start_sign_in_flow` |
+| `GET /signin/oauth/<provider>/start` | Stores the flow (`state` hash, binder hash, return path) and redirects to the provider; `intent=link&gate_pass=<id>` adds the method to the signed-in account instead | Drizzle transaction |
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
-| `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
+| `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | Drizzle transaction |
+| `GET /signin/sso/start` | An IdP tile passes `connection_id` to select one active WorkOS connection of an org with a verified domain and start a fresh flow | Drizzle transaction |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
 | `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
@@ -1398,7 +1399,8 @@ both secrets make the routes answer 500. The Turnstile widget lists the issuer h
 stand-ins. Each registration lists the callback of its environment's issuer:
 `https://uts-staging.kiloapps.io/signin/oauth/<provider>/callback` and
 `https://uts-staging.kiloapps.io/signin/sso/callback` for staging, `https://uts.kiloapps.io/...`
-for production.
+for production. For IdP tiles, register `https://uts.kiloapps.io/signin/sso/start` as the sign-in
+endpoint. It takes WorkOS's `connection_id`, not an assertion or code.
 
 `scripts/provider-signin-e2e.ts` runs the whole surface locally against
 `wrangler dev -c wrangler.dev.jsonc` and three stand-in providers it serves itself (OpenID Connect,

@@ -1,4 +1,6 @@
 import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
@@ -395,6 +397,34 @@ describe('the consent screen', () => {
     );
     expect(result.response.headers.get('Cache-Control')).toBe('no-store');
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
+  });
+
+  it('discloses credit use and requires explicit inference consent from a new app', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const inference = {
+      ...pending,
+      scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+      audiences: [KILO_GATEWAY_AUDIENCE],
+    };
+    const handoff = step(store.access);
+    const shown = await handoff(new Request(authorizeUrl), inference, session);
+    if (shown.status !== 'interaction') throw new Error('expected inference consent');
+    const html = await shown.response.text();
+    expect(html).toContain('may spend credits you have access to');
+    expect(html).toContain(`name="consent" value="${KILO_GATEWAY_INFERENCE_SCOPE}" required`);
+    const unticked = await handoff(consentPost({ decision: 'allow' }), inference, session);
+    expect(unticked.status).toBe('interaction');
+    expect(store.calls.map(call => call.method)).not.toContain('grantConsent');
+    expect(
+      await handoff(
+        consentPost({ decision: 'allow', consent: KILO_GATEWAY_INFERENCE_SCOPE }),
+        inference,
+        session
+      )
+    ).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
   });
 
   it('discloses catalog writes and only approves them with the invoke box selected', async () => {

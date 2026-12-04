@@ -430,6 +430,7 @@ export async function beginFlow(
     intent: string | null;
     gatePass: string | null;
     ssoDomain: string | null;
+    ssoConnectionId?: string;
     /**
      * `redirect` for a link's GET start; `page` for a form post's start, which answers with a page
      * that navigates on (`continuePage`), so no form-submission redirect chain reaches the provider.
@@ -471,6 +472,7 @@ export async function beginFlow(
         provider,
         intent,
         ssoDomain: params.ssoDomain,
+        ssoConnectionId: params.ssoConnectionId,
         returnTo: params.returnTo,
       })
     );

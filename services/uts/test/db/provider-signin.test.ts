@@ -101,7 +101,12 @@ type Flow = { state: string; binder: string; provider: FlowProvider };
 
 async function startFlow(
   provider: FlowProvider,
-  options: { intent?: FlowIntent; ssoDomain?: string; returnTo?: string } = {}
+  options: {
+    intent?: FlowIntent;
+    ssoDomain?: string;
+    ssoConnectionId?: string;
+    returnTo?: string;
+  } = {}
 ) {
   const flow: Flow = { state: token(), binder: token(), provider };
   const result = await store.startFlow({
@@ -111,6 +116,7 @@ async function startFlow(
     provider,
     intent: options.intent ?? { kind: 'sign_in' },
     ssoDomain: options.ssoDomain ?? null,
+    ssoConnectionId: options.ssoConnectionId,
     returnTo: options.returnTo ?? '/authorize?client_id=kilo-cli',
   });
   return { flow, result };
@@ -528,6 +534,40 @@ describe('WorkOS SSO', () => {
       outcome: 'no_sso_connection',
     });
     await ssoFlow();
+  });
+
+  it('lets a tile select one active connection of an organization with verified domains', async () => {
+    const tileOrg = randomUUID();
+    const selected = `conn_${randomBytes(6).toString('hex')}`;
+    const other = `conn_${randomBytes(6).toString('hex')}`;
+    const firstDomain = `${tileOrg}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2), ($1, $3)`,
+      [tileOrg, selected, other]
+    );
+    const startFromTile = async (id: string) =>
+      (await startFlow('workos', { ssoConnectionId: id })).result;
+    expect(await startFromTile(selected)).toEqual({ outcome: 'no_sso_connection' });
+    for (const verified of [firstDomain, `other.${firstDomain}`]) {
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+         VALUES ($1, $2, 'verified', $3, now())`,
+        [tileOrg, verified, randomBytes(32)]
+      );
+    }
+    expect((await startFlow('workos', { ssoDomain: firstDomain })).result).toEqual({
+      outcome: 'no_sso_connection',
+    });
+    expect(await startFromTile(selected)).toEqual({
+      outcome: 'started',
+      workosConnectionId: selected,
+    });
+    expect(await startFromTile('conn_unknown')).toEqual({ outcome: 'no_sso_connection' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1 AND workos_connection_id = $2`,
+      [tileOrg, other]
+    );
+    expect(await startFromTile(other)).toEqual({ outcome: 'no_sso_connection' });
   });
 
   it('does not enroll a WorkOS method when its organization is held after flow start', async () => {

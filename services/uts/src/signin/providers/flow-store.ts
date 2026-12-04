@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import {
   accounts,
@@ -46,14 +46,29 @@ function linkPass(id: string, accountId: string, sessionId: string) {
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
+    const { ssoConnectionId, ssoDomain } = input;
+    const verifiedDomain = tx
+      .select({ orgId: ssoDomains.orgId })
+      .from(ssoDomains)
+      .where(
+        and(
+          eq(ssoDomains.orgId, ssoConnections.orgId),
+          eq(ssoDomains.status, 'verified'),
+          ssoConnectionId === undefined ? eq(ssoDomains.domain, sql`${ssoDomain}`) : undefined
+        )
+      );
     const matches = await tx
       .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
-      .from(ssoDomains)
-      .innerJoin(
-        ssoConnections,
-        and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+      .from(ssoConnections)
+      .where(
+        and(
+          eq(ssoConnections.status, 'active'),
+          ssoConnectionId === undefined
+            ? undefined
+            : eq(ssoConnections.workosConnectionId, ssoConnectionId),
+          exists(verifiedDomain)
+        )
       )
-      .where(and(eq(ssoDomains.domain, sql`${input.ssoDomain}`), eq(ssoDomains.status, 'verified')))
       .limit(2);
     if (matches.length !== 1) return { outcome: 'no_sso_connection' };
     connection = matches[0];

@@ -377,6 +377,47 @@ describe('SSO routes', () => {
     expect(response?.status).toBe(403);
     expect(calls).toEqual([]);
   });
+
+  it('starts fresh WorkOS redirects from a tile rather than trusting its state or code', async () => {
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const states = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      const response = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start?connection_id=conn_1&state=old&code=incoming`),
+        '/signin/sso/start',
+        methods
+      );
+      expect(response?.status).toBe(303);
+      const location = new URL(response?.headers.get('Location') ?? '');
+      expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
+      expect(location.searchParams.get('connection')).toBe('conn_1');
+      expect(location.searchParams.has('code')).toBe(false);
+      const state = location.searchParams.get('state') ?? '';
+      expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      states.add(state);
+      expect(setCookies(response ?? new Response())[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    }
+    expect(states.size).toBe(2);
+  });
+
+  it.each([
+    ['', 400],
+    ['?connection_id=conn_unknown', 404],
+  ])('does not redirect a tile with an unavailable selector (%s)', async (query, status) => {
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'no_sso_connection' }),
+    });
+    const response = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/start${query}`),
+      '/signin/sso/start',
+      methods
+    );
+    expect(response?.status).toBe(status);
+    expect(response?.headers.get('Location')).toBeNull();
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+  });
 });
 
 describe('email routes', () => {

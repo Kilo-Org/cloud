@@ -35,6 +35,7 @@
     { "idx": 24, "version": "7", "when": 1796343481509, "tag": "0024_drizzle_grants_workspace", "breakpoints": true },
     { "idx": 25, "version": "7", "when": 1796343481510, "tag": "0025_drizzle_subject_revocation", "breakpoints": true },
     { "idx": 26, "version": "7", "when": 1796343481511, "tag": "0026_drizzle_delete_guards", "breakpoints": true },
-    { "idx": 27, "version": "7", "when": 1796343481512, "tag": "0027_drizzle_runtime_residuals", "breakpoints": true }
+    { "idx": 27, "version": "7", "when": 1796343481512, "tag": "0027_drizzle_runtime_residuals", "breakpoints": true },
+    { "idx": 28, "version": "7", "when": 1796357396836, "tag": "0028_signin_write_invariants", "breakpoints": true }
   ]
 }

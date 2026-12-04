@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
+import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import {
   type DeviceExchangeInput,
   type NetworkContext,
@@ -413,6 +414,84 @@ describe('passkey sign-in', () => {
 });
 
 describe('passkey registration', () => {
+  it('rejects unaudited registrations and only opens a passkey gate with its consumed mailbox proof', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const emailHash = randomBytes(32);
+    const codeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.email_codes (purpose, account_id, address, email_hash, code_hash, expires_at)
+       VALUES ('tier_a', $1, 'current', $2, $3, now() + interval '10 minutes')`,
+      [accountId, emailHash, codeHash]
+    );
+    await expect(app.query(
+      `INSERT INTO uts.gate_passes (account_id, browser_session_id, tier, action, satisfied_by, expires_at)
+       VALUES ($1, $2, 'a', 'passkey_add', '{recent_sign_in,email_code}', now() + interval '10 minutes')`,
+      [accountId, session.id]
+    )).rejects.toMatchObject({ code: '23514', constraint: 'passkey_gate_proof' });
+    const gate = await new IdentityStore(app).transaction(tx => openBrowserTierAGatePass(tx, {
+      environment,
+      sessionTokenHash: session.hash,
+      action: 'passkey_add',
+      emailHash,
+      codeHash,
+      newEmailHash: null,
+      newCodeHash: null,
+    }));
+    if (gate.outcome !== 'opened') throw new Error(`expected a passkey gate, got ${gate.outcome}`);
+    const { hash, result } = await challenge('registration', session.hash);
+    if (result.outcome !== 'created' || result.registration === null) {
+      throw new Error('expected a registration challenge');
+    }
+    const { userHandle } = result.registration;
+    const credentialId = randomBytes(32);
+    const input = {
+      environment,
+      sessionTokenHash: session.hash,
+      challengeHash: hash,
+      credentialId,
+      publicKey: randomBytes(77),
+      signCount: 0n,
+      aaguid: null,
+      transports: [],
+      backupEligible: false,
+      backedUp: false,
+      name: 'Key',
+    } satisfies RegistrationInput;
+    for (const consumeChallenge of [false, true]) {
+      await app.query('BEGIN');
+      try {
+        await app.query(
+          `UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1`,
+          [gate.gatePassId]
+        );
+        if (consumeChallenge) {
+          await app.query(
+            `UPDATE uts.webauthn_challenges SET status = 'consumed', consumed_at = now()
+             WHERE challenge_hash = $1`,
+            [hash]
+          );
+        }
+        await expect((async () => {
+          await app.query(
+            `INSERT INTO uts.passkey_credentials
+               (account_id, credential_id, public_key, backup_eligible, backed_up, rp_id, name,
+                user_handle, gate_pass_id, registration_challenge_hash)
+             VALUES ($1, $2, $3, false, false, $4, 'Key', $5, $6, $7)`,
+            [accountId, credentialId, input.publicKey, RP_ID, userHandle, gate.gatePassId, hash]
+          );
+          await app.query('COMMIT');
+        })()).rejects.toMatchObject({
+          code: '23514',
+          constraint: consumeChallenge ? 'passkey_registration_audit' : 'passkey_registration_proofs',
+        });
+      } finally {
+        await app.query('ROLLBACK');
+      }
+    }
+    expect(await signIn.registerPasskey(input)).toMatchObject({ outcome: 'registered' });
+  });
+
   it('needs a session, and a tier A pass of that session that it consumes', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -534,6 +613,72 @@ describe('passkey registration', () => {
 });
 
 describe('passkey step-up', () => {
+  it('refuses app writes without the exact consumed challenge, owner counter use and audit', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const other = await browserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const foreign = await storedPasskey(await insertAccount(owner), 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const insert = (sessionId: string, credentialId: string) =>
+      app.query(
+        `INSERT INTO uts.step_ups
+           (account_id, browser_session_id, purpose, passkey_credential_id, challenge_hash, expires_at)
+         VALUES ($1, $2, 'gate', $3, $4, now() + interval '10 minutes')`,
+        [accountId, sessionId, credentialId, hash]
+      );
+    const consume = () =>
+      app.query(
+        `UPDATE uts.webauthn_challenges SET status = 'consumed', consumed_at = now()
+         WHERE challenge_hash = $1`,
+        [hash]
+      );
+    const advance = (id: string) =>
+      app.query(
+        `UPDATE uts.passkey_credentials SET sign_count = 2, last_challenge_hash = $2 WHERE id = $1`,
+        [id, hash]
+      );
+    const refuses = async (constraint: string, work: () => Promise<unknown>) => {
+      await app.query('BEGIN');
+      try {
+        await expect(work()).rejects.toMatchObject({ code: '23514', constraint });
+      } finally {
+        await app.query('ROLLBACK');
+      }
+    };
+
+    await refuses('step_up_challenge', () => insert(session.id, passkey.id));
+    await refuses('step_up_challenge', async () => {
+      await consume();
+      await insert(other.id, passkey.id);
+    });
+    await refuses('step_up_counter', async () => {
+      await consume();
+      await insert(session.id, passkey.id);
+    });
+    await refuses('step_up_counter', async () => {
+      await consume();
+      await advance(foreign.id);
+      await insert(session.id, foreign.id);
+    });
+    await refuses('step_up_audit', async () => {
+      await consume();
+      await advance(passkey.id);
+      await insert(session.id, passkey.id);
+      await app.query('COMMIT');
+    });
+    expect(await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    })).toMatchObject({ outcome: 'completed' });
+    await refuses('step_up_challenge', () => insert(session.id, passkey.id));
+  });
+
   it('needs a passkey of the account and records a 10-minute gate step-up of the session', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId, 30);
@@ -638,6 +783,37 @@ function exchangeInput(
 }
 
 describe('device grant', () => {
+  it('only renews expired account and network failure windows', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const ip = ownNetwork();
+    const clientNetwork = `${ip(0)}/24`;
+    await enterWrongCodes(session.hash, ip(1), 2);
+    for (const [table, key, value] of [
+      ['account_user_code_failures', 'account_id', accountId],
+      ['network_user_code_failures', 'client_network', clientNetwork],
+    ]) {
+      await expect(app.query(
+        `UPDATE uts.${table} SET failures = 1 WHERE ${key} = $1`,
+        [value]
+      )).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_failure_window' });
+      await expect(app.query(
+        `UPDATE uts.${table} SET window_started_at = now() - interval '2 hours' WHERE ${key} = $1`,
+        [value]
+      )).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_failure_window' });
+      await owner.query(
+        `UPDATE uts.${table} SET window_started_at = now() - interval '2 hours' WHERE ${key} = $1`,
+        [value]
+      );
+    }
+    await enterWrongCodes(session.hash, ip(1), 1);
+    expect((await owner.query(
+      `SELECT failures FROM uts.account_user_code_failures WHERE account_id = $1
+       UNION ALL SELECT failures FROM uts.network_user_code_failures WHERE client_network = $2`,
+      [accountId, clientNetwork]
+    )).rows).toEqual([{ failures: 1 }, { failures: 1 }]);
+  });
+
   it('stores a pending 10-minute code that names no account and writes no audit row', async () => {
     const { userCodeHash } = await deviceCode();
     const stored = await owner.query<{
@@ -844,12 +1020,36 @@ describe('device grant', () => {
     expect(refusals.map(row => row.type)).toEqual(['ai.kilo.uts.gate.refused']);
     expect(JSON.stringify(refusals[0].event)).toContain('passkey check required for a linked code');
 
+    await app.query('BEGIN');
+    try {
+      const { rows: [pass] } = await app.query<{ id: string }>(
+        `INSERT INTO uts.gate_passes
+           (account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at)
+         VALUES ($1, $2, 'b', 'device_approve', '{passkey}', now() + interval '10 minutes', 'consumed', now())
+         RETURNING id`,
+        [accountId, fresh.id]
+      );
+      await expect(app.query(
+        `UPDATE uts.device_codes SET status = 'approved', account_id = $1, gate_pass_id = $2,
+           approved_at = now(), approval_source = 'link', auth_time = now(),
+           amr = '{oauth,passkey,device_grant}' WHERE device_code_hash = $3`,
+        [accountId, pass.id, sha256(code)]
+      )).rejects.toMatchObject({ code: '23514', constraint: 'device_approval_proof' });
+    } finally {
+      await app.query('ROLLBACK');
+    }
+
     const passkey = await storedPasskey(accountId);
-    await owner.query(
-      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
-       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
-      [accountId, fresh.id, passkey.id]
-    );
+    const { hash } = await challenge('step_up', fresh.hash);
+    expect(await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: fresh.hash,
+      passkeyId: passkey.id,
+      previousCount: 0n,
+      newCount: 0n,
+      backedUp: false,
+    })).toMatchObject({ outcome: 'completed' });
     expect(await decideLinked()).toBe('approved');
     const pass = await owner.query<{ satisfied_by: string }>(
       `SELECT pass.satisfied_by::text FROM uts.device_codes AS code

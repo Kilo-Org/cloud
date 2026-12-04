@@ -472,6 +472,7 @@ export const gatePasses = uts.table(
       .notNull()
       .default(sql`'open'::uts.gate_pass_status`),
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+    emailProofId: uuid('email_proof_id'),
   },
   table => [
     index('gate_passes_account_idx').using('btree', table.accountId, table.passedAt),
@@ -494,6 +495,7 @@ export const gatePasses = uts.table(
       name: 'gate_passes_device_session_id_fkey',
     }).onDelete('cascade'),
     unique('gate_passes_account_action_key').on(table.id, table.accountId, table.action),
+    unique('gate_passes_email_proof_key').on(table.emailProofId),
     check(
       'gate_passes_lifetime',
       sql`((expires_at > passed_at) AND (expires_at <= (passed_at + '00:10:00'::interval)))`
@@ -540,8 +542,10 @@ export const stepUps = uts.table(
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
     ssoAuthTime: timestamp('sso_auth_time', { withTimezone: true, mode: 'string' }),
     clientIp: inet('client_ip'),
+    challengeHash: sha256('challenge_hash'),
   },
   table => [
+    unique('step_ups_challenge_hash_key').on(table.challengeHash),
     index('step_ups_account_idx').using('btree', table.accountId, table.completedAt),
     index('step_ups_browser_session_idx')
       .using('btree', table.browserSessionId)
@@ -1497,6 +1501,7 @@ export const deviceCodes = uts.table(
     anonymousWriter: inet('anonymous_writer').generatedAlwaysAs(
       sql`uts.anonymous_writer(client_ip)`
     ),
+    approvalSource: text('approval_source').$type<'typed' | 'link'>(),
   },
   table => [
     index('device_codes_approved_account_idx')
@@ -1583,6 +1588,8 @@ export const passkeyCredentials = uts.table(
       .generatedAlwaysAs(sql`'passkey_add'::uts.gated_action`),
     deniedAuditedAt: timestamp('denied_audited_at', { withTimezone: true, mode: 'string' }),
     importedAt: timestamp('imported_at', { withTimezone: true, mode: 'string' }),
+    lastChallengeHash: sha256('last_challenge_hash'),
+    registrationChallengeHash: sha256('registration_challenge_hash'),
   },
   table => [
     index('passkey_credentials_account_idx').using('btree', table.accountId),
@@ -1598,6 +1605,7 @@ export const passkeyCredentials = uts.table(
     }),
     unique('passkey_credentials_credential_id_key').on(table.credentialId),
     unique('passkey_credentials_gate_pass_key').on(table.gatePassId),
+    unique('passkey_credentials_registration_challenge_key').on(table.registrationChallengeHash),
     check(
       'passkey_credentials_credential_id_check',
       sql`((octet_length(credential_id) >= 16) AND (octet_length(credential_id) <= 1023))`
@@ -2010,6 +2018,7 @@ export const appAttestKeys = uts.table(
     lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),
+    lastCodeHash: sha256('last_code_hash'),
   },
   table => [
     index('app_attest_keys_last_used_idx').using('btree', table.lastUsedAt),

@@ -100,8 +100,8 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
     if (existing.type === 'app_attest_key') {
       if (publicKey === null || signCount !== null) throw dbInputError('22004');
       const inserted = await tx.execute(sql`
-        insert into ${key} (${col(key.keyId)}, ${col(key.publicKey)}, ${col(key.signCount)})
-        values (${existing.keyId}, ${bytes(publicKey)}, 0) on conflict on constraint app_attest_keys_pkey do nothing
+        insert into ${key} (${col(key.keyId)}, ${col(key.publicKey)}, ${col(key.signCount)}, ${col(key.lastCodeHash)})
+        values (${existing.keyId}, ${bytes(publicKey)}, 0, ${hash}) on conflict on constraint app_attest_keys_pkey do nothing
         returning ${key.keyId}
       `);
       if (inserted.rowCount === 0) {
@@ -113,7 +113,7 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
       const count = String(signCount);
       const updated = await tx
         .update(key)
-        .set({ signCount: count, lastUsedAt: now })
+        .set({ signCount: count, lastCodeHash: sql`${hash}` })
         .where(and(eq(key.keyId, sql`${existing.keyId}`), lt(key.signCount, count)))
         .returning({ id: key.keyId });
       if (updated.length === 0) refusal = 'counter_not_increased';
@@ -122,7 +122,10 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
     }
   }
   const outcome = refusal === null ? 'attested' : 'refused';
-  await tx.update(claim).set({ state: outcome, settledAt: now }).where(eq(claim.codeHash, hash));
+  await tx
+    .update(claim)
+    .set({ state: outcome, settledAt: now })
+    .where(and(eq(claim.codeHash, hash), eq(claim.claimId, input.claimId)));
   if (refusal !== null) {
     const [owner] = await tx
       .select({ accountId: code.accountId, clientId: code.clientId })

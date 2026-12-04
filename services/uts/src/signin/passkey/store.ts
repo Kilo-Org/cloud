@@ -202,7 +202,7 @@ async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: 
     .set({
       signCount: input.newCount.toString(),
       backedUp: sql`${input.backedUp} and ${p.backupEligible}`,
-      lastUsedAt: now,
+      lastChallengeHash: sql`${bytes(input.challengeHash)}`,
     })
     .where(
       and(
@@ -259,8 +259,8 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     return { outcome: 'counter_conflict' };
   const s = stepUps;
   const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
-    insert into ${s} (${col(s.accountId)}, ${col(s.browserSessionId)}, ${col(s.purpose)}, ${col(s.passkeyCredentialId)}, ${col(s.expiresAt)})
-    values (${live.accountId}, ${live.id}, 'gate', ${input.passkeyId}, now() + interval '10 minutes')
+    insert into ${s} (${col(s.accountId)}, ${col(s.browserSessionId)}, ${col(s.purpose)}, ${col(s.passkeyCredentialId)}, ${col(s.challengeHash)}, ${col(s.expiresAt)})
+    values (${live.accountId}, ${live.id}, 'gate', ${input.passkeyId}, ${bytes(input.challengeHash)}, now() + interval '10 minutes')
     returning ${s.id}, ${s.expiresAt}
   `);
   const stepUpId = rows[0].id;
@@ -315,6 +315,7 @@ export async function registerPasskey(
 ): Promise<RegistrationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  if (!(await lockAccount(tx, live.accountId))) return { outcome: 'no_session' };
   const [challenge] = await tx
     .select({ rpId: c.rpId, userHandle: c.userHandle })
     .from(c)
@@ -360,10 +361,10 @@ export async function registerPasskey(
   const { rows } = await tx.execute<{ id: string }>(sql`
     insert into ${p} (${col(p.accountId)}, ${col(p.credentialId)}, ${col(p.publicKey)}, ${col(p.signCount)},
       ${col(p.aaguid)}, ${col(p.transports)}, ${col(p.backupEligible)}, ${col(p.backedUp)}, ${col(p.rpId)},
-      ${col(p.name)}, ${col(p.userHandle)}, ${col(p.gatePassId)})
+      ${col(p.name)}, ${col(p.userHandle)}, ${col(p.gatePassId)}, ${col(p.registrationChallengeHash)})
     values (${live.accountId}, ${credentialId}, ${bytes(input.publicKey)}, ${input.signCount.toString()},
       ${input.aaguid}, ${sql.param(input.transports)}::text[], ${input.backupEligible}, ${input.backedUp && input.backupEligible},
-      ${challenge.rpId}, ${input.name}, ${challenge.userHandle}, ${pass.id})
+      ${challenge.rpId}, ${input.name}, ${challenge.userHandle}, ${pass.id}, ${bytes(input.challengeHash)})
     returning ${p.id}
   `);
   const passkeyId = rows[0].id;

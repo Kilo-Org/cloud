@@ -205,6 +205,15 @@ query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "
 diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 echo 'PASS launcher dry run leaves the existing ledger unchanged'
 
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner GRANT EXECUTE ON FUNCTIONS TO uts_app' >/dev/null
+refuses 'global owner function defaults drift before the legacy suffix' \
+  'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+  gate "--expect=$suffix" --apply
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE EXECUTE ON FUNCTIONS FROM uts_app' >/dev/null
+echo 'PASS drifted global function defaults stop the whole pending legacy suffix'
+
 # An apply bound to a window and to the freshness of main: refused with the ledger unchanged when
 # the lock stays held past the deadline, when the deadline has passed, when a file it would apply
 # changed on main, or when main inserted a migration before one of them. A newer migration on main

@@ -264,10 +264,9 @@ export async function useTierACode(
   accountId: string,
   address: 'current' | 'new',
   emailHash: Uint8Array | null,
-  codeHash: Uint8Array | null,
-  consume: boolean
+  codeHash: Uint8Array | null
 ) {
-  if (emailHash === null) return false;
+  if (emailHash === null) return null;
   const c = emailCodes;
   const [code] = await tx
     .select({ id: c.id, hash: c.codeHash, attempts: c.attempts })
@@ -285,7 +284,7 @@ export async function useTierACode(
     .orderBy(desc(c.createdAt))
     .limit(1)
     .for('update');
-  if (!code) return false;
+  if (!code) return null;
   const correct =
     code.hash === null || codeHash === null ? code.hash === codeHash : code.hash.equals(codeHash);
   if (!correct) {
@@ -294,8 +293,7 @@ export async function useTierACode(
       .update(c)
       .set({ attempts, status: attempts >= 5 ? 'exhausted' : 'pending' })
       .where(eq(c.id, code.id));
-  } else if (consume) {
-    await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, code.id));
+    return null;
   }
-  return correct;
+  return code.id;
 }

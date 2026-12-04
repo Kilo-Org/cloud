@@ -194,6 +194,7 @@ export async function decideDeviceCode(
       accountId,
       gatePassId: pass.id,
       approvedAt: now,
+      approvalSource: source,
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
     })

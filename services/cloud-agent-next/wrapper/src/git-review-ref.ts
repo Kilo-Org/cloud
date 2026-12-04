@@ -71,8 +71,10 @@ function longGitOptions(
  * downloads the missing blobs through a promisor fetch that prints transfer
  * progress only when attached to a terminal, so under the wrapper's pipe the
  * command stays silent for the whole download: silence is not a health signal
- * here. Only the wall-clock bound applies, and it stays below the shared
- * clone/checkout budget so a stuck checkout reports its own subtype.
+ * here. Only the wall-clock bound applies. It stays below the shared
+ * clone/checkout budget, so a stuck checkout reports its own subtype unless
+ * earlier clone or fetch work has already used enough of that budget for it to
+ * expire first.
  */
 function reviewCheckoutOptions(
   workspacePath: string,

@@ -489,16 +489,17 @@ describe('GitHubTokenService', () => {
   });
 
   it.each([
-    [404, 'Not Found', 'no_installation_found'],
-    [403, 'Resource not accessible by integration', 'repository_not_installed'],
+    [404, 'Not Found', 'no_installation_found', 'other'],
+    [403, 'Resource not accessible by integration', 'repository_not_installed', 'forbidden'],
     [
       422,
       'There is at least one repository that does not exist or is not accessible to the parent installation.',
       'repository_not_installed',
+      'other',
     ],
   ] as const)(
-    'preserves the expected GitHub %s token failure as %s without exposing credentials',
-    async (status, message, reason) => {
+    'preserves the expected GitHub %s token failure as %s with cause %s without exposing credentials',
+    async (status, message, reason, causeCode) => {
       const secret = 'sensitive-upstream-credential';
       const upstreamError = Object.assign(new Error(`provider detail: ${secret}`), {
         status,
@@ -528,13 +529,118 @@ describe('GitHubTokenService', () => {
       });
       expect(error).not.toHaveProperty('cause');
       expect(JSON.stringify({ error, logs: consoleError.mock.calls })).not.toContain(secret);
+      expect(consoleError).toHaveBeenCalledOnce();
       expect(consoleError).toHaveBeenCalledWith(
-        JSON.stringify({ message: 'Failed to generate GitHub installation token', status, reason })
+        JSON.stringify({
+          message: 'Failed to generate GitHub installation token',
+          status,
+          reason,
+          causeCode,
+        })
       );
       expect(auth).toHaveBeenCalledOnce();
       expect(tokenCache.put).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    {
+      status: 403,
+      message: 'API rate limit exceeded for installation ID 12345.',
+      causeCode: 'rate_limit',
+    },
+    { status: 429, message: 'Too Many Requests', causeCode: 'rate_limit' },
+    {
+      status: 403,
+      message:
+        'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'You have triggered an abuse detection mechanism.',
+      causeCode: 'secondary_rate_limit',
+    },
+    {
+      status: 403,
+      message: 'This installation has been suspended',
+      causeCode: 'installation_suspended',
+    },
+    {
+      status: 403,
+      message:
+        'The organization has an IP allow list enabled, and your IP address is not permitted to access this resource.',
+      causeCode: 'ip_allow_list',
+    },
+    { status: 403, message: 'Forbidden', causeCode: 'forbidden' },
+    { status: 403, message: undefined, causeCode: 'forbidden' },
+    { status: 404, message: 'Not Found', causeCode: 'other' },
+    { status: 422, message: 'Validation Failed', causeCode: 'other' },
+    { status: 500, message: 'Server Error', causeCode: 'other' },
+  ])(
+    'logs cause $causeCode for HTTP $status without the provider message',
+    async ({ status, message, causeCode }) => {
+      const upstreamError = Object.assign(new Error('provider detail'), {
+        status,
+        ...(message === undefined ? {} : { response: { data: { message } } }),
+      });
+      vi.mocked(createAppAuth).mockReturnValue(
+        Object.assign(vi.fn().mockRejectedValue(upstreamError), { hook: vi.fn() })
+      );
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const service = new GitHubTokenService({
+        GITHUB_APP_ID: 'app-id',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+      } as CloudflareEnv);
+
+      await service.getTokenForRepo('123', 'repository').catch(() => {});
+
+      expect(consoleError).toHaveBeenCalledOnce();
+      const logged = JSON.parse(consoleError.mock.calls[0]![0] as string) as Record<
+        string,
+        unknown
+      >;
+      expect(logged).toMatchObject({ status, causeCode });
+      if (message !== undefined)
+        expect(JSON.stringify(consoleError.mock.calls)).not.toContain(message);
+    }
+  );
+
+  it('never logs the GitHub response message, which can name repositories, or a credential', async () => {
+    const repositoryName = 'sensitive-repository-name';
+    const secret = 'sensitive-credential-value';
+    const message = `Repository ${repositoryName} is not accessible: ${secret}`;
+    const upstreamError = Object.assign(new Error(`provider detail: ${secret}`), {
+      status: 403,
+      request: { headers: { authorization: `Bearer ${secret}` } },
+      response: { data: { message, token: secret } },
+    });
+    vi.mocked(createAppAuth).mockReturnValue(
+      Object.assign(vi.fn().mockRejectedValue(upstreamError), { hook: vi.fn() })
+    );
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const service = new GitHubTokenService({
+      GITHUB_APP_ID: 'app-id',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+    } as CloudflareEnv);
+
+    const error = await service
+      .getTokenForRepo('123', 'repository')
+      .catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(GitHubTokenGenerationError);
+    expect((error as Error).message).toBe('Failed to generate GitHub installation token');
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain(repositoryName);
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secret);
+    expect(consoleError).toHaveBeenCalledWith(
+      JSON.stringify({
+        message: 'Failed to generate GitHub installation token',
+        status: 403,
+        reason: undefined,
+        causeCode: 'forbidden',
+      })
+    );
+  });
 
   it.each([
     [403, 'API rate limit exceeded'],

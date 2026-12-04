@@ -64,10 +64,8 @@
     // a missing origin fails closed (src/env.ts). Web reads the same switch name.
     "UTS_BROWSER_SESSIONS": "on",
     "UTS_GUIDED_WEB_ORIGIN": "https://app.kilo.ai",
-    // Benchmark keeps its pinned catalog and inference access. Release smoke may only mint
-    // inference for its separate, capped fixture organization.
-    "RELEASE_SMOKE_PAYER_ORGANIZATION_ID": "94947e28-8963-4217-9d15-da7c0531023a",
-    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-release-smoke\",\"account\":\"bot-ci-94947e28-8963-4217-9d15-da7c0531023a\",\"org\":\"94947e28-8963-4217-9d15-da7c0531023a\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":1800}]",
+    // Benchmark keeps its pinned catalog and inference access.
+    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600}]",
     // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
     // values sit in production's /workloads/uts bundle, the only source of runtime secrets; a
     // rollback removes a provider's client id (README, "Production sign-in providers").

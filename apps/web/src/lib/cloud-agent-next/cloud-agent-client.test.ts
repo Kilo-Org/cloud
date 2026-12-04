@@ -15,6 +15,7 @@ import type {
   SendMessageInput,
 } from './cloud-agent-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
   WorktreeChangesSnapshot,
@@ -1186,6 +1187,95 @@ describe('CloudAgentNextClient sensitive error reporting', () => {
     expect(captured).not.toContain('follow-up-github-secret');
     expect(captured).not.toContain('follow-up-git-secret');
     expect(captured).not.toContain('auth-token');
+  });
+});
+
+describe('CloudAgentNextClient prepareSession rejections', () => {
+  const input = {
+    prompt: 'Initial prompt',
+    mode: 'code',
+    model: 'kilo/test-model',
+  } satisfies PrepareSessionInput;
+
+  function prepareSessionError(code: 'BAD_REQUEST' | 'INTERNAL_SERVER_ERROR', message: string) {
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: code === 'BAD_REQUEST' ? -32600 : -32603,
+          message,
+          data: { code, httpStatus: code === 'BAD_REQUEST' ? 400 : 500 },
+        },
+      },
+    });
+  }
+
+  function rejectPrepareSession(error: Error): void {
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+  }
+
+  it.each(Object.values(NETWORK_SECRET_STORE_REJECTION_MESSAGES))(
+    'shows the stored-secret refusal without reporting it: %s',
+    async message => {
+      const error = prepareSessionError('BAD_REQUEST', message);
+      rejectPrepareSession(error);
+
+      await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(
+        error
+      );
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still reports an unexpected client refusal', async () => {
+    const error = prepareSessionError('BAD_REQUEST', 'Session not found');
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+      extra: {
+        kilocodeOrganizationId: undefined,
+        cloneFromKiloSessionId: undefined,
+        operationKey: undefined,
+        createdOnPlatform: undefined,
+        clientProvenance: undefined,
+        model: input.model,
+        mode: input.mode,
+      },
+    });
+  });
+
+  it('still reports a longer message that contains a stored-secret refusal', async () => {
+    const error = prepareSessionError(
+      'BAD_REQUEST',
+      `${NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo} Retry later.`
+    );
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.anything());
+  });
+
+  it('still reports a server failure that carries the same message', async () => {
+    const error = prepareSessionError(
+      'INTERNAL_SERVER_ERROR',
+      NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo
+    );
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.anything());
+  });
+
+  it('still reports a transport failure that carries the same message', async () => {
+    const error = new Error(NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo);
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.anything());
   });
 });
 

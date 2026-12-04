@@ -21,6 +21,7 @@ import * as z from 'zod';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -629,6 +630,19 @@ export function rethrowCloudAgentInterruptError(error: unknown): never {
     throw new TRPCError({ code: 'CONFLICT', message, cause: error });
   }
   throw error;
+}
+
+/**
+ * A stored-secret refusal answers a valid request: it tells the user to use the
+ * secrets in the compute environment that stores them. prepareSession shows it
+ * to the user, so it is not a failure to report.
+ */
+function isNetworkSecretStoreRejection(err: unknown): boolean {
+  return (
+    err instanceof TRPCClientError &&
+    readCloudAgentErrorFields(err).code === 'BAD_REQUEST' &&
+    isNetworkSecretStoreRejectionMessage(err.message)
+  );
 }
 
 /**
@@ -1398,18 +1412,20 @@ export class CloudAgentNextClient {
         throw new InsufficientCreditsError();
       }
 
-      captureException(normalizedError, {
-        tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
-        extra: {
-          kilocodeOrganizationId: input.kilocodeOrganizationId,
-          cloneFromKiloSessionId: input.cloneFromKiloSessionId,
-          operationKey: input.operationKey,
-          createdOnPlatform: input.createdOnPlatform,
-          clientProvenance: input.clientProvenance,
-          model: input.model,
-          mode: input.mode,
-        },
-      });
+      if (!isNetworkSecretStoreRejection(normalizedError)) {
+        captureException(normalizedError, {
+          tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+          extra: {
+            kilocodeOrganizationId: input.kilocodeOrganizationId,
+            cloneFromKiloSessionId: input.cloneFromKiloSessionId,
+            operationKey: input.operationKey,
+            createdOnPlatform: input.createdOnPlatform,
+            clientProvenance: input.clientProvenance,
+            model: input.model,
+            mode: input.mode,
+          },
+        });
+      }
       throw normalizedError;
     }
   }

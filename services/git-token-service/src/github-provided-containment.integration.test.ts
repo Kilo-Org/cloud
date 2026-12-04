@@ -30,6 +30,9 @@ vi.mock('./github-token-service.js', () => ({
     async getTokenForRepo() {
       return 'synthetic-installation-token';
     }
+    async getRepositoryOnlyToken() {
+      return 'synthetic-installation-token';
+    }
   },
 }));
 vi.mock('@cloudflare/sandbox', () => ({ Sandbox: class {}, ContainerProxy: class {} }));
@@ -254,7 +257,7 @@ describe.skipIf(!databaseUrl)(
       if (!issued.success) throw new Error('Expected legacy issuance');
       expect(issued.capability).toMatch(/^kgh2\./);
       expect((await proxyRequest(issued.capability)).status).toBe(200);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${token}`);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
     });
 
     it('injects the decrypted credential only into the admitted upstream request', async () => {
@@ -413,7 +416,7 @@ describe.skipIf(!databaseUrl)(
       expect(redemption).toMatchObject({
         success: true,
         source: 'user',
-        authorization: `Bearer ${nextToken}`,
+        authorization: `Bearer ${scopedToken}`,
       });
       expect(
         (
@@ -425,7 +428,7 @@ describe.skipIf(!databaseUrl)(
         ).ok
       ).toBe(true);
       expect(upstreamRequests).toHaveLength(1);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${nextToken}`);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
     });
 
     it('does not remove a replacement through a stale disconnect', async () => {

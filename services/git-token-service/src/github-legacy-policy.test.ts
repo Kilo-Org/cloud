@@ -126,9 +126,14 @@ describe('frozen legacy GitHub request policy', () => {
     ['POST', 'https://github.com/acme/repo.git/info/lfs/locks/verify'],
     ['POST', 'https://github.com/acme/repo.git/info/lfs/locks/42/unlock'],
   ])('preserves the recorded credential for %s %s', (method, url) => {
+    const parsed = new URL(url);
     expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
       failure: null,
       credential: 'pinned',
+      ...(parsed.hostname === 'api.github.com' && parsed.pathname === '/graphql'
+        ? { isGraphql: true, requiresScopedExchange: true }
+        : {}),
+      ...(parsed.hostname === 'npm.pkg.github.com' ? { requiresScopedExchange: true } : {}),
     });
   });
   it('requires a user credential and authoritative repository ID for an attachment', () => {
@@ -137,6 +142,7 @@ describe('frozen legacy GitHub request policy', () => {
       failure: null,
       credential: 'user',
       repositoryId: 1145038391,
+      requiresScopedExchange: true,
     });
     expect(
       validateLegacyGitHubRequest('POST', url, { ...repository, permissionScope: 'repository' })

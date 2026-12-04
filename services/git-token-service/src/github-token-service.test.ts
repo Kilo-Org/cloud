@@ -98,10 +98,10 @@ describe('GitHubTokenService', () => {
     expect(auth.mock.calls[1]?.[0]).toEqual({
       type: 'installation',
       repositoryNames: ['repo'],
-      permissions: { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' },
+      permissions: { contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' },
     });
     expect(tokenCache.put.mock.calls[1]?.[0]).toMatch(
-      /^gh-token:123:standard:repo:repository-only:v1:[a-f0-9]{64}$/
+      /^gh-token:123:standard:repo:repository-only:v2:[a-f0-9]{64}$/
     );
     expect(await service.getRepositoryOnlyToken('123', 'repo', 'standard', permissions)).toBe(
       'repository-only-token'
@@ -115,7 +115,7 @@ describe('GitHubTokenService', () => {
     expect(await service.getTokenForRepo('123', 'repo')).toBe('legacy-token');
   });
 
-  it('bounds wide permission cache keys and isolates normalized permission policies', async () => {
+  it('drops unused permissions, caps read-only permissions, and isolates normalized permission policies', async () => {
     const cache = new Map<string, unknown>();
     const checkKey = (key: string) =>
       expect(Buffer.byteLength(key, 'utf8')).toBeLessThanOrEqual(512);
@@ -143,6 +143,7 @@ describe('GitHubTokenService', () => {
       discussions: 'write',
       environments: 'write',
       issues: 'write',
+      members: 'read',
       merge_queues: 'write',
       metadata: 'read',
       packages: 'write',
@@ -159,21 +160,30 @@ describe('GitHubTokenService', () => {
       vulnerability_alerts: 'write',
       workflows: 'write',
     };
+    const expectedNarrowed = {
+      actions: 'read',
+      checks: 'read',
+      contents: 'write',
+      issues: 'write',
+      metadata: 'read',
+      packages: 'read',
+      pull_requests: 'write',
+      statuses: 'read',
+      workflows: 'write',
+    };
     const repoName = 'r'.repeat(100);
-    expect(
-      Buffer.byteLength(
-        `gh-token:123:standard:${repoName}:repository-only:v1:${JSON.stringify(permissions)}`,
-        'utf8'
-      )
-    ).toBeGreaterThan(512);
     const auth = vi
       .fn()
       .mockResolvedValueOnce({
-        token: 'wide-policy-token',
+        token: 'narrowed-policy-token',
         expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       })
       .mockResolvedValueOnce({
         token: 'read-contents-token',
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        token: 'repo-id-policy-token',
         expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       });
     vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
@@ -184,15 +194,16 @@ describe('GitHubTokenService', () => {
     } as unknown as CloudflareEnv);
 
     expect(await service.getRepositoryOnlyToken('123', repoName, 'standard', permissions)).toBe(
-      'wide-policy-token'
+      'narrowed-policy-token'
     );
-    expect(auth.mock.calls[0]?.[0]).toMatchObject({
+    expect(auth.mock.calls[0]?.[0]).toEqual({
+      type: 'installation',
       repositoryNames: [repoName],
-      permissions,
+      permissions: expectedNarrowed,
     });
     const reordered = Object.fromEntries(Object.entries(permissions).reverse());
     expect(await service.getRepositoryOnlyToken('123', repoName, 'standard', reordered)).toBe(
-      'wide-policy-token'
+      'narrowed-policy-token'
     );
     expect(
       await service.getRepositoryOnlyToken('123', repoName, 'standard', {
@@ -200,12 +211,18 @@ describe('GitHubTokenService', () => {
         contents: 'read',
       })
     ).toBe('read-contents-token');
-    expect(auth).toHaveBeenCalledTimes(2);
-    expect(cache.size).toBe(2);
+    expect(
+      await service.getRepositoryOnlyTokenForRepositoryIds('123', [4242], 'standard', permissions)
+    ).toBe('repo-id-policy-token');
+    expect(auth.mock.calls[2]?.[0]).toEqual({
+      type: 'installation',
+      repositoryIds: [4242],
+      permissions: expectedNarrowed,
+    });
+    expect(auth).toHaveBeenCalledTimes(3);
+    expect(cache.size).toBe(3);
     for (const key of cache.keys()) {
-      expect(key).toMatch(
-        new RegExp(`^gh-token:123:standard:${repoName}:repository-only:v1:[a-f0-9]{64}$`)
-      );
+      expect(key).toMatch(/^gh-token:123:standard:.+:repository-only:v2:[a-f0-9]{64}$/);
     }
   });
 

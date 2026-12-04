@@ -271,4 +271,39 @@ describe('trusted GitHub repository authority', () => {
       resources().scopeUserToken({ owner: 'acme', repositoryIds: [101] })
     ).rejects.toMatchObject({ reason: 'source_unavailable' });
   });
+  it('caches scoped user tokens in TOKEN_CACHE and isolates by parent token and scope', async () => {
+    const store = new Map<string, string>();
+    const tokenCache = {
+      get: vi.fn(async (key: string, type?: string) => {
+        const raw = store.get(key);
+        if (raw === undefined) return null;
+        return type === 'json' ? JSON.parse(raw) : raw;
+      }),
+      put: vi.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+    };
+    const cachedEnv = { ...env, TOKEN_CACHE: tokenCache as unknown as KVNamespace };
+    const first = await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+    });
+    const second = await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+    });
+    expect(first).toBe('synthetic-scoped-token');
+    expect(second).toBe('synthetic-scoped-token');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await new GitHubTaskResources('user-token-b', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+    });
+    await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101, 202],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });

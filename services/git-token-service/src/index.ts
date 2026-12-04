@@ -215,7 +215,7 @@ export type GetCloudAgentAuthForRepoResult =
   | { success: false; reason: 'repository_permissions_unavailable' }
   | { success: false; reason: GitHubUserAuthorizationFailure };
 
-type PinnedGitHubUserAuthorization =
+export type PinnedGitHubUserAuthorization =
   | (GetCloudAgentAuthForRepoSuccess & { credentialSource: 'github_app' | 'provided_token' })
   | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
 
@@ -909,10 +909,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     try {
       return {
         success: true,
-        githubToken: await this.githubService.getTokenForRepositoryIds(
+        githubToken: await this.githubService.getRepositoryOnlyTokenForRepositoryIds(
           installation.installationId,
           [params.repositoryId],
-          installation.githubAppType
+          installation.githubAppType,
+          installation.permissions ?? null
         ),
         installationId: installation.installationId,
         accountLogin: installation.accountLogin,
@@ -921,6 +922,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         gitAuthor: this.getInstallationAuthor(installation.githubAppType),
       };
     } catch (error) {
+      if (error instanceof GitHubRepositoryPermissionsUnavailableError) {
+        return { success: false, reason: 'repository_permissions_unavailable' };
+      }
       if (error instanceof GitHubTokenGenerationError && error.reason !== undefined) {
         return { success: false, reason: error.reason };
       }
@@ -962,19 +966,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       try {
         return {
           success: true,
-          githubToken:
-            params.permissionScope === 'repository'
-              ? await this.githubService.getRepositoryOnlyToken(
-                  installation.installationId,
-                  installation.repoName,
-                  installation.githubAppType,
-                  installation.permissions
-                )
-              : await this.githubService.getTokenForRepo(
-                  installation.installationId,
-                  installation.repoName,
-                  installation.githubAppType
-                ),
+          githubToken: await this.githubService.getRepositoryOnlyToken(
+            installation.installationId,
+            installation.repoName,
+            installation.githubAppType,
+            installation.permissions
+          ),
           installationId: installation.installationId,
           accountLogin: installation.accountLogin,
           appType: installation.githubAppType,
@@ -1161,6 +1158,52 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             repositoryId !== undefined
               ? { selected: false, reason: 'no_user_authorization' }
               : this.githubUserAuthorizationService.selectUserAuthorization(params),
+          scopeUserToken: async ({
+            token,
+            owner,
+            repo,
+            expectedRepositoryId,
+            expectedRepositoryNodeIds,
+          }) => {
+            try {
+              const resources = new GitHubTaskResources(token, this.env, this.secretsCtx);
+              const repository = await resources.repository(owner, repo);
+              if (expectedRepositoryId !== undefined && repository.id !== expectedRepositoryId) {
+                return { success: false, reason: 'repository_mismatch' };
+              }
+              if (expectedRepositoryNodeIds?.some(nodeId => nodeId !== repository.node_id)) {
+                return { success: false, reason: 'repository_mismatch' };
+              }
+              const scopedToken = await resources.scopeUserToken({
+                owner,
+                repositoryIds: [repository.id],
+              });
+              return { success: true, token: scopedToken };
+            } catch (error) {
+              return {
+                success: false,
+                reason:
+                  error instanceof GitHubTaskResourceError ? error.reason : 'source_unavailable',
+              };
+            }
+          },
+          verifyRepositoryNodeIds: async ({ token, owner, repo, expectedRepositoryNodeIds }) => {
+            try {
+              const repository = await new GitHubTaskResources(
+                token,
+                this.env,
+                this.secretsCtx
+              ).repository(owner, repo);
+              return expectedRepositoryNodeIds.every(nodeId => nodeId === repository.node_id)
+                ? null
+                : 'repository_mismatch';
+            } catch (error) {
+              return error instanceof GitHubTaskResourceError &&
+                error.reason === 'repository_mismatch'
+                ? 'repository_mismatch'
+                : 'source_unavailable';
+            }
+          },
           matchesIdentity: (identity, auth) => this.matchesSessionIdentity(identity, auth),
           formatAuthorization: (url, token) => this.formatUpstreamAuthorization(url, token),
         });

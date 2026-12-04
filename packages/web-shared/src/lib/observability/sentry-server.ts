@@ -6,6 +6,7 @@
 import { httpIntegration, init } from '@sentry/nextjs';
 import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
+import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import {
@@ -189,6 +190,14 @@ export function initServerSentry(): void {
     ],
 
     beforeSend(event, hint) {
+      // Expected, retryable outcome of a mobile control-plane read: the read
+      // budget counts every expiry in one structured line, so filing it here
+      // would only open a defect issue for a request the app already retries.
+      // Nothing else is dropped: every other 5xx keeps reporting.
+      if (isControlPlaneReadBudgetExceededError(hint.originalException)) {
+        return null;
+      }
+
       // An answer-budget expiry is a retryable overload signal, not a defect:
       // the phase that raised it reported it in its own structured Axiom event.
       // Capturing it here turns one slow read into an unhandled issue per

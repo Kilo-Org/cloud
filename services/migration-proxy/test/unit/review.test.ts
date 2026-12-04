@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createGithubClient, type GithubClient } from '../../src/github';
-import { checkCodeowners } from '../../src/owners';
+import { checkCodeowners, isPinnedOwner } from '../../src/owners';
 import {
   MIGRATIONS_DIR,
   changedPaths,
@@ -19,6 +19,7 @@ const OWNER = {
   iscekic: 4062236,
   chrarnoldus: 12196001,
   intentionallyLeftNil: 6687139,
+  kirillk: 166173,
 };
 const AUTHOR = 99_001;
 const SQL = `${MIGRATIONS_DIR}/0002_add_widgets.sql`;
@@ -333,22 +334,23 @@ describe('the owner-approval check', () => {
 describe('checkCodeowners (R5-M1)', () => {
   const line = (owners: string) =>
     `# owners\n/packages/db/src/migrations/  ${owners}\n/services/x/ @a\n`;
-  const pinned = '@iscekic @eshurakov @intentionally-left-nil @chrarnoldus';
+  const team = '@Kilo-Org/cloud-codeowners';
 
-  it('accepts the pinned logins in any order and case', () => {
-    expect(checkCodeowners(line(pinned))).toBe('ok');
-    expect(checkCodeowners(line('@Intentionally-Left-Nil @chrarnoldus @iscekic @eshurakov'))).toBe(
-      'ok'
-    );
+  it('accepts the team, case-insensitively', () => {
+    expect(checkCodeowners(line(team))).toBe('ok');
+    expect(checkCodeowners(line('@kilo-org/cloud-codeowners'))).toBe('ok');
   });
 
   it.each([
-    ['one added', `${pinned} @pandemicsyn`],
-    ['one removed', '@eshurakov @iscekic @chrarnoldus'],
-    ['a team', '@eshurakov @iscekic @chrarnoldus @Kilo-Org/db'],
-    ['a renamed login', '@eshurakov @iscekic @chrarnoldus @renamed-owner'],
-    ['the former roster', '@eshurakov @iscekic @chrarnoldus @johnnyeric'],
-    ['an email', '@eshurakov @iscekic @chrarnoldus owner@example.com'],
+    ['the former four-user roster', '@iscekic @eshurakov @intentionally-left-nil @chrarnoldus'],
+    [
+      'the former five-user roster',
+      '@iscekic @eshurakov @intentionally-left-nil @chrarnoldus @kirillk',
+    ],
+    ['another team', '@Kilo-Org/engineering'],
+    ['the team plus a user', `${team} @pandemicsyn`],
+    ['the team plus another team', `${team} @Kilo-Org/db`],
+    ['an email', 'owner@example.com'],
     ['no owners', ''],
   ])('refuses a migrations line with %s: owners_mismatch', (_label, owners) => {
     expect(checkCodeowners(line(owners))).toBe('owners_mismatch');
@@ -360,8 +362,14 @@ describe('checkCodeowners (R5-M1)', () => {
   });
 
   it('uses the last migrations line, as GitHub does', () => {
-    expect(checkCodeowners(`${line(pinned)}/packages/db/src/migrations/ @someone\n`)).toBe(
+    expect(checkCodeowners(`${line(team)}/packages/db/src/migrations/ @someone\n`)).toBe(
       'owners_mismatch'
     );
+  });
+
+  it('pins every immutable id for review verification', () => {
+    expect(isPinnedOwner(166173)).toBe(true);
+    expect(isPinnedOwner(54751)).toBe(true);
+    expect(isPinnedOwner(12_345)).toBe(false);
   });
 });

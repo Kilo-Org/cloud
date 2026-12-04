@@ -6,15 +6,18 @@ import {
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
+  STS_GITHUB_APP_TOKEN_HTTP_PATH,
   STS_STALE_HEADER,
   bundleResultHttpStatus,
   cloudflareDeployTokenResultHttpStatus,
   cloudflareDeployTokenRevokeResultHttpStatus,
+  githubAppTokenResultHttpStatus,
   mintResultHttpStatus,
   type BundleRequest,
   type BundleResult,
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
+  type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { recordDenial } from './audit/denials';
@@ -22,6 +25,7 @@ import { serveBundle } from './broker';
 import {
   BUNDLE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
+  GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
@@ -33,6 +37,7 @@ import {
   serveDeployToken,
   serveDeployTokenRevoke,
 } from './deploy-tokens/serve';
+import { recordGithubAppTokenDenial, serveGithubAppToken } from './github-app-tokens/serve';
 import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
@@ -527,6 +532,11 @@ export function deployTokenRevokeResponse(result: CloudflareDeployTokenRevokeRes
   return noStoreJson(result, cloudflareDeployTokenRevokeResultHttpStatus(result));
 }
 
+/** Maps a GitHub App token answer to its HTTP response; exported for the response-shape tests. */
+export function githubAppTokenResponse(result: GithubAppTokenResult): Response {
+  return noStoreJson(result, githubAppTokenResultHttpStatus(result));
+}
+
 function noStoreJson(result: object, status: number): Response {
   const headers = new Headers({ 'cache-control': 'no-store', 'content-type': 'application/json' });
   if ('retryAfterSeconds' in result) headers.set('retry-after', String(result.retryAfterSeconds));
@@ -764,6 +774,24 @@ export async function handleRequest(
         respond: deployTokenRevokeResponse,
       }
     );
+  }
+  if (request.method === 'POST' && pathname === STS_GITHUB_APP_TOKEN_HTTP_PATH) {
+    const { policies } = authority;
+    return await oidcRoute<GithubAppTokenResult>(request, env, ctx, config, policies, {
+      route: 'github app token',
+      maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
+      emptyBodyIsObject: true,
+      denyIdentity: (subject, reason, waitUntil) =>
+        recordGithubAppTokenDenial(env, config, subject, waitUntil, reason),
+      serve: (caller, body, waitUntil) =>
+        serveGithubAppToken(env, config, {
+          caller: { ...caller, identity: caller.provider },
+          request: body,
+          policies,
+          waitUntil,
+        }),
+      respond: githubAppTokenResponse,
+    });
   }
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);

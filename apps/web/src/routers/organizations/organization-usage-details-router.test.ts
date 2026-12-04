@@ -628,6 +628,19 @@ describe('organizations usage details trpc router', () => {
       expect(result.timeseries.map(point => point.datetime.slice(0, 10))).toEqual(['2026-11-20']);
     });
 
+    it('returns only the previous day for a range that ends at midnight', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-21T17:30:00.000Z'));
+      const caller = await createCallerForUser(memberUser.id);
+
+      const result = await caller.organizations.usageDetails.getAIAdoptionTimeseries({
+        organizationId: testOrganization.id,
+        startDate: '2026-11-20T00:00:00.000Z',
+        endDate: '2026-11-21T00:00:00.000Z',
+      });
+
+      expect(result.timeseries.map(point => point.datetime.slice(0, 10))).toEqual(['2026-11-20']);
+    });
+
     it.each([
       ['an end before the start', '2026-11-20T00:00:00.000Z', '2026-11-19T00:00:00.000Z'],
       ['a span over 400 days', '2025-01-01T00:00:00.000Z', '2026-11-20T00:00:00.000Z'],

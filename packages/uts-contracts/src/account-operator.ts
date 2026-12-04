@@ -17,6 +17,10 @@ import {
   UTS_EXACT_PORTABLE_REPLAY,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_INTERNAL_AUDIENCE,
+  UTS_SUBJECT_OPERATIONS,
+  UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
+  SubjectOperationAnswerSchema,
+  type SubjectOperationAnswer,
   type AccountImportRequest,
   type AccountImportAnswer,
   WebMirrorImportRequestSchema,
@@ -25,13 +29,21 @@ import {
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
 
-type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
+type OperatorScope =
+  | typeof UTS_ACCOUNT_IMPORT_SCOPE
+  | typeof UTS_ACCOUNT_CHECK_SCOPE
+  | typeof UTS_SUBJECT_OPERATIONS.revoke.scope;
 
 export type AccountImportResult =
   | Omit<Extract<AccountImportAnswer, { outcome: 'imported' }>, 'account_id'>
   | Omit<Extract<AccountImportAnswer, { outcome: 'already_imported' }>, 'account_id'>
   | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
   | { outcome: 'unsupported_snapshot' | 'unavailable' };
+
+export type AccountRetireResult =
+  | { outcome: 'applied' | 'already_applied' | 'no_subject' }
+  | Extract<SubjectOperationAnswer, { outcome: 'refused' }>
+  | { outcome: 'unavailable' };
 
 export type AccountImportDelivery = {
   result: AccountImportResult;
@@ -199,6 +211,39 @@ export function createUtsAccountOperator({
       return response?.status === 200
         ? (AccountCheckAnswerSchema.safeParse(response.body).data ?? null)
         : null;
+    },
+    /**
+     * Deletes one UTS account (`POST /internal/subjects/revoke`, reason `account_deleted`): UTS
+     * revokes its sessions and grants, writes the subject's tombstone and deletes the account with
+     * its sign-in methods. A repeat after the account is gone answers `already_applied`, so a retry
+     * after `unavailable` is safe.
+     */
+    async retireAccount(subject: string, actor: string): Promise<AccountRetireResult> {
+      const operationId = crypto.randomUUID();
+      const response = await send(
+        `${UTS_SUBJECT_OPERATIONS_PATH_PREFIX}revoke`,
+        UTS_SUBJECT_OPERATIONS.revoke.scope,
+        {
+          operation_id: operationId,
+          subject,
+          reason: 'account_deleted',
+          actor,
+          // A deletion applies whatever the order of earlier authority versions.
+          source_version: 0,
+        }
+      );
+      const answer = SubjectOperationAnswerSchema.safeParse(response?.body).data;
+      if (response?.status === 409 && answer?.outcome === 'refused') return answer;
+      if (
+        response?.status === 200 &&
+        (answer?.outcome === 'applied' ||
+          answer?.outcome === 'already_applied' ||
+          answer?.outcome === 'no_subject') &&
+        answer.operation_id === operationId
+      ) {
+        return { outcome: answer.outcome };
+      }
+      return { outcome: 'unavailable' };
     },
     emailExists(email: string) {
       return checkPrimary(UTS_ACCOUNT_EMAIL_EXISTS_PATH, { email });

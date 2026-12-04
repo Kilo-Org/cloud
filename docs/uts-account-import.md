@@ -29,6 +29,16 @@ Each scan processes a bounded number of bounded pages within its work budget. Nu
 
 With scrub enabled, confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after producers or the sender are paused. Only a genuinely absent import table permits deletion to continue without cleanup. A failure to erase an existing row rolls back account deletion so it can be retried without retaining the queue ID of an account marked deleted. Keep the Web deletion digest key and scrub flag stable during rollout.
 
+## SSO organization backfill
+
+UTS learns an organization's SSO only from an `sso-organization` authority event, and Web sends one only when that organization's SSO changes. An organization that required SSO before Web authority sync started is therefore missing from UTS, and its SSO sign-in answers `no_sso_connection`.
+
+`UTS_SSO_AUTHORITY_BACKFILL=on` makes each run of `GET /api/cron/uts-web-authority` look at live root organizations that have an `sso_domain` and no organization authority version, in random order. It enqueues that event only for an organization whose WorkOS organization lists its `sso_domain` (lowercased) as a verified domain; the authority drain would retry any other organization forever. The others are counted as `skipped` and looked up again on later runs. Backfill rows still in the outbox and the run's lookups together stay within one drain batch (16), so a run makes at most 16 WorkOS lookups and never queues more backfill rows than one drain claim takes. The drain sends a row in the same run or a later one. The first event creates the version row, so the backfill skips that organization afterwards. Unset or `off` does nothing.
+
+The run reports `ssoBackfill: { pending, enqueued, skipped }`. Turn the backfill off once runs report `pending: 0` and `enqueued: 0`. A remaining `skipped` count means some organizations need their domain verified in WorkOS, or their `sso_domain` cleared, before UTS can serve their SSO. A domain verified while the backfill is on is picked up by a later run; otherwise the organization's next SSO change in Web syncs it.
+
+Organizations without an `sso_domain` (optional SSO) are not backfilled. UTS starts SSO only from a verified domain, and Web sends no domain for them, so a sync would not let their members sign in. Their next SSO change syncs them as before.
+
 ## Release gates
 
 1. Verify Web lifecycle writes reach the UTS authority receiver, including deletion, block/unblock, email, membership and SSO changes and method removals. Verify stale and deletion races in isolation. A one-time import alone does not keep these methods or authority changes in sync.

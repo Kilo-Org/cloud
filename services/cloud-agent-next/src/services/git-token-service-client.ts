@@ -1,6 +1,7 @@
 import { logger } from '../logger.js';
 import {
   githubBrokerRejectionProvenanceSchema,
+  type GITHUB_INSTALLATION_TOKEN_REJECTED,
   type GitHubBrokerRejectionProvenance,
   githubRepositoryAuthorizationResultSchema,
   type GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
@@ -220,9 +221,13 @@ type IssueCloudAgentGitHubSessionCapabilityParams = {
   repositoryId?: number;
 };
 
+type IssueGitHubSessionCapabilityError =
+  | ResolveGitHubTokenError
+  | { reason: typeof GITHUB_INSTALLATION_TOKEN_REJECTED; message: string };
+
 type IssueCloudAgentGitHubSessionCapabilityResult =
   | { success: true; value: ResolvedCloudAgentGitHubCapability }
-  | { success: false; error: ResolveGitHubTokenError };
+  | { success: false; error: IssueGitHubSessionCapabilityError };
 
 type CloudAgentGitHubAuthResult =
   | { success: true; value: ResolvedCloudAgentGitHubAuth }

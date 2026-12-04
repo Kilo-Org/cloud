@@ -67,6 +67,21 @@ describe('SCM failures survive issuance and build authorization', () => {
     );
   });
 
+  it('keeps a bounded installation-token denial retryable', async () => {
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        issueGitHubSessionCapability: async () => ({
+          success: false as const,
+          reason: 'github_installation_token_rejected',
+        }),
+      } as unknown as GitTokenService,
+    };
+    await expect(
+      refreshScmCapability(env, grant, github, 'allocation-binding', 1000)
+    ).rejects.toMatchObject({ kind: 'transient' });
+    expect(scmFailureKind('github', 'github_installation_token_rejected')).toBe('transient');
+  });
+
   it.each([
     ['no_matching_integration', 'denied'],
     ['token_refresh_failed', 'transient'],

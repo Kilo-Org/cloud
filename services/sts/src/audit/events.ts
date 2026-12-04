@@ -14,6 +14,7 @@ import type { GithubRun } from '../identity/verify';
 import type {
   BundleDenial,
   DeployTokenDenial,
+  GithubAppTokenDenial,
   LeaseDenial,
   MigrationAttestDenial,
   TokenDenial,
@@ -1062,6 +1063,136 @@ export function deployTokenScriptCheckFailedEvent(input: {
         attempts: input.attempts,
         reason: input.reason.slice(0, 256),
         ...runAttributes(caller.run),
+      },
+    },
+  });
+}
+
+/** Who asked for a GitHub App installation token: a verified GitHub job of a policy workload. */
+export type GithubAppTokenAuditCaller = LeaseAuditCaller & { run: GithubRun };
+
+/**
+ * One GitHub App installation token STS handed to its caller: the installation, the exact
+ * repositories and permissions the token carries, and its expiry. Never the token value, the App
+ * JWT or the App private key.
+ */
+export function githubAppTokenMintedEvent(input: {
+  environment: StsEnvironment;
+  caller: GithubAppTokenAuditCaller;
+  installation: string;
+  repositories: string[];
+  permissions: Record<string, string>;
+  expiresAt: number;
+}): AuditEvent {
+  const { caller } = input;
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.github_app_token.minted',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.create,
+      outcome: 'success',
+      actor: { kind: 'workload', id: caller.workload },
+      attributes: {
+        workload: caller.workload,
+        environment: input.environment,
+        identity: caller.identity,
+        channel: caller.channel,
+        provider: 'github-app',
+        installation: input.installation,
+        repositories: [...input.repositories],
+        permissions: Object.entries(input.permissions)
+          .map(([name, level]) => `${name}:${level}`)
+          .sort(),
+        expiresAt: new Date(input.expiresAt).toISOString(),
+        ...runAttributes(caller.run),
+      },
+    },
+  });
+}
+
+/**
+ * A mint that returned no token: GitHub refused the request (`refused`; `httpStatus` says how) or
+ * its answer could not be verified against what was asked (`invalid_response`, `problem`). The
+ * token, if one exists, is never handed over.
+ */
+export function githubAppTokenMintFailedEvent(input: {
+  environment: StsEnvironment;
+  caller: GithubAppTokenAuditCaller;
+  installation: string;
+  outcome: 'refused' | 'invalid_response' | 'late';
+  httpStatus: number | null;
+  problem: string | null;
+}): AuditEvent {
+  const { caller } = input;
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.github_app_token.mint_failed',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.create,
+      outcome: 'failure',
+      outcomeDetail: input.outcome,
+      actor: { kind: 'workload', id: caller.workload },
+      attributes: {
+        workload: caller.workload,
+        environment: input.environment,
+        identity: caller.identity,
+        channel: caller.channel,
+        provider: 'github-app',
+        installation: input.installation,
+        outcome: input.outcome,
+        ...(input.httpStatus === null ? {} : { httpStatus: input.httpStatus }),
+        ...(input.problem === null ? {} : { problem: input.problem.slice(0, 256) }),
+        ...runAttributes(caller.run),
+      },
+    },
+  });
+}
+
+/** `count` identical refused GitHub App token requests in the minute starting at `windowStart`. */
+export function githubAppTokenDeniedEvent(input: {
+  environment: StsEnvironment;
+  denial: GithubAppTokenDenial;
+  count: number;
+  windowStart: string;
+  overflow: boolean;
+}): AuditEvent {
+  const { denial } = input;
+  const claims = Object.keys(denial.claims)
+    .sort()
+    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.github_app_token.denied',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.create,
+      outcome: 'denied',
+      outcomeDetail: denial.reason,
+      actor: { kind: 'service', id: denial.actor },
+      attributes: {
+        environment: input.environment,
+        channel: denial.channel,
+        reason: denial.reason,
+        workload: denial.actor,
+        provider: 'github-app',
+        count: input.count,
+        windowStart: input.windowStart,
+        overflow: input.overflow,
+        claims,
       },
     },
   });

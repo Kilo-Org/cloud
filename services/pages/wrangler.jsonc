@@ -68,6 +68,18 @@
   ],
   // Images and other files people add to a Page.
   "r2_buckets": [{ "binding": "PAGES_ASSETS", "bucket_name": "pages-dev-assets" }],
+  // STS serves the session keyring and the sign-in exchange secret over the account-internal
+  // binding. `props.caller` is what STS authorizes on and must equal this Worker's top-level
+  // name; services/sts/policy/pages-dev.yaml grants `NOTEBOOK_CLOUD_APP_SESSION_KEYS` and
+  // `PAGES_KILO_EXCHANGE_SECRET`. The two Slack secrets stay Worker secrets (Exception #2).
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "pages-dev" },
+    },
+  ],
   "vars": {
     "NOTEBOOK_CLOUD_PUBLIC_ORIGIN": "https://pages-dev.kiloapps.io",
     "NOTEBOOK_CLOUD_ANACONDA_API_KEY_USERINFO_URL": "https://anaconda.com/api/auth/sessions/whoami",

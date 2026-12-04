@@ -82,28 +82,35 @@ describe('POST /api/pages-auth/organization-members', () => {
     jest.clearAllMocks();
     rateLimitTest.resetReportThrottle();
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
-    setMemberSearch('true');
+    setMemberSearch(undefined);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test.each([undefined, '', 'false', 'TRUE', '1'])(
-    'answers 404 to every call while the setting is %j',
+  test('answers 404 to every call while the setting is "false"', async () => {
+    setMemberSearch('false');
+
+    for (const [body, secret] of [
+      [await searchBody(), DEV_SECRET],
+      [await searchBody(), null],
+      ['not json', DEV_SECRET],
+    ] as const) {
+      const response = await call(body, secret);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  test.each([undefined, '', 'true', 'FALSE', '0'])(
+    'stays enabled when the setting is %j',
     async value => {
       setMemberSearch(value);
 
-      for (const [body, secret] of [
-        [await searchBody(), DEV_SECRET],
-        [await searchBody(), null],
-        ['not json', DEV_SECRET],
-      ] as const) {
-        const response = await call(body, secret);
-        expect(response.status).toBe(404);
-        expect(await response.json()).toEqual({ error: 'not_found' });
-      }
-      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+      const response = await call(await searchBody());
+      expect(response.status).toBe(200);
     }
   );
 

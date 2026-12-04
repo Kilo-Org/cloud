@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import type { OrganizationAuthorityHoldRequest } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  type OrganizationAuthorityHoldRequest,
+} from '@kilocode/uts-contracts';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSsoAuthority } from '../../src/subjects/authority';
+import { selectedOrganizationMobileCurrent } from '../../src/subjects/selected-organization';
 import { selectedOrgSsoIsCurrent } from '../../src/subjects/selected-sso';
 import { applyOrganizationAuthorityHold } from '../../src/subjects/sso-hold';
 import { lockOrganizationDomains, syncSsoOrganization, syncSsoRows } from '../../src/subjects/sso-sync';
-import { TestDatabase, insertAccount, renewWebReadiness } from './harness';
+import { TestDatabase, insertAccount, insertDeviceSession, renewWebReadiness } from './harness';
 
 const orgId = randomUUID();
 const newOrgId = randomUUID();
@@ -199,6 +204,65 @@ it('matches selected-SSO activation, advisory conflict, and row-lock refusal', a
     expect(await legacyCurrent()).toBe(false);
     expect(await tsCurrent()).toBe(false);
   } finally {
+    await db.drop();
+  }
+});
+
+it('matches mobile current against active, row-locked and removed membership', async () => {
+  const db = await TestDatabase.create();
+  const cleanup: Promise<unknown>[] = [];
+  try {
+    const owner = await db.connectAsOwner();
+    const legacy = await db.connect('uts_app_b');
+    // The session lane supplies these lifecycle UPDATE grants at integration.
+    await owner.query('grant update(status) on uts.refresh_grants, uts.device_sessions to uts_app');
+    const subject = await insertAccount(owner);
+    const device = await insertDeviceSession(owner, subject, 'mobile');
+    await owner.query(
+      `insert into uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       values ($1, 'conn_mobile', 'org_mobile')`, [orgId]
+    );
+    await owner.query(
+      `insert into uts.org_memberships (org_id, account_id, role, event_version) values ($1, $2, 'member', 1)`,
+      [orgId, subject]
+    );
+    const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
+    const grantId = randomUUID();
+    await owner.query(
+      `insert into uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+        token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at,
+        selected_sso_connection, selected_sso_organization, selected_sso_activation)
+       select $1, $2, $3, $4, 'mobile', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'),
+         array[$5::text], $6, now()+interval '1 hour', now()+interval '1 day',
+         workos_connection_id, workos_organization_id, selected_sso_activation
+       from uts.sso_connections where org_id = $6`,
+      [grantId, subject, device, KILO_MOBILE_CLIENT_ID, scope, orgId]
+    );
+    const readCurrent = selectedOrganizationMobileCurrent(
+      { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
+      { waitUntil: promise => { cleanup.push(promise); } }
+    );
+    if (!readCurrent) throw new Error('Loopback identity store binding not ready');
+    const request = { grantId, subject, clientId: KILO_MOBILE_CLIENT_ID, scope, organizationId: orgId };
+    const legacyCurrent = async () => (await legacy.query<{ current: boolean }>(
+      'select uts.selected_org_mobile_grant_is_current($1,$2,$3,$4,$5) as current',
+      [subject, grantId, KILO_MOBILE_CLIENT_ID, orgId, scope]
+    )).rows[0];
+    expect(await legacyCurrent()).toEqual({ current: true });
+    expect(await readCurrent(request)).toEqual({ current: true });
+    await owner.query('begin');
+    await owner.query('select 1 from uts.refresh_grants where id = $1 for update', [grantId]);
+    await expect(legacyCurrent()).rejects.toMatchObject({ code: '55P03' });
+    await expect(readCurrent(request)).rejects.toMatchObject({ sqlState: '55P03' });
+    await owner.query('rollback');
+    await owner.query(
+      `select * from uts.sync_org_membership($1,$2,$3,$4,null,$5,$6,$7)`,
+      [input.environment, randomUUID(), subject, orgId, input.actor, input.workload, 2]
+    );
+    expect(await legacyCurrent()).toEqual({ current: false });
+    expect(await readCurrent(request)).toEqual({ current: false });
+  } finally {
+    await Promise.all(cleanup);
     await db.drop();
   }
 });

@@ -6,14 +6,11 @@ import type { Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { selectedOrgSsoIsCurrent } from './selected-sso';
 
-export function selectedOrganizationMobileCurrent(env: Env, ctx: WaitUntil) {
+export function selectedOrganizationMobileCurrent(env: Pick<Env, 'IDENTITY_STORE'>, ctx: WaitUntil) {
   const binding = identityStoreBinding(env);
   if (binding.kind !== 'ready') return undefined;
   return async (request: SelectedOrganizationMobileCurrentRequest) => {
     const { subject, grantId, clientId, organizationId, scope } = request;
-    if (clientId !== 'kilo-mobile' || scope !== 'kilo-api:cloud-agent.pending-interactions.read') {
-      return { current: false };
-    }
     return withIdentityStore(binding.connectionString, ctx, store =>
       store.transaction(async tx => {
         const [source] = await tx

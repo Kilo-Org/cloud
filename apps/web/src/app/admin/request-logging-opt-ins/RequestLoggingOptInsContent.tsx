@@ -35,6 +35,7 @@ export default function RequestLoggingOptInsContent() {
   const [targetId, setTargetId] = useState('');
   const [scope, setScope] = useState<'all' | 'errors_only'>('all');
   const [reason, setReason] = useState('');
+  const [startsAt, setStartsAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const now = useNowTicker(10_000);
@@ -44,14 +45,21 @@ export default function RequestLoggingOptInsContent() {
     optIns?.filter(entry => !entry.expires_at || new Date(entry.expires_at).getTime() > now)
       .length ?? 0;
   const isAtLimit = activeOptInCount >= 10;
+  const isStartAfterEnd =
+    startsAt !== '' && expiresAt !== '' && new Date(startsAt) >= new Date(expiresAt);
 
   const invalidateList = () => queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   const createMutation = useMutation(
     trpc.admin.requestLoggingOptIns.create.mutationOptions({
-      onSuccess: () => {
-        toast.success('Request logging enabled');
+      onSuccess: entry => {
+        toast.success(
+          entry.starts_at && Date.parse(entry.starts_at) > Date.now()
+            ? 'Request logging scheduled'
+            : 'Request logging enabled'
+        );
         setTargetId('');
         setReason('');
+        setStartsAt('');
         setExpiresAt('');
         void invalidateList();
       },
@@ -72,7 +80,7 @@ export default function RequestLoggingOptInsContent() {
 
   function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isLoading || isAtLimit || createMutation.isPending) {
+    if (isLoading || isAtLimit || isStartAfterEnd || createMutation.isPending) {
       return;
     }
     createMutation.mutate({
@@ -80,6 +88,7 @@ export default function RequestLoggingOptInsContent() {
       target_id: targetId,
       reason,
       errors_only: scope === 'errors_only',
+      starts_at: startsAt ? new Date(startsAt).toISOString() : undefined,
       expires_at: expiresAt ? new Date(expiresAt).toISOString() : undefined,
     });
   }
@@ -158,6 +167,27 @@ export default function RequestLoggingOptInsContent() {
               />
             </div>
             <div className="grid gap-2">
+              <Label htmlFor="starts-at">Start date (optional, local time)</Label>
+              <Input
+                id="starts-at"
+                type="datetime-local"
+                value={startsAt}
+                onChange={event => setStartsAt(event.target.value)}
+                aria-describedby="starts-at-help"
+                aria-invalid={isStartAfterEnd}
+              />
+              <p
+                id="starts-at-help"
+                className={
+                  isStartAfterEnd ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
+                }
+              >
+                {isStartAfterEnd
+                  ? 'Start date must be before the end date.'
+                  : 'Leave blank to start immediately.'}
+              </p>
+            </div>
+            <div className="grid gap-2">
               <Label htmlFor="expires-at">End date (optional, local time)</Label>
               <Input
                 id="expires-at"
@@ -175,6 +205,7 @@ export default function RequestLoggingOptInsContent() {
               disabled={
                 isLoading ||
                 isAtLimit ||
+                isStartAfterEnd ||
                 createMutation.isPending ||
                 !targetId.trim() ||
                 !reason.trim()
@@ -185,10 +216,12 @@ export default function RequestLoggingOptInsContent() {
             </Button>
           </form>
           <p id="opt-in-limit" className="text-muted-foreground mt-4 text-sm" role="status">
-            {isLoading ? 'Loading active opt-ins…' : `${activeOptInCount} of 10 active opt-ins.`}{' '}
+            {isLoading
+              ? 'Loading opt-ins…'
+              : `${activeOptInCount} of 10 active or scheduled opt-ins.`}{' '}
             {isAtLimit
-              ? 'Delete an active opt-in or wait for one to expire to enable logging.'
-              : 'Expired opt-ins do not count toward this limit.'}
+              ? 'Delete an active or scheduled opt-in, or wait for one to expire, to enable logging.'
+              : 'Scheduled opt-ins count toward this limit; expired opt-ins do not.'}
           </p>
           {isOverCapacity && (
             <p className="text-destructive mt-2 text-sm" role="status">
@@ -218,6 +251,7 @@ export default function RequestLoggingOptInsContent() {
                 <TableHead>Reason</TableHead>
                 <TableHead>Added by</TableHead>
                 <TableHead>Added</TableHead>
+                <TableHead>Starts (local time)</TableHead>
                 <TableHead>Expires (local time)</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
@@ -225,14 +259,14 @@ export default function RequestLoggingOptInsContent() {
             <TableBody>
               {isLoading && (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-muted-foreground">
+                  <TableCell colSpan={9} className="text-muted-foreground">
                     Loading opt-ins…
                   </TableCell>
                 </TableRow>
               )}
               {!isLoading && optIns?.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-muted-foreground">
+                  <TableCell colSpan={9} className="text-muted-foreground">
                     No request logging opt-ins.
                   </TableCell>
                 </TableRow>
@@ -252,6 +286,9 @@ export default function RequestLoggingOptInsContent() {
                   <TableCell>{entry.added_by_email}</TableCell>
                   <TableCell className="whitespace-nowrap">
                     {new Date(entry.added_at).toLocaleString()}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {entry.starts_at ? new Date(entry.starts_at).toLocaleString() : 'Immediately'}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
                     {entry.expires_at

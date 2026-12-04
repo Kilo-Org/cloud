@@ -251,15 +251,9 @@ async function resolve(
       where: exactKey(input),
       columns: { kilo_user_id: true },
     });
-    if (
-      (!method || input.provider === 'linkedin') &&
-      input.provider !== 'workos' &&
-      input.emailHint
-    ) {
-      if (method || (await collisionOutcome(input.emailHint)).outcome === 'email_in_use')
-        return emailInUse;
+    if (!method && input.provider !== 'workos' && input.emailHint) {
+      if ((await collisionOutcome(input.emailHint)).outcome === 'email_in_use') return emailInUse;
     }
-    if (input.provider === 'linkedin' && method) return refused;
     id = method?.kilo_user_id;
     if (id === undefined && input.provider === 'workos') {
       const provisioned = await provisionWorkos(input, environment);

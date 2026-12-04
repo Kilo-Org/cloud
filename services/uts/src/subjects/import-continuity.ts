@@ -59,7 +59,8 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
   // One client is one subject namespace, the strongest evidence. GitLab needs its REST ID basis.
   if (basis === 'same_registration')
     return provider !== 'gitlab' && legacy.clientId === uts.clientId;
-  if (provider === 'anthropic') return false;
+  // Claude and LinkedIn subjects are per client, so only the same client carries one.
+  if (provider === 'anthropic' || provider === 'linkedin') return false;
   const expected = provider === 'gitlab' ? 'gitlab_rest_id_equals_oidc_sub' : 'public_oidc_subject';
   return basis === expected && legacy.clientId !== uts.clientId;
 }

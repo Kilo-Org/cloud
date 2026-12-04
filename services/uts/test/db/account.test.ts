@@ -4,7 +4,8 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { type AccountStore, identityStoreAccount } from '../../src/account/store';
+import { createBotKey, createPat } from '../../src/account/credential-writes';
+import { type AccountStore, type CreatePatInput, identityStoreAccount } from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, hexOfHash, lastFour } from '../../src/pat/format';
@@ -368,24 +369,71 @@ describe('PAT create', () => {
     expect((await account.createPat(patInput(holder).input)).outcome).toBe('created');
   });
 
-  it('puts two concurrent creates in order, so the 100th and 101st cannot both pass', async () => {
+  it.each([
+    ['legacy', 'legacy'],
+    ['legacy', 'drizzle'],
+    ['drizzle', 'legacy'],
+    ['drizzle', 'drizzle'],
+  ])('serializes the final PAT slot with %s and %s writers', async (winner, waiter) => {
     const holder = await session();
     await insertPats(holder, 99, 'live');
     const first = await db.connect('uts_app_a');
     const second = await secondConnection();
-    await first.query('BEGIN');
-    try {
-      const created = await identityStoreAccount(new IdentityStore(first)).createPat(
-        patInput(holder).input
+    const input = patInput(holder).input;
+    const old = async (client: pg.Client, input: CreatePatInput) => {
+      const { rows } = await client.query<{ outcome: string }>(
+        'SELECT outcome FROM uts.create_pat($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [input.environment, input.accountId, input.grantId, input.name, input.tokenHash,
+          input.lastFour, input.scope, input.orgId, input.lifetimeDays],
       );
-      expect(created.outcome).toBe('created');
-      const racing = second.account.createPat(patInput(holder).input);
+      return rows[0];
+    };
+    const startRace = async () => {
+      const contender = patInput(holder).input;
+      const result = waiter === 'legacy' ? old(second.client, contender) : second.account.createPat(contender);
       await waitUntilBlocked(second.pid);
-      await first.query('COMMIT');
-      expect((await racing).outcome).toBe('limit_reached');
-    } finally {
-      await first.query('ROLLBACK');
+      return { result };
+    };
+    if (winner === 'legacy') {
+      await first.query('BEGIN');
+      try {
+        expect((await old(first, input)).outcome).toBe('created');
+        const { result } = await startRace();
+        await first.query('COMMIT');
+        expect((await result).outcome).toBe('limit_reached');
+      } finally {
+        await first.query('ROLLBACK');
+      }
+    } else {
+      const { result } = await new IdentityStore(first).transaction(async tx => {
+        expect((await createPat(tx, input)).outcome).toBe('created');
+        return startRace();
+      });
+      expect((await result).outcome).toBe('limit_reached');
     }
+    const { rows } = await owner.query<{ count: number }>(
+      'SELECT count(*)::int FROM uts.personal_access_tokens WHERE account_id = $1 AND status = $2',
+      [holder.accountId, 'active'],
+    );
+    expect(rows[0]?.count).toBe(100);
+  });
+
+  it('rolls back a direct revocation without its audit and feed effects', async () => {
+    const holder = await session();
+    const { result, token } = await createdPat(holder);
+    const failure = await sqlStateOf(() => app.query(
+      `UPDATE uts.personal_access_tokens
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1 AND account_id = $2`,
+      [result.id, holder.accountId],
+    ));
+    expect(failure).toBe('23514');
+    expect(await lookupPat(new IdentityStore(patLogin), sha256(token))).not.toBeNull();
+    const { rows } = await owner.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM uts.revocations WHERE kind = 'pat' AND subject_id = $1)`,
+      [result.id],
+    );
+    expect(rows[0]?.exists).toBe(false);
   });
 
   it('lets an account create 20 PATs an hour; revoked and expired ones count', async () => {
@@ -633,19 +681,13 @@ describe('org bot keys', () => {
     await insertBotKeys(admin, orgId, 99);
     const first = await db.connect('uts_app_a');
     const second = await secondConnection();
-    await first.query('BEGIN');
-    try {
-      const created = await identityStoreAccount(new IdentityStore(first)).createBotKey(
-        botKeyInput(admin, orgId).input
-      );
-      expect(created.outcome).toBe('created');
-      const racing = second.account.createBotKey(botKeyInput(admin, orgId).input);
+    const racing = await new IdentityStore(first).transaction(async tx => {
+      expect((await createBotKey(tx, botKeyInput(admin, orgId).input)).outcome).toBe('created');
+      const result = second.account.createBotKey(botKeyInput(admin, orgId).input);
       await waitUntilBlocked(second.pid);
-      await first.query('COMMIT');
-      expect((await racing).outcome).toBe('limit_reached');
-    } finally {
-      await first.query('ROLLBACK');
-    }
+      return { result };
+    });
+    expect((await racing.result).outcome).toBe('limit_reached');
   });
 
   it('lists the live keys for an admin only, and revokes with a feed entry', async () => {
@@ -862,53 +904,38 @@ describe('member removal', () => {
     const { orgId, member } = await organization();
     const creator = await db.connect('uts_app_a');
     const remover = await secondConnection();
-    await creator.query('BEGIN');
-    try {
-      const { token, input } = patInput(member, { orgId });
-      const created = await identityStoreAccount(new IdentityStore(creator)).createPat(input);
-      expect(created.outcome).toBe('created');
+    const { token, input } = patInput(member, { orgId });
+    const { removal } = await new IdentityStore(creator).transaction(async tx => {
+      expect((await createPat(tx, input)).outcome).toBe('created');
       const removal = remover.client.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
-        environment,
-        orgId,
-        member.accountId,
+        environment, orgId, member.accountId,
       ]);
       await waitUntilBlocked(remover.pid);
-      await creator.query('COMMIT');
-      expect((await removal).rows).toEqual([
-        { outcome: 'removed', flagged_keys: 0, revoked_pats: 1, revoked_grants: 0 },
-      ]);
-      expect(await lookupPat(new IdentityStore(patLogin), sha256(token))).toBeNull();
-    } finally {
-      await creator.query('ROLLBACK');
-    }
+      return { removal };
+    });
+    expect((await removal).rows).toEqual([
+      { outcome: 'removed', flagged_keys: 0, revoked_pats: 1, revoked_grants: 0 },
+    ]);
+    expect(await lookupPat(new IdentityStore(patLogin), sha256(token))).toBeNull();
   });
 
   it('flags a bot key whose create was still open when its creator was removed', async () => {
     const { orgId, admin } = await organization();
     const creator = await db.connect('uts_app_a');
     const remover = await secondConnection();
-    await creator.query('BEGIN');
-    try {
-      const { input } = botKeyInput(admin, orgId);
-      const created = await identityStoreAccount(new IdentityStore(creator)).createBotKey(input);
-      expect(created.outcome).toBe('created');
+    const { removal } = await new IdentityStore(creator).transaction(async tx => {
+      expect((await createBotKey(tx, botKeyInput(admin, orgId).input)).outcome).toBe('created');
       const removal = remover.client.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
-        environment,
-        orgId,
-        admin.accountId,
+        environment, orgId, admin.accountId,
       ]);
       await waitUntilBlocked(remover.pid);
-      await creator.query('COMMIT');
-      expect((await removal).rows).toEqual([
-        { outcome: 'removed', flagged_keys: 1, revoked_pats: 0, revoked_grants: 0 },
-      ]);
-      const key = await owner.query('SELECT status FROM uts.org_bot_keys WHERE org_id = $1', [
-        orgId,
-      ]);
-      expect(key.rows).toEqual([{ status: 'flagged' }]);
-    } finally {
-      await creator.query('ROLLBACK');
-    }
+      return { removal };
+    });
+    expect((await removal).rows).toEqual([
+      { outcome: 'removed', flagged_keys: 1, revoked_pats: 0, revoked_grants: 0 },
+    ]);
+    const key = await owner.query('SELECT status FROM uts.org_bot_keys WHERE org_id = $1', [orgId]);
+    expect(key.rows).toEqual([{ status: 'flagged' }]);
   });
 
   it('refuses a create that waited for a removal of the same member', async () => {

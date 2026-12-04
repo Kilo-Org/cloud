@@ -1,9 +1,10 @@
-import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
+import type { BrowserInheritedMembership, UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
 import type { Minted } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { mintBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
 
 /**
@@ -69,7 +70,12 @@ export type IssueTicketResult =
   | { outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' };
 
 /** `orgId`: the organization the token binds to, or null for none. */
-export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
+export type MintInput = HandleInput & {
+  scope: string;
+  stepUp: boolean;
+  orgId: string | null;
+  inheritedMembership?: BrowserInheritedMembership;
+};
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
   | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
@@ -181,21 +187,6 @@ const ReadRowSchema = z.discriminatedUnion('outcome', [
 const IssueTicketRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('issued'), ticket_expires_at: z.date() }),
   failure(['invalid_session', 'org_denied', 'assertion_replay']),
-]);
-
-const MintRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    subject_id: z.string().min(1).max(255),
-    web_session_id: z.uuid(),
-    session_deadline: z.date(),
-    signed_in_at: z.date(),
-    sign_in_methods: z.array(z.string()).min(1),
-    ...TokenColumns,
-    bound_org_id: z.uuid().nullable(),
-    org_role: z.enum(ORG_ROLES).nullable(),
-  }),
-  failure(['invalid_session', 'org_denied', 'step_up_required', 'assertion_replay']),
 ]);
 
 const EndRowSchema = z.discriminatedUnion('outcome', [
@@ -329,25 +320,7 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
     },
 
     async mint(input) {
-      const row = await one(
-        'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)',
-        [...handleValues(input), input.scope, input.stepUp, input.orgId],
-        MintRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return {
-        outcome: 'issued',
-        sessionId: row.web_session_id,
-        sessionDeadline: row.session_deadline,
-        mintTime: row.mint_time,
-        subjectId: row.subject_id,
-        orgId: row.bound_org_id,
-        orgRole: row.org_role,
-        authTime: row.signed_in_at,
-        amr: row.sign_in_methods,
-        tokenIds: row.token_ids,
-        scopes: row.token_scopes,
-      };
+      return store.transaction(tx => mintBrowserToken(tx, input));
     },
 
     async end(input) {

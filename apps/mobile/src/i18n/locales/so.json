@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Diyaarinta deegaanka wuu waqtigii ka baxay",
       "errorWorkspaceSetupFailed": "Dejinta hawlwadeenka way fashilantay",
       "errorCredentialUpgradeRequired": "Kulankani wuu ka maqan yahay cusboonaysiin aqalsiis loo baahan yahay. Bilow kulankale si aad u sii wadato.",
+      "errorGithubInstallationTokenRejected": "GitHub ma soo saarin aqalsiis loogu talagalay maktabadda. Waqti yar ka dib mar kale isku day.",
       "errorAgentUnavailable": "Agent-ku ma la heli karo",
       "errorBillingBlocked": "Lacag bixinta sandbox-ka waxay u baahan tahay kredito dheeraad ah",
       "errorBillingUnavailable": "Lacag bixinta sandbox-ka ama hubinta awoodda waa la heli waayay. Waqti yar ka dib mar kale isku day.",

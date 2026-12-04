@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "የአካባቢ ዝግጅት ጊዜው አልፎበታል",
       "errorWorkspaceSetupFailed": "የሥራ አካባቢ ማዋቀር አልተሳካም",
       "errorCredentialUpgradeRequired": "ይህ ክፍለ-ጊዜ የሚያስፈልገውን የማረጋገጫ ማሻሻያ አይዟል። ለመቀጠል አዲስ ክፍለ-ጊዜ ይጀምሩ።",
+      "errorGithubInstallationTokenRejected": "GitHub ለማከማቻው የማረጋገጫ መረጃ አልሰጠም። በቅርቡ እንደገና ይሞክሩ።",
       "errorAgentUnavailable": "ኤጀንቱ አልተገኘም",
       "errorBillingBlocked": "የSandbox ክፍያ ተጨማሪ ክሬዲት ይፈልጋል",
       "errorBillingUnavailable": "የSandbox ክፍያ ወይም የአቅም ማረጋገጥ አይገኝም። በቅርቡ እንደገና ይሞክሩ።",

@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "કાર્યપરિસરની તૈયારી ટાઇમ આઉટ થઈ",
       "errorWorkspaceSetupFailed": "વર્કસ્પેસ સેટઅપ નિષ્ફળ ગયું",
       "errorCredentialUpgradeRequired": "આ સેશનમાં જરૂરી ક્રેડેન્શિયલ અપગ્રેડ ખૂટે છે. ચાલુ રાખવા માટે નવો સેશન શરૂ કરો.",
+      "errorGithubInstallationTokenRejected": "GitHub એ રિપોઝિટરી માટે ક્રેડેન્શિયલ આપ્યું નથી. થોડીવારમાં ફરી પ્રયાસ કરો.",
       "errorAgentUnavailable": "એજન્ટ અનુપલબ્ધ થઈ ગયું",
       "errorBillingBlocked": "સેન્ડબોક્સ બિલિંગ માટે વધારાના ક્રેડિટ જરૂરી છે",
       "errorBillingUnavailable": "સેન્ડબોક્સ બિલિંગ અથવા ક્ષમતા ચકાસણી અનુપલબ્ધ છે. થોડીવારમાં ફરી પ્રયાસ કરો.",

@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "A környezet előkészítése időtúllépés miatt megszakadt",
       "errorWorkspaceSetupFailed": "A munkaterület beállítása meghiúsult",
       "errorCredentialUpgradeRequired": "Ehhez a munkamenethez hiányzik egy szükséges hitelesítőadat-frissítés. A folytatáshoz indíts új munkamenetet.",
+      "errorGithubInstallationTokenRejected": "A GitHub nem adott ki hitelesítő adatot a repóhoz. Próbáld újra hamarosan.",
       "errorAgentUnavailable": "Az agent elérhetetlenné vált",
       "errorBillingBlocked": "A homokozó számlázása további krediteket igényel",
       "errorBillingUnavailable": "A homokozó számlázási vagy kapacitásellenőrzése nem érhető el. Próbáld újra hamarosan.",

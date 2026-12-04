@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "പ്രവർത്തനാന്തരീക്ഷ തയ്യാറെടുപ്പ് കാലഹരണപ്പെട്ടു",
       "errorWorkspaceSetupFailed": "വർക്ക്സ്പേസ് സജ്ജീകരണം പരാജയപ്പെട്ടു",
       "errorCredentialUpgradeRequired": "ഈ സെഷന് ആവശ്യമായ ക്രെഡൻഷ്യൽ അപ്ഗ്രേഡ് ലഭ്യമല്ല. തുടരാൻ പുതിയ സെഷൻ ആരംഭിക്കുക.",
+      "errorGithubInstallationTokenRejected": "GitHub റിപ്പോസിറ്ററിക്കായി ക്രെഡൻഷ്യൽ നൽകിയില്ല. അല്പം കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക.",
       "errorAgentUnavailable": "ഏജന്റ് ലഭ്യമല്ലാതായി",
       "errorBillingBlocked": "സാൻഡ്ബോക്സ് ബില്ലിംഗിന് അധിക ക്രെഡിറ്റുകൾ ആവശ്യമുണ്ട്",
       "errorBillingUnavailable": "സാൻഡ്ബോക്സ് ബില്ലിംഗ് അല്ലെങ്കിൽ ശേഷി പരിശോധന ലഭ്യമല്ല. അല്പം കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക.",

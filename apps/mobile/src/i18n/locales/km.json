@@ -2690,6 +2690,7 @@
       "errorPreparationTimeout": "ការរៀបចំបរិស្ថានដំណើរការបានហួសពេលកំណត់",
       "errorWorkspaceSetupFailed": "ការរៀបចំ Workspace បានបរាជ័យ",
       "errorCredentialUpgradeRequired": "សម័យកាលនេះបាត់បង់ការធ្វើបច្ចុប្បន្នភាពព័ត៌មានសម្ងាត់ដែលត្រូវការ។ សូមចាប់ផ្តើមសម័យកាលថ្មីដើម្បីបន្ត។",
+      "errorGithubInstallationTokenRejected": "GitHub មិនបានចេញព័ត៌មានសម្ងាត់សម្រាប់ Repository ទេ។ សូមព្យាយាមម្តងទៀតក្នុងពេលខាងមុខឆាប់ៗ។",
       "errorAgentUnavailable": "Agent ក្លាយជាមិនអាចប្រើបានទេ",
       "errorBillingBlocked": "ការទូទាត់ Sandbox ត្រូវការឥណទានបន្ថែម",
       "errorBillingUnavailable": "ការទូទាត់ Sandbox ឬការផ្ទៀងផ្ទាត់សមត្ថភាពមិនអាចប្រើបានទេ។ សូមព្យាយាមម្តងទៀតក្នុងពេលខាងមុខឆាប់ៗ។",

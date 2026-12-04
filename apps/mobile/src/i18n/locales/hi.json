@@ -2132,6 +2132,7 @@
       "errorPreparationTimeout": "एनवायरनमेंट की तैयारी का समय समाप्त हो गया",
       "errorWorkspaceSetupFailed": "वर्कस्पेस सेटअप विफल रहा",
       "errorCredentialUpgradeRequired": "इस सत्र में एक ज़रूरी क्रेडेंशियल अपग्रेड गायब है। जारी रखने के लिए नया सत्र शुरू करें।",
+      "errorGithubInstallationTokenRejected": "GitHub ने रिपॉज़िटरी के लिए क्रेडेंशियल जारी नहीं किया। थोड़ी देर में फिर से कोशिश करें।",
       "errorAgentUnavailable": "एजेंट अनुपलब्ध हो गया",
       "errorBillingBlocked": "सैंडबॉक्स बिलिंग के लिए अतिरिक्त क्रेडिट चाहिए",
       "errorBillingUnavailable": "सैंडबॉक्स बिलिंग या क्षमता सत्यापन अनुपलब्ध है। थोड़ी देर में फिर से कोशिश करें।",

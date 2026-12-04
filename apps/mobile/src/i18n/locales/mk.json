@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Времето за подготовка на околината истече",
       "errorWorkspaceSetupFailed": "Поставувањето на работниот простор не успеа",
       "errorCredentialUpgradeRequired": "Оваа сесија нема потребна надградба на креденцијалот. Започнете нова сесија за да продолжите.",
+      "errorGithubInstallationTokenRejected": "GitHub не издаде креденцијал за складиштето. Обидете се повторно наскоро.",
       "errorAgentUnavailable": "Агентот е недостапен",
       "errorBillingBlocked": "Наплаќањето за sandbox бара дополнителни кредити",
       "errorBillingUnavailable": "Проверката на наплаќање или капацитет за sandbox е недостапна. Обидете се повторно наскоро.",

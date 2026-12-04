@@ -2203,6 +2203,7 @@
       "errorPreparationTimeout": "הכנת הסביבה חרגה מהזמן המוקצב",
       "errorWorkspaceSetupFailed": "הגדרת סביבת העבודה נכשלה",
       "errorCredentialUpgradeRequired": "חסר להפעלה זו שדרוג אישור נדרש. התחל הפעלה חדשה כדי להמשיך.",
+      "errorGithubInstallationTokenRejected": "GitHub לא הנפיק אישור עבור המאגר. נסה שוב בקרוב.",
       "errorAgentUnavailable": "הסוכן אינו זמין יותר",
       "errorBillingBlocked": "חיוב ארגז החול דורש קרדיטים נוספים",
       "errorBillingUnavailable": "אימות חיוב או קיבולת של ארגז החול אינו זמין. נסה שוב בקרוב.",

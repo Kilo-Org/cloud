@@ -2230,6 +2230,7 @@
       "errorPreparationTimeout": "Перевищено час підготовки середовища",
       "errorWorkspaceSetupFailed": "Не вдалося налаштувати робочий простір",
       "errorCredentialUpgradeRequired": "У цій сесії відсутнє потрібне оновлення облікових даних. Розпочніть нову сесію, щоб продовжити.",
+      "errorGithubInstallationTokenRejected": "GitHub не видав облікові дані для репозиторію. Спробуйте незабаром знову.",
       "errorAgentUnavailable": "Агент став недоступним",
       "errorBillingBlocked": "Оплата пісочниці потребує додаткових кредитів",
       "errorBillingUnavailable": "Перевірка оплати або місткості пісочниці недоступна. Спробуйте незабаром знову.",

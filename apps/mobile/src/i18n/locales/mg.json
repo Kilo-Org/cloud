@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Lany fe-potoana ny fanomanana ny tontolo fiasana",
       "errorWorkspaceSetupFailed": "Tsy nahomby ny fanamboarana ny toeram-piasana",
       "errorCredentialUpgradeRequired": "Tsy ampy amin'ity session ity ny fanavaozana ny kaody fanamarinana takiana. Manomboha session vaovao hanohizana.",
+      "errorGithubInstallationTokenRejected": "Tsy namoaka kaody fanamarinana ho an'ny tahiry ny GitHub. Andramo indray rehefa kelikely.",
       "errorAgentUnavailable": "Tsy hita intsony ny agent",
       "errorBillingBlocked": "Mila kredy fanampiny ny fandoavam-bolan'ny sandbox",
       "errorBillingUnavailable": "Tsy azo atao ny fanamarinana ny fandoavam-bola na ny fahafahan'ny sandbox. Andramo indray rehefa kelikely.",

@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "පරිසර සූදානම කාලය ඉක්මවිය",
       "errorWorkspaceSetupFailed": "වර්ක්ස්පේස් සැකසුම අසාර්ථක විය",
       "errorCredentialUpgradeRequired": "මෙම සැසියට අවශ්‍ය සාක්ෂරතා උස්සනයක් නොමැත. ඉදිරියට යාමට නව සැසියක් ආරම්භ කරන්න.",
+      "errorGithubInstallationTokenRejected": "GitHub රෙපෝසිටරිය සඳහා සාක්ෂරතාවක් නිකුත් නොකළේය. කෙටි වේලාවකින් නැවත උත්සාහ කරන්න.",
       "errorAgentUnavailable": "ඒජන්තය නොමැති විය",
       "errorBillingBlocked": "සැන්ඩ්බොක්ස් බිලිං සඳහා අමතර ක්‍රෙඩිට් අවශ්‍ය වේ",
       "errorBillingUnavailable": "සැන්ඩ්බොක්ස් බිලිං හෝ ධාරිතා සත්‍යාපනය නොමැත. කෙටි වේලාවකින් නැවත උත්සාහ කරන්න.",

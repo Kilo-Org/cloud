@@ -163,14 +163,14 @@ export async function reconcileWebAccount(
     const o = orgMemberships;
     const [membership] = await tx.select({ status: o.status, role: o.role, eventVersion: o.eventVersion })
       .from(o).where(and(eq(o.orgId, connection.org), eq(o.accountId, subject)));
-    membershipNeedsSync = membership?.status !== 'active' || membership.role !== sso.role;
+    const membershipChanged = membership?.status !== 'active' || membership.role !== sso.role;
     if (
       membership &&
       (BigInt(membership.eventVersion) > BigInt(version) ||
-        (membership.eventVersion === version && membershipNeedsSync))
+        (membership.eventVersion === version && membershipChanged))
     ) return stale;
-    if (replay && membershipNeedsSync) return conflict;
-    if (membershipNeedsSync) {
+    if (replay && membershipChanged) return conflict;
+    if (!replay && membership?.eventVersion !== version) {
       // Only a planned hold effect can change membership after a committed hold.
       const h = authorityHolds;
       const [committed] = await tx
@@ -178,7 +178,8 @@ export async function reconcileWebAccount(
         .from(h)
         .where(and(eq(h.subject, subject), eq(h.state, 'committed')))
         .limit(1);
-      if (committed) rejectAuthorityEffect('40001');
+      if (committed && membershipChanged) rejectAuthorityEffect('40001');
+      membershipNeedsSync = committed === undefined;
     }
     connectionId = connection.id;
   }

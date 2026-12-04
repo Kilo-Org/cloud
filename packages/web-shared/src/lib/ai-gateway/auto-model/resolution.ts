@@ -206,11 +206,6 @@ async function resolveOrganizationAutoModel(
       message: 'Organization Auto has no configured fallback model.',
     };
   }
-  // Without a router callback, do not look up or disclose the organization's saved router.
-  if (!params.customRouterDecision && isCustomRouterModelId(targetModelId.trim().toLowerCase())) {
-    const { code, message } = CUSTOM_ROUTER_NOT_FOUND;
-    return { kind: 'custom_router_error', code, message };
-  }
 
   let validation: OrganizationAutoTargetValidationResult;
   try {

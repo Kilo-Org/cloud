@@ -135,7 +135,6 @@ type ModelResolutionContext = {
   request: ValidatedGatewayRequest;
   requestBodyText: string;
   autoDecisionToken: string | null;
-  publicModelsOnly: boolean;
   ipAddress: string;
   headers: LlmProxyRequestHeaders;
   providerHints: ReturnType<typeof redactProviderHints>;
@@ -410,7 +409,7 @@ async function resolveAutoModelId(
         autoModel === KILO_AUTO_FRONTIER_MODEL.id || autoModel === ORG_AUTO_MODEL.id
           ? () => decisionForRouter('frontier')
           : undefined,
-      ...(ctx.publicModelsOnly ? {} : { customRouterDecision }),
+      customRouterDecision,
       organizationContext: Promise.all([ctx.callerPromise, ctx.balanceAndSettingsPromise]).then(
         ([caller, { settings, plan }]) => ({
           organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,

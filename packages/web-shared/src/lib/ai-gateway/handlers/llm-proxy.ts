@@ -10,6 +10,7 @@ import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/de
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
@@ -227,10 +228,11 @@ export async function handleLlmProxyRequest(
   const requestedModel = requestBodyParsed.body.model;
   const requestedModelLowerCased = requestedModel.toLowerCase();
   const autoDecisionToken = request.headers.get(AUTO_DECISION_HEADER);
-  // A signed Auto decision can invoke a saved router even when the requested model looks public.
+  // Organization Auto and signed Auto decisions can read private routing configuration.
   if (
     publicModelsOnly &&
     (autoDecisionToken !== null ||
+      requestedModelLowerCased === ORG_AUTO_MODEL.id ||
       isCustomRouterModelId(requestedModelLowerCased) ||
       (await isOwnerByokModelId(requestedModelLowerCased)))
   ) {
@@ -384,7 +386,6 @@ export async function handleLlmProxyRequest(
     request: requestBodyParsed,
     requestBodyText,
     autoDecisionToken,
-    publicModelsOnly,
     ipAddress,
     headers,
     providerHints: autoRoutingProviderHints,

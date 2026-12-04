@@ -996,7 +996,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
-    it('refuses an Organization Auto private router for CIMD before lookup or dispatch', async () => {
+    it('refuses Organization Auto for CIMD without reading or disclosing its target', async () => {
       await runWithDualMode(async () => {
         const organizationId = randomUUID();
         const pick = 'openai/gpt-4o';
@@ -1012,17 +1012,17 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           defaultEntryKey: `gateway:${pick}`,
         };
         const autoModel = 'kilo-auto/org';
-        mockedGetBalanceAndOrgSettings.mockResolvedValue({
-          balance: 1000,
-          plan: 'enterprise',
-          settings: {
-            default_model: autoModel,
-            org_auto_model: {
-              routes: { code: 'kilo-auto/custom/org/fixture-private' },
-              fallback_model: 'kilo-auto/balanced',
+        const customTarget = 'kilo-auto/custom/org/fixture-private';
+        const setOrganizationAutoTarget = (modelId: string) => {
+          mockedGetBalanceAndOrgSettings.mockResolvedValue({
+            balance: 1000,
+            plan: 'enterprise',
+            settings: {
+              default_model: autoModel,
+              org_auto_model: { routes: { code: modelId }, fallback_model: 'kilo-auto/balanced' },
             },
-          },
-        });
+          });
+        };
         mockedFindCustomRouter.mockResolvedValueOnce(router);
         mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
         mockedFetchCustomRouterDecision.mockResolvedValueOnce({
@@ -1052,17 +1052,25 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
               })
             );
           };
-          const restricted = await send('https://client.example.com/oauth/client.json');
-          expect(restricted.status).toBe(404);
-          await expect(restricted.json()).resolves.toMatchObject({
-            error: { code: 'router_not_found' },
-          });
+          for (const modelId of [customTarget, 'private-a1b2c3d4e5/acme/coder']) {
+            setOrganizationAutoTarget(modelId);
+            const restricted = await send('https://client.example.com/oauth/client.json');
+            expect(restricted.status).toBe(404);
+            await expect(restricted.json()).resolves.toEqual({
+              error: 'Model not found',
+              error_type: 'model_not_found',
+              message: 'The requested model could not be found.',
+            });
+          }
+          expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+          expect(mockedApplyResolvedAutoModel).not.toHaveBeenCalled();
           expect(mockedFindCustomRouter).not.toHaveBeenCalled();
           expect(mockedFindDecisionPool).not.toHaveBeenCalled();
           expect(mockedFetchCustomRouterDecision).not.toHaveBeenCalled();
           expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
           expect(mockedUpstreamRequest).not.toHaveBeenCalled();
 
+          setOrganizationAutoTarget(customTarget);
           expect((await send('kilo-cli')).status).toBe(200);
           expect(mockedFetchCustomRouterDecision).toHaveBeenCalledTimes(1);
           expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);

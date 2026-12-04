@@ -3867,9 +3867,9 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
     try {
       setAnonymousAuth();
-      jest.mocked(utsEnvironmentTransport).mockReturnValueOnce(
-        utsEnvironmentTransportFor('staging', 'http://localhost:8790')
-      );
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
       const paid = await handleLlmProxyRequest(makeRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(

@@ -236,7 +236,9 @@ export class GitHubTaskResources {
     const permissionsKey = scope.permissions ? JSON.stringify(scope.permissions) : '';
     const cacheKey = this.env.TOKEN_CACHE
       ? `${SCOPED_USER_TOKEN_CACHE_PREFIX}${createHash('sha256')
-          .update(`${this.token}\0${scope.owner.toLowerCase()}\0${ids.join(',')}\0${permissionsKey}`)
+          .update(
+            `${this.token}\0${scope.owner.toLowerCase()}\0${ids.join(',')}\0${permissionsKey}`
+          )
           .digest('hex')}`
       : null;
     if (cacheKey && this.env.TOKEN_CACHE) {

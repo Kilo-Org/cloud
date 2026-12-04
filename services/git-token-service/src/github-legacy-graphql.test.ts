@@ -141,8 +141,7 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     });
     expect(
       graphql({
-        query:
-          'query { node(id: "N_1") { ... on Query { organization(login: "other") { id } } } }',
+        query: 'query { node(id: "N_1") { ... on Query { organization(login: "other") { id } } } }',
       })
     ).toEqual({ allowed: false, reason: 'repository_mismatch' });
   });
@@ -188,8 +187,7 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     ]) {
       expect(
         graphql({
-          query:
-            'query($q: String!) { search(query: $q, type: ISSUE, first: 5) { issueCount } }',
+          query: 'query($q: String!) { search(query: $q, type: ISSUE, first: 5) { issueCount } }',
           variables: { q: searchQuery },
         })
       ).toEqual({ allowed: false, reason: 'repository_mismatch' });

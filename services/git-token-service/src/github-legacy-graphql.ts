@@ -78,7 +78,9 @@ function deny(reason: LegacyGitHubGraphqlFailureReason): LegacyGitHubGraphqlDeci
 function parseJsonBody(
   contentType: string | undefined,
   body: Uint8Array | undefined
-): { ok: true; value: unknown } | { ok: false; reason: 'missing_graphql_body' | 'invalid_upstream_request' } {
+):
+  | { ok: true; value: unknown }
+  | { ok: false; reason: 'missing_graphql_body' | 'invalid_upstream_request' } {
   if (!body || body.byteLength === 0) {
     return { ok: false, reason: 'missing_graphql_body' };
   }

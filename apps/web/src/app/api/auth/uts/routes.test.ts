@@ -51,7 +51,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   return { ...actual, publishBrowserAuthority: jest.fn(actual.publishBrowserAuthority) };
 });
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,

@@ -10,7 +10,6 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
-  RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -81,7 +80,6 @@ export type GatewayChatContext = {
   allowBot?: boolean;
   allowBotRuntime?: boolean;
   allowCi?: boolean;
-  allowReleaseSmokeMessages?: boolean;
   watch?: boolean;
 };
 
@@ -178,7 +176,7 @@ export async function verifyGatewayUtsAccess(
     const organizationId = org === null ? null : canonicalUuid(org);
     if (
       !ci ||
-      (!ci.allowCi && !(ci.allowReleaseSmokeMessages && clientId === RELEASE_SMOKE_WORKLOAD)) ||
+      !ci.allowCi ||
       organizationId === null ||
       subject !== gatewayCiBotAccountId(organizationId) ||
       claims.req !== clientId ||

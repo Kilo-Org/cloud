@@ -53,8 +53,6 @@ export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClie
   return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
 }
 
-export const RELEASE_SMOKE_WORKLOAD = 'ci-kilocode-release-smoke';
-
 /** The bench workloads bill a dedicated payer organization, separate from the other CI jobs. */
 export const BENCH_CI_BOT_WORKLOAD_PREFIX = 'ci-kilo-bench-';
 
@@ -62,7 +60,6 @@ export const GATEWAY_CI_BOT_WORKLOADS = [
   'ci-kilocode-docs-sync',
   'ci-kilocode-v2-port-tracker',
   'ci-kilocode-landing-review-bot',
-  RELEASE_SMOKE_WORKLOAD,
   'ci-kilocode-publish-version',
   'ci-kilo-bench-eval',
   'ci-kilo-bench-deepswe',

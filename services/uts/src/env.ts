@@ -188,7 +188,6 @@ export type Env = {
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
   CI_BOT_PAYER_ORGANIZATION_ID?: string;
-  RELEASE_SMOKE_PAYER_ORGANIZATION_ID?: string;
   /** The payer organization of the bench CI jobs (`ci-kilo-bench-*`); absent turns them off. */
   BENCH_BOT_PAYER_ORGANIZATION_ID?: string;
   /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */

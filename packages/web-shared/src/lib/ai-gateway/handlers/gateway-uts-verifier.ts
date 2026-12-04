@@ -66,7 +66,6 @@ export async function verifyGatewayUtsBearer(
       allowBot: chat.allowBot,
       allowBotRuntime: chat.allowBotRuntime,
       allowCi: chat.allowCi,
-      allowReleaseSmokeMessages: chat.allowReleaseSmokeMessages,
       watch: chat.watch,
       payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
     },

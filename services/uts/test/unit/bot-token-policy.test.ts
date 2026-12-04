@@ -23,7 +23,6 @@ const load = (value: unknown) =>
   );
 
 const CI_ORG = '1944703b-ea86-4f97-849a-64364a7f21e7';
-const SMOKE_ORG = '94908d9b-0be2-42f3-9359-c85a5f63e577';
 const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
 
 const ciPolicy = (workload: string, org: string, lifetimeSeconds = 3600) => ({
@@ -136,7 +135,6 @@ describe('bot-token policies', () => {
   it('admit every new CI workload at the one-hour ceiling, and nothing longer', () => {
     const payers = {
       CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-      RELEASE_SMOKE_PAYER_ORGANIZATION_ID: SMOKE_ORG,
       BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
     };
     for (const workload of [
@@ -154,24 +152,20 @@ describe('bot-token policies', () => {
     }
   });
 
-  it('bill the bench payer, refusing one that reuses the CI or release-smoke payer', () => {
+  it('bill the bench payer, refusing one that reuses the CI payer', () => {
     const benchFor = (org: string) => [ciPolicy('ci-kilo-bench-eval', org)];
     expect(
       loadWith(benchFor(BENCH_ORG), {
         CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-        RELEASE_SMOKE_PAYER_ORGANIZATION_ID: SMOKE_ORG,
         BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
       })
     ).toMatchObject({ status: 'on' });
-    for (const payer of [CI_ORG, SMOKE_ORG]) {
-      expect(
-        loadWith(benchFor(payer), {
-          CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
-          RELEASE_SMOKE_PAYER_ORGANIZATION_ID: SMOKE_ORG,
-          BENCH_BOT_PAYER_ORGANIZATION_ID: payer,
-        }).status
-      ).toBe('misconfigured');
-    }
+    expect(
+      loadWith(benchFor(CI_ORG), {
+        CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+        BENCH_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
+      }).status
+    ).toBe('misconfigured');
   });
 
   it('refuse a bench policy without a bench payer, leaving others unchanged', () => {

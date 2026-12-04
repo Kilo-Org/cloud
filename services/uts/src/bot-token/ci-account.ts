@@ -13,8 +13,8 @@ export async function handleCiBotAccount(
   verify: ServiceTokenVerifier,
   ensure: ((organizationId: string) => Promise<boolean>) | null
 ): Promise<Response> {
-  const payers = payerOrganizationIds.flatMap(organizationId => {
-    const payer = CiBotAccountInputSchema.safeParse({ organizationId });
+  const payers = payerOrganizationIds.flatMap(payerOrganizationId => {
+    const payer = CiBotAccountInputSchema.safeParse({ organizationId: payerOrganizationId });
     return payer.success ? [payer.data.organizationId] : [];
   });
   if (payers.length === 0) return jsonResponse({ error: 'not_found' }, 404);

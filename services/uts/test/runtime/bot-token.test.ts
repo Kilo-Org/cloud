@@ -184,12 +184,10 @@ async function receiverVerifiers() {
   return { feed, verifierFor };
 }
 
-const RELEASE_SMOKE_ORG = '94908d9b-0be2-42f3-9359-c85a5f63e577';
 const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
 
 it.each([
   ['ci-kilocode-docs-sync', ORG, 600],
-  ['ci-kilocode-release-smoke', RELEASE_SMOKE_ORG, 1800],
   ['ci-kilo-bench-eval', BENCH_ORG, 3600],
 ])('mints for the pinned %s payer', async (workload, org, ttl) => {
   const account = `bot-ci-${org}`;
@@ -197,7 +195,6 @@ it.each([
   const policies = botTokenPolicies(
     {
       CI_BOT_PAYER_ORGANIZATION_ID: ORG,
-      RELEASE_SMOKE_PAYER_ORGANIZATION_ID: RELEASE_SMOKE_ORG,
       BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
       BOT_TOKEN_POLICIES: JSON.stringify([
         {
@@ -227,47 +224,14 @@ it.each([
   const { verifierFor } = await receiverVerifiers();
   const verifier = verifierFor(body.audience);
   const ctx = createExecutionContext();
-  const verify = (route: 'ci-chat' | 'ci-messages', requestedOrganizationId: string | null) =>
+  const verify = (requestedOrganizationId: string | null) =>
     verifyGatewayUtsAccess(`Bearer ${receipt.access_token}`, verifier, ctx, {
-      allowCi: route === 'ci-chat',
-      allowReleaseSmokeMessages: route === 'ci-messages',
+      allowCi: true,
       payer: undefined,
       requestedOrganizationId,
     });
-  expect(await verify('ci-chat', null)).toMatchObject({
-    kind: 'uts-ci-bot',
-    organizationId: org,
-  });
-  expect(await verify('ci-messages', null)).toMatchObject(
-    org === RELEASE_SMOKE_ORG ? { kind: 'uts-ci-bot', organizationId: org } : { status: 403 }
-  );
-  expect(await verify('ci-chat', crypto.randomUUID())).toMatchObject({
-    status: 403,
-    error: 'org_mismatch',
-  });
-});
-
-it.each([
-  [ORG, 1800],
-  [RELEASE_SMOKE_ORG, 3601],
-])('refuses release smoke outside its fixture payer or token lifetime', (org, lifetimeSeconds) => {
-  const policies = botTokenPolicies(
-    {
-      CI_BOT_PAYER_ORGANIZATION_ID: ORG,
-      RELEASE_SMOKE_PAYER_ORGANIZATION_ID: RELEASE_SMOKE_ORG,
-      BOT_TOKEN_POLICIES: JSON.stringify([
-        {
-          workload: 'ci-kilocode-release-smoke',
-          account: `bot-ci-${org}`,
-          org,
-          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
-          lifetimeSeconds,
-        },
-      ]),
-    },
-    utsScopeEntry
-  );
-  expect(policies.status).toBe('misconfigured');
+  expect(await verify(null)).toMatchObject({ kind: 'uts-ci-bot', organizationId: org });
+  expect(await verify(crypto.randomUUID())).toMatchObject({ status: 403, error: 'org_mismatch' });
 });
 
 it('admits the bench payer at the CI bot route, and hides it without it', async () => {

@@ -1058,7 +1058,6 @@ describe('the Gateway CI bot workloads', () => {
       'ci-kilocode-docs-sync',
       'ci-kilocode-v2-port-tracker',
       'ci-kilocode-landing-review-bot',
-      'ci-kilocode-release-smoke',
       'ci-kilocode-publish-version',
       'ci-kilo-bench-eval',
       'ci-kilo-bench-deepswe',

@@ -12,6 +12,7 @@ import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
   LOGPUSH_EXCEPTIONS,
+  PENDING_STS_BINDINGS,
   type WorkerConfig,
   deployConfigEntries,
   deployedWorkerConfigPaths,
@@ -173,8 +174,10 @@ describe('repository Worker configs', () => {
     ]);
   });
 
-  it('bind STS as every worker-binding policy, unless its Worker is listed as external', () => {
-    expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
+  it('bind STS as every worker-binding policy, unless its Worker is listed as external or pending', () => {
+    expect(
+      workerBindingPolicyProblems(repoConfigs(), shippedPolicies(), PENDING_STS_BINDINGS)
+    ).toEqual([]);
   });
 
   it('deploy the benchmark Web mint on an STS proof, not the shared secret', () => {
@@ -1304,6 +1307,44 @@ describe('deployment lists', () => {
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
+    ]);
+  });
+
+  it('allows a policy that deploys before its config binds STS, and fails once it does', () => {
+    const unbound = parseWorkerConfig('services/pages/wrangler.jsonc', {
+      name: 'pages-dev',
+      ...NO_TRACES,
+    });
+    const bound = parseWorkerConfig('services/pages/wrangler.jsonc', {
+      name: 'pages-dev',
+      ...NO_TRACES,
+      services: [stsBinding('sts', { props: { caller: 'pages-dev' } })],
+    });
+    const policies = [
+      workerBindingPolicy('consumer'),
+      workerBindingPolicy('bouncer-watch', ['production']),
+    ];
+    const withPages = [...policies, workerBindingPolicy('pages-dev', ['production'])];
+    const consumerConfig = parseWorkerConfig(PATH, {
+      name: 'consumer',
+      services: [stsBinding('sts')],
+    });
+
+    // The policy deploys first, so the Worker's first STS request reads a served bundle.
+    expect(
+      workerBindingPolicyProblems([consumerConfig, unbound], withPages, PENDING_STS_BINDINGS)
+    ).toEqual([]);
+    // The binding lands: the entry must go with it.
+    expect(
+      workerBindingPolicyProblems([consumerConfig, bound], withPages, PENDING_STS_BINDINGS)
+    ).toEqual([
+      'services/pages/wrangler.jsonc binds STS as pages-dev; delete its PENDING_STS_BINDINGS entry',
+    ]);
+    // An entry whose policy is gone.
+    expect(
+      workerBindingPolicyProblems([consumerConfig, unbound], policies, PENDING_STS_BINDINGS)
+    ).toEqual([
+      'PENDING_STS_BINDINGS lists pages-dev (services/pages/wrangler.jsonc), which has no worker-binding policy',
     ]);
   });
 });

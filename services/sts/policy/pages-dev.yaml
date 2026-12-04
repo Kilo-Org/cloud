@@ -1,4 +1,12 @@
-# Registration only: services/pages/wrangler.jsonc. No environment, identity or grant.
+# The pages-dev Worker (services/pages/wrangler.jsonc), the Pages app built from nteract/nteract.
+# Production only: one deployment, and no staging STS serves it. PAGES_KILO_EXCHANGE_SECRET resolves
+# from /workloads/pages-dev; NOTEBOOK_CLOUD_APP_SESSION_KEYS resolves from /shared. The two Slack
+# keys stay Worker secrets under Exception #2 and are never granted here.
 workload: pages-dev
-registered: true
-secrets: []
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - PAGES_KILO_EXCHANGE_SECRET
+  - NOTEBOOK_CLOUD_APP_SESSION_KEYS

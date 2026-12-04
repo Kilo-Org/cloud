@@ -147,17 +147,20 @@ import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answ
 /**
  * The answer-budget expiry logged by the module under test, parsed from the one
  * JSON line it writes. Reads the mock's calls so a test can assert both the
- * format Axiom indexes and the phase it names.
+ * format Axiom indexes and the phase it names. Exactly one line must match: a
+ * second line for one expiry would inflate the Axiom count that replaces the
+ * Sentry event, so a duplicate fails here.
  */
 function loggedBudgetEvent(warn: jest.SpyInstance): unknown {
-  const line = warn.mock.calls
+  const lines = warn.mock.calls
     .map(call => call[0])
-    .find(
+    .filter(
       (value): value is string =>
         typeof value === 'string' && value.includes('active_sessions_list_budget_exhausted')
     );
-  if (line === undefined) {
-    throw new Error('the answer-budget expiry logged no event');
+  const [line] = lines;
+  if (line === undefined || lines.length > 1) {
+    throw new Error(`the answer-budget expiry logged ${lines.length} events, expected exactly one`);
   }
   return JSON.parse(line);
 }

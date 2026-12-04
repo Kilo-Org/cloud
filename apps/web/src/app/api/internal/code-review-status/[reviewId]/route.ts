@@ -144,6 +144,7 @@ import {
   getManualCodeReviewConfig,
   shouldPublishCodeReviewToProvider,
 } from '@/lib/code-reviews/manual-config';
+import { resolveConfirmedReviewThreads } from '@/lib/code-reviews/thread-resolution/completion';
 import { AUTOMATIC_RETRY_ATTEMPT_LIMIT } from '@/lib/code-reviews/retry-review';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
@@ -2271,6 +2272,22 @@ export async function POST(
         // the optional token lookup, reaction, billing notice and footer, so a
         // later failure cannot replace a known outcome with `unknown`.
         await recordPublicationStatus(attempt.id, 'gitlab', verifiedNoteStatus);
+      }
+    }
+
+    // Resolve fixed review threads only after the winning completion claim and
+    // its publication record. Best effort: a provider failure never changes the
+    // callback result, and the resolver stops after one failed or ambiguous write.
+    if (status === 'completed') {
+      const terminalOwnerResolution = await getTerminalOwnerResolution();
+      if (terminalOwnerResolution) {
+        await resolveConfirmedReviewThreads({
+          review,
+          attemptId: attempt.id,
+          threadResolution: attempt.thread_resolution ?? null,
+          lastAssistantMessageText: rawPayload.lastAssistantMessageText,
+          owner: terminalOwnerResolution.owner,
+        });
       }
     }
 

@@ -1,0 +1,355 @@
+const mockRequest = jest.fn();
+const mockListReviewComments = jest.fn();
+const mockListReviews = jest.fn();
+const mockPullsGet = jest.fn();
+const mockGetReviewComment = jest.fn();
+const mockCompareCommits = jest.fn();
+
+jest.mock('@octokit/rest', () => ({
+  Octokit: jest.fn().mockImplementation(() => ({
+    request: (...args: unknown[]) => mockRequest(...args),
+    pulls: {
+      listReviewComments: (...args: unknown[]) => mockListReviewComments(...args),
+      listReviews: (...args: unknown[]) => mockListReviews(...args),
+      get: (...args: unknown[]) => mockPullsGet(...args),
+      getReviewComment: (...args: unknown[]) => mockGetReviewComment(...args),
+    },
+    repos: {
+      compareCommits: (...args: unknown[]) => mockCompareCommits(...args),
+    },
+  })),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  generateGitHubRepositoryInstallationToken: jest.fn().mockResolvedValue({
+    token: 'installation-token',
+    expires_at: '2099-01-01T00:00:00Z',
+  }),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
+  getGitHubAppCredentials: jest.fn().mockResolvedValue({
+    appId: '42',
+    privateKey: 'private-key',
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    appName: 'Kilo',
+    webhookSecret: 'secret',
+  }),
+}));
+
+import {
+  readGitHubChangedPaths,
+  readGitHubThreadResolutionState,
+  recheckGitHubCandidate,
+  resolveGitHubThread,
+  selectGitHubCandidates,
+} from './github-thread-resolution';
+
+const PREVIOUS = 'a'.repeat(40);
+const PINNED = 'b'.repeat(40);
+
+function thread(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'THREAD_1',
+    isResolved: false,
+    viewerCanResolve: true,
+    comments: {
+      totalCount: 1,
+      nodes: [{ fullDatabaseId: '900' }],
+    },
+    ...overrides,
+  };
+}
+
+function comment(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 900,
+    pull_request_review_id: 7,
+    path: 'src/a.ts',
+    line: 10,
+    position: 5,
+    updated_at: '2026-01-01T00:00:00Z',
+    body: 'The tenant id is ignored.\nMore detail',
+    performed_via_github_app: { id: 42 },
+    ...overrides,
+  };
+}
+
+function review(overrides: Record<string, unknown> = {}) {
+  return { id: 7, state: 'COMMENTED', commit_id: PREVIOUS, ...overrides };
+}
+
+function threadPage(nodes: unknown[]) {
+  return {
+    data: {
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes,
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+function mockThreads(nodes: unknown[]) {
+  mockRequest.mockImplementation((_route: string, options: { query: string }) => {
+    if (options.query.includes('PrResolutionReviewThreads')) return threadPage(nodes);
+    if (options.query.includes('PrResolutionThreadNode')) {
+      return { data: { data: { node: nodes[0] ?? null } } };
+    }
+    if (options.query.includes('ResolveFixedThread')) {
+      return {
+        data: {
+          data: { resolveReviewThread: { thread: { id: 'THREAD_1', isResolved: true } } },
+        },
+      };
+    }
+    throw new Error('unexpected query');
+  });
+}
+
+async function readState() {
+  return readGitHubThreadResolutionState({
+    installationId: 'inst-1',
+    appType: 'standard',
+    repositoryId: 123,
+    owner: 'o',
+    repo: 'r',
+    prNumber: 1,
+  });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockPullsGet.mockResolvedValue({
+    data: { state: 'open', merged: false, draft: false, head: { sha: PINNED } },
+  });
+  mockListReviewComments.mockResolvedValue({ data: [comment()] });
+  mockListReviews.mockResolvedValue({ data: [review()] });
+  mockThreads([thread()]);
+});
+
+describe('selectGitHubCandidates', () => {
+  it('selects an app-owned unresolved thread from the prior reviewed head', async () => {
+    const state = await readState();
+    const candidates = selectGitHubCandidates({
+      state,
+      previousHeadSha: PREVIOUS,
+      maxCandidates: 10,
+    });
+
+    expect(candidates).toEqual([
+      {
+        threadId: 'THREAD_1',
+        rootCommentId: '900',
+        path: 'src/a.ts',
+        line: 10,
+        issueExcerpt: 'The tenant id is ignored.',
+        rootUpdatedAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+  });
+
+  it('rejects a comment authored by another app', async () => {
+    mockListReviewComments.mockResolvedValue({
+      data: [comment({ performed_via_github_app: { id: 99 } })],
+    });
+    const state = await readState();
+    expect(
+      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
+    ).toEqual([]);
+  });
+
+  it('rejects a review at a different commit (retargeted row)', async () => {
+    mockListReviews.mockResolvedValue({ data: [review({ commit_id: PINNED })] });
+    const state = await readState();
+    expect(
+      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
+    ).toEqual([]);
+  });
+
+  it('rejects an outdated anchor', async () => {
+    mockListReviewComments.mockResolvedValue({
+      data: [comment({ position: null, line: null })],
+    });
+    const state = await readState();
+    expect(
+      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['resolved', thread({ isResolved: true })],
+    ['not resolvable by this installation', thread({ viewerCanResolve: false })],
+    [
+      'has replies',
+      thread({
+        comments: { totalCount: 2, nodes: [{ fullDatabaseId: '900' }] },
+      }),
+    ],
+  ])('rejects a thread that is %s', async (_label, node) => {
+    mockThreads([node]);
+    const state = await readState();
+    expect(
+      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
+    ).toEqual([]);
+  });
+
+  it('caps the shortlist', async () => {
+    const comments = Array.from({ length: 12 }, (_, index) => ({
+      ...comment(),
+      id: 900 + index,
+    }));
+    mockListReviewComments.mockResolvedValue({ data: comments });
+    mockThreads(
+      Array.from({ length: 12 }, (_, index) =>
+        thread({
+          id: `THREAD_${index}`,
+          comments: { totalCount: 1, nodes: [{ fullDatabaseId: String(900 + index) }] },
+        })
+      )
+    );
+    const state = await readState();
+    expect(
+      selectGitHubCandidates({ state, previousHeadSha: PREVIOUS, maxCandidates: 10 })
+    ).toHaveLength(10);
+  });
+});
+
+describe('recheckGitHubCandidate', () => {
+  const candidate = {
+    threadId: 'THREAD_1',
+    rootCommentId: '900',
+    path: 'src/a.ts',
+    line: 10,
+    issueExcerpt: 'The tenant id is ignored.',
+    rootUpdatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  it('passes when the head, thread and root are unchanged', async () => {
+    mockGetReviewComment.mockResolvedValue({ data: comment() });
+    await expect(
+      recheckGitHubCandidate({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        owner: 'o',
+        repo: 'r',
+        prNumber: 1,
+        pinnedHeadSha: PINNED,
+        candidate,
+        expectedAppId: '42',
+      })
+    ).resolves.toEqual({ ok: true, threadId: 'THREAD_1', rootCommentId: '900' });
+  });
+
+  it('rejects a moved head', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: { state: 'open', merged: false, head: { sha: 'c'.repeat(40) } },
+    });
+    await expect(
+      recheckGitHubCandidate({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        owner: 'o',
+        repo: 'r',
+        prNumber: 1,
+        pinnedHeadSha: PINNED,
+        candidate,
+        expectedAppId: '42',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'head_moved' });
+  });
+
+  it('rejects a thread that gained a reply', async () => {
+    mockThreads([
+      thread({ comments: { totalCount: 2, nodes: [{ fullDatabaseId: '900' }] } }),
+    ]);
+    await expect(
+      recheckGitHubCandidate({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        owner: 'o',
+        repo: 'r',
+        prNumber: 1,
+        pinnedHeadSha: PINNED,
+        candidate,
+        expectedAppId: '42',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'thread_replied' });
+  });
+
+  it('rejects an edited root', async () => {
+    mockGetReviewComment.mockResolvedValue({
+      data: comment({ updated_at: '2026-02-01T00:00:00Z' }),
+    });
+    await expect(
+      recheckGitHubCandidate({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        owner: 'o',
+        repo: 'r',
+        prNumber: 1,
+        pinnedHeadSha: PINNED,
+        candidate,
+        expectedAppId: '42',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'root_edited' });
+  });
+});
+
+describe('readGitHubChangedPaths', () => {
+  it('returns the changed file set', async () => {
+    mockCompareCommits.mockResolvedValue({
+      data: { files: [{ filename: 'src/a.ts', previous_filename: 'src/old.ts' }] },
+    });
+    const paths = await readGitHubChangedPaths({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      owner: 'o',
+      repo: 'r',
+      baseSha: PREVIOUS,
+      headSha: PINNED,
+    });
+    expect(paths).toEqual(new Set(['src/a.ts', 'src/old.ts']));
+  });
+
+  it('returns null when the comparison fails', async () => {
+    mockCompareCommits.mockRejectedValue(new Error('404'));
+    await expect(
+      readGitHubChangedPaths({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        owner: 'o',
+        repo: 'r',
+        baseSha: PREVIOUS,
+        headSha: PINNED,
+      })
+    ).resolves.toBeNull();
+  });
+});
+
+describe('resolveGitHubThread', () => {
+  it('throws when GitHub does not confirm the mutation', async () => {
+    mockRequest.mockResolvedValue({ data: { data: { resolveReviewThread: null } } });
+    await expect(
+      resolveGitHubThread({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        threadId: 'THREAD_1',
+      })
+    ).rejects.toThrow('GitHub did not confirm the resolve mutation');
+  });
+});

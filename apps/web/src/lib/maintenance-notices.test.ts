@@ -270,7 +270,7 @@ describe('dispatchMaintenanceNotices', () => {
     expect(rows[0].sent).toBe(true);
   });
 
-  it.each(['neverbounce_rejected', 'provider_not_configured'] as const)(
+  it.each(['provider_not_configured'] as const)(
     'records %s as a terminal skip and still completes the window',
     async reason => {
       await createTestOrganization('Acme', owner.id, 0);

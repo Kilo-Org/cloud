@@ -1034,7 +1034,7 @@ export async function consumeBrowserContinuation(
         await tx
           .update(web_browser_continuations)
           .set({
-            facts: sql`coalesce(${web_browser_continuations.facts}, '{}'::jsonb) || jsonb_build_object('claim_hash', ${hash(claimedOperation)})`,
+            facts: sql`coalesce(${web_browser_continuations.facts}, '{}'::jsonb) || jsonb_build_object('claim_hash', ${hash(claimedOperation)}::text)`,
           })
           .where(claimable);
       }

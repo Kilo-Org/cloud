@@ -138,14 +138,17 @@ async function watermarksFixture(db: TestDatabase, firstLegacy: boolean, secondL
     SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]);
   expect(await sqlStateOf(bypass)).toBe('22023');
   await older.query('COMMIT');
-  // Another test database on this cluster can still pin PostgreSQL's snapshot horizon.
-  await vi.waitFor(async () => {
-    const { rows } = await app.query<{ final: boolean }>(
-      'SELECT $1::xid8 < pg_snapshot_xmin(pg_current_snapshot()) AS final',
-      [String(two.txid)]
-    );
-    expect(rows[0].final).toBe(true);
-  }, { timeout: 2_000, interval: 20 });
+  // Other databases share the horizon, including the test that holds a writer past 10 seconds.
+  await vi.waitFor(
+    async () => {
+      const { rows } = await app.query<{ final: boolean }>(
+        'SELECT $1::xid8 < pg_snapshot_xmin(pg_current_snapshot()) AS final',
+        [String(two.txid)]
+      );
+      expect(rows[0].final).toBe(true);
+    },
+    { timeout: 15_000, interval: 100 }
+  );
   const skipped = await first(0n, { ...two, seq: 1n });
   expect(skipped).toBe('invalid');
   const directInvalid = await sqlStateOf(bypass);
@@ -197,7 +200,7 @@ it('numbers every final audit row once under old, new and mixed watermark races'
   expect(await capture(false, false)).toEqual(expected);
   expect(await capture(true, false)).toEqual(expected);
   expect(await capture(false, true)).toEqual(expected);
-}, 12_000);
+}, 30_000);
 
 it('matches audit envelope, transaction time, default provenance and byte-bound client label', () =>
   isolated(async db => {

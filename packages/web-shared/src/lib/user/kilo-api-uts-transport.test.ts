@@ -12,6 +12,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_JWKS_PATH,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   utsScopeEntry,
@@ -119,12 +120,17 @@ describe('UTS deployment selection', () => {
       scope === KILO_API_UTS_SCOPES.deliveryManage ||
       scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate
     ) {
-      // Mobile-only authorities: no CLI or extension client is named.
+      // Mobile-only authorities: no CLI, extension or web client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
     } else {
+      // The CLI, the browser extension and the web BFF hold Web-app scopes; no third-party
+      // client can. The five code-indexing operation scopes are minted by the web BFF only.
       expect(
         entry?.allowedClients.some(
-          client => client === 'kilo-cli' || client === KILO_EXTENSION_CLIENT_ID
+          client =>
+            client === 'kilo-cli' ||
+            client === KILO_EXTENSION_CLIENT_ID ||
+            client === KILO_WEB_CLIENT_ID
         )
       ).toBe(true);
     }

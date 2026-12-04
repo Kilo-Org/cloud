@@ -124,6 +124,15 @@ export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
  * reads). It does not cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
+
+export const KILO_API_INDEXING_SCOPES = {
+  enabled: 'kilo-api:indexing.enabled',
+  manifest: 'kilo-api:indexing.manifest',
+  search: 'kilo-api:indexing.search',
+  upsert: 'kilo-api:indexing.upsert',
+  delete: 'kilo-api:indexing.delete',
+} as const;
+
 /**
  * The mobile home-screen widget's two Kilo API routes: read the widget snapshot
  * (`GET /api/mobile/widgets`) and register or remove the widget's own push token
@@ -217,6 +226,7 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  ...KILO_API_INDEXING_SCOPES,
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
@@ -540,6 +550,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION, BFF], {
     requiresSession: false,
   }),
+  ...Object.fromEntries(
+    Object.values(KILO_API_INDEXING_SCOPES).map(scope => [
+      scope,
+      firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true }),
+    ])
+  ),
   'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: true,
     orgRoles: 'any',
@@ -1185,6 +1201,13 @@ export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
+  // Managed code indexing: the receiver admits each exact operation scope only under
+  // KILO_API_BEARER_ACCEPT, and binds the signed org before any index read or write.
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
 ] as const;
 
 /**
@@ -1207,6 +1230,11 @@ export const BFF_PERSONAL_RESOURCE_SCOPES = [
   'kilo-api:shell-security.analyze',
   'kilo-api:feedback.write',
   'kilo-api:credits.redeem',
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
   KILO_GATEWAY_INFERENCE_SCOPE,
 ] as const;
 

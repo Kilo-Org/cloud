@@ -105,6 +105,10 @@ export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
 export const USER_DATA_EXPORT_DISPATCH_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
 
+/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
+export const BITBUCKET_REPOSITORIES_READ_SCOPE =
+  'git-token-service:bitbucket.repositories.read' as const;
+
 /** Every scope a browser session mints for its account; any other registered scope is refused. */
 const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'uts:pats.manage',
@@ -151,16 +155,17 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'kilo-api:shell-security.analyze',
   'kilo-api:feedback.write',
   'kilo-api:credits.redeem',
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
   'kilo-gateway:inference',
   'ai-attribution:identity.read',
   'ai-attribution:attributions.write',
   'git-token-service:github-user-authorizations.disconnect',
   'git-token-service:bitbucket.repositories.read',
 ]);
-
-/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
-export const BITBUCKET_REPOSITORIES_READ_SCOPE =
-  'git-token-service:bitbucket.repositories.read' as const;
 
 /** The Cloud Agent Next control scopes one operation each; a call names an organization only to
  * mint an organization-bound token. */

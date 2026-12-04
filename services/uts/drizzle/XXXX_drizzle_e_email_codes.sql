@@ -7,8 +7,6 @@ GRANT INSERT (purpose, email_hash, email, link_hash, code_hash, binder_hash, ret
 GRANT INSERT (id, primary_email) ON uts.accounts TO uts_app;
 GRANT INSERT (account_id, provider, provider_subject, verified_email, sso_connection_id, gate_pass_id, last_used_at),
   UPDATE (last_used_at) ON uts.sign_in_methods TO uts_app;
-GRANT INSERT (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, user_agent, client_ip, asn, country, city)
-  ON uts.browser_sessions TO uts_app;
 GRANT SELECT (subject, primary_email) ON uts.pending_mailbox_moves TO uts_app;
 GRANT SELECT (subject, target_ref, effective_ref) ON uts.credential_removal_fences TO uts_app;
 

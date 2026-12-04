@@ -16,7 +16,12 @@ import {
 
 const INSUFFICIENT_PRIVILEGE = '42501';
 
-/** Tables with table-level SELECT but not table-level writes. */
+const SIGN_IN_RETENTION_TABLES = [
+  'email_codes', 'email_code_limits', 'account_user_code_failures', 'network_user_code_failures',
+  'network_email_code_failures', 'webauthn_challenges', 'step_ups', 'device_codes',
+];
+
+/** Tables with table-level SELECT and only enumerated writes. */
 const FUNCTION_WRITTEN_TABLES = [
   'authorization_codes',
   'refresh_grants',
@@ -476,7 +481,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         const statements = [`UPDATE uts.${table} SET ${column} = ${column} WHERE false`];
-        if (!['email_codes', 'email_code_limits', 'network_email_code_failures'].includes(table)) {
+        if (!SIGN_IN_RETENTION_TABLES.includes(table)) {
           statements.push(`DELETE FROM uts.${table} WHERE false`);
         }
         for (const statement of statements) {
@@ -730,9 +735,6 @@ describe('table privileges', () => {
       ]),
       ...Object.entries({
         accounts: ['sign_in_denied_audited_at'],
-        browser_sessions: ['denied_audited_at', 'sso_connection_id', 'sso_organization_id', 'selected_sso_activation'],
-        refresh_grants: ['denied_audited_at'],
-        third_party_grant_families: ['denied_audited_at'],
         account_user_code_failures: ['failures', 'window_started_at'],
         network_user_code_failures: ['failures', 'window_started_at'],
         network_email_code_failures: ['failures', 'window_started_at'],
@@ -757,7 +759,6 @@ describe('table privileges', () => {
         email_codes: ['purpose', 'email_hash', 'email', 'link_hash', 'code_hash', 'binder_hash', 'return_to', 'expires_at'],
         accounts: ['id', 'primary_email'],
         sign_in_methods: ['account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id', 'gate_pass_id', 'last_used_at'],
-        browser_sessions: ['account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent', 'client_ip', 'asn', 'country', 'city'],
         webauthn_challenges: ['challenge_hash', 'ceremony', 'rp_id', 'account_id', 'browser_session_id', 'user_handle', 'expires_at'],
         gate_passes: ['account_id', 'browser_session_id', 'device_session_id', 'tier', 'action', 'satisfied_by', 'expires_at', 'status', 'consumed_at'],
         step_ups: ['account_id', 'browser_session_id', 'purpose', 'passkey_credential_id', 'expires_at'],
@@ -770,7 +771,7 @@ describe('table privileges', () => {
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),
       ...['app_attest_keys', 'code_attestations', 'sign_in_flows'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
-      ...['email_codes', 'email_code_limits', 'network_email_code_failures'].map(table => app(`uts.${table}`, 'DELETE')),
+      ...SIGN_IN_RETENTION_TABLES.map(table => app(`uts.${table}`, 'DELETE')),
       ...['subject', 'primary_email'].map(column => app(`uts.pending_mailbox_moves(${column})`, 'SELECT')),
       ...['subject', 'target_ref', 'effective_ref'].map(column => app(`uts.credential_removal_fences(${column})`, 'SELECT')),
       ...['client_id', ...CLIENT_METADATA_COLUMNS].map(column =>
@@ -904,7 +905,6 @@ describe('functions', () => {
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
-      { routine: 'lock_attestation_authorization_code', grantee: 'uts_app' },
       { routine: 'lock_live_selected_sso', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },

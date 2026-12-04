@@ -16,12 +16,11 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
   const { proof } = input;
   if (proof && ((proof.type === 'play_integrity') !== (proof.keyId === null))) throw dbInputError('22004');
   const hash = bytes(input.codeHash);
-  await tx.execute(sql`select uts.lock_attestation_authorization_code(${hash})`);
   const [storedCode] = await tx.select({ status: code.status, matches: sql<boolean>`
     (${code.expiresAt} > now() and ${code.clientKind} = 'first_party' and ${code.clientId} = ${input.clientId}
       and ${code.redirectUri} = ${input.redirectUri} and ${code.codeChallenge} = ${input.codeChallenge}
       and ${code.dpopJkt} = ${bytes(input.dpopJkt)}) is true`,
-  }).from(code).where(eq(code.codeHash, hash));
+  }).from(code).where(eq(code.codeHash, hash)).for('update');
   if (!storedCode) return { outcome: 'invalid_grant' };
   if (!storedCode.matches) return { outcome: storedCode.status === 'consumed' ? 'reused' : 'invalid_grant' };
 

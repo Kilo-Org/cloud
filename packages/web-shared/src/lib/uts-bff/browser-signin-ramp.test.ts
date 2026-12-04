@@ -34,7 +34,11 @@ const readAuthority = jest.mocked(readBrowserAuthority);
 
 function authority(family: 'uts' | 'nextauth'): BrowserAuthorityRead {
   // A test seam: the production read returns the full stored row.
-  return { kind: 'current', authority: { family }, credential: 'credential' } as BrowserAuthorityRead;
+  return {
+    kind: 'current',
+    authority: { family },
+    credential: 'credential',
+  } as BrowserAuthorityRead;
 }
 
 const saved = {
@@ -170,18 +174,19 @@ describe('signInCohort', () => {
   });
 
   test('complete admits every browser and ignores the bucket', () => {
-    expect(
-      signInCohort({ kind: 'complete' }, { cookieHeader: null, optIn: false }, false)
-    ).toEqual({ kind: 'in', reason: 'complete' });
+    expect(signInCohort({ kind: 'complete' }, { cookieHeader: null, optIn: false }, false)).toEqual(
+      { kind: 'in', reason: 'complete' }
+    );
   });
 
   test('internal admits only the opt-in entry', () => {
-    expect(
-      signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: true }, false)
-    ).toEqual({ kind: 'in', reason: 'internal' });
-    expect(
-      signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: false }, false)
-    ).toEqual({ kind: 'out', reason: 'ramp-off' });
+    expect(signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: true }, false)).toEqual({
+      kind: 'in',
+      reason: 'internal',
+    });
+    expect(signInCohort({ kind: 'internal' }, { cookieHeader: null, optIn: false }, false)).toEqual(
+      { kind: 'out', reason: 'ramp-off' }
+    );
   });
 
   test('a verified UTS browser outranks every stage, including off', () => {
@@ -199,9 +204,10 @@ describe('signInCohort', () => {
   });
 
   test('an invalid stage is undecided', () => {
-    expect(
-      signInCohort({ kind: 'invalid' }, { cookieHeader: null, optIn: false }, false)
-    ).toEqual({ kind: 'undecided', reason: 'ramp-invalid' });
+    expect(signInCohort({ kind: 'invalid' }, { cookieHeader: null, optIn: false }, false)).toEqual({
+      kind: 'undecided',
+      reason: 'ramp-invalid',
+    });
   });
 });
 
@@ -361,15 +367,17 @@ describe('startIsAdmitted', () => {
   test('at off, a scoped UTS family or a bare session admits; a NextAuth scoped family does not', async () => {
     const stage = { kind: 'off' } as const;
     readAuthority.mockResolvedValue(authority('uts'));
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(true);
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+      true
+    );
     readAuthority.mockResolvedValue(authority('nextauth'));
     await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
       false
     );
     await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(false);
-    await expect(
-      startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })
-    ).resolves.toBe(true);
+    await expect(startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })).resolves.toBe(
+      true
+    );
   });
 
   test('at internal, the opt-in, a scoped UTS family or a bare session admits', async () => {
@@ -381,10 +389,12 @@ describe('startIsAdmitted', () => {
     await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: true })).resolves.toBe(true);
     await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(true);
     readAuthority.mockResolvedValue(authority('uts'));
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(true);
-    await expect(
-      startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })
-    ).resolves.toBe(true);
+    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
+      true
+    );
+    await expect(startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })).resolves.toBe(
+      true
+    );
   });
 
   test('at a percentage stage, the cohort or a verified UTS browser admits, nothing else', async () => {

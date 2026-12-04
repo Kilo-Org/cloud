@@ -22,6 +22,7 @@ import {
   WEB_BYOC_CREDENTIALS_WRITE,
   prefetchWebInternalTokens,
   webInternalCredential,
+  webSenderAuth,
 } from '../web-internal-auth.js';
 import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -202,7 +203,7 @@ async function byocRouteHeaders(
   ctx: SecretsExecutionContext | undefined
 ): Promise<Record<string, string>> {
   const credential = await webInternalCredential({
-    auth: env.BYOC_LOOKUP_SENDER_AUTH,
+    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
     sts: env.STS,
     url,
     token,
@@ -343,7 +344,7 @@ export async function projectByocVercelSnapshotMissing(
   // This sequence reads, then writes: both tokens come from one batched mint up front, so the
   // write never waits for a second STS round trip.
   await prefetchWebInternalTokens({
-    auth: env.BYOC_LOOKUP_SENDER_AUTH,
+    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
     sts: env.STS,
     url: backendUrl(env),
     tokens: [WEB_BYOC_CREDENTIALS_READ, WEB_BYOC_CREDENTIALS_WRITE],

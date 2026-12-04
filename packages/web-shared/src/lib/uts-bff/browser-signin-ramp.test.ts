@@ -5,6 +5,10 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: jest.fn(),
+  readBrowserSession: jest.fn(),
+}));
 
 import {
   readFeatureFlagPayload,
@@ -14,6 +18,12 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  browserSessionSetup,
+  readBrowserSession,
+  type BrowserSessionRead,
+  type BrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { User } from '@kilocode/db/schema';
 import {
   BROWSER_SIGN_IN_FLAG,
@@ -26,11 +36,14 @@ import {
   utsCallbackMayPublish,
   utsPublicationAdmitsAccount,
   utsSignInEntry,
+  utsStartLiveness,
 } from './browser-signin-ramp';
 
 const flagValue = jest.mocked(readFeatureFlagValue);
 const flagPayload = jest.mocked(readFeatureFlagPayload);
 const readAuthority = jest.mocked(readBrowserAuthority);
+const setup = jest.mocked(browserSessionSetup);
+const readSession = jest.mocked(readBrowserSession);
 
 function authority(family: 'uts' | 'nextauth'): BrowserAuthorityRead {
   // A test seam: the production read returns the full stored row.
@@ -63,6 +76,10 @@ beforeEach(() => {
   flagPayload.mockResolvedValue(undefined);
   readAuthority.mockReset();
   readAuthority.mockResolvedValue({ kind: 'unbound' });
+  setup.mockReset();
+  setup.mockReturnValue({ cookies: { session: 'kilo-web-session' } } as BrowserSessionSetup);
+  readSession.mockReset();
+  readSession.mockResolvedValue({ status: 'active' } as BrowserSessionRead);
 });
 
 afterEach(() => {
@@ -475,5 +492,110 @@ describe('utsSignInEntry verified family', () => {
       internal: false,
       alreadySignedIn: true,
     });
+  });
+});
+
+describe('utsStartLiveness', () => {
+  const scoped =
+    'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding; ' +
+    'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
+
+  test('a scoped UTS authority reads live, dead or unavailable', async () => {
+    readAuthority.mockResolvedValue(authority('uts'));
+    readSession.mockResolvedValue({ status: 'active' } as BrowserSessionRead);
+    await expect(utsStartLiveness(scoped)).resolves.toBe('live');
+    readSession.mockResolvedValue({
+      status: 'ended',
+      wellFormedHandle: true,
+    } as BrowserSessionRead);
+    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
+    readSession.mockResolvedValue({
+      status: 'unavailable',
+      reason: 'retryable',
+      retryAfterSeconds: null,
+    } as BrowserSessionRead);
+    await expect(utsStartLiveness(scoped)).resolves.toBe('unavailable');
+  });
+
+  test('a missing credential starts a fresh sign-in', async () => {
+    readAuthority.mockResolvedValue({
+      kind: 'missing_credential',
+      authority: { family: 'uts' },
+    } as unknown as BrowserAuthorityRead);
+    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
+  });
+
+  test('an expired authority starts its recovery', async () => {
+    readAuthority.mockResolvedValue({
+      kind: 'recoverable',
+      authority: { family: 'uts' },
+      retirement: 'expired',
+    } as unknown as BrowserAuthorityRead);
+    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
+  });
+
+  test('a legacy NextAuth family or no cookie starts normally', async () => {
+    readAuthority.mockResolvedValue(authority('nextauth'));
+    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
+    await expect(utsStartLiveness(null)).resolves.toBe('start');
+  });
+});
+
+describe('a bare session cookie needs a real UTS handle', () => {
+  const dummy = 'kilo-web-session=not-a-real-handle';
+  const scoped =
+    'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding; ' +
+    'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
+
+  test('a dummy cookie resolves to nothing and is unbound at off', async () => {
+    readSession.mockResolvedValue({ status: 'absent' } as BrowserSessionRead);
+    flagValue.mockResolvedValue('off');
+    await expect(utsSignInEntry(dummy, false)).resolves.toEqual({ surface: 'nextauth' });
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: dummy, optIn: false })
+    ).resolves.toBe(false);
+    await expect(utsStartLiveness(dummy)).resolves.toBe('start');
+  });
+
+  test('an ended but well-formed handle is still bound', async () => {
+    readSession.mockResolvedValue({
+      status: 'ended',
+      wellFormedHandle: true,
+    } as BrowserSessionRead);
+    flagValue.mockResolvedValue('off');
+    await expect(utsSignInEntry(dummy, false)).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+      alreadySignedIn: true,
+    });
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: dummy, optIn: false })
+    ).resolves.toBe(true);
+  });
+
+  test('a malformed or unavailable read is unbound', async () => {
+    readSession.mockResolvedValue({
+      status: 'ended',
+      wellFormedHandle: false,
+    } as BrowserSessionRead);
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: dummy, optIn: false })
+    ).resolves.toBe(false);
+    readSession.mockResolvedValue({
+      status: 'unavailable',
+      reason: 'retryable',
+      retryAfterSeconds: null,
+    } as BrowserSessionRead);
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: dummy, optIn: false })
+    ).resolves.toBe(false);
+  });
+
+  test('a scoped family still binds independently of the bare read', async () => {
+    readSession.mockResolvedValue({ status: 'absent' } as BrowserSessionRead);
+    readAuthority.mockResolvedValue(authority('uts'));
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: scoped, optIn: false })
+    ).resolves.toBe(true);
   });
 });

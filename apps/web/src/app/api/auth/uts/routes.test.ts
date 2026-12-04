@@ -423,6 +423,17 @@ describe('UTS browser session routes', () => {
     expect(location.searchParams.get('domain')).toBeNull();
   });
 
+  test('an ordinary start never replaces a live session', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const response = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie })
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/profile`);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
   test('a failed reauth publication keeps the old session usable', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);

@@ -78,8 +78,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
     if (
       selected.kind === 'unbound' ||
-      selected.kind === 'recoverable' ||
-      selected.kind === 'missing_credential'
+      selected.kind === 'recoverable'
     )
       return { kind: 'stale' as const };
     const { authority } = selected;

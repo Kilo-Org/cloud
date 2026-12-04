@@ -767,7 +767,9 @@ export async function completeBrowserSignIn(
   }
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a
-  // repeated callback). A handle UTS already replaced answers `invalid_session`, which is fine.
+  // repeated callback). The end is always deferred to the caller after it publishes the
+  // replacement, so a refused or failed publication never retires the session the browser still
+  // holds. A handle UTS already replaced answers `invalid_session` during that reconciliation.
   const prior = requestSessionCookies(
     setup,
     reservation === undefined ? cookieHeader : reservation.priorCookieHeader
@@ -776,18 +778,6 @@ export async function completeBrowserSignIn(
   const priorHandles = (
     prior.status === 'one' ? [prior.cookie.handle] : prior.status === 'invalid' ? prior.handles : []
   ).filter(priorHandle => !sameValue(priorHandle, handle));
-  const deferPriorEnd = expectedSubject !== undefined || reauthSubject !== undefined;
-  if (!deferPriorEnd) {
-    for (const priorHandle of priorHandles) {
-      const ended = await setup.client.endSession(priorHandle);
-      if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-        return retry(
-          'prior_session_unresolved',
-          ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-        );
-      }
-    }
-  }
 
   const maxAge = session.expires_at - Math.floor(Date.now() / 1000);
   if (maxAge <= 0) {
@@ -803,7 +793,7 @@ export async function completeBrowserSignIn(
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
-    ...(deferPriorEnd && priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
+    ...(priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
     setCookies: [
       cookie(
         setup,

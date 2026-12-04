@@ -15,6 +15,7 @@ import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
   startIsAdmitted,
+  utsStartLiveness,
   type BrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
@@ -197,6 +198,21 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const hint = requestedHint(params) ?? undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  // An ordinary start must not replace a live UTS session, and must not mint a transaction when
+  // its liveness cannot be checked. A missing credential or a dead handle starts fresh.
+  if (reauth.length === 0) {
+    const liveness = await utsStartLiveness(cookieHeader);
+    if (liveness === 'live') {
+      const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
+      return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+    }
+    if (liveness === 'unavailable') {
+      return browserSessionResponse({
+        status: 503,
+        text: 'Could not check your sign-in. Reload this page to try again.',
+      });
+    }
+  }
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
   try {
@@ -236,17 +252,13 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         setCookies: [...expiryCookies, await createBrowserBinding(secure)],
       });
     }
-    if (selected.kind === 'missing_credential') {
-      return browserSessionResponse({
-        status: 409,
-        text: 'The prior browser session cannot yet be retired.',
-        setCookies: expiryCookies,
-      });
-    }
     const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
+    const missingCredential = selected.kind === 'missing_credential';
     if (
       authority !== undefined &&
-      (recover ? isAppOriginSubmission(setup, request) : !browserReservationIsLive(authority))
+      (recover
+        ? isAppOriginSubmission(setup, request)
+        : missingCredential || !browserReservationIsLive(authority))
     ) {
       const returnTo = params.getAll('callbackPath');
       const pending =

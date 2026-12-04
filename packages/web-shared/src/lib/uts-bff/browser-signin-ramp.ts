@@ -11,6 +11,10 @@ import {
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  browserSessionSetup,
+  readBrowserSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
   isInSignInCohort,
   readSignInBucket,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
@@ -149,12 +153,69 @@ async function verifiedScopedUtsBrowser(cookieHeader: string | null): Promise<bo
 }
 
 /**
- * Whether the browser is bound to the UTS family: a bare UTS session cookie, or a scoped authority
- * whose verified family is `uts` (live, ended, expired or missing credential). The scoped cookie
- * name is shared with legacy NextAuth publications, so only the read family can decide.
+ * Whether a bare `kilo-web-session` cookie names an existing UTS session. Presence alone is not a
+ * binding: the same server read the app uses must find the handle. An active session or an ended
+ * one with a well-formed handle (the row exists, UTS answers `invalid_session`) is bound; an
+ * absent, malformed or unavailable read is not.
+ */
+async function bareUtsSessionExists(cookieHeader: string | null): Promise<boolean> {
+  const setup = browserSessionSetup();
+  if (setup === null) return false;
+  const read = await readBrowserSession(setup, cookieHeader);
+  return read.status === 'active' || (read.status === 'ended' && read.wellFormedHandle);
+}
+
+/**
+ * What an ordinary (non-reauth) start may do with the browser's UTS session: `live` means the
+ * session is real and the app should be shown instead of a new flow; `unavailable` means the read
+ * failed and the start must not mint a transaction (a retry page, no cookie writes); `start`
+ * covers an unbound browser and a bound-but-dead handle (rotating a dead handle is harmless).
+ */
+export type UtsStartLiveness = 'start' | 'live' | 'unavailable';
+
+export async function utsStartLiveness(cookieHeader: string | null): Promise<UtsStartLiveness> {
+  const environment = utsBrowserSessionEnvironment();
+  if (environment === null) return 'start';
+  const setup = browserSessionSetup();
+  if (setup === null) return 'start';
+  const secure = environment !== 'development';
+  if (hasScopedUtsBrowserCookie(cookieHeader)) {
+    const selected = await readBrowserAuthority(cookieHeader, secure);
+    if (selected.kind === 'unavailable') return 'unavailable';
+    if (
+      selected.kind === 'unbound' ||
+      selected.kind === 'initial' ||
+      selected.kind === 'recoverable'
+    )
+      return 'start';
+    if (selected.authority.family !== 'uts') return 'start';
+    if (selected.kind === 'missing_credential' || selected.kind === 'ended') return 'start';
+    const read = await readBrowserSession(
+      setup,
+      `${setup.cookies.session}=${selected.credential}`
+    );
+    if (read.status === 'active') return 'live';
+    if (read.status === 'ended') return 'start';
+    return 'unavailable';
+  }
+  if (hasUtsSessionCookie(cookieHeader)) {
+    const read = await readBrowserSession(setup, cookieHeader);
+    if (read.status === 'active') return 'live';
+    if (read.status === 'ended' || read.status === 'absent') return 'start';
+    return 'unavailable';
+  }
+  return 'start';
+}
+
+/**
+ * Whether the browser is bound to the UTS family: a scoped authority whose verified family is
+ * `uts` (live, ended, expired or missing credential), or a bare session cookie that resolves to a
+ * real UTS handle. The scoped cookie name is shared with legacy NextAuth publications, so only the
+ * read family can decide; a dummy bare cookie resolves to nothing and is unbound.
  */
 export async function hasVerifiedUtsBrowser(cookieHeader: string | null): Promise<boolean> {
-  return hasUtsSessionCookie(cookieHeader) || (await verifiedScopedUtsBrowser(cookieHeader));
+  if (await verifiedScopedUtsBrowser(cookieHeader)) return true;
+  return hasUtsSessionCookie(cookieHeader) && (await bareUtsSessionExists(cookieHeader));
 }
 
 /**

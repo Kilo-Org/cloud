@@ -6,6 +6,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
     ...actual,
     readBrowserSignInStage: jest.fn(),
     hasVerifiedUtsBrowser: jest.fn(),
+    utsStartLiveness: jest.fn(),
   };
 });
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
@@ -26,6 +27,7 @@ import { NextRequest } from 'next/server';
 import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
+  utsStartLiveness,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
@@ -34,6 +36,7 @@ import { GET } from './route';
 
 const stage = jest.mocked(readBrowserSignInStage);
 const verified = jest.mocked(hasVerifiedUtsBrowser);
+const liveness = jest.mocked(utsStartLiveness);
 const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
 
@@ -65,6 +68,8 @@ afterAll(() => {
 beforeEach(() => {
   stage.mockReset();
   verified.mockReset();
+  liveness.mockReset();
+  liveness.mockResolvedValue('start');
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
 });
@@ -79,6 +84,33 @@ function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile', cookie?: st
   });
 }
 
+describe('ordinary start liveness', () => {
+  test('a live session redirects to the app without writes', async () => {
+    stage.mockResolvedValue({ kind: 'complete' });
+    liveness.mockResolvedValue('live');
+    const response = await GET(start('/api/auth/uts/start?callbackPath=%2Fprofile'));
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/profile`);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('an unavailable read answers the retry page without writes', async () => {
+    stage.mockResolvedValue({ kind: 'complete' });
+    liveness.mockResolvedValue('unavailable');
+    const response = await GET(start());
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('Could not check your sign-in');
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a dead or unbound browser starts a flow', async () => {
+    stage.mockResolvedValue({ kind: 'complete' });
+    liveness.mockResolvedValue('start');
+    const response = await GET(start());
+    expect(response.status).toBe(303);
+    expect(response.headers.getSetCookie()).toHaveLength(1);
+  });
+});
 describe('start admission at an invalid stage', () => {
   test('refuses a browser that is not UTS-bound with a retryable 503', async () => {
     stage.mockResolvedValue({ kind: 'invalid' });
@@ -92,6 +124,7 @@ describe('start admission at an invalid stage', () => {
   test('admits a UTS-bound browser and starts its fresh sign-in', async () => {
     stage.mockResolvedValue({ kind: 'invalid' });
     verified.mockResolvedValue(true);
+    liveness.mockResolvedValue('start');
     const response = await GET(start());
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(

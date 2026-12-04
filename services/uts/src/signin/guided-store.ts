@@ -106,7 +106,12 @@ export function identityStoreGuidedSignIn(
     ) {
       if (binding && (binding.app_user_id.startsWith('uts_') ||
         !/^[\s\S]{1,512}$/u.test(binding.legacy_provider_subject))) {
-        throw new IdentityStoreError('permanent', { sqlState: '22004' });
+        throw new IdentityStoreError('permanent', {
+          sqlState: '22004',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
       }
       return await store.transaction(async tx => {
         const appOrg = authority?.app_organization_id ?? null;

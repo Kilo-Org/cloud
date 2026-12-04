@@ -14,6 +14,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+  APP_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
   // Outside Vercel this deployment's STS is the loopback issuer the local signer serves.
   STS_URL: jest.requireActual<{ LOCAL_STS_ISSUER: string }>('@kilocode/sts-contracts')

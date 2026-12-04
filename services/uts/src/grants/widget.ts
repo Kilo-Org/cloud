@@ -1,8 +1,9 @@
 import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { accounts, orgMemberships, orgSsoPolicies, refreshGrants } from '../db/schema';
+import { accounts, orgMemberships as orgMembershipTable, orgSsoPolicies, refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { orgRequirementMet } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -11,6 +12,8 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
 import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
+
+const orgMemberships = alias(orgMembershipTable, 'widget_membership');
 
 export async function exchangeWidget(tx: UtsDb, input: HomeWidgetExchangeInput): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx.select({
@@ -22,8 +25,8 @@ export async function exchangeWidget(tx: UtsDb, input: HomeWidgetExchangeInput):
   const requestedMembership = requestedOrg === null ? undefined : and(
     eq(orgMemberships.accountId, located.accountId), eq(orgMemberships.orgId, requestedOrg)
   );
-  if (located.orgId === null && requestedOrg !== null) {
-    await tx.execute(sql`SELECT uts.lock_widget_membership(${located.accountId}, ${requestedOrg})`);
+  if (located.orgId === null && requestedMembership) {
+    await tx.select({ id: orgMemberships.accountId }).from(orgMemberships).where(requestedMembership).for('share');
   }
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, true);
   if (!parent?.live || parent.id !== input.parentGrantId || parent.clientId !== input.clientId ||
@@ -57,11 +60,10 @@ export async function exchangeWidget(tx: UtsDb, input: HomeWidgetExchangeInput):
   if (parent.orgId !== null) {
     if (requestedOrg !== null && requestedOrg !== parent.orgId) return { outcome: 'org_denied' };
   } else if (requestedMembership) {
-    await tx.execute(sql`SELECT uts.lock_widget_membership(${parent.accountId}, ${requestedOrg})`);
     const [member] = await tx.select({
       status: orgMemberships.status, role: orgMemberships.role, enforcement: orgSsoPolicies.enforcement,
     }).from(orgMemberships).leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-      .where(requestedMembership);
+      .where(requestedMembership).for('share', { of: orgMemberships });
     if (!orgRequirementMet(orgId, member?.status ?? null, member?.enforcement ?? null, parent.amr)) return { outcome: 'org_denied' };
     role = member?.role ?? null;
   }

@@ -1,16 +1,5 @@
 SET LOCAL ROLE uts_owner;
 
--- Lock only the membership row; the app login cannot change membership authority.
-CREATE FUNCTION uts.lock_widget_membership(p_account_id text, p_org_id uuid) RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $$
-  SELECT FROM uts.org_memberships AS membership
-  WHERE membership.org_id = p_org_id AND membership.account_id = p_account_id
-  FOR SHARE
-$$;
-REVOKE ALL ON FUNCTION uts.lock_widget_membership(text, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION uts.lock_widget_membership(text, uuid) TO uts_app;
-
 GRANT INSERT (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation),
       UPDATE (status, revoked_at) ON uts.third_party_consents TO uts_app;
 

@@ -61,6 +61,8 @@
     "UTS_WEB_AUTHORITY_CALLERS": "on",
     // Serves the kilo-web authorization. Web reads the same switch name.
     "UTS_BROWSER_SESSIONS": "off",
+    // Temporarily on to provision the 10 per-job CI bots via admin.internalBotUsers.provisionCiBots; removed when BOT_TOKEN_POLICIES activates them in the follow-up PR.
+    "UTS_INTERNAL_BOT_ENSURE_MODE": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits two callers, each for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own

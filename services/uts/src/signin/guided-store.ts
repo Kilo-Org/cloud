@@ -13,6 +13,10 @@ import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import { accounts, guidedProviderAttempts as attempts, guidedResumeGrants as grants, guidedSigninContinuations as continuations, orgSsoPolicies, signInMethods, ssoConnections, ssoDomains } from '../db/schema';
 
+function bytea(bytes: Uint8Array) {
+  return Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 function ssoConnection(db: UtsDb, org: SQL, workosOrg: SQL, domain: SQL = sql`NULL::text`) {
   return db.select({
     connection: sql<string | null>`CASE WHEN count(*) = 1 THEN min(${ssoConnections.workosConnectionId}) FILTER (WHERE ${ssoConnections.workosOrganizationId} = ${workosOrg}) END`.as('connection'),
@@ -130,7 +134,7 @@ export function identityStoreGuidedSignIn(
             app_organization_id, workos_organization_id, workos_connection_id, flow_id,
             import_account_id, import_web_flow_id, import_legacy_provider_subject
           )
-          SELECT ${environment}, ${intentId}, ${provider}, ${registration}, ${Buffer.from(launchHash)},
+          SELECT ${environment}, ${intentId}, ${provider}, ${registration}, ${bytea(launchHash)},
             ${expiresAt}, ${appOrg}, ${workosOrg}, authority.connection, ${flow},
             ${binding?.app_user_id ?? null}, ${binding?.web_flow_id ?? null},
             ${binding?.legacy_provider_subject ?? null}
@@ -152,14 +156,14 @@ export function identityStoreGuidedSignIn(
         const continuation = tx.select({ id: continuations.flowId }).from(continuations).where(and(
           eq(continuations.environment, environment),
           sql`${continuations.flowId} = ${flow}::uuid`,
-          sql`${continuations.binderHash} = ${flowBinderHash === undefined ? null : Buffer.from(flowBinderHash)}`,
+          sql`${continuations.binderHash} = ${flowBinderHash === undefined ? null : bytea(flowBinderHash)}`,
           gt(continuations.expiresAt, sql`now()`),
         ));
         const [row] = await tx.update(attempts)
-          .set({ stateHash: Buffer.from(stateHash), binderHash: Buffer.from(binderHash) })
+          .set({ stateHash: bytea(stateHash), binderHash: bytea(binderHash) })
           .where(and(
             eq(attempts.environment, environment),
-            eq(attempts.launchHash, Buffer.from(launchHash)),
+            eq(attempts.launchHash, bytea(launchHash)),
             isNull(attempts.stateHash),
             gt(attempts.expiresAt, sql`now()`),
             sql`${attempts.flowId} IS NOT DISTINCT FROM ${flow}::uuid`,
@@ -180,8 +184,8 @@ export function identityStoreGuidedSignIn(
             eq(attempts.environment, environment),
             eq(attempts.provider, provider),
             eq(attempts.registration, registration),
-            eq(attempts.stateHash, Buffer.from(stateHash)),
-            eq(attempts.binderHash, Buffer.from(binderHash)),
+            eq(attempts.stateHash, bytea(stateHash)),
+            eq(attempts.binderHash, bytea(binderHash)),
             isNull(attempts.callbackStartedAt),
             gt(attempts.expiresAt, sql`now()`),
           ))
@@ -211,7 +215,7 @@ export function identityStoreGuidedSignIn(
             WHERE ${attempts.environment} = ${environment} AND ${attempts.intentId} = ${intentId}
           )
           UPDATE ${attempts} SET settled_at = now(), subject = accepted.subject,
-            completion_hash = ${Buffer.from(completionHash)},
+            completion_hash = ${bytea(completionHash)},
             issuer = CASE WHEN accepted.subject IS NOT NULL THEN ${issuer}::text END,
             verified_email = CASE WHEN accepted.subject IS NOT NULL AND accepted.provider <> 'workos' THEN ${email}::text END,
             sso_verified_domain = CASE WHEN accepted.subject IS NOT NULL AND accepted.provider = 'workos' THEN ${domain} END
@@ -228,7 +232,7 @@ export function identityStoreGuidedSignIn(
         const key = and(eq(attempts.environment, environment), eq(attempts.intentId, intentId));
         const [attempt] = await tx.select({
           expired: sql<boolean>`${attempts.expiresAt} <= now()`,
-          completionMatches: sql<boolean>`${attempts.completionHash} IS NOT DISTINCT FROM ${Buffer.from(completionHash)}::bytea`,
+          completionMatches: sql<boolean>`${attempts.completionHash} IS NOT DISTINCT FROM ${bytea(completionHash)}::bytea`,
           settledAt: attempts.settledAt,
           claimedAt: attempts.claimedAt,
           provider: attempts.provider,
@@ -270,7 +274,7 @@ export function identityStoreGuidedSignIn(
       await store.transaction(tx => tx.insert(continuations).values({
         environment,
         flowId,
-        binderHash: Buffer.from(binderHash),
+        binderHash: bytea(binderHash),
         returnTo,
         expiresAt: sql`now() + interval '10 minutes'`,
       }));
@@ -294,7 +298,7 @@ export function identityStoreGuidedSignIn(
           )));
         const { rowCount } = await tx.execute(sql`
           INSERT INTO ${grants} (environment, intent_id, flow_id, account_id, resume_hash)
-          SELECT ${environment}, ${input.intent_id}, ${continuations.flowId}, ${accounts.id}, ${Buffer.from(resumeHash)}
+          SELECT ${environment}, ${input.intent_id}, ${continuations.flowId}, ${accounts.id}, ${bytea(resumeHash)}
           FROM ${continuations}
           JOIN ${accounts} ON ${accounts.id} = ${input.app_user_id}
           WHERE ${continuations.environment} = ${environment} AND ${continuations.flowId} = ${input.flow_id}

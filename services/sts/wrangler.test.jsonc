@@ -25,6 +25,9 @@
     "MANAGER_PROJECT_SLUG": "test-project",
     "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
+    // Distinct from MANAGER_IDENTITY_ID: the /ci/minting read must use its own identity.
+    "MINTING_MANAGER_IDENTITY_ID": "test-minting-identity-id",
+    "MINTING_MANAGER_IDENTITY_MODE": "on",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
     "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.sts-test.invalid",

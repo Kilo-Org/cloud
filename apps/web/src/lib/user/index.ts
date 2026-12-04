@@ -20,7 +20,9 @@ import {
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
 import {
   isUtsAccountImportScrubEnabled,
   webAccountCopyEnabled,
@@ -373,14 +375,12 @@ export type DeferredSignInEvent = {
   properties: Record<string, unknown>;
 };
 
-export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
-  const timer = createTimer();
-
+export async function findExistingUserByAuthProvider(
+  args: Pick<CreateOrUpdateUserArgs, 'provider' | 'provider_account_id'>
+): Promise<User | null> {
   // A passkey never owns a `user_auth_provider` row: the credential is bound to
   // the Kilo user id in `passkey_credentials`, and the redeemed sign-in ticket
   // already proved that id, so the provider account id *is* the user id.
-  // Resolve it directly and leave the account's hosted domain and display name
-  // untouched — the passkey path settles no user-account changes.
   if (args.provider === 'passkey') {
     return (await findUserById(args.provider_account_id)) ?? null;
   }
@@ -395,24 +395,69 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
 
   const existingUser = await findUserById(existing_kilo_user_id);
   assert(existingUser, `User not found for kiloUserId: ${existing_kilo_user_id}`);
+  return existingUser;
+}
 
-  if (existingUser.hosted_domain !== args.hosted_domain) {
-    //This really should only affect legacy users.
-    await db
-      .update(kilocode_users)
-      .set({ hosted_domain: args.hosted_domain })
-      .where(eq(kilocode_users.id, existingUser.id));
-    console.log(
-      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-    );
-    existingUser.hosted_domain = args.hosted_domain;
+export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
+  const timer = createTimer();
+
+  const existingUser = await findExistingUserByAuthProvider(args);
+  if (!existingUser || args.provider === 'passkey') {
+    return existingUser;
   }
 
-  // Sync display_name from OAuth on every sign-in
-  if (args.display_name) {
+  const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+  const imageUrlChanged =
+    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+  const backfilledFromPrimary = backfillSearchableDisplayName(
+    existingUser.google_user_name,
+    args.google_user_name,
+    existingUser.google_user_email
+  );
+  const backfilledName =
+    backfilledFromPrimary !== null &&
+    args.google_user_email &&
+    args.google_user_email.trim().toLowerCase() !==
+      existingUser.google_user_email.trim().toLowerCase()
+      ? backfillSearchableDisplayName(
+          existingUser.google_user_name,
+          backfilledFromPrimary,
+          args.google_user_email
+        )
+      : backfilledFromPrimary;
+  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
+    await db
+      .update(kilocode_users)
+      .set({
+        ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
+        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
+        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+      })
+      .where(eq(kilocode_users.id, existingUser.id));
+    if (hostedDomainChanged) {
+      //This really should only affect legacy users.
+      console.log(
+        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+      );
+      existingUser.hosted_domain = args.hosted_domain;
+    }
+    if (imageUrlChanged) {
+      existingUser.google_user_image_url = validatedImageUrl;
+    }
+    if (backfilledName !== null) {
+      existingUser.google_user_name = backfilledName;
+    }
+  }
+
+  // Sync display_name and validated avatar_url from OAuth on every sign-in
+  if (args.display_name || validatedImageUrl !== null) {
     await db
       .update(user_auth_provider)
-      .set({ display_name: args.display_name })
+      .set({
+        ...(args.display_name ? { display_name: args.display_name } : {}),
+        ...(validatedImageUrl !== null ? { avatar_url: validatedImageUrl } : {}),
+      })
       .where(
         and(
           eq(user_auth_provider.kilo_user_id, existingUser.id),
@@ -682,6 +727,9 @@ export async function createOrUpdateUser(
     if (shouldLink) {
       let linkedUser = userByEmail;
       if (args.provider === 'workos') {
+        if (isBlockedAccount(userByEmail)) {
+          return failureResult('BLOCKED');
+        }
         if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
         // A sign-in that settles onto the WorkOS row it already has is a
         // no-op re-link, which stays silent (.specs/account-linking.md).
@@ -696,6 +744,12 @@ export async function createOrUpdateUser(
               provider: user_auth_provider.provider,
               provider_account_id: user_auth_provider.provider_account_id,
             });
+          const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+          const backfilledName = backfillSearchableDisplayName(
+            userByEmail.google_user_name,
+            args.google_user_name,
+            userByEmail.google_user_email
+          );
           const [linked] = await tx
             .insert(user_auth_provider)
             .values({
@@ -703,15 +757,19 @@ export async function createOrUpdateUser(
               provider: args.provider,
               provider_account_id: args.provider_account_id,
               email: args.google_user_email,
-              avatar_url: args.google_user_image_url,
+              avatar_url: validatedImageUrl ?? '',
               display_name: args.display_name ?? null,
               hosted_domain: args.hosted_domain,
             })
             .returning({ created_at: user_auth_provider.created_at });
+          const hostedDomainChanged = userByEmail.hosted_domain !== args.hosted_domain;
           const [updatedUser] = await tx
             .update(kilocode_users)
             .set({
               web_session_pepper: randomUUID(),
+              ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
+              ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
+              ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
             })
             .where(eq(kilocode_users.id, userByEmail.id))
             .returning();
@@ -958,11 +1016,12 @@ export async function createOrUpdateUser(
     throw error;
   });
 
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url) ?? '';
   const newUser = {
     id: newUserId,
     google_user_email: args.google_user_email,
     google_user_name: args.google_user_name,
-    google_user_image_url: args.google_user_image_url,
+    google_user_image_url: validatedImageUrl,
     hosted_domain: args.hosted_domain,
     is_admin: shouldAutoProvisionPlatformAdmin(
       args.google_user_email,
@@ -1016,7 +1075,7 @@ export async function createOrUpdateUser(
         kilo_user_id: inserted.id,
         provider: args.provider,
         provider_account_id: args.provider_account_id,
-        avatar_url: args.google_user_image_url,
+        avatar_url: validatedImageUrl,
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
@@ -1135,7 +1194,7 @@ export async function linkAccountToExistingUser(
     provider: authProviderData.provider,
     provider_account_id: authProviderData.provider_account_id,
     email: authProviderData.google_user_email,
-    avatar_url: authProviderData.google_user_image_url,
+    avatar_url: validHttpsImageUrl(authProviderData.google_user_image_url) ?? '',
     display_name: authProviderData.display_name ?? null,
     hosted_domain: authProviderData.hosted_domain,
   });
@@ -1156,6 +1215,17 @@ export async function linkAccountToExistingUser(
     }
 
     return linkResult;
+  }
+
+  if (
+    authProviderData.hosted_domain !== null &&
+    existingUser.hosted_domain !== authProviderData.hosted_domain
+  ) {
+    await db
+      .update(kilocode_users)
+      .set({ hosted_domain: authProviderData.hosted_domain })
+      .where(eq(kilocode_users.id, existingUser.id));
+    existingUser.hosted_domain = authProviderData.hosted_domain;
   }
 
   await tryVerifyDiscordGuildMembership(
@@ -2844,8 +2914,12 @@ export async function linkAuthProviderToUser(
   }
   if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
+  const sanitizedAuthProviderData = {
+    ...authProviderData,
+    avatar_url: validHttpsImageUrl(authProviderData.avatar_url) ?? '',
+  };
   const insert = (executor: typeof db | DrizzleTransaction) =>
-    executor.insert(user_auth_provider).values(authProviderData).returning();
+    executor.insert(user_auth_provider).values(sanitizedAuthProviderData).returning();
   const [newAuthProvider] = webAuthorityEnabled()
     ? await withWebAuthorityWriter(async tx => {
         const rows = await insert(tx);

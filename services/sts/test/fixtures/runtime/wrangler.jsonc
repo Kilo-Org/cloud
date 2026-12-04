@@ -34,6 +34,8 @@
     "MANAGER_PROJECT_SLUG": "test-project",
     "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
+    "MINTING_MANAGER_IDENTITY_ID": "",
+    "MINTING_MANAGER_IDENTITY_MODE": "off",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
     "MIGRATION_PROXY_AUDIENCE": "",

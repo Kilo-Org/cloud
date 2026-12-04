@@ -92,7 +92,7 @@ jobs:
           CHANGES=$(git diff --name-only "$PREVIOUS" HEAD -- \
             services/kilo-mcp/ packages/service-token-client/ packages/sts-contracts/ \
             packages/uts-contracts/ packages/verify/ packages/session-ingest-contracts/ \
-            packages/worker-utils/ scripts/secrets-migration/batch-copy/ \
+            packages/worker-utils/ \
             .github/workflows/kilo-mcp-release.yml .nvmrc package.json pnpm-lock.yaml \
             pnpm-workspace.yaml patches ':(exclude)services/kilo-mcp/CHANGELOG.md')
           if [ -z "$CHANGES" ]; then

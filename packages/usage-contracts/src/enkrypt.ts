@@ -52,13 +52,22 @@ export const EnkryptUsageWriteSchema = z.strictObject({
   organizationId: KiloOrganizationIdSchema,
   kiloUserId: z.string().min(1),
   sessionId: z.string().nullable(),
-  microdollarUsageId: z.uuid().optional(),
+  /** The request's `microdollar_usage` id, also when the guardrail blocked it before inference. */
+  microdollarUsageId: z.uuid(),
+  /**
+   * The model id the client requested, lowercased. Optional so writes from a gateway deployed
+   * before it stay valid; the ledger stores those without a requested model.
+   */
+  requestedModel: z.string().min(1).optional(),
+  /** The request's project id. Optional like `requestedModel`. */
+  projectId: z.string().min(1).nullable().optional(),
   /**
    * The call belongs to an authenticated benchmark case. Optional so a gateway or web app
    * deployed before the field stays compatible.
    */
   benchmarkCase: z.boolean().optional(),
-  apiKind: EnkryptApiKindSchema,
+  /** OBSOLETE: not stored. Accepted so writes from a gateway deployed before its removal stay valid. */
+  apiKind: EnkryptApiKindSchema.optional(),
   decision: z.enum(['allowed', 'blocked', 'error']),
   creditsCost: z.number().nonnegative().max(MAX_ENKRYPT_CREDITS_PER_CALL).nullable(),
   addedLatencyMs: z.number().int().nonnegative().nullable(),
@@ -76,9 +85,9 @@ export const EnkryptUsageWriteSchema = z.strictObject({
    */
   scannedCharacters: z.int32().nonnegative().optional(),
   /**
-   * UTF-16 code units of the full text the scan covers: one tool definition, the system prompt, or
-   * the conversation of the request, or the response, including what the verdict cache covered.
-   * Optional like `scannedCharacters`.
+   * OBSOLETE: not stored; the guardrail report in the request's provider metadata keeps each
+   * scan's `total_characters`. Accepted so writes from a gateway deployed before its removal stay
+   * valid.
    */
   totalCharacters: z.int32().nonnegative().optional(),
 });

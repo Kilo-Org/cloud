@@ -262,6 +262,11 @@
       "path": "/api/cron/usage-hourly-rollup",
       "requestMethod": "GET"
     },
+    "enkrypt-usage-v2-migration": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/enkrypt-usage-v2-migration",
+      "requestMethod": "GET"
+    },
     "code-review-outcome-aggregate": {
       "schedule": "*/5 * * * *",
       "path": "/api/cron/code-review-outcome-aggregate",

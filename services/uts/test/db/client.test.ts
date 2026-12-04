@@ -1,5 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_PAT_LOOKUP_PATH,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -18,6 +25,9 @@ import {
   BrowserSessionRowSchema,
   GatePassRowSchema,
 } from '../../src/db/rows';
+import { hexOfHash } from '../../src/pat/format';
+import { handlePatLookup } from '../../src/pat/http';
+import { identityStorePatLookup, lookupPatHash } from '../../src/pat/lookup';
 import type { LoginRole } from './connection';
 import {
   TestDatabase,
@@ -288,17 +298,19 @@ describe('PAT and bot key lookups', () => {
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [blockedAccountId]
     );
+    const gateway = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
     const insertPat = async (
       status: 'active' | 'revoked',
       holder = accountId,
-      createdDaysAgo = 0
+      createdDaysAgo = 0,
+      target: { audience: string; scope: string } = gateway
     ) => {
       const tokenHash = randomHash();
       await fixtures.query(
         `INSERT INTO uts.personal_access_tokens
            (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, created_at,
             expires_at, status, revoked_at, revoke_reason)
-         VALUES ($1, 'ci', $2, 'abcd', 'gateway', 'gateway:models.read', $3,
+         VALUES ($1, 'ci', $2, 'abcd', $6, $7, $3,
                  now() - make_interval(days => $5),
                  now() - make_interval(days => $5) + interval '90 days',
                  $4::uts.credential_status, CASE WHEN $4::uts.credential_status = 'revoked' THEN now() END,
@@ -309,6 +321,8 @@ describe('PAT and bot key lookups', () => {
           await insertGatePass(fixtures, holder, 'pat_create'),
           status,
           createdDaysAgo,
+          target.audience,
+          target.scope,
         ]
       );
       return tokenHash;
@@ -338,6 +352,22 @@ describe('PAT and bot key lookups', () => {
     const revokedPat = await insertPat('revoked');
     const expiredPat = await insertPat('active', accountId, 91);
     const blockedPat = await insertPat('active', blockedAccountId);
+    const otherAudience = await insertPat('active', accountId, 0, {
+      audience: KILO_API_AUDIENCE,
+      scope: KILO_API_PROFILE_READ_SCOPE,
+    });
+    const otherScope = await insertPat('active', accountId, 0, {
+      ...gateway,
+      scope: 'kilo-gateway:benchmark-catalog.read',
+    });
+    const misses = [
+      { kind: 'unknown', hash: randomHash(), ms: [] as number[] },
+      { kind: 'revoked', hash: revokedPat, ms: [] as number[] },
+      { kind: 'expired', hash: expiredPat, ms: [] as number[] },
+      { kind: 'blocked', hash: blockedPat, ms: [] as number[] },
+      { kind: 'other-audience', hash: otherAudience, ms: [] as number[] },
+      { kind: 'other-scope', hash: otherScope, ms: [] as number[] },
+    ];
     const activeBot = await insertBotKey('active', null, false);
     const recentlyFlagged = await insertBotKey('flagged', 2, false);
     const cutOff = await insertBotKey('flagged', 8, false);
@@ -346,14 +376,14 @@ describe('PAT and bot key lookups', () => {
     await run('uts_pat_a', async store => {
       expect(await lookupPat(store, activePat)).toMatchObject({
         account_id: accountId,
-        audience: 'gateway',
-        scope: 'gateway:models.read',
+        ...gateway,
         org_id: null,
       });
-      expect(await lookupPat(store, revokedPat)).toBeNull();
-      expect(await lookupPat(store, expiredPat)).toBeNull();
-      expect(await lookupPat(store, blockedPat)).toBeNull();
-      expect(await lookupPat(store, randomHash())).toBeNull();
+      for (const miss of misses) {
+        expect(await lookupPat(store, miss.hash, gateway), miss.kind).toBeNull();
+      }
+      expect(await lookupPat(store, otherAudience)).not.toBeNull();
+      expect(await lookupPat(store, otherScope)).not.toBeNull();
 
       expect(await lookupBotKey(store, activeBot)).toMatchObject({ status: 'active' });
       const flagged = await lookupBotKey(store, recentlyFlagged);
@@ -362,6 +392,54 @@ describe('PAT and bot key lookups', () => {
       expect(await lookupBotKey(store, cutOff)).toBeNull();
       expect(await lookupBotKey(store, kept)).toMatchObject({ status: 'kept' });
     });
+
+    const pending: Promise<unknown>[] = [];
+    const find = async (hash: Uint8Array) => {
+      const request = new Request(`https://uts.example.test${UTS_PAT_LOOKUP_PATH}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hash: hexOfHash(hash) }),
+      });
+      const response = await handlePatLookup(request, {
+        environment: 'production',
+        callers: async () => ({ status: 'verified', workload: 'ai-gateway' }),
+        lookup: (key, target) =>
+          lookupPatHash(
+            key,
+            identityStorePatLookup(
+              db.url('uts_pat_a'),
+              { waitUntil: p => pending.push(p) },
+              target
+            ),
+            3
+          ),
+      });
+      return { status: response.status, body: await response.text() };
+    };
+    try {
+      const active = await find(activePat);
+      expect(active.status).toBe(200);
+      expect(JSON.parse(active.body)).toMatchObject({
+        status: 'found',
+        record: { subject: accountId, ...gateway },
+      });
+      for (let sample = 0; sample < 9; sample += 1) {
+        for (const miss of misses) {
+          const start = performance.now();
+          const response = await find(miss.hash);
+          miss.ms.push(performance.now() - start);
+          expect(response, miss.kind).toEqual({ status: 200, body: '{"status":"not_found"}' });
+        }
+      }
+      console.info(
+        'PAT HTTP miss median ms (9 samples):',
+        Object.fromEntries(
+          misses.map(({ kind, ms }) => [kind, ms.sort((a, b) => a - b)[4].toFixed(2)])
+        )
+      );
+    } finally {
+      await Promise.all(pending);
+    }
   });
 
   it('refuse a credential that expires during a transaction that began before', async () => {

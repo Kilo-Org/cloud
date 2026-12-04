@@ -14,7 +14,7 @@ import {
  * `services/uts` checks every entry against the rules below.
  */
 
-/** The audience of the UTS account API and the PAT probe route, both on the issuer origin. */
+/** The audience of the UTS account API, on the issuer origin. */
 export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
@@ -118,8 +118,6 @@ const SHORT_LIFETIME_SECONDS = 300;
 export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 /** The scope the account API needs to manage an organization's bot keys. */
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
-/** The scope of the PAT probe route, which answers who a PAT belongs to and nothing else. */
-export const UTS_PROBE_READ_SCOPE = 'uts:probe.read';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
  * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
@@ -349,6 +347,18 @@ export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
 
 /**
+ * The Bitbucket Code Reviewer's git-token-service operations, one scope each. Only the
+ * organization's Code Reviewer workflow grant (purpose `git-forge`) holds them: an owner, admin or
+ * billing manager gives it when enabling Code Reviewer, and the Worker accepts a token only for
+ * the grant stored on the live integration.
+ */
+export const BITBUCKET_CODE_REVIEW_SCOPES = {
+  pullRequest: 'git-token-service:bitbucket.code-review.pull-request',
+  webhookEnsure: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+  webhookDelete: 'git-token-service:bitbucket.code-review.webhooks.delete',
+} as const;
+
+/**
  * One exact tenant's live session roster for the Web picker: the caller's
  * personal sessions, or the sessions of the one organization the request names.
  * Never account-wide — unlike the instance roster above, the answer is bounded
@@ -438,6 +448,15 @@ function botCatalogScope(audience: string): UtsScopeEntry {
   };
 }
 
+/** A Bitbucket Code Reviewer operation: minted from its workflow grant, 5 minutes. */
+function bitbucketCodeReviewScope(): UtsScopeEntry {
+  return firstPartyScope('git-token-service', [BFF], {
+    requiresSession: false,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    orgRoles: ['owner', 'admin', 'billing_manager'],
+  });
+}
+
 function workGrantScope(scope: string, orgRequired = false): UtsScopeEntry {
   return {
     ...firstPartyScope(audienceOfScope(scope), [BFF], {
@@ -483,13 +502,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
-  // A PAT carries it; of the grant clients, only the CLI may hold it.
-  [UTS_PROBE_READ_SCOPE]: {
-    ...ACCOUNT_API,
-    allowedClients: [CLI],
-    patEligible: true,
-    requiresSession: false,
-  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
@@ -503,7 +515,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
-    patEligible: true,
+    patEligible: false,
     privileged: false,
     requiresSession: false,
     requiresOrgClaim: false,
@@ -762,10 +774,36 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     [BFF],
     { requiresSession: true, lifetimeSeconds: SHORT_LIFETIME_SECONDS }
   ),
+  // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
+  // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
+  // Account-only: the connection belongs to the user alone.
+  'git-token-service:github-user-authorizations.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    accountOnly: true,
+  }),
   'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
+  // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
+  // grant the connecting member gives when connecting the organization's workspace. The
+  // git-token-service admits it only with the grant stored on that live integration row.
+  'git-token-service:bitbucket.workspace-access-token': firstPartyScope(
+    'git-token-service',
+    [BFF],
+    { requiresSession: false, lifetimeSeconds: SHORT_LIFETIME_SECONDS, orgRoles: 'any' }
+  ),
+  // One GitLab project-exact credential read for an integration's unattended review work, minted
+  // only from the `git-forge` workflow grant its user gave while enabling GitLab projects. The
+  // token service rechecks the integration's stored grant, tenant, GitLab account and project.
+  'git-token-service:gitlab.credentials.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
+  [BITBUCKET_CODE_REVIEW_SCOPES.pullRequest]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
   'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
     requiresSession: true,

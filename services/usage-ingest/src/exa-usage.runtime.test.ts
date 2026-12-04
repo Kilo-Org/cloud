@@ -9,7 +9,6 @@ import { stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-exa-publisher';
-const writerSecret = 'local-exa-writer';
 
 it('carries an Exa record from /exa-usage through the queue and consumer to the Exa writer and ACKs', async () => {
   const calls: {
@@ -48,10 +47,7 @@ it('carries an Exa record from /exa-usage through the queue and consumer to the 
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
             STS_ENVIRONMENT: 'staging',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: publishSecret,
-            USAGE_WRITER_SECRET: writerSecret,
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
         stsStandIn(),
       ],
@@ -105,7 +101,6 @@ it('carries an Exa record from /exa-usage through the queue and consumer to the 
     const logged = JSON.stringify(server.getLogs());
     for (const sensitive of [
       publishSecret,
-      writerSecret,
       exaRecord.userId,
       exaRecord.organizationId,
       exaRecord.occurredAt,

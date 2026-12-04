@@ -4,6 +4,7 @@ import {
   setAgentEnabledForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
 
@@ -35,6 +36,9 @@ export async function setCodeReviewEnabled(params: {
       params.isEnabled,
       params.workGrantConsent
     );
+    if (params.platform === 'gitlab' && params.isEnabled) {
+      await enrollSelectedGitLabProjects(params.owner, params.createdBy);
+    }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }
 

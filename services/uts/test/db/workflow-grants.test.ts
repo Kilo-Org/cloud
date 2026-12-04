@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -130,6 +131,52 @@ it('uses an account index covering revoked rows for cascading deletion', async (
        AND pg_get_indexdef(indexrelid, 1, false) = 'account_id'`
   );
   expect(rows).toEqual([{ index_name: 'uts.workflow_grants_account_idx' }]);
+});
+
+it('retires only the named Bitbucket grant, refuses the next mint and republishes its SID on retry', async () => {
+  const manager = await member('owner');
+  const { result } = await created(manager, {
+    purpose: 'git-forge',
+    scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES).sort(),
+    orgId: ORG,
+  });
+  if (result.outcome !== 'created') throw new Error(`Bitbucket consent: ${result.outcome}`);
+  const { grantId } = result;
+  const { result: unrelated } = await created(manager, { orgId: ORG });
+  if (unrelated.outcome !== 'created') throw new Error('Unrelated grant missing');
+  const revoke = { environment, grantId, organizationId: ORG };
+  const mint = {
+    environment,
+    grantId,
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+    workload: 'web',
+    purposes: ['git-forge'],
+    lifetimeSeconds: 300,
+  };
+  await expect(
+    grants.revokeBitbucketCodeReview({ ...revoke, organizationId: randomUUID() })
+  ).resolves.toEqual([]);
+  await expect(
+    grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })
+  ).resolves.toEqual([]);
+  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: manager });
+  await owner.query(
+    "UPDATE uts.org_memberships SET role = 'member' WHERE account_id = $1 AND org_id = $2",
+    [manager, ORG]
+  );
+  await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'membership_denied' });
+  await owner.query(
+    "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
+    [manager, ORG]
+  );
+  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued' });
+  const entries = await grants.revokeBitbucketCodeReview(revoke);
+  expect(entries).toMatchObject([{ kind: 'workflow_grant', id: grantId }]);
+  await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'grant_inactive' });
+  await expect(grants.revokeBitbucketCodeReview(revoke)).resolves.toEqual(entries);
+  await expect(
+    grants.mint({ ...mint, grantId: unrelated.grantId, scope: SCOPE, purposes: ['code-review'] })
+  ).resolves.toMatchObject({ outcome: 'issued' });
 });
 
 describe('uts.create_workflow_grant', () => {
@@ -393,6 +440,68 @@ describe('uts.mint_workflow_token', () => {
     await sync('member', 3);
     expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
     expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
+  });
+});
+
+describe('uts.revoke_bitbucket_workspace_access_token_grant', () => {
+  const BITBUCKET_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+  const revoke = (grantId: string, orgId: string) =>
+    owner.query<{ feed_entries: unknown }>(
+      'SELECT uts.revoke_bitbucket_workspace_access_token_grant($1, $2, $3) AS feed_entries',
+      [environment, grantId, orgId]
+    );
+
+  it('ends the workspace grant and answers its feed entry on every retry', async () => {
+    const accountId = await member();
+    const { result } = await created(accountId, {
+      purpose: 'git-forge',
+      scopes: [BITBUCKET_SCOPE],
+      orgId: ORG,
+    });
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+
+    // Another organization, and any grant that is not this one scope, are unknown grants.
+    expect((await revoke(result.grantId, randomUUID())).rows).toEqual([{ feed_entries: [] }]);
+    const { rows } = await revoke(result.grantId, ORG);
+    expect(rows[0]?.feed_entries).toEqual([
+      {
+        kind: 'workflow_grant',
+        id: result.grantId,
+        revoked_before: null,
+        revoked_at: expect.any(Number),
+        expires_at: expect.any(Number),
+      },
+    ]);
+
+    const ended = await owner.query<{ status: string; revoked_at: Date | null }>(
+      'SELECT status, revoked_at FROM uts.workflow_grants WHERE id = $1',
+      [result.grantId]
+    );
+    expect(ended.rows[0]?.status).toBe('revoked');
+    expect(ended.rows[0]?.revoked_at).not.toBeNull();
+    expect((await auditRows(accountId)).map(audit => audit.type)).toContain(
+      'ai.kilo.uts.workflow_grant.revoked'
+    );
+
+    // A retried retirement answers the same live entry and changes nothing further.
+    const again = await revoke(result.grantId, ORG);
+    expect(again.rows).toEqual(rows);
+  });
+
+  it('leaves a grant of another purpose or scope alone', async () => {
+    const accountId = await member();
+    const otherScope = await created(accountId, {
+      purpose: 'git-forge',
+      scopes: [SCOPE],
+      orgId: ORG,
+    });
+    if (otherScope.result.outcome !== 'created') throw new Error('the grant was not created');
+    expect((await revoke(otherScope.result.grantId, ORG)).rows).toEqual([{ feed_entries: [] }]);
+    const kept = await owner.query('SELECT status FROM uts.workflow_grants WHERE id = $1', [
+      otherScope.result.grantId,
+    ]);
+    expect(kept.rows[0]).toEqual({ status: 'active' });
   });
 });
 

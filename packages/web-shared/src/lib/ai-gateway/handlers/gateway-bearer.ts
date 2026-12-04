@@ -6,6 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { ipAddress } from '@vercel/functions';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -100,7 +101,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'messages' | 'responses' | 'other-chat'
+  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -124,6 +125,7 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
+    headers,
     route && {
       requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
@@ -131,7 +133,6 @@ export function resolveGatewayBearer(
       allowCi: route === 'ci-chat' || route === 'bot-chat',
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
-      allowReleaseSmokeMessages: route === 'messages',
       watch: route === 'ci-chat' || route === 'responses',
     }
   );
@@ -141,6 +142,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
+  headers: Headers,
   chat?: GatewayUtsBearerContext
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
@@ -159,7 +161,8 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, chat);
+  // Only the edge-observed address keys the PAT lookup limit, regardless of the route policy.
+  const result = await verifyGatewayUtsBearer(authorization, ipAddress(headers) ?? null, chat);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 

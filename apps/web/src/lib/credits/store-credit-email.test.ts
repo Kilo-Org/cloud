@@ -502,16 +502,4 @@ describe('first store credit email delivery', () => {
     await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
     expect(sendEmail).toHaveBeenCalledTimes(2);
   });
-
-  it('does not retry a terminal rejected email address', async () => {
-    const { user } = await grant();
-    const sendEmail = recordingSender().mockResolvedValue({
-      sent: false,
-      reason: 'neverbounce_rejected',
-    });
-    await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
-    await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
-    expect(sendEmail).toHaveBeenCalledTimes(1);
-    expect(await markersFor(user.id)).toHaveLength(1);
-  });
 });

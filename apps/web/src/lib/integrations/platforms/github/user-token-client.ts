@@ -3,6 +3,12 @@ import 'server-only';
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
+import { mintGitForgeToken } from '../git-forge-grants';
+import {
+  GITHUB_USER_TOKEN_SCOPE,
+  boundGitHubForgeGrant,
+  githubUserTokenIssuer,
+} from './forge-grant';
 
 export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fetch') }).strict(),
@@ -132,17 +138,42 @@ function cacheForUser(userId: string, credential: GitHubUserAccessTokenConnected
 
 async function callTokenService(
   userId: string,
-  body: GitHubUserAccessTokenOp
+  body: GitHubUserAccessTokenOp,
+  useUts = false
 ): Promise<GitHubUserAccessTokenResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) {
     return { status: 'temporarily_unavailable' };
   }
   const path = '/internal/github-user-authorizations/token';
   const requestBody = JSON.stringify(body);
+  // Under the `uts` selector the user assertion is a token minted from the user's `git-forge`
+  // grant; every refusal on that arm is the answer, never a retry on the legacy credential.
+  let utsBearer: string | undefined;
+  if (useUts) {
+    const grantId = await boundGitHubForgeGrant(userId).catch(() => undefined);
+    if (grantId === undefined) return { status: 'temporarily_unavailable' };
+    if (grantId === null) return { status: 'disconnected', reason: 'not_connected' };
+    const mint = await mintGitForgeToken({
+      grantId,
+      scope: GITHUB_USER_TOKEN_SCOPE,
+      userId,
+      org: null,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (mint.kind === 'refused') return { status: 'disconnected', reason: 'revoked' };
+    if (mint.kind !== 'ok') return { status: 'temporarily_unavailable' };
+    utsBearer = mint.token;
+  }
   let response: Response;
   let sts: boolean;
   try {
-    const { headers, redirect } = await gitTokenServiceAuth(path, userId, undefined, requestBody);
+    const { headers, redirect } = await gitTokenServiceAuth(
+      path,
+      userId,
+      undefined,
+      requestBody,
+      utsBearer
+    );
     sts = redirect === 'error';
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
@@ -157,6 +188,11 @@ async function callTokenService(
     });
   } catch {
     return { status: 'temporarily_unavailable' };
+  }
+  if (utsBearer !== undefined && (response.status === 401 || response.status === 403)) {
+    // The service refused the grant: revoked, ended, or no longer bound to this connection.
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'disconnected', reason: 'revoked' };
   }
   if (!sts && (response.status === 400 || response.status === 401)) {
     // Preserve the legacy response mapping. STS errors do not describe GitHub connection state.
@@ -185,6 +221,9 @@ export async function getGitHubUserAccessToken(
   kiloUserId: string,
   op: GitHubUserAccessTokenOp
 ): Promise<GitHubUserAccessTokenResult> {
+  if (githubUserTokenIssuer() === 'uts') {
+    return enqueueForUser(kiloUserId, () => callTokenService(kiloUserId, op, true));
+  }
   if (op.op === 'fetch') {
     const cached = readCache(kiloUserId);
     if (cached) {

@@ -1628,7 +1628,6 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
   if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
@@ -1640,7 +1639,8 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org, actor, sessionId } = verified.caller;
+  const { subject, org, sessionId, clientId, actor } = verified.caller;
+  const { claims } = verified;
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const mcpDelegation = mcpCall || mcpRead;
@@ -1648,15 +1648,15 @@ async function resolveKiloApiBearer(
     uts.runtimeActor !== undefined
       ? actor?.sub === uts.runtimeActor &&
         actor.act === undefined &&
-        verified.caller.clientId === uts.runtimeActor &&
-        verified.claims.req === uts.runtimeActor &&
-        verified.claims.workflow_grant === true &&
-        verified.claims.workflow_root !== undefined
+        clientId === uts.runtimeActor &&
+        claims.req === uts.runtimeActor &&
+        claims.workflow_grant === true &&
+        claims.workflow_root !== undefined
       : mcpDelegation
         ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
           actor.client_id === undefined &&
           actor.act === undefined &&
-          verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+          claims.req === UTS_TOKEN_EXCHANGE_ACTOR
         : actor === null;
   let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
   if (uts.orgPendingInteractions === true) {
@@ -1680,23 +1680,23 @@ async function resolveKiloApiBearer(
   // or a raw actor value can never substitute one.
   if (
     mcpCall
-      ? typeof verified.claims.target !== 'string' ||
+      ? typeof claims.target !== 'string' ||
         uts.target === undefined ||
-        verified.claims.target !== uts.target
-      : uts.runtimeActor === undefined && verified.claims.target !== undefined
+        claims.target !== uts.target
+      : uts.runtimeActor === undefined && claims.target !== undefined
   ) {
     return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
-    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
+    (claims.req !== undefined || claims.bot_user !== undefined);
+  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // MCP delegates from the signed tenant and checks membership below. For all other scopes the
@@ -1781,12 +1781,8 @@ async function resolveKiloApiBearer(
     userBearerFamily: 'uts',
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
-    ...(typeof verified.claims.sid === 'string' && {
-      utsGrant: {
-        sid: verified.claims.sid,
-        issuedAt: verified.claims.iat,
-        expiresAt: verified.claims.exp,
-      },
+    ...(typeof claims.sid === 'string' && {
+      utsGrant: { sid: claims.sid, issuedAt: claims.iat, expiresAt: claims.exp },
     }),
   };
 }

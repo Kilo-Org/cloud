@@ -83,7 +83,8 @@ export default async function SignInPage({
   // The reset route clears a stale UTS cookie and returns here. Force the NextAuth form: the
   // browser's UTS session was ended or refused, so another UTS entry would only rotate a dead
   // handle.
-  if (params.uts_reset === '1') return NextAuthSignInPage({ searchParams: Promise.resolve(params) });
+  if (params.uts_reset === '1')
+    return NextAuthSignInPage({ searchParams: Promise.resolve(params) });
 
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');

@@ -467,9 +467,7 @@ describe('UTS browser session routes', () => {
     } finally {
       // The once must not leak into the next test when this callback refuses before publication.
       jest.mocked(publishBrowserAuthority).mockReset();
-      jest
-        .mocked(publishBrowserAuthority)
-        .mockImplementation(publishBrowserAuthorityActual);
+      jest.mocked(publishBrowserAuthority).mockImplementation(publishBrowserAuthorityActual);
     }
     expect(failed.status).toBe(503);
     browserSends(cookie);

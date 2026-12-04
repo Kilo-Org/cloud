@@ -755,7 +755,6 @@ export const CodeAttestationRowSchema = z.strictObject({
   claim_id: uuid,
   claimed_at: timestamp,
   settled_at: timestamp.nullable(),
-  released_at: timestamp.nullable(),
 });
 
 /** Each row schema by its table name in the `uts` schema. */

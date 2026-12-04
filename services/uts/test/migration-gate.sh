@@ -214,6 +214,14 @@ diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE EXECUTE ON FUNCTIONS FROM uts_app' >/dev/null
 echo 'PASS drifted global function defaults stop the whole pending legacy suffix'
 
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner GRANT SELECT ON TABLES TO uts_app' >/dev/null
+refuses 'global owner table defaults drift before the legacy suffix' \
+  'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+  gate "--expect=$suffix" --apply
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE SELECT ON TABLES FROM uts_app' >/dev/null
+
 for schema in uts uts_read; do
   query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema GRANT EXECUTE ON FUNCTIONS TO uts_app" >/dev/null
   refuses "$schema owner function defaults drift before the legacy suffix" \

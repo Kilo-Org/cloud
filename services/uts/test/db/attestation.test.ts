@@ -405,12 +405,18 @@ describe('settle_code_attestation', () => {
     }
   });
 
-  it('retains a live claim and allows a released claim to be replaced', async () => {
+  it('retains a live claim and lets a rollback worker reclaim and settle a released code', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
     await expect(
       app.query('DELETE FROM uts.code_attestations WHERE code_hash = $1', [fixture.codeHash])
     ).rejects.toMatchObject({ constraint: 'code_attestations_guard_retention' });
+    await expect(
+      app.query(
+        "UPDATE uts.code_attestations SET claimed_at = now() - interval '15 seconds' WHERE code_hash = $1",
+        [fixture.codeHash]
+      )
+    ).rejects.toMatchObject({ constraint: 'attestation_claim' });
     expect(
       await attestations.settle({
         environment,
@@ -419,7 +425,22 @@ describe('settle_code_attestation', () => {
         result: { kind: 'released' },
       })
     ).toBe('released');
-    expect((await claim(fixture, { type: 'play_integrity', keyId: null })).outcome).toBe('claimed');
+    const settleLegacy = `SELECT outcome FROM uts.settle_code_attestation(
+      $1, $2, $3, 'attested', NULL, NULL, NULL)`;
+    expect(
+      (await app.query(settleLegacy, [environment, fixture.codeHash, claimed.claimId])).rows
+    ).toEqual([{ outcome: 'stale' }]);
+    const retryId = randomUUID();
+    const retry = await app.query(
+      `SELECT outcome FROM uts.claim_code_attestation(
+        $1, 'kilo-mobile', $2, $3, $4, $5, 'play_integrity', NULL)`,
+      [fixture.codeHash, REDIRECT, fixture.challenge, fixture.jkt, retryId]
+    );
+    expect(retry.rows).toEqual([{ outcome: 'claimed' }]);
+    expect((await app.query(settleLegacy, [environment, fixture.codeHash, retryId])).rows).toEqual([
+      { outcome: 'attested' },
+    ]);
+    expect(await claim(fixture, null)).toEqual({ outcome: 'attested' });
     const stale = await mobileCode();
     await claimAs(stale, { type: 'play_integrity', keyId: null });
     await owner.query(

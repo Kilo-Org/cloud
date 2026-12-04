@@ -1,10 +1,6 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
-ALTER TABLE "uts"."code_attestations" ADD COLUMN "released_at" timestamp with time zone;--> statement-breakpoint
-ALTER TABLE "uts"."code_attestations" ADD CONSTRAINT "code_attestations_release_shape" CHECK (((released_at IS NULL) OR (state = 'verifying'::uts.attestation_state)));
---> statement-breakpoint
-
 CREATE FUNCTION uts.guard_hold_revoke_result() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -179,26 +175,19 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner' AND
 EXECUTE FUNCTION uts.guard_new_sign_in_notice();
 --> statement-breakpoint
 
-GRANT UPDATE (released_at) ON uts.code_attestations TO uts_app;
---> statement-breakpoint
 CREATE OR REPLACE FUNCTION uts.guard_attestation_claim() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF NEW.released_at IS NOT NULL THEN
-    IF TG_OP = 'UPDATE' AND OLD.state = 'verifying' AND OLD.released_at IS NULL
-      AND (NEW.claim_id, NEW.claimed_at, NEW.attestation_type, NEW.key_id, NEW.state, NEW.settled_at)
-        IS NOT DISTINCT FROM (OLD.claim_id, OLD.claimed_at, OLD.attestation_type, OLD.key_id, OLD.state, OLD.settled_at)
-      AND NEW.released_at = now()
-    THEN
-      RETURN NEW;
-    END IF;
-    RAISE EXCEPTION 'attestation may release only its current unsettled claim'
-      USING ERRCODE = '23514', CONSTRAINT = 'attestation_claim';
+  IF TG_OP = 'UPDATE' AND NEW.claimed_at = now() - interval '15 seconds'
+    AND OLD.state = 'verifying' AND NEW.claim_id <> OLD.claim_id
+    AND (NEW.state, NEW.attestation_type, NEW.key_id, NEW.settled_at)
+      IS NOT DISTINCT FROM (OLD.state, OLD.attestation_type, OLD.key_id, OLD.settled_at)
+  THEN
+    RETURN NEW;
   END IF;
   IF NEW.state = 'verifying' THEN
     IF NEW.claimed_at IS DISTINCT FROM now()
-      OR (TG_OP = 'UPDATE' AND (OLD.claim_id = NEW.claim_id OR
-        (OLD.released_at IS NULL AND OLD.claimed_at > now() - interval '15 seconds')))
+      OR (TG_OP = 'UPDATE' AND (OLD.claim_id = NEW.claim_id OR OLD.claimed_at > now() - interval '15 seconds'))
       OR NOT EXISTS (
         SELECT 1 FROM uts.authorization_codes AS code
         WHERE code.code_hash = NEW.code_hash AND code.status = 'issued' AND code.expires_at > now()
@@ -209,7 +198,7 @@ BEGIN
       RAISE EXCEPTION 'attestation requires a claim on a live first-party code'
         USING ERRCODE = '23514', CONSTRAINT = 'attestation_claim';
     END IF;
-  ELSIF TG_OP <> 'UPDATE' OR OLD.released_at IS NOT NULL
+  ELSIF TG_OP <> 'UPDATE'
     OR (NEW.claim_id, NEW.claimed_at, NEW.attestation_type, NEW.key_id)
       IS DISTINCT FROM (OLD.claim_id, OLD.claimed_at, OLD.attestation_type, OLD.key_id)
     OR NEW.settled_at IS DISTINCT FROM now()

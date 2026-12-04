@@ -172,7 +172,7 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
           lte(stepUps.completedAt, code.createdAt)
         )
       );
-    const handleAmr =
+    const handleAmr: typeof code.amr =
       step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
     if (prepared) {
       const [rotated] = await tx

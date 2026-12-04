@@ -25,6 +25,8 @@ const WORKFLOWS = 'acme/maintainer/.github/workflows';
 const WORKFLOW = `${WORKFLOWS}/publish.yml@refs/heads/main`;
 const CLIENT_ID = 'Iv23liaoCOSZgYYc58tR';
 const INSTALLATION_ID = 77;
+/** The installation's owner: every repository in the grant must belong to it. */
+const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
 
 function appPolicy(workload: string, limits: string): string {
@@ -44,7 +46,7 @@ secrets: []
 dynamic:
   - grant: github-app-token
     installation: kilo-maintainer
-    repositories: [acme/widgets, acme/docs]
+    repositories: [Kilo-Org/widgets, Kilo-Org/docs]
     permissions:
       contents: write
       pull_requests: write
@@ -96,7 +98,13 @@ const JOB_CLAIMS = {
   run_attempt: '1',
 };
 
-type Recorded = { method: string; path: string; authorization: string | null; body: unknown };
+type Recorded = {
+  method: string;
+  path: string;
+  authorization: string | null;
+  userAgent: string | null;
+  body: unknown;
+};
 
 type Faults = {
   installationStatus: number;
@@ -109,6 +117,7 @@ type Faults = {
   /** Removes a permission from the answer instead of returning it. */
   dropPermission: string | null;
   omitKey: boolean;
+  deleteStatus: number;
 };
 
 type FakeGithub = {
@@ -138,6 +147,7 @@ function installFakes(
     expirySkewMs: 0,
     dropPermission: null,
     omitKey: false,
+    deleteStatus: 204,
   };
   const issuer = providerFetch([github]).fetch;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -174,9 +184,11 @@ function installFakes(
     const method = init?.method ?? 'GET';
     const raw = init?.body;
     const body: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
-    const authorization = new Headers(init?.headers).get('authorization');
+    const headers = new Headers(init?.headers);
+    const authorization = headers.get('authorization');
+    const userAgent = headers.get('user-agent');
     const path = url.pathname;
-    calls.push({ method, path, authorization, body });
+    calls.push({ method, path, authorization, userAgent, body });
 
     if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
       if (faults.installationStatus !== 200) {
@@ -203,7 +215,10 @@ function installFakes(
     }
     if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
       if (faults.createStatus !== 200) {
-        return new Response('refused', { status: faults.createStatus });
+        return new Response('refused', {
+          status: faults.createStatus,
+          ...(faults.createStatus === 429 ? { headers: { 'retry-after': '90' } } : {}),
+        });
       }
       if (authorization === null || publicKey === null) {
         return new Response('unauthorized', { status: 401 });
@@ -220,6 +235,10 @@ function installFakes(
         repositories: string[];
         permissions: Record<string, string>;
       };
+      // As GitHub: the body names bare repository names; an owner prefix is not accessible.
+      if (request.repositories.some(name => name.includes('/'))) {
+        return new Response('not accessible to the installation', { status: 422 });
+      }
       serial += 1;
       const permissions: Record<string, string> = { ...request.permissions };
       if (faults.dropPermission !== null) delete permissions[faults.dropPermission];
@@ -232,7 +251,7 @@ function installFakes(
         permissions,
         repositories: request.repositories.map((name, index) => ({
           id: serial * 10 + index,
-          full_name: name,
+          full_name: `${OWNER}/${name}`,
         })),
         repository_selection: 'selected',
       };
@@ -240,7 +259,7 @@ function installFakes(
       return Response.json(answer);
     }
     if (path === '/installation/token' && method === 'DELETE') {
-      return new Response(null, { status: 204 });
+      return new Response(null, { status: faults.deleteStatus });
     }
     return new Response('not found', { status: 404 });
   };
@@ -374,14 +393,17 @@ describe('mint', () => {
     const [lookup, create] = installed.calls;
     expect(lookup.path).toBe('/orgs/Kilo-Org/installation');
     expect(lookup.authorization).toMatch(/^Bearer ey/);
+    expect(lookup.userAgent).toBe('kilo-sts');
     const jwt = (create.authorization ?? '').slice('Bearer '.length);
     const payload = decodeJwt(jwt);
     expect(payload).toMatchObject({ iss: CLIENT_ID });
     expect(payload.iat).toBeLessThanOrEqual(Math.floor(before / 1000));
     expect(payload.exp).toBeGreaterThan(Math.floor(before / 1000));
     expect(create.path).toBe(`/app/installations/${INSTALLATION_ID}/access_tokens`);
+    expect(create.userAgent).toBe('kilo-sts');
     expect(create.body).toEqual({
-      repositories: ['acme/widgets', 'acme/docs'],
+      // GitHub takes bare repository names; the installation scopes the owner.
+      repositories: ['widgets', 'docs'],
       permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
     });
 
@@ -396,7 +418,7 @@ describe('mint', () => {
       workload: 'ci-app-token',
       provider: 'github-app',
       installation: 'kilo-maintainer',
-      repositories: ['acme/widgets', 'acme/docs'],
+      repositories: ['Kilo-Org/widgets', 'Kilo-Org/docs'],
       // GitHub adds `metadata: read` to every installation token.
       permissions: ['contents:write', 'issues:read', 'metadata:read', 'pull_requests:write'],
       runId: '5000',
@@ -415,7 +437,7 @@ describe('mint', () => {
     const { status, result } = await mint(
       JOB_CLAIMS,
       JSON.stringify({
-        repositories: ['ACME/Widgets'],
+        repositories: ['KILO-ORG/Widgets'],
         permissions: { contents: 'read' },
       })
     );
@@ -423,7 +445,7 @@ describe('mint', () => {
     issued(result);
     const create = installed.calls.find(call => call.method === 'POST');
     expect(create?.body).toEqual({
-      repositories: ['acme/widgets'],
+      repositories: ['widgets'],
       permissions: { contents: 'read' },
     });
   });
@@ -432,7 +454,7 @@ describe('mint', () => {
     const installed = fake();
     const { status, result } = await mint(
       JOB_CLAIMS,
-      JSON.stringify({ repositories: ['acme/other'] })
+      JSON.stringify({ repositories: ['Kilo-Org/other'] })
     );
     expect(status).toBe(403);
     expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
@@ -503,6 +525,15 @@ describe('mint', () => {
     });
   });
 
+  it('maps a GitHub 429 to unavailable with its Retry-After', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 429;
+    const { status, result, response } = await mint();
+    expect(status).toBe(503);
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(response.headers.get('retry-after')).toBe('90');
+  });
+
   it('maps a GitHub 401 to not_configured', async () => {
     const installed = fake();
     installed.faults.createStatus = 401;
@@ -554,14 +585,49 @@ describe('mint', () => {
     expect(status).toBe(503);
     expect(result).toMatchObject({ status: 'unavailable' });
     const token = `ghs_synthetic-app-token-1`;
-    expect(
-      installed.calls.filter(
-        call => call.method === 'DELETE' && call.path === '/installation/token'
-      )
-    ).toHaveLength(1);
+    const revokes = installed.calls.filter(
+      call => call.method === 'DELETE' && call.path === '/installation/token'
+    );
+    expect(revokes).toHaveLength(1);
+    expect(revokes[0].userAgent).toBe('kilo-sts');
     const [row] = await objectEvents();
     expect(row.type).toBe('ai.kilo.sts.github_app_token.mint_failed');
     expect(JSON.stringify(row)).not.toContain(token);
+  });
+
+  it('logs a failed revocation truthfully instead of claiming success', async () => {
+    const installed = fake();
+    installed.faults.deleteStatus = 500;
+    installed.faults.editAnswer = answer => {
+      answer.permissions = { ...(answer.permissions as object), actions: 'write' };
+    };
+    const error = vi.spyOn(console, 'error');
+    const { status } = await mint();
+    expect(status).toBe(503);
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"revoked":false');
+    expect(logs).not.toContain('is revoked');
+  });
+
+  it('refuses a grant repository outside the installation owner, even by direct call', async () => {
+    fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: { ...grant, repositories: ['acme/widgets'] },
+      repositories: ['acme/widgets'],
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
   it('refuses a request that reaches the object after its budget', async () => {
@@ -592,6 +658,14 @@ describe('mint', () => {
     const { status, result } = await mint();
     expect(status).toBe(429);
     expect(result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+    const denied = await flushedDenials();
+    expect(
+      denied.filter(
+        event =>
+          event.type === 'ai.kilo.sts.github_app_token.denied' &&
+          event.data.attributes.reason === 'rate_limited'
+      )
+    ).toHaveLength(1);
   });
 
   it('counts a run attempt against maxPerRun, not the whole workload', async () => {

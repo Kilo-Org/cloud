@@ -8,6 +8,9 @@ export const GITHUB_API_BASE = 'https://api.github.com';
 /** GitHub's API version header; the installation-token endpoints are stable under it. */
 const GITHUB_API_VERSION = '2022-11-28';
 
+/** GitHub's REST API refuses a request without a User-Agent; Workers add no default one. */
+const GITHUB_USER_AGENT = 'kilo-sts';
+
 const InstallationSchema = z.object({
   id: z.number().int().positive(),
   app_slug: z.string().min(1),
@@ -48,7 +51,8 @@ export type GithubTokenCreation =
    * repository or permission the policy names (422).
    */
   | { status: 'refused'; reason: 'not_configured' | 'request_refused'; httpStatus: number }
-  | { status: 'invalid_response'; problem: string }
+  /** `revoked`: whether GitHub took back the token the answer named (a token it cannot verify). */
+  | { status: 'invalid_response'; problem: string; revoked: boolean }
   | { status: 'unavailable'; retryAfterMs: number | null };
 
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
@@ -83,6 +87,7 @@ export class GithubAppTokens {
       authorization: `Bearer ${jwt}`,
       accept: 'application/vnd.github+json',
       'x-github-api-version': GITHUB_API_VERSION,
+      'user-agent': GITHUB_USER_AGENT,
     });
     if (init?.body !== undefined) headers.set('content-type', 'application/json');
     try {
@@ -161,13 +166,21 @@ export class GithubAppTokens {
     try {
       response = await this.#request(jwt, `/app/installations/${installationId}/access_tokens`, {
         method: 'POST',
-        body: { repositories, permissions },
+        // GitHub's body names repositories without the owner: the installation scopes the owner.
+        body: {
+          repositories: repositories.map(name => name.slice(name.indexOf('/') + 1)),
+          permissions,
+        },
       });
     } catch (error) {
       if (error instanceof GithubTransportError) {
         return { status: 'unavailable', retryAfterMs: null };
       }
       throw error;
+    }
+    if (response.status === 429) {
+      await response.body?.cancel();
+      return { status: 'unavailable', retryAfterMs: retryAfterMs(response) };
     }
     if (response.status === 401 || response.status === 404) {
       await response.body?.cancel();
@@ -189,25 +202,29 @@ export class GithubAppTokens {
     try {
       body = await response.json();
     } catch {
-      return { status: 'invalid_response', problem: 'the answer is not JSON' };
+      return { status: 'invalid_response', problem: 'the answer is not JSON', revoked: false };
     }
     const parsed = AccessTokenSchema.safeParse(body);
     if (!parsed.success) {
       // A token named by an answer STS cannot read still exists: revoke it before refusing.
-      if (
+      const namedToken =
         typeof body === 'object' &&
         body !== null &&
         'token' in body &&
         typeof body.token === 'string'
-      ) {
-        await this.revokeInstallationToken(body.token);
-      }
-      return { status: 'invalid_response', problem: 'the answer is not an installation token' };
+          ? body.token
+          : null;
+      const revoked = namedToken === null ? false : await this.revokeInstallationToken(namedToken);
+      return {
+        status: 'invalid_response',
+        problem: 'the answer is not an installation token',
+        revoked,
+      };
     }
     const answer = parsed.data;
     const reject = async (problem: string): Promise<GithubTokenCreation> => {
-      await this.revokeInstallationToken(answer.token);
-      return { status: 'invalid_response', problem };
+      const revoked = await this.revokeInstallationToken(answer.token);
+      return { status: 'invalid_response', problem, revoked };
     };
     const expiresAt = Date.parse(answer.expires_at);
     if (
@@ -254,10 +271,10 @@ export class GithubAppTokens {
   }
 
   /**
-   * Revokes an installation token STS will not hand over. Best effort: the token expires within
-   * the hour anyway, and this call's outcome never changes the answer.
+   * Revokes an installation token STS will not hand over. Best effort (the token expires within
+   * the hour anyway), but the answer says whether GitHub took it, so the caller's log is truthful.
    */
-  async revokeInstallationToken(token: string): Promise<void> {
+  async revokeInstallationToken(token: string): Promise<boolean> {
     try {
       const response = await this.#fetch(`${this.#baseUrl}/installation/token`, {
         method: 'DELETE',
@@ -265,12 +282,15 @@ export class GithubAppTokens {
           authorization: `token ${token}`,
           accept: 'application/vnd.github+json',
           'x-github-api-version': GITHUB_API_VERSION,
+          'user-agent': GITHUB_USER_AGENT,
         },
         signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       });
+      const revoked = response.status === 204;
       await response.body?.cancel();
+      return revoked;
     } catch {
-      // A token that expires within the hour needs no second chance.
+      return false;
     }
   }
 }

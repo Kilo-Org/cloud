@@ -30,7 +30,7 @@ ${fields}`;
 }
 
 const validFields = `    installation: kilo-maintainer
-    repositories: [acme/widgets, acme/docs]
+    repositories: [Kilo-Org/widgets, Kilo-Org/docs]
     permissions:
       contents: write
       pull_requests: write
@@ -62,7 +62,7 @@ describe('github-app-token grant schema', () => {
         {
           grant: GITHUB_APP_TOKEN_GRANT,
           installation: 'kilo-maintainer',
-          repositories: ['acme/widgets', 'acme/docs'],
+          repositories: ['Kilo-Org/widgets', 'Kilo-Org/docs'],
           permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
           maxPerHour: 4,
         },
@@ -72,29 +72,35 @@ describe('github-app-token grant schema', () => {
 
   it.each([
     ['a wildcard repository', '    repositories: ["*"]\n    permissions: { contents: read }'],
-    ['a wildcard permission', '    repositories: [acme/widgets]\n    permissions: { "*": read }'],
+    [
+      'a wildcard permission',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { "*": read }',
+    ],
     [
       'an unknown permission',
-      '    repositories: [acme/widgets]\n    permissions: { contntz: write }',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contntz: write }',
     ],
     [
       'a permission level GitHub does not have',
-      '    repositories: [acme/widgets]\n    permissions: { contents: admin }',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: admin }',
     ],
-    ['metadata write', '    repositories: [acme/widgets]\n    permissions: { metadata: write }'],
+    [
+      'metadata write',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { metadata: write }',
+    ],
     ['no repository', '    repositories: []\n    permissions: { contents: read }'],
-    ['no permission', '    repositories: [acme/widgets]\n    permissions: {}'],
+    ['no permission', '    repositories: [Kilo-Org/widgets]\n    permissions: {}'],
     [
       'an unknown installation',
-      '    installation: someone-else\n    repositories: [acme/widgets]\n    permissions: { contents: read }',
+      '    installation: someone-else\n    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }',
     ],
     [
       'more than the hourly ceiling',
-      '    repositories: [acme/widgets]\n    permissions: { contents: read }\n    maxPerHour: 13',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 13',
     ],
     [
       'more than the per-run ceiling',
-      '    repositories: [acme/widgets]\n    permissions: { contents: read }\n    maxPerHour: 4\n    maxPerRun: 65',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 4\n    maxPerRun: 65',
     ],
   ])('refuses %s', (_label, fields) => {
     expect(schemaFails(fields)).toBe(true);
@@ -105,7 +111,7 @@ describe('github-app-token grant schema', () => {
       problems(
         policy(
           grant(`    installation: kilo-maintainer
-    repositories: [acme/widgets, acme/widgets]
+    repositories: [Kilo-Org/widgets, Kilo-Org/widgets]
     permissions: { contents: read }
     maxPerHour: 4`)
         )
@@ -113,23 +119,29 @@ describe('github-app-token grant schema', () => {
     ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
   });
 
-  it.each(['secrets', 'members', 'administration', 'organization_secrets', 'keys'])(
-    'refuses %s at write, which can outlive the token',
-    name => {
-      expect(
-        problems(
-          policy(
-            grant(`    installation: kilo-maintainer
-    repositories: [acme/widgets]
+  it.each([
+    'secrets',
+    'members',
+    'administration',
+    'organization_secrets',
+    'keys',
+    'organization_custom_org_roles',
+    'environments',
+    'organization_self_hosted_runners',
+  ])('refuses %s at write, which can outlive the token', name => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
     permissions: { ${name}: write }
     maxPerHour: 4`)
-          )
         )
-      ).toContain(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
-      );
-    }
-  );
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+    );
+  });
 
   it('refuses a grant on a policy without a GitHub environment or on another ref', () => {
     const withoutEnvironment = policy(validGrant).replace('  environment: production\n', '');
@@ -145,6 +157,32 @@ describe('github-app-token grant schema', () => {
     );
   });
 
+  it('refuses a repository outside the installation owner', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [acme/widgets]
+    permissions: { contents: read }
+    maxPerHour: 4`)
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository acme/widgets is not owned by Kilo-Org, the installation's owner`
+    );
+  });
+
+  it('refuses workflow_run on a github-app-token policy in every environment', () => {
+    for (const environments of ['[production]', '[staging]']) {
+      const withRun = policy(validGrant)
+        .replace('environments: [production]', `environments: ${environments}`)
+        .replace('events: [push]', 'events: [workflow_run]');
+      expect(problems(withRun)).toContain(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+      );
+    }
+  });
+
   it('refuses the grant on any other identity kind', () => {
     const worker = `
 workload: worker
@@ -155,7 +193,7 @@ secrets: []
 dynamic:
   - grant: github-app-token
     installation: kilo-maintainer
-    repositories: [acme/widgets]
+    repositories: [Kilo-Org/widgets]
     permissions: { contents: read }
     maxPerHour: 4
 `;

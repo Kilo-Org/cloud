@@ -156,7 +156,10 @@ export async function serveGithubAppToken(
       expiresAt: new Date(result.expiresAt).toISOString(),
     };
   }
-  if (result.status === 'limited') return result;
+  if (result.status === 'limited') {
+    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
+    return result;
+  }
   if (result.status === 'refused') {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
     return { status: 'denied', reason: result.reason };

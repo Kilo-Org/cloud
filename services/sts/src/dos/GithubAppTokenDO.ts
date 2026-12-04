@@ -162,7 +162,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
       grant.permissions;
     if (
-      asked.some(repository => !grant.repositories.includes(repository)) ||
+      asked.some(
+        repository =>
+          !grant.repositories.includes(repository) ||
+          repository.slice(0, repository.indexOf('/')) !== installationConfig.owner
+      ) ||
       Object.entries(input.permissions).some(([name, level]) => {
         const allowed = allowedPermissions[name];
         return allowed === undefined || (level === 'write' && allowed !== 'write');
@@ -281,9 +285,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         : { status: 'denied', reason: 'grant_not_allowed' };
     }
     if (created.status === 'invalid_response') {
+      // The client revokes any token it cannot verify before answering; nothing is handed over.
       console.error('sts: github app token answer cannot be verified; none is handed over', {
         workload: caller.workload,
         problem: created.problem,
+        revoked: created.revoked,
       });
       await this.#auditFailed(caller, grant, 'invalid_response', null, created.problem);
       this.#failSlot(slot, deadline);
@@ -300,11 +306,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
     const finishedAt = Date.now();
     if (finishedAt > deadline) {
-      await this.#github.revokeInstallationToken(created.token.token);
-      console.error('sts: github app token came after its budget; it is revoked', {
+      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      console.error('sts: github app token came after its budget; it is not handed over', {
         workload: caller.workload,
+        revoked,
       });
-      await this.#auditFailed(caller, grant, 'late', null, null);
+      await this.#auditFailed(caller, grant, 'late', null, 'created after the mint budget');
       this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
@@ -321,17 +328,23 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         })
       );
     } catch (error) {
-      console.error('sts: github app token audit append failed; the token is revoked', {
+      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      console.error('sts: github app token audit append failed; the token is not handed over', {
         workload: caller.workload,
         reason: errorName(error),
+        revoked,
       });
-      await this.#github.revokeInstallationToken(created.token.token);
       this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
     if (Date.now() > deadline) {
       // The audit row is written; the token still goes back only while STS is waiting for it.
-      await this.#github.revokeInstallationToken(created.token.token);
+      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      console.error('sts: github app token minted but its budget ran out; it is not handed over', {
+        workload: caller.workload,
+        revoked,
+      });
+      await this.#auditFailed(caller, grant, 'late', null, 'aborted after the minted audit row');
       this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }

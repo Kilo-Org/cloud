@@ -26,6 +26,7 @@ import {
   CLOUDFLARE_DEPLOY_PINS,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  GITHUB_APP_INSTALLATIONS,
   MINTING_FOLDER,
   MINTING_SECRET_NAMES,
 } from '../constants';
@@ -584,12 +585,15 @@ export type GithubAppInstallationName = (typeof GITHUB_APP_INSTALLATION_NAMES)[n
 export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly string[] = [
   'administration',
   'dependabot_secrets',
+  'environments',
   'gpg_keys',
   'keys',
   'members',
   'organization_administration',
+  'organization_custom_org_roles',
   'organization_custom_roles',
   'organization_secrets',
+  'organization_self_hosted_runners',
   'organization_user_blocking',
   'secrets',
 ];
@@ -853,6 +857,27 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   }
   if (hasDuplicates(entry.repositories)) {
     problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  }
+  // One org-wide installation serves every repository, so a listed repository must belong to it:
+  // GitHub's access-token body names only bare repository names within that owner.
+  const owner = GITHUB_APP_INSTALLATIONS[entry.installation].owner;
+  for (const repository of entry.repositories) {
+    if (repository.slice(0, repository.indexOf('/')) !== owner) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository ${repository} is not owned by ${owner}, the installation's owner`
+      );
+    }
+  }
+  if (
+    identity.kind === 'github-oidc' &&
+    (identity.events.includes('workflow_run') ||
+      Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+        events.includes('workflow_run')
+      ))
+  ) {
+    problems.push(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
   }
   const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
   for (const [name, level] of Object.entries(permissions)) {

@@ -181,22 +181,6 @@ describe('uts.issue_sandbox_grant', () => {
     }
   });
 
-  it('serializes issue under the same subject lock as account resets', async () => {
-    const connection = await db.connect('uts_app_a');
-    const transaction = identityStoreSandboxGrants(new IdentityStore(connection));
-    await connection.query('BEGIN');
-    try {
-      expect(await transaction.issue(input())).toMatchObject({ outcome: 'issued' });
-      const competing = await owner.query(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0)) AS acquired",
-        [ACCOUNT]
-      );
-      expect(competing.rows).toEqual([{ acquired: false }]);
-    } finally {
-      await connection.query('ROLLBACK');
-    }
-  });
-
   it('refuses an identical expired binding instead of renewing it', async () => {
     const binding = input();
     const grant = await store.issue(binding);

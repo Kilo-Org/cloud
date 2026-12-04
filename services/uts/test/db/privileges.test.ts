@@ -41,6 +41,9 @@ const FUNCTION_WRITTEN_TABLES = [
   'tickets',
   'webauthn_challenges',
   'workflow_grants',
+  'session_ingest_runtime_parents',
+  'retired_sandbox_sessions',
+  'work_sources',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',
@@ -109,7 +112,6 @@ const FUNCTION_ONLY_TABLES = [
   'absent_membership_receipts',
   'authority_holds',
   'authority_hold_effects',
-  'work_sources',
   'web_authority_readiness',
   'web_organization_authority_holds',
   'web_organization_authority_domains',
@@ -121,10 +123,7 @@ const FUNCTION_ONLY_TABLES = [
   'discord_run_stream_tickets',
   'runtime_delegation_pepper_generations',
   'runtime_delegation_revoked_keys',
-  // Migration 0047: only the sandbox grant end and issue functions reach it.
-  'retired_sandbox_sessions',
-  // Only the runtime Session Ingest functions reach it.
-  'session_ingest_runtime_parents',
+
   // Only the worktree runtime and workspace sidebar grant functions reach these.
   'worktree_runtime_grants',
   'worktree_runtime_grant_revocations',
@@ -164,6 +163,10 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   notices: 'created_at',
   org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
+  session_ingest_runtime_parents: 'expires_at',
+  retired_sandbox_sessions: 'retired_at',
+  work_sources: 'target',
+  workflow_grants: 'purpose',
 };
 
 const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
@@ -1020,6 +1023,8 @@ describe('table privileges', () => {
       ...['event_id', 'account_id', 'primary_email', 'occurred_at'].map(column =>
         app(`uts.app_account_events(${column})`, 'SELECT')
       ),
+      app('uts.workflow_grants(status)', 'UPDATE'),
+      app('uts.workflow_grants(revoked_at)', 'UPDATE'),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -1054,6 +1059,7 @@ describe('functions', () => {
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'bridge_legacy_session', grantee: 'uts_app' },
       { routine: 'bulk_import_ready', grantee: 'uts_app' },
+      { routine: 'ci_bot_tombstoned', grantee: 'uts_app' },
       { routine: 'claim_code_attestation', grantee: 'uts_app' },
       { routine: 'claim_credential_notice', grantee: 'uts_app' },
       { routine: 'claim_due_notices', grantee: 'uts_app' },
@@ -1075,6 +1081,7 @@ describe('functions', () => {
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
       { routine: 'end_issuer_browser_session', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
+      { routine: 'end_retired_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
       { routine: 'ensure_ci_bot_account', grantee: 'uts_app' },
@@ -1100,6 +1107,7 @@ describe('functions', () => {
       { routine: 'import_bound_guided_account', grantee: 'uts_app' },
       { routine: 'import_bulk_account', grantee: 'uts_app' },
       { routine: 'import_portable_account_attested', grantee: 'uts_app' },
+      { routine: 'insert_bound_work_source_child', grantee: 'uts_app' },
       { routine: 'inspect_preview_entry', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
@@ -1123,6 +1131,9 @@ describe('functions', () => {
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
       { routine: 'lock_credential_account', grantee: 'uts_app' },
       { routine: 'lock_credential_member', grantee: 'uts_app' },
+      { routine: 'lock_sandbox_mint_membership', grantee: 'uts_app' },
+      { routine: 'lock_session_ingest_mint_membership', grantee: 'uts_app' },
+      { routine: 'lock_session_ingest_mint_parent', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },
@@ -1160,6 +1171,7 @@ describe('functions', () => {
       { routine: 'read_workspace_runtime_link', grantee: 'uts_app' },
       { routine: 'record_passkey_failure', grantee: 'uts_app' },
       { routine: 'redeem_discord_stream_ticket', grantee: 'uts_app' },
+      { routine: 'record_sandbox_retirement', grantee: 'uts_app' },
       { routine: 'redeem_ticket', grantee: 'uts_app' },
       { routine: 'refresh_first_party', grantee: 'uts_app' },
       { routine: 'refresh_third_party', grantee: 'uts_app' },
@@ -1204,6 +1216,7 @@ describe('functions', () => {
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'web_authority_readiness_state', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
+      { routine: 'workflow_organization_available', grantee: 'uts_app' },
       { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
       { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);

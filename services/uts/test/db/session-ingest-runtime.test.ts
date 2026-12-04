@@ -10,8 +10,8 @@ import {
 import { TestDatabase, sqlStateOf } from './harness';
 
 /**
- * The runtime Session Ingest parents (migration 0046): a parent kind registers and ends its lease
- * as the owner, and the app login mints only through `uts.mint_session_ingest_runtime_token`.
+ * The owner registers and ends runtime parent leases. The app login independently authorizes
+ * each mint against the live parent and membership.
  */
 
 let db: TestDatabase;
@@ -239,6 +239,49 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       [ORG, parent.accountId]
     );
     expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });
+  });
+
+  it('matches legacy outcomes and parent-capped expiry without persisting token state', async () => {
+    const parent = {
+      id: randomUUID(),
+      accountId: await insertAccount(ORG),
+      orgId: ORG,
+      root: rootSession(),
+      expiresInSeconds: 90,
+    };
+    expect(await register(parent)).toBe(true);
+    const legacy = await db.connect('uts_app_b');
+    const snapshotSql = `SELECT to_jsonb(p) AS parent, to_jsonb(a) AS account, to_jsonb(m) AS membership,
+         (SELECT count(*)::int FROM uts.revocations WHERE subject_id IN (p.id::text, a.id)) AS feed_count,
+         (SELECT count(*)::int FROM uts.audit_events WHERE account_id = a.id) AS audit_count
+       FROM uts.session_ingest_runtime_parents p
+       JOIN uts.accounts a ON a.id = p.account_id
+       JOIN uts.org_memberships m ON m.account_id = a.id AND m.org_id = p.org_id
+       WHERE p.id = $1`;
+    const before = await owner.query(snapshotSql, [parent.id]);
+    expect(before.rows).toHaveLength(1);
+    for (const [request, expected] of [
+      [input(parent), 'issued'],
+      [input(parent, { workload: 'kilo-mcp' }), 'binding_mismatch'],
+      [input(parent, { parentId: randomUUID() }), 'unknown_parent'],
+    ] satisfies Array<[RuntimeTokenInput, string]>) {
+      const { rows: [old] } = await legacy.query<{
+        outcome: string; token_id: string | null; account_id: string | null; token_expires_at: Date | null;
+      }>('SELECT * FROM uts.mint_session_ingest_runtime_token($1,$2,$3,$4,$5,$6)', [
+        request.environment, request.workload, request.parentId, request.rootSessionId,
+        request.orgId, request.maxLifetimeSeconds,
+      ]);
+      const current = await mint(request);
+      expect(old.outcome).toBe(expected);
+      expect(current.outcome).toBe(old.outcome);
+      if (current.outcome === 'issued') {
+        if (old.token_expires_at === null) throw new Error('Legacy mint returned no expiry');
+        expect(current.tokenId).not.toBe(old.token_id);
+        expect(current.accountId).toBe(old.account_id);
+        expect(current.expiresAt).toBe(old.token_expires_at.getTime() / 1000);
+      }
+    }
+    expect((await owner.query(snapshotSql, [parent.id])).rows).toEqual(before.rows);
   });
 
   it('keeps an expired parent as the tombstone of its id', async () => {

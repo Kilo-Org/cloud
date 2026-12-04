@@ -28,6 +28,7 @@ import {
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
 import { createCloudWakeups } from './wakeups.js';
+import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import {
@@ -2817,7 +2818,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async getWakeup(): Promise<CloudWakeup | null> {
     await this.initialized;
-    return this.registration === null ? null : this.wakeups.latest();
+    return this.registration === null || !this.cloudWakeupEnabled() ? null : this.wakeups.latest();
+  }
+
+  private cloudWakeupEnabled(): boolean {
+    return isCloudWakeupEnabledForOrg(this.env, this.metadata?.identity.orgId);
   }
 
   async changeWakeup(
@@ -2841,6 +2846,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       let result: CloudWakeupReply;
       if (command.action === 'schedule') {
+        if (!this.cloudWakeupEnabled()) {
+          logControlDiagnostic('cloud_wakeup_rejected', {
+            sessionId: this.sessionId,
+            reason: 'organization_disabled',
+          });
+          return { ok: false, error: 'Cloud wakeups are not enabled for this chat.' };
+        }
         if (scope === undefined) {
           logControlDiagnostic('cloud_wakeup_rejected', {
             sessionId: this.sessionId,
@@ -3950,6 +3962,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
       } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
         await this.recoverQueued(this.transportPass(false));
+      }
+      if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
+        const pending = this.wakeups.latest();
+        if (pending?.state === 'pending') {
+          this.wakeups.cancel(pending.id);
+          logControlDiagnostic('cloud_wakeup_cancelled', {
+            sessionId: this.sessionId,
+            reason: 'organization_disabled',
+          });
+          this.publishWakeupEnd(pending.id);
+        }
       }
       const wakeup = await this.wakeups.fire({
         now: Date.now(),
@@ -5489,7 +5512,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const wakeup = this.wakeups.latest();
     const pendingWakeupMessageId =
       wakeup?.state === 'pending' ? this.wakeups.pendingMessageId() : null;
-    const wakeupInstruction = wakeup?.state === 'pending' ? cloudWakeupInstruction(wakeup) : null;
+    const wakeupInstruction =
+      wakeup?.state === 'pending' && this.cloudWakeupEnabled()
+        ? cloudWakeupInstruction(wakeup)
+        : null;
     let result: ControlPlaneDeliverResult;
     try {
       result = await withDORetry(

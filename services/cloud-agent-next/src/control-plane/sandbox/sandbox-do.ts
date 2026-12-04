@@ -143,6 +143,7 @@ import {
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
 import { createSandboxWakeupPolicy } from './wakeup-policy.js';
+import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
 import {
   generateSandboxCredential,
@@ -1561,6 +1562,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       attachment.runtimeHarness !== 'kilo2' ||
       this.currentProvider() !== 'cloudflare-containers' ||
       source?.workspaceId === undefined ||
+      !isCloudWakeupEnabledForOrg(this.env, source.orgId) ||
       !isInteractiveSessionOrigin(source.createdOnPlatform) ||
       workspaceSnapshotIdentity(this.sandboxId, route.spec.directory, source) === null
     )
@@ -1573,7 +1575,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private wakeupPolicy() {
-    return createSandboxWakeupPolicy(this.ctx.storage.kv);
+    return createSandboxWakeupPolicy(this.ctx.storage.kv, orgId =>
+      isCloudWakeupEnabledForOrg(this.env, orgId)
+    );
   }
 
   async endWakeup(sessionId: string, id: string): Promise<void> {
@@ -5462,7 +5466,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
     const wakeup = this.wakeupEligibility(route, socket);
     if (wakeup) wireSpec.cloudWakeup = wakeup;
-    else wireSpec.permission = { ...wireSpec.permission, ...NATIVE_WAKEUP_DENIALS };
+    else {
+      delete wireSpec.cloudWakeup;
+      wireSpec.permission = { ...wireSpec.permission, ...NATIVE_WAKEUP_DENIALS };
+    }
     // Pre-deploy wrappers reject unknown fields in both prepare and attach frames.
     if (attachment?.runtimeInstructions !== true) delete wireSpec.runtimeInstructions;
     if (attachment?.runtimeWebSearch !== true) {
@@ -8666,6 +8673,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const route = await readRoute(this.db, frame.sessionId);
         const eligible = route && this.wakeupEligibility(route, ws);
         const owner = route?.credentialSource?.userId;
+        const orgId = route?.credentialSource?.orgId;
         const reply = (result: CloudWakeupReply) =>
           this.trySendFrame(ws, { type: 'wakeup.result', requestId: frame.requestId, result });
         if (
@@ -8673,6 +8681,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           route.state !== 'ready' ||
           route.spec.kiloSessionId !== frame.kiloSessionId ||
           !eligible ||
+          orgId == null ||
           owner === undefined
         ) {
           logControlDiagnostic('cloud_wakeup_rejected', {
@@ -8714,7 +8723,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
               );
               if (result.ok && result.wakeup.state === 'pending') {
                 await this.enqueue(async () => {
-                  this.wakeupPolicy().add(frame.sessionId, result.wakeup);
+                  this.wakeupPolicy().add(frame.sessionId, orgId, result.wakeup);
                   await this.armAlarm(await this.readAllocation());
                 });
               }

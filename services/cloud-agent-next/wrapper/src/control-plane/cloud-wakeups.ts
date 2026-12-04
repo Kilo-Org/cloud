@@ -123,11 +123,15 @@ export function createWrapperWakeups(options: {
     for (const settle of requests.values()) settle(unavailable, 'closed');
   }
 
+  function release(sessionId: string) {
+    for (const [id, entry] of routes) if (entry.spec.sessionId === sessionId) routes.delete(id);
+  }
+
   return {
     async environment(spec: ControlPlaneRouteSpec, key: string, env: Record<string, string>) {
       const trustedEnv = { ...env };
       delete trustedEnv.KILO_CLOUD_WAKEUP_PLUGIN;
-      if (!spec.cloudWakeup && !credentials.has(key)) return trustedEnv;
+      if (!spec.cloudWakeup) return trustedEnv;
       endpoint ??= start();
       plugin ??= install().catch(error => {
         plugin = undefined;
@@ -147,12 +151,10 @@ export function createWrapperWakeups(options: {
       };
     },
     register(spec: ControlPlaneRouteSpec, key: string) {
-      if (spec.cloudWakeup && !routes.has(spec.kiloSessionId))
-        routes.set(spec.kiloSessionId, { spec, key });
+      if (!spec.cloudWakeup) release(spec.sessionId);
+      else if (!routes.has(spec.kiloSessionId)) routes.set(spec.kiloSessionId, { spec, key });
     },
-    release(sessionId: string) {
-      for (const [id, entry] of routes) if (entry.spec.sessionId === sessionId) routes.delete(id);
-    },
+    release,
     result(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.result' }>) {
       requests.get(frame.requestId)?.(frame.result);
     },

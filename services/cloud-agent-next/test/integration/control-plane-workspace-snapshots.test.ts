@@ -72,6 +72,8 @@ const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<Sa
   .SANDBOX_SESSION;
 const USER = 'snapshot-user';
 const KILO = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+const WAKEUP_ORG = '00000000-0000-4000-8000-000000000009';
+const OTHER_ORG = '00000000-0000-4000-8000-000000000010';
 const stored = (): SnapshotCaptureResult => ({
   status: 'stored',
   snapshotId: 'session-snapshot',
@@ -122,7 +124,11 @@ async function authorizeWakeups({ session, registration }: WakeupChat) {
   });
 }
 
-async function requestWakeup(wrapper: FakeWrapper, chat: WakeupChat, command: CloudWakeupCommand) {
+async function requestWakeupReply(
+  wrapper: FakeWrapper,
+  chat: WakeupChat,
+  command: CloudWakeupCommand
+) {
   const { sessionId, kiloSessionId } = chat.registration.spec;
   const requestId = crypto.randomUUID();
   wrapper.send({ type: 'wakeup.request', requestId, sessionId, kiloSessionId, command });
@@ -135,7 +141,11 @@ async function requestWakeup(wrapper: FakeWrapper, chat: WakeupChat, command: Cl
   ]);
   expect(frame).toMatchObject({ type: 'wakeup.result', requestId });
   if (frame?.type !== 'wakeup.result') throw new Error('Missing wakeup reply');
-  const result = cloudWakeupReplySchema.parse(frame.result);
+  return cloudWakeupReplySchema.parse(frame.result);
+}
+
+async function requestWakeup(wrapper: FakeWrapper, chat: WakeupChat, command: CloudWakeupCommand) {
+  const result = await requestWakeupReply(wrapper, chat, command);
   if (!result.ok) throw new Error(result.error);
   return result.wakeup;
 }
@@ -158,6 +168,7 @@ async function setup(
     reconcileLaunch?: ProviderAdapter['reconcileLaunch'];
     retainedWorkspace?: ProviderAdapter['retainedWorkspace'];
     cloudWakeups?: boolean;
+    wakeupRollout?: { orgIds?: string; personal?: boolean };
   } = {}
 ) {
   const workspaceId = `worktree_${crypto.randomUUID()}` as const;
@@ -166,6 +177,11 @@ async function setup(
   const sandbox = sandboxes.getByName(sandboxId);
   const session = sessions.getByName(sessionDoName(USER, sessionId));
   const nativeIdentities = new Map([[sessionId, KILO]]);
+  const wakeupOrgIds = options.wakeupRollout
+    ? options.wakeupRollout.orgIds
+    : options.cloudWakeups
+      ? WAKEUP_ORG
+      : '';
   const launchEnvs: Record<string, string>[] = [];
   const launchCommands: ProviderStartupCommand[] = [];
   const launchOptions: Array<ProviderLaunchOptions | undefined> = [];
@@ -235,6 +251,7 @@ async function setup(
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         WORKSPACE_SNAPSHOT_IDS: options.enabled === false ? '' : USER,
+        CLOUD_WAKEUP_ORG_IDS: wakeupOrgIds,
         SANDBOX_CONTAINERS: { idFromName: (name: string) => ({ toString: () => `oc_${name}` }) },
       });
       installFakeRuntimeProxyPeer(instance, async (owner, id) => ({
@@ -257,7 +274,7 @@ async function setup(
     credentials: {
       userId: USER,
       createdOnPlatform: options.origin ?? 'cloud-agent-web',
-      orgId: '00000000-0000-4000-8000-000000000009',
+      ...(options.wakeupRollout?.personal ? {} : { orgId: WAKEUP_ORG }),
       kiloSessionId: KILO,
       kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
       scopeId: options.standalone ? sessionId : workspaceId,
@@ -269,6 +286,9 @@ async function setup(
     },
   };
   await seedRegistration(session, registration);
+  await runInDurableObject(session, instance => {
+    instance.env.CLOUD_WAKEUP_ORG_IDS = wakeupOrgIds;
+  });
   const wrappers: FakeWrapper[] = [];
   async function connect(index = 0) {
     await waitFor(() => expect(launchEnvs.length).toBeGreaterThan(index));
@@ -1261,6 +1281,97 @@ describe('idle workspace disk checkpoint', () => {
     );
     expect(test.captures).toHaveLength(0);
     test.wrappers.forEach(wrapper => wrapper.close());
+  });
+
+  it.each([
+    { name: 'listed organization', orgIds: ` ${OTHER_ORG} , ${WAKEUP_ORG} `, enabled: true },
+    { name: 'unlisted organization', orgIds: OTHER_ORG, enabled: false },
+    { name: 'personal chat', orgIds: WAKEUP_ORG, personal: true, enabled: false },
+    { name: 'unset list', enabled: false },
+    { name: 'empty list', orgIds: '  ', enabled: false },
+    { name: 'invalid entry', orgIds: `${WAKEUP_ORG},not-a-uuid`, enabled: false },
+    { name: 'wildcard', orgIds: '*', enabled: false },
+  ])('gates wakeup setup and admission for $name', async ({ enabled, ...wakeupRollout }) => {
+    const test = await setup({ cloudWakeups: true, wakeupRollout });
+    try {
+      await test.session.send(prompt('m1'));
+      const { wrapper, frame } = await test.connect();
+      if (!frame || !('spec' in frame)) throw new Error('Missing route spec');
+      expect(frame.spec.cloudWakeup).toBe(enabled ? 'snapshot' : undefined);
+      if (!enabled)
+        expect(frame.spec.permission).toMatchObject({
+          schedule_wakeup: 'deny',
+          cancel_wakeup: 'deny',
+        });
+      wrapper.send({ type: 'session.ready', sessionId: test.sessionId });
+      await test.messageState('m1', 'accepted');
+      await authorizeWakeups(test);
+      const command = {
+        action: 'schedule',
+        callId: 'rollout',
+        delay: '2m',
+        prompt: 'wake up',
+      } as const;
+      const result = await requestWakeupReply(wrapper, test, command);
+      if (enabled) {
+        expect(result).toMatchObject({ ok: true, wakeup: { state: 'pending' } });
+        expect(await test.session.getWakeup()).toMatchObject({ state: 'pending' });
+      } else {
+        expect(result).toEqual({
+          ok: false,
+          error: 'Cloud wakeups are unavailable for this chat.',
+        });
+        expect(
+          await test.session.changeWakeup(command, {
+            sandboxId: test.sandboxId,
+            kiloSessionId: KILO,
+            directory: test.registration.spec.directory,
+            capability: 'snapshot',
+          })
+        ).toEqual({ ok: false, error: 'Cloud wakeups are not enabled for this chat.' });
+        expect(await test.session.getWakeup()).toBeNull();
+      }
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
+
+  it('ignores a pending wakeup after its organization is removed', async () => {
+    const test = await setup({ cloudWakeups: true });
+    const wrapper = await test.start();
+    try {
+      await authorizeWakeups(test);
+      const wakeup = await scheduleWakeup(wrapper, test, 'before-disable', '20m');
+      await runInDurableObject(test.sandbox, instance => {
+        instance.env.CLOUD_WAKEUP_ORG_IDS = '';
+        instance.workspaceSnapshotIdleMs = 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs;
+      });
+      await test.idle(wrapper, CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs + 1_000);
+      await test.alarm();
+      expect(test.captures).toHaveLength(0);
+      expect((await test.sandbox.getAllocationState()).kind).toBe('connected');
+
+      await runInDurableObject(test.session, async instance => {
+        instance.env.CLOUD_WAKEUP_ORG_IDS = '';
+        instance['db']
+          .update(cloudWakeups)
+          .set({ nextAttemptAt: Date.now() - 1 })
+          .where(eq(cloudWakeups.id, wakeup.id))
+          .run();
+        await instance.alarm();
+      });
+      expect(await test.session.getWakeup()).toBeNull();
+      const state = await test.session.getSession();
+      expect(state.type === 'found' && state.messages.map(message => message.messageId)).toEqual([
+        'm1',
+      ]);
+      await runInDurableObject(test.session, instance => {
+        instance.env.CLOUD_WAKEUP_ORG_IDS = WAKEUP_ORG;
+      });
+      expect(await test.session.getWakeup()).toMatchObject({ id: wakeup.id, state: 'cancelled' });
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
   });
 
   it.each([

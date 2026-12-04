@@ -1234,6 +1234,8 @@ reusable catalog of planned and existing scenarios, see
 | `drain-scheduled-cron` | Control-plane `cron_create` with a 20s delay. The scheduling callback must complete well before the resume text, and the resume must still appear. Disabled in the default matrix because the control-plane permission map denies `cron_create`; `--only` still runs it. |
 | `drain-scheduled-wakeup` | The scheduling callback completes before the wakeup turn. Use a registered workspace with an eligible Kilo v2 organization and set `E2E_WAKEUP_PROFILE_ID` to its shared profile. For local short wakeups, run `node scripts/prepare-kilo2-local.mjs <organization-uuid> --wakeups` from the service directory before starting the Worker. |
 
+The `--wakeups` option sets `CLOUD_WAKEUP_ORG_IDS` to the supplied local organization UUID in the generated dev config. Use that config to start or restart the local Cloud Agent Worker. Without this opt-in, wakeups are off.
+
 The three callback scenarios are shared definitions. Their `callbacks` capability
 is provided by the profile: a host HTTP sink under local Docker, and the e2e
 surface sink (`POST /__e2e/callbacks`, `GET`/`DELETE /__e2e/callbacks/:token`)

@@ -57,6 +57,27 @@ it('authenticates loopback calls and maps only registered root sessions', async 
   }
 });
 
+it('does not install the plugin for a disabled route, even when reusing its runtime key', async () => {
+  const { cloudWakeup: _capability, ...disabled } = spec;
+  const wakeups = createWrapperWakeups({
+    clear: () => undefined,
+    report: () => undefined,
+    send: () => {
+      throw new Error('Disabled route sent a wakeup request');
+    },
+  });
+  try {
+    expect(await wakeups.environment(disabled, 'workspace', {})).toEqual({});
+    expect(wakeups.ports()).toEqual([]);
+    const request = await register(wakeups);
+    expect(await wakeups.environment(disabled, 'workspace', {})).toEqual({});
+    wakeups.register(disabled, 'workspace');
+    expect((await request(schedule)).status).toBe(403);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
 it.each([schedule, { action: 'cancel', id: 'wku_test' } as const])(
   'reports offline, disconnected and timed-out $action requests without request content',
   async command => {

@@ -19,6 +19,7 @@ import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-c
 import {
   browserReservationIsLive,
   consumeBrowserContinuation,
+  deleteBrowserContinuation,
   ownsBrowserReservation,
   publishBrowserAuthority,
   readBrowserAuthority,
@@ -71,6 +72,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  let conversionStart = false;
   const attempt: {
     reservation?: { operation: string; authority: BrowserAuthority };
     /** Only the consumed start named the account: a reload cannot claim this sign-in again. */
@@ -82,10 +84,11 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
-    // A conversion was started for a signed-in NextAuth account. It may only publish if that
-    // original session is still the request's, still valid, and still the expected account; a
-    // sign-out (or any session replacement) refuses before the code is exchanged.
+    // A conversion was started for a signed-in NextAuth account. Every attempt, including a
+    // retry of a bound reservation, must still resolve that same account and session server-side;
+    // a signed-out or revoked NextAuth session refuses before any exchange or publication.
     const conversion = reauth ? undefined : await readBrowserContinuation(state, 'conversion');
+    let conversionSubject: string | null = null;
     if (conversion !== undefined) {
       const facts = conversion.facts;
       const fact = (name: string): string | null => {
@@ -94,26 +97,13 @@ export async function GET(request: NextRequest): Promise<Response> {
         return typeof value === 'string' ? value : null;
       };
       const expected = expectedSubjectOf(conversion);
-      const generation = fact('nextauth_generation');
-      const credentialHash = fact('nextauth_credential_hash');
       const webSessionId = fact('nextauth_web_session_id');
-      if (
-        expected === null ||
-        selected.kind !== 'current' ||
-        authority.family !== 'nextauth' ||
-        authority.user_id !== expected ||
-        generation === null ||
-        authority.generation !== generation ||
-        (credentialHash !== null && authority.credential_hash !== credentialHash)
-      ) {
-        return { kind: 'stale' as const };
-      }
+      if (expected === null) return { kind: 'stale' as const };
       const auth = await getUserFromAuth({ adminOnly: false });
-      if (auth.user === null) return { kind: 'stale' as const };
-      if (auth.user.id !== expected) return { kind: 'stale' as const };
-      if (webSessionId !== null && (auth.webSessionId ?? null) !== webSessionId) {
-        return { kind: 'stale' as const };
-      }
+      if (auth.user === null || auth.user.id !== expected) return { kind: 'stale' as const };
+      if ((auth.webSessionId ?? null) !== webSessionId) return { kind: 'stale' as const };
+      conversionSubject = expected;
+      conversionStart = true;
     }
     const continuationKind = conversion === undefined ? 'uts_start' : 'conversion';
     const reauthSubject =
@@ -131,6 +121,9 @@ export async function GET(request: NextRequest): Promise<Response> {
     const forSubject = (subject: string | null) =>
       subject === null ? null : { subject, operation: `${ordinaryOperation}\0cohort\0${subject}` };
     let bound = !reauth && selected.kind === 'current' ? forSubject(authority.user_id) : null;
+    // A conversion's subject is the continuation's, so an initial (null-family) binding claims
+    // and retries it exactly like a current authority's ordinary flow.
+    if (conversionSubject !== null) bound = forSubject(conversionSubject);
     const ordinaryOwned = ownsBrowserReservation(authority, ordinaryOperation, 'issue');
     const initial = !reauth && selected.kind === 'initial';
     const mayBeBoundRetry =
@@ -158,7 +151,9 @@ export async function GET(request: NextRequest): Promise<Response> {
           authority,
           continuationKind,
           'issue',
-          reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim }
+          reauth ? ordinaryOperation : { pending: ordinaryOperation, onClaim },
+          undefined,
+          conversion !== undefined
         );
       let consumed = await consume();
       if (!consumed) {
@@ -288,6 +283,9 @@ export async function GET(request: NextRequest): Promise<Response> {
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
+      }
+      if (conversionStart) {
+        await deleteBrowserContinuation(state, 'conversion').catch(() => undefined);
       }
       if (priorHandles.length > 0) {
         await runAfterResponse(() =>

@@ -968,7 +968,8 @@ export async function consumeBrowserContinuation(
   operation:
     | string
     | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
-  replaceOperation?: string
+  replaceOperation?: string,
+  keep = false
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's authority → continuation lock order; an absent proof rolls back the claim.
   const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
@@ -986,21 +987,21 @@ export async function consumeBrowserContinuation(
         ))
       )
         return undefined;
-      const [claimed] = await tx
-        .delete(web_browser_continuations)
-        .where(
-          and(
-            eq(web_browser_continuations.proof_hash, hash(proof)),
-            eq(web_browser_continuations.binding_hash, expected.binding_hash),
-            eq(web_browser_continuations.generation, expected.generation),
-            eq(web_browser_continuations.kind, kind),
-            gt(web_browser_continuations.expires_at, sql`now()`),
-            ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
-              ? [eq(web_browser_continuations.user_id, expected.user_id)]
-              : [])
-          )
-        )
-        .returning();
+      const claimable = and(
+        eq(web_browser_continuations.proof_hash, hash(proof)),
+        eq(web_browser_continuations.binding_hash, expected.binding_hash),
+        eq(web_browser_continuations.generation, expected.generation),
+        eq(web_browser_continuations.kind, kind),
+        gt(web_browser_continuations.expires_at, sql`now()`),
+        ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
+          ? [eq(web_browser_continuations.user_id, expected.user_id)]
+          : [])
+      );
+      // A conversion keeps its proof: every callback attempt (including a retry of a bound
+      // reservation) re-validates the NextAuth session it was started for.
+      const [claimed] = keep
+        ? await tx.select().from(web_browser_continuations).where(claimable).for('update')
+        : await tx.delete(web_browser_continuations).where(claimable).returning();
       if (claimed === undefined) throw claimLost;
       // Select the final operation under the same lock; refusal rolls back both writes.
       const claimedOperation =
@@ -1031,6 +1032,21 @@ export async function consumeBrowserContinuation(
       if (error === claimLost) return undefined;
       throw error;
     });
+}
+
+/** Removes a kept continuation once its work is published. */
+export async function deleteBrowserContinuation(
+  proof: string,
+  kind: BrowserContinuation['kind']
+): Promise<void> {
+  await db
+    .delete(web_browser_continuations)
+    .where(
+      and(
+        eq(web_browser_continuations.proof_hash, hash(proof)),
+        eq(web_browser_continuations.kind, kind)
+      )
+    );
 }
 
 export function ownsBrowserReservation(

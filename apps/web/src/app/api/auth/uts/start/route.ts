@@ -330,8 +330,6 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
                   kind: 'conversion',
                   facts: {
                     expected_subject: conversion.userId,
-                    nextauth_generation: authority.generation,
-                    nextauth_credential_hash: authority.credential_hash,
                     nextauth_web_session_id: conversion.webSessionId,
                   },
                 },

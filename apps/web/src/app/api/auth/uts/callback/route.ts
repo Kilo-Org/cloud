@@ -72,7 +72,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  let conversionStart = false;
+  let conversionProof: string | null = null;
   const attempt: {
     reservation?: { operation: string; authority: BrowserAuthority };
     /** Only the consumed start named the account: a reload cannot claim this sign-in again. */
@@ -103,7 +103,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (auth.user === null || auth.user.id !== expected) return { kind: 'stale' as const };
       if ((auth.webSessionId ?? null) !== webSessionId) return { kind: 'stale' as const };
       conversionSubject = expected;
-      conversionStart = true;
+      conversionProof = state;
     }
     const continuationKind = conversion === undefined ? 'uts_start' : 'conversion';
     const reauthSubject =
@@ -284,8 +284,8 @@ export async function GET(request: NextRequest): Promise<Response> {
           text: 'This browser could not confirm its sign-in.',
         });
       }
-      if (conversionStart) {
-        await deleteBrowserContinuation(state, 'conversion').catch(() => undefined);
+      if (conversionProof !== null) {
+        await deleteBrowserContinuation(conversionProof, 'conversion').catch(() => undefined);
       }
       if (priorHandles.length > 0) {
         await runAfterResponse(() =>

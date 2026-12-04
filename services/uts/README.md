@@ -832,9 +832,11 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
   that breaks a load rule keeps it off and logs `uts.bot_token.misconfigured` with the rules it
   breaks. The workloads the policies name are the route's whole caller allow-list. Production
-  names two: the auto-routing benchmark and Bouncer Watch (Gateway inference and its own
-  organization's model catalog, 10 minutes); `test/repo/worker-configs.test.ts` pins exactly those
-  and checks every configured list.
+  names twelve: the auto-routing benchmark, Bouncer Watch (Gateway inference and its own
+  organization's model catalog, 10 minutes), and the ten per-job CI bots (each its
+  `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone, 10
+  minutes, or the bench workloads' full hour); `test/repo/worker-configs.test.ts` pins exactly
+  those and checks every configured list.
 - **Policy.** One entry per workload and bot account:
 
   ```json

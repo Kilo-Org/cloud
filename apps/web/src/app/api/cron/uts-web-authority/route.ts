@@ -46,7 +46,13 @@ export async function GET(request: Request) {
         organizationHolds === 'committed' ||
         organizationHolds === 'aborted') &&
       (await renewWebAuthorityReadiness(request.signal));
-    const result = { ...counts, holds, organizationHolds, ...(ssoBackfill && { ssoBackfill }), ready };
+    const result = {
+      ...counts,
+      holds,
+      organizationHolds,
+      ...(ssoBackfill && { ssoBackfill }),
+      ready,
+    };
     console.info('[cron/uts-web-authority] completed', result);
     return NextResponse.json(result, {
       status: publish && !ready ? 503 : 200,

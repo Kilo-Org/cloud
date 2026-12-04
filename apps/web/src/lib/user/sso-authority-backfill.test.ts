@@ -72,7 +72,12 @@ const domain = () => `${randomUUID()}.example.invalid`;
 
 async function queuedFor(ids: string[]) {
   return db
-    .select({ subject: outbox.subject, stream: outbox.stream, kind: outbox.kind, body: outbox.body })
+    .select({
+      subject: outbox.subject,
+      stream: outbox.stream,
+      kind: outbox.kind,
+      body: outbox.body,
+    })
     .from(outbox)
     .where(inArray(outbox.subject, ids))
     .orderBy(outbox.subject);

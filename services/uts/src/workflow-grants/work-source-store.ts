@@ -45,14 +45,12 @@ const Exchanged = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('resolve_principal'), org_id: z.uuid() }),
   z.object({ outcome: z.literal('invalid_grant') }),
 ]);
-const Root = z.object({ target: z.string(), org_id: z.uuid().nullable() });
-const Derived = z.object({ grant_id: z.uuid().nullable() });
 
 type WorkSourceExchange = z.infer<typeof Exchanged>;
 
 export type WorkSources = {
   create(input: WorkflowGrantInput & Source): Promise<CreateWorkflowGrantResult>;
-  findRoot(input: RootLookup): Promise<z.infer<typeof Root> | null>;
+  findRoot(input: RootLookup): Promise<{ target: string; org_id: string | null } | null>;
   derive(input: RootLookup & { target: string }): Promise<string | null>;
   exchange(input: ExchangeInput): Promise<WorkSourceExchange>;
   revoke(input: {
@@ -180,13 +178,27 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
         return root === null ? null : { target: root.target, org_id: root.orgId };
       }));
     },
-    async derive({ environment, grantId, actor, rule, target }) {
-      const result = await one(
-        'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
-        [environment, grantId, actor, rule.purpose, rule.targetScope, rule.source, target],
-        Derived
-      );
-      return result.grant_id;
+    derive(input) {
+      const { environment, grantId, actor, rule, target } = input;
+      return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
+        const g = workflowGrants;
+        const [root] = await tx.select({ id: g.id }).from(g)
+          .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
+          .where(and(eq(g.id, grantId), eq(g.requestingWorkload, actor))).for('update', { of: g });
+        if (root === undefined || await liveSource(tx, input) === null) return null;
+
+        const [existing] = await tx.select({ id: g.id, status: g.status }).from(g)
+          .innerJoin(sources, eq(sources.grantId, g.id))
+          .where(and(eq(sources.parentGrantId, grantId), eq(sources.target, target),
+            eq(sources.derivationScope, rule.targetScope)));
+        if (existing !== undefined) return existing.status === 'active' ? existing.id : null;
+
+        const { rows: [created] } = await tx.execute<{ grant_id: string | null }>(sql`
+          select uts.insert_bound_work_source_child(${grantId}::uuid, ${environment}, ${actor},
+            ${rule.targetScope}, ${rule.source}, ${target}) as grant_id
+        `);
+        return created.grant_id;
+      }));
     },
     exchange(input) {
       const { environment, grantId, actor, rule, resolvedSubject, linkValidated } = input;

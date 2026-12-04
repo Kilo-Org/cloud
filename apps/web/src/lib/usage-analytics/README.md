@@ -1,6 +1,6 @@
 # Auto usage reporting in Postgres
 
-Usage Analytics reads the built [`usage_hourly`](../usage-hourly-rollup.ts) rows for covered hours. They carry the requested Auto alias, served and requested models, gateway and inference providers, user, organization, product (`feature_id`), agent mode, total request count and billed microdollars.
+Usage Analytics reads the built [`usage_hourly`](../usage-hourly-rollup.ts) rows for covered hours. Day, week and month requests read each whole UTC day of their window that [`usage_daily`](../usage-daily-rollup.ts) holds as currently built from it instead, and the remaining hours from `usage_hourly`. Hour requests read only `usage_hourly`. A scope made only of sales demo organizations, whose usage both rollups leave out, reads their raw usage through the request source instead. The rows carry the requested Auto alias, served and requested models, gateway and inference providers, user, organization, product (`feature_id`), agent mode, total request count and billed microdollars.
 
 The [request source](request-source.ts) shares the same dimensions and usage-to-metadata join with the hourly builder. It has one row per usage ID and also carries the task and subtask codes, routing outcome, picked model and variant IDs, routing table version ID, and session and parent session IDs. Metadata is optional. The source preserves unknown routing values as null for legacy rows, missing metadata and unrecognized task, subtask or outcome codes. Resolve the routing IDs with the T2 dictionaries.
 

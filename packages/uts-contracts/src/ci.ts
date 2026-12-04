@@ -73,9 +73,11 @@ export function isGatewayCiBotWorkload(value: string): boolean {
   return GATEWAY_CI_BOT_WORKLOADS.some(workload => workload === value);
 }
 
-export function gatewayCiBotMaxLifetimeSeconds(_workload: string): number {
-  // Every CI job shares the CI token's one-hour ceiling; Harbor may build the sandbox first.
-  return UTS_CI_TOKEN_MAX_LIFETIME_SECONDS;
+export function gatewayCiBotMaxLifetimeSeconds(workload: string): number {
+  // Bench jobs may spend the CI token's full hour; every other CI job keeps the Gateway's ten minutes.
+  return workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)
+    ? UTS_CI_TOKEN_MAX_LIFETIME_SECONDS
+    : GATEWAY_CI_INFERENCE.lifetimeSeconds;
 }
 
 export function gatewayCiBotAccountId(organizationId: string): string {

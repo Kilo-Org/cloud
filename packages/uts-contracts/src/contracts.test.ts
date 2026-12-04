@@ -1053,7 +1053,7 @@ describe('the account check contract', () => {
 });
 
 describe('the Gateway CI bot workloads', () => {
-  it('admit every CI job, bench included, at the one-hour ceiling', () => {
+  it('cap the bench jobs at the CI hour and every other CI job at the Gateway lifetime', () => {
     expect(GATEWAY_CI_BOT_WORKLOADS).toEqual([
       'ci-kilocode-docs-sync',
       'ci-kilocode-v2-port-tracker',
@@ -1068,7 +1068,9 @@ describe('the Gateway CI bot workloads', () => {
     ]);
     for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
       expect(isGatewayCiBotWorkload(workload)).toBe(true);
-      expect(gatewayCiBotMaxLifetimeSeconds(workload)).toBe(3600);
+      expect(gatewayCiBotMaxLifetimeSeconds(workload)).toBe(
+        workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX) ? 3600 : 600
+      );
     }
     const bench = GATEWAY_CI_BOT_WORKLOADS.filter(workload =>
       workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)

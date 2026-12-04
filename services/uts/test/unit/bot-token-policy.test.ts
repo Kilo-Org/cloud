@@ -132,7 +132,7 @@ describe('bot-token policies', () => {
     expect(botTokenLifetimeSeconds({ ...parsed, lifetimeSeconds: 300 }, organizations)).toBe(300);
   });
 
-  it('admit every new CI workload at the one-hour ceiling, and nothing longer', () => {
+  it('cap bench workloads at one hour and every other CI workload at 600', () => {
     const payers = {
       CI_BOT_PAYER_ORGANIZATION_ID: CI_ORG,
       BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
@@ -146,9 +146,11 @@ describe('bot-token policies', () => {
       'ci-handbook-weekly-digest',
       'ci-handbook-kilo-review',
     ]) {
-      const org = workload.startsWith('ci-kilo-bench-') ? BENCH_ORG : CI_ORG;
-      expect(loadWith([ciPolicy(workload, org)], payers)).toMatchObject({ status: 'on' });
-      expect(loadWith([ciPolicy(workload, org, 3601)], payers).status).toBe('misconfigured');
+      const bench = workload.startsWith('ci-kilo-bench-');
+      const org = bench ? BENCH_ORG : CI_ORG;
+      const max = bench ? 3600 : 600;
+      expect(loadWith([ciPolicy(workload, org, max)], payers)).toMatchObject({ status: 'on' });
+      expect(loadWith([ciPolicy(workload, org, max + 1)], payers).status).toBe('misconfigured');
     }
   });
 

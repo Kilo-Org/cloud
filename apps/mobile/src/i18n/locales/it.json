@@ -233,6 +233,8 @@
     "signInCode": "Il tuo codice di accesso:",
     "signInCodeAccessibility": "Codice di accesso: {{code}}",
     "openSignInPageInBrowser": "Apri la pagina di accesso nel browser",
+    "reconnectThisAccount": "Ricollega questo account",
+    "reconnectWrongAccount": "In questo browser hai effettuato l’accesso con un altro account Kilo. Cancella dal browser i cookie del sito di accesso a Kilo, poi riprova.",
     "copySignInLink": "Copia il link di accesso",
     "cancelSignIn": "Annulla l'accesso",
     "startingSignIn": "Avvio dell'accesso…",

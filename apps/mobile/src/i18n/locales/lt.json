@@ -234,6 +234,8 @@
     "signInCode": "Jūsų prisijungimo kodas:",
     "signInCodeAccessibility": "Prisijungimo kodas: {{code}}",
     "openSignInPageInBrowser": "Atidaryti prisijungimo puslapį naršyklėje",
+    "reconnectThisAccount": "Iš naujo susieti šią paskyrą",
+    "reconnectWrongAccount": "Šioje naršyklėje esate prisijungę prie kitos „Kilo“ paskyros. Naršyklėje ištrinkite tik „Kilo“ prisijungimo svetainės slapukus ir bandykite dar kartą.",
     "copySignInLink": "Kopijuoti prisijungimo nuorodą",
     "cancelSignIn": "Atšaukti prisijungimą",
     "startingSignIn": "Pradedamas prisijungimas…",

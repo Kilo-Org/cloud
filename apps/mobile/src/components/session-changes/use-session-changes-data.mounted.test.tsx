@@ -15,6 +15,7 @@ const requests = vi.hoisted(() => ({
   getWorktreeChanges: vi.fn(),
   refreshWorktreeChanges: vi.fn(),
 }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: undefined }) }));
 
 vi.mock('@/lib/trpc', () => {
   const cloud = {
@@ -31,12 +32,6 @@ vi.mock('@/lib/trpc', () => {
             queryKey: ['cliSessionsV2', 'get'],
             queryFn: () =>
               Promise.resolve({ cloud_agent_session_id: 'ca-1', organization_id: null }),
-          }),
-        },
-        getSessionDiff: {
-          queryOptions: () => ({
-            queryKey: ['cliSessionsV2', 'diff'],
-            queryFn: () => Promise.resolve({ kind: 'files', files: [] }),
           }),
         },
       },

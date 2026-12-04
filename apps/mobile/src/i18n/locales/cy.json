@@ -236,6 +236,8 @@
     "signInCode": "Eich cod mewngofnodi:",
     "signInCodeAccessibility": "Cod mewngofnodi: {{code}}",
     "openSignInPageInBrowser": "Agor tudalen mewngofnodi yn y porwr",
+    "reconnectThisAccount": "Ailgysylltu'r cyfrif hwn",
+    "reconnectWrongAccount": "Rydych chi wedi mewngofnodi i gyfrif Kilo gwahanol yn y porwr hwn. Cliriwch y cwcis ar gyfer gwefan mewngofnodi Kilo yn unig yn eich porwr, yna rhowch gynnig arall arni.",
     "copySignInLink": "Copïo dolen mewngofnodi",
     "cancelSignIn": "Canslo mewngofnodi",
     "startingSignIn": "Yn dechrau mewngofnodi…",

@@ -30,6 +30,7 @@ type SessionChangesBodyProps = {
   readOnly: boolean;
   legacyFiles: PrReviewFile[] | null;
   legacyTooLarge: boolean;
+  legacyUnavailable: boolean;
   legacyPending: boolean;
   legacyFailed: boolean;
   onRetryLegacy: () => void;
@@ -103,6 +104,9 @@ export function SessionChangesBody(props: Readonly<SessionChangesBodyProps>) {
     }
     if (props.legacyTooLarge) {
       return <EmptyState icon={FileDiff} title={t('agentChat.sessionChanges.tooLarge')} />;
+    }
+    if (props.legacyUnavailable) {
+      return <EmptyState icon={FileDiff} title={t('agentChat.modelSelector.unavailable')} />;
     }
     if (props.legacyFiles !== null && props.legacyFiles.length > 0) {
       return (

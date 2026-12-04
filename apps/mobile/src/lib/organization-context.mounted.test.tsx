@@ -5,6 +5,7 @@ import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { _setScopeStoreForTests, readOrganizationForReconnect } from '@/lib/glanceable/scope';
 import {
   type OrganizationContextValue,
   OrganizationProvider,
@@ -26,6 +27,7 @@ const MARKER_KEY = ORGANIZATION_PERSONAL_STORAGE_KEY;
 const auth = vi.hoisted(() => ({ token: 'token-a' as string | undefined }));
 const storage = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }));
 const list = vi.hoisted(() => vi.fn());
+const issuer = vi.hoisted(() => ({ uts: false }));
 
 // The provider now announces the lost-membership recovery through the
 // toast adapter, whose module graph reaches react-native's Flow source
@@ -368,6 +370,25 @@ describe('OrganizationProvider restoration fencing', () => {
     // A stored organization is its own answer, so the marker is never read and
     // its failure cannot discard the saved selection.
     expect(storage.read).not.toHaveBeenCalledWith(MARKER_KEY);
+  });
+
+  it('recovers activity in a cold-restored organization even when its storage becomes unreadable', async () => {
+    issuer.uts = true;
+    savedMetadata.set(ORG_KEY, 'org-b');
+    list.mockResolvedValue([orgA, orgB]);
+    try {
+      await mount();
+      await waitFor(() => scope().organizationId === 'org-b');
+      storage.read.mockRejectedValue(new Error('Storage unavailable'));
+      _setScopeStoreForTests({ getItemAsync: storage.read });
+      await expect(readOrganizationForReconnect()).resolves.toMatchObject({
+        status: 'value',
+        value: 'org-b',
+      });
+    } finally {
+      _setScopeStoreForTests(null);
+      issuer.uts = false;
+    }
   });
 
   it('reports a restore error when the marker read fails with no saved organization', async () => {

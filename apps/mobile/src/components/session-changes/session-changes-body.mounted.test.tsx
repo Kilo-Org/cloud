@@ -9,7 +9,7 @@ import { type ComponentProps, createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { SessionChangesBody } from './session-changes-body';
 
 const state = vi.hoisted(() => ({ insets: { left: 0, right: 0 } }));
@@ -67,6 +67,7 @@ function readOnlyProps(): ComponentProps<typeof SessionChangesBody> {
     readOnly: true,
     legacyFiles: [READ_ONLY_FILE],
     legacyTooLarge: false,
+    legacyUnavailable: false,
     legacyPending: false,
     legacyFailed: false,
     onRetryLegacy: noop,
@@ -99,9 +100,9 @@ afterEach(() => {
   renderer = undefined;
 });
 
-function mountBody(): TestRenderer.ReactTestRenderer {
+function mountBody(props = readOnlyProps()): TestRenderer.ReactTestRenderer {
   act(() => {
-    renderer = TestRenderer.create(createElement(SessionChangesBody, readOnlyProps()));
+    renderer = TestRenderer.create(createElement(SessionChangesBody, props));
   });
   const mounted = renderer;
   if (!mounted) {
@@ -109,6 +110,14 @@ function mountBody(): TestRenderer.ReactTestRenderer {
   }
   return mounted;
 }
+
+it('renders unavailable session changes without an empty list or retry', () => {
+  const { root } = mountBody({ ...readOnlyProps(), legacyFiles: null, legacyUnavailable: true });
+  expect(
+    root.findAll(node => String(node.type) === 'EmptyState').map(node => node.props.title)
+  ).toEqual([i18n.t('agentChat.modelSelector.unavailable')]);
+  expect(root.findAll(node => String(node.type) === 'QueryError')).toEqual([]);
+});
 
 /** The notice paragraph, the padded bar around it, and the full-bleed band above. */
 function noticeNodes(root: TestRenderer.ReactTestInstance) {

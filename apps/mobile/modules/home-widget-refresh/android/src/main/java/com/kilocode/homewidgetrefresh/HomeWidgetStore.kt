@@ -91,9 +91,7 @@ internal object HomeWidgetStore {
         check(edit.commit())
       }
     }
-    // An entry enqueued while this drain ran must schedule another pass, not be stranded.
-    val remaining = synchronized(this) { readProtected(context, "protectedRevocations") }
-    return succeeded && (remaining == null || remaining.length() == 0)
+    return succeeded
   }
 
   @Synchronized fun prepareUtsGrant(context: Context, key: String, scope: String): String {
@@ -131,10 +129,11 @@ internal object HomeWidgetStore {
     val previous = HomeWidgetStore.config(context)
     val oldGrant = previous?.optJSONObject("uts")
     val requestedGrant = config.optJSONObject("uts")
-    // A build still on legacy auth configures the legacy bearer; a build on UTS configures only
-    // its child grant. A payload mixing both is refused.
-    val kind = HomeWidgetUtsPolicy.payloadKind(requestedGrant != null, config.has("token"))
-    if (kind != "uts" && kind != "legacy") throw HomeWidgetUts.Refused()
+    // The widget's only credential is a UTS child. A legacy bearer payload is
+    // rejected, never stored or sent.
+    if (HomeWidgetUtsPolicy.payloadKind(requestedGrant != null, config.has("token")) != "uts") {
+      throw HomeWidgetUts.Refused()
+    }
     if (requestedGrant != null) {
       val key = requestedGrant.getString("key")
       check(HomeWidgetUts.hasKey(key) && config.getString("endpoint") == HomeWidgetUts.target(key).web + "/api/mobile/widgets")
@@ -166,15 +165,17 @@ internal object HomeWidgetStore {
   }
   @Synchronized fun clear(context: Context, cancel: Boolean = true, refused: JSONObject? = null, unregister: Boolean = true) {
     val stored = config(context)?.optJSONObject("uts")
-    // Detach the credential, fence publication and queue its revocation in one commit: process
-    // death can never keep the deletion without the revocation obligation.
-    val edit = prefs(context).edit().remove("protectedContext").remove("data").remove("terminalFence")
-      .remove("refreshAt").remove("refreshDelay").remove("pendingReplacement").rotateGeneration()
-    if (refused != null) edit.putString("refusedUts", refused.toString())
-    if (unregister) queueRevocation(context, edit, stored)
-    check(edit.commit())
+    // Detach the credential and fence publication first: a failed revocation
+    // queue write must not leave the old generation eligible to fetch.
+    check(prefs(context).edit().remove("protectedContext").remove("data").remove("terminalFence")
+      .remove("refreshAt").remove("refreshDelay").remove("pendingReplacement").rotateGeneration().commit())
+    if (refused != null) check(prefs(context).edit().putString("refusedUts", refused.toString()).commit())
     if (cancel) WorkManager.getInstance(context).cancelUniqueWork(WORK)
-    if (unregister) scheduleRevocations(context)
+    if (!unregister) return
+    val edit = prefs(context).edit()
+    queueRevocation(context, edit, stored)
+    check(edit.commit())
+    scheduleRevocations(context)
   }
   @Synchronized fun disableBackground(context: Context) {
     // Drop the credential and fence publication, keeping the frame the app last wrote.
@@ -255,8 +256,8 @@ internal object HomeWidgetStore {
   }
 
   private fun widgetToken(context: Context, config: JSONObject, scope: String, accountEpoch: Long, generation: String): String? {
-    // A build still on legacy auth uses its configured bearer; a UTS build uses only the child.
-    val grant = config.optJSONObject("uts") ?: return config.text("token")
+    // No UTS child means no credential: a stored legacy bearer is never sent.
+    val grant = config.optJSONObject("uts") ?: return null
     if (config.getString("endpoint") != HomeWidgetUts.target(grant.getString("key")).web + "/api/mobile/widgets") return null
     if (grant.getLong("accessExpiresAt") > System.currentTimeMillis() + HomeWidgetUts.RENEWAL_MARGIN) return grant.getString("token")
     val renewed = HomeWidgetUts.renew(grant, config)

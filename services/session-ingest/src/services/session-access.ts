@@ -2,9 +2,11 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { withDORetry } from '@kilocode/worker-utils';
+import type { IngestBatch } from '../types/session-sync';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 
 export type AccessibleKiloSession = {
@@ -20,6 +22,60 @@ type ResolveAccessibleKiloSessionParams = {
   personalOnly?: boolean;
   expectedOrganizationId?: string | null;
 };
+
+export async function isPersonalDiffSession(env: Env, kiloUserId: string, kiloSessionId: string) {
+  const [row] = await getWorkerDb(env.HYPERDRIVE.connectionString)
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, kiloSessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        isNull(cli_sessions_v2.organization_id),
+        isNull(cli_sessions_v2.cloud_agent_session_id),
+        isNull(cli_sessions_v2.cloud_agent_session_scope_id),
+        isNull(cli_sessions_v2.cloud_agent_worktree_id)
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+export async function provePersonalDiffUpload(
+  env: Env,
+  kiloUserId: string,
+  kiloSessionId: string,
+  items: IngestBatch
+): Promise<true | undefined> {
+  if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return undefined;
+  let lastDiffIsPersonal = false;
+  for (const item of items) {
+    if (hasDiffOrganizationHint(item)) return undefined;
+    if (item.type === 'session_diff') lastDiffIsPersonal = item.orgId === null;
+  }
+  if (!lastDiffIsPersonal) return undefined;
+  return confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
+}
+
+export function hasDiffOrganizationHint(item: IngestBatch[number]) {
+  return (
+    (item.type === 'kilo_meta' && item.data.orgId !== undefined) ||
+    (item.type === 'session_diff' && item.orgId != null)
+  );
+}
+
+export async function confirmPersonalDiffUpload(
+  env: Env,
+  kiloUserId: string,
+  kiloSessionId: string
+): Promise<true | undefined> {
+  try {
+    return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
+  } catch {
+    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
+    return undefined;
+  }
+}
 
 export async function resolveAccessibleKiloSession(
   env: Env,

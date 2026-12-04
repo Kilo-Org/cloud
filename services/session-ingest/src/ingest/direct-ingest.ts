@@ -28,6 +28,7 @@ import {
   type StageAndEnqueueFailureStage,
 } from './stage-and-enqueue';
 import { validateAndParseIngestPayload } from './validate';
+import { provePersonalDiffUpload } from '../services/session-access';
 
 type DirectIngestContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -314,29 +315,41 @@ export async function handleDirectIngestRequest(
 
   let ingestResult: DirectIngestResult;
   try {
+    const { env, kiloUserId, sessionId, ingestVersion, ingestedAt } = request;
+    const personalUpload =
+      validation.uniqueDataArray && validation.skippedItemCount === 0
+        ? request.expectedOrganizationId === undefined
+          ? await provePersonalDiffUpload(env, kiloUserId, sessionId, validation.items)
+          : request.expectedOrganizationId === null &&
+              validation.items.some(item => item.type === 'session_diff')
+            ? true
+            : undefined
+        : undefined;
     ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
-      () =>
-        getSessionIngestDO(request.env, {
-          kiloUserId: request.kiloUserId,
-          sessionId: request.sessionId,
-        }),
+      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
       async stub =>
-        request.expectedOrganizationId === undefined
-          ? stub.ingest(
+        request.expectedOrganizationId !== undefined
+          ? stub.ingestScoped(
               validation.items,
-              request.kiloUserId,
-              request.sessionId,
-              request.ingestVersion,
-              request.ingestedAt
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              request.expectedOrganizationId,
+              undefined,
+              personalUpload
             )
-          : stub.ingestScoped(
-              validation.items,
-              request.kiloUserId,
-              request.sessionId,
-              request.ingestVersion,
-              request.ingestedAt,
-              request.expectedOrganizationId
-            ),
+          : personalUpload
+            ? stub.ingest(
+                validation.items,
+                kiloUserId,
+                sessionId,
+                ingestVersion,
+                ingestedAt,
+                undefined,
+                personalUpload
+              )
+            : stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt),
       'SessionIngestDO.ingest.direct',
       { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
     );

@@ -1,5 +1,6 @@
 import { hashKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
 
 import { syncFollowedSessionCards } from '@/lib/glanceable/session-follow';
 import { i18n } from '@/i18n';
@@ -8,7 +9,6 @@ import {
   type CachedActiveSessionsData,
 } from '@/lib/active-sessions-live';
 import { useAuth } from '@/lib/auth/auth-context';
-import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganization } from '@/lib/organization-context';
 import { subscribeToProtectedDataAvailable } from '@/lib/protected-data';
 import {
@@ -22,9 +22,12 @@ import { resolveAnsweredRaises } from './attention-rows';
 import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
-import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import { restoreNativeHomeWidgetData } from './home-widget-native-response';
-import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
+import { subscribeHomeWidgetData } from './home-widget-data';
+import {
+  clearHomeWidgetRefresh,
+  restoreNativeHomeWidgetData,
+  syncHomeWidgetRefresh,
+} from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';
@@ -44,8 +47,7 @@ export function GlanceablePublisherMount(): null {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading: authLoading, restoreFailed } = useAuth();
-  const { userId } = useCurrentUserId();
+  const { utsUserId: userId, isLoading: authLoading, restoreFailed } = useAuth();
 
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
   const queryKey = useMemo(() => trpc.activeSessions.list.queryKey(input), [trpc, input]);
@@ -58,8 +60,6 @@ export function GlanceablePublisherMount(): null {
   // ack-derived publish is held until it settles.
   const attentionRevision = useSessionAttentionRevision();
   const attentionHydration = useSessionAttentionHydration();
-
-  const signedIn = token != null;
 
   // Dev-only: a released fixture hold rebuilds the publisher below, seeded from
   // the persisted fixture snapshot, so its first live write supersedes the
@@ -99,7 +99,7 @@ export function GlanceablePublisherMount(): null {
   }, []);
 
   useEffect(() => {
-    if (!isLoaded || !signedIn || userId === undefined || !restored) {
+    if (!isLoaded || userId === undefined || !restored) {
       return undefined;
     }
 
@@ -164,7 +164,6 @@ export function GlanceablePublisherMount(): null {
     queryKey,
     targetHash,
     isLoaded,
-    signedIn,
     userId,
     organizationId,
     restored,
@@ -196,43 +195,33 @@ export function GlanceablePublisherMount(): null {
     if (!restored || !isLoaded || authLoading || restoreFailed) {
       return undefined;
     }
-    if (!signedIn || userId === undefined) {
+    if (userId === undefined) {
       void clearHomeWidgetRefresh();
       return undefined;
     }
-    const context = { userId, organizationId };
+    let current = true;
     const sync = () => {
-      const data = getLastHomeWidgetData();
-      if (
-        data !== null &&
-        data.snapshot.status !== 'signed_out' &&
-        data.snapshot.status !== 'privacy'
-      ) {
-        void syncHomeWidgetRefresh(context);
-      }
+      void syncHomeWidgetRefresh({ userId, organizationId }, () => current);
     };
     const unsubscribe = subscribeHomeWidgetData(sync);
     // The foreground fetch may leave the snapshot unchanged, so a locked
     // configure needs the existing protected-data wakeup too.
     const unsubscribeUnlock = subscribeToProtectedDataAvailable(sync);
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        sync();
+      }
+    });
     i18n.on('languageChanged', sync);
     sync();
     return () => {
+      current = false;
       unsubscribe();
       unsubscribeUnlock();
+      foreground.remove();
       i18n.off('languageChanged', sync);
     };
-  }, [
-    restored,
-    isLoaded,
-    authLoading,
-    restoreFailed,
-    signedIn,
-    token,
-    userId,
-    organizationId,
-    fixtureReleases,
-  ]);
+  }, [restored, isLoaded, authLoading, restoreFailed, userId, organizationId, fixtureReleases]);
 
   return null;
 }

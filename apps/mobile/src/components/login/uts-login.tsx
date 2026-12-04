@@ -8,22 +8,23 @@ import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 
 type ReadyPhase = { kind: 'idle' } | { kind: 'session-ended' };
 type SignInPhase =
   | ReadyPhase
   | { kind: 'signing-in'; controller: AbortController }
-  | { kind: 'failed' };
+  | { kind: 'failed'; message: string };
 
 export function UtsLogin() {
-  const { sessionEnded } = useAuth();
+  const { sessionEnded, reconnectRequired } = useAuth();
   const initial: ReadyPhase = sessionEnded ? { kind: 'session-ended' } : { kind: 'idle' };
-  return <UtsLoginForm key={initial.kind} initial={initial} />;
+  return <UtsLoginForm key={`${initial.kind}:${reconnectRequired}`} initial={initial} />;
 }
 
 function UtsLoginForm({ initial }: { readonly initial: ReadyPhase }) {
   const { t } = useTranslation();
-  const { signInWithUts } = useAuth();
+  const { signInWithUts, reconnectWithUts, reconnectRequired } = useAuth();
   const [phase, setPhase] = useState<SignInPhase>(initial);
   const current = useRef<SignInPhase>(initial);
   useEffect(
@@ -47,16 +48,32 @@ function UtsLoginForm({ initial }: { readonly initial: ReadyPhase }) {
     const controller = new AbortController();
     publish({ kind: 'signing-in', controller });
     try {
-      await signInWithUts(controller.signal);
+      await (reconnectRequired ? reconnectWithUts : signInWithUts)(controller.signal);
       if (!controller.signal.aborted) {
         publish(initial);
       }
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        publish({ kind: 'failed' });
+        publish({
+          kind: 'failed',
+          message:
+            error instanceof MobileUtsError && error.code === 'account_mismatch'
+              ? t('login.reconnectWrongAccount')
+              : t('login.couldNotCompleteSignIn'),
+        });
       }
     }
   }
+
+  const buttonLabel = (() => {
+    if (phase.kind === 'signing-in') {
+      return t('login.startingSignIn');
+    }
+    if (reconnectRequired) {
+      return t('login.reconnectThisAccount');
+    }
+    return t('login.openSignInPageInBrowser');
+  })();
 
   return (
     <CenteredState className="flex-1 bg-background">
@@ -65,15 +82,11 @@ function UtsLoginForm({ initial }: { readonly initial: ReadyPhase }) {
         <Text variant="h3">{t('login.welcome')}</Text>
         {phase.kind === 'failed' || phase.kind === 'session-ended' ? (
           <Text accessibilityRole="alert" className="text-center text-destructive">
-            {phase.kind === 'failed' ? t('login.couldNotCompleteSignIn') : t('login.sessionEnded')}
+            {phase.kind === 'failed' ? phase.message : t('login.sessionEnded')}
           </Text>
         ) : null}
         <Button disabled={phase.kind === 'signing-in'} onPress={signIn}>
-          <Text>
-            {phase.kind === 'signing-in'
-              ? t('login.startingSignIn')
-              : t('login.openSignInPageInBrowser')}
-          </Text>
+          <Text>{buttonLabel}</Text>
         </Button>
       </View>
     </CenteredState>

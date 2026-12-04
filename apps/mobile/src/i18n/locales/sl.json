@@ -234,6 +234,8 @@
     "signInCode": "Tvoja prijavna koda:",
     "signInCodeAccessibility": "Prijavna koda: {{code}}",
     "openSignInPageInBrowser": "Odpri prijavno stran v brskalniku",
+    "reconnectThisAccount": "Znova poveži ta račun",
+    "reconnectWrongAccount": "V tem brskalniku imaš odprto sejo z drugim računom Kilo. V brskalniku izbriši samo piškotke spletnega mesta za prijavo v Kilo in poskusi znova.",
     "copySignInLink": "Kopiraj prijavno povezavo",
     "cancelSignIn": "Prekliči prijavo",
     "startingSignIn": "Začetek prijave…",

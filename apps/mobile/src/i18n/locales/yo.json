@@ -231,6 +231,8 @@
     "signInCode": "Kóòdù ìwọlé rẹ:",
     "signInCodeAccessibility": "Kóòdù ìwọlé: {{code}}",
     "openSignInPageInBrowser": "Ṣí ojú ìwé ìwọlé nínú aṣàwákiri",
+    "reconnectThisAccount": "Tún àkọọ́lẹ̀ yìí so pọ̀",
+    "reconnectWrongAccount": "O ti wọlé sí àkọọ́lẹ̀ Kilo mìíràn nínú aṣàwákiri yìí. Pa àwọn kúkì ojú-òpó ìwọlé Kilo nìkan rẹ́ nínú aṣàwákiri rẹ, kí o sì tún gbìyànjú.",
     "copySignInLink": "Da ìjápọ̀ ìwọlé kọ",
     "cancelSignIn": "Fagilé ìwọlé",
     "startingSignIn": "Ìwọlé ń bẹ̀rẹ̀…",

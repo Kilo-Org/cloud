@@ -232,6 +232,8 @@
     "signInCode": "Koodhkaaga soo galista:",
     "signInCodeAccessibility": "Koodhka soo galista: {{code}}",
     "openSignInPageInBrowser": "Bogga soo galista ku fur biraawsarka",
+    "reconnectThisAccount": "Dib ugu xir akoonkan",
+    "reconnectWrongAccount": "Biraawsarkan waxaad kaga jirtaa akoon kale oo Kilo ah. Biraawsarkaaga ka tirtir oo keliya kukiyada bogga laga galo Kilo, dabadeedna mar kale isku day.",
     "copySignInLink": "Nuqul ka samee xiriiriyaha soo galista",
     "cancelSignIn": "Jooji soo galista",
     "startingSignIn": "Soo galista waa bilaabanaysaa…",

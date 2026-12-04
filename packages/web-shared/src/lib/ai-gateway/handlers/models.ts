@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
+import * as z from 'zod';
+import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getGatewayCatalogAuth } from './gateway-bearer';
@@ -101,9 +103,17 @@ export async function getPersonalModelList(params: {
  * Test using:
  * curl -vvv 'http://localhost:3000/api/openrouter/models'
  */
+const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
+
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
+  const audience = AudienceSchema.safeParse(
+    new URL(request.url).searchParams.get('audience') ?? undefined
+  );
+  if (!audience.success) {
+    return NextResponse.json({ error: 'Invalid audience' }, { status: 400 });
+  }
   const bot = await authorizeBotCatalog(request, { kind: 'gateway' });
   if (bot.kind === 'refused') return bot.response;
   const auth =
@@ -115,6 +125,9 @@ export async function handleModelsRequest(
         }
       : await getGatewayCatalogAuth(request.headers);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
+  if (audience.data === 'shared_services' && !auth?.organizationId) {
+    return NextResponse.json({ error: 'An organization is required' }, { status: 400 });
+  }
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {
@@ -124,6 +137,7 @@ export async function handleModelsRequest(
           kiloUserId: auth.user.id,
           countryCode,
           endpoint: 'openrouter/models',
+          audience: audience.data ?? 'member',
         }),
         'perCaller',
         readDb

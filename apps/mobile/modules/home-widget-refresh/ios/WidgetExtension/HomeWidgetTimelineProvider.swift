@@ -28,16 +28,10 @@ struct HomeWidgetTimelineProvider: TimelineProvider {
       await HomeWidgetRefreshStore.refresh()
       base.getTimeline(in: context) { timeline in
         guard HomeWidgetRefreshStore.refreshable() else {
-          // Neither the cached access token nor the refresh token is usable. A pending
-          // revocation still needs a wake to drain it; otherwise keep the last snapshot and
-          // stop asking WidgetKit to wake until the app installs a replacement.
-          completion(
-            Timeline(
-              entries: timeline.entries,
-              policy: HomeWidgetRefreshStore.hasPendingRevocations()
-                ? .after(Date().addingTimeInterval(900)) : .never
-            )
-          )
+          // Neither the cached access token nor the refresh token is usable:
+          // keep the last snapshot and stop asking WidgetKit to wake until the
+          // app installs a replacement.
+          completion(Timeline(entries: timeline.entries, policy: .never))
           return
         }
         let next = HomeWidgetRefreshStore.locked { defaults -> Double? in
@@ -46,13 +40,7 @@ struct HomeWidgetTimelineProvider: TimelineProvider {
           return defaults.double(forKey: "homeWidgetRefreshAt")
         } ?? nil
         guard let next else {
-          completion(
-            Timeline(
-              entries: timeline.entries,
-              policy: HomeWidgetRefreshStore.hasPendingRevocations()
-                ? .after(Date().addingTimeInterval(900)) : .never
-            )
-          )
+          completion(Timeline(entries: timeline.entries, policy: .never))
           return
         }
         // WidgetKit budgets requests; the requested wake is not an exact alarm.

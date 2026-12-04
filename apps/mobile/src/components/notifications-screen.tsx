@@ -42,6 +42,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { registerPushAtEpoch } from '@/lib/auth/push-registration-queue';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
@@ -234,8 +236,10 @@ type CategoryMeta = (typeof CATEGORY_META)[number];
 /** Per-category availability from the preferences response `capabilities` map. */
 type NotificationPreferencesResponse =
   inferRouterOutputs<MobileRouter>['user']['getNotificationPreferences'];
-type NotificationCategoryCapability =
-  NotificationPreferencesResponse['capabilities'][NotificationCategoryKey];
+type NotificationCategoryCapability = Extract<
+  NotificationPreferencesResponse,
+  { capabilities: unknown }
+>['capabilities'][NotificationCategoryKey];
 type UnavailableReasonCode = NonNullable<NotificationCategoryCapability['unavailableReasonCode']>;
 
 /**
@@ -433,6 +437,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     refetch: refetchPreferences,
   } = useQuery({
     ...trpc.user.getNotificationPreferences.queryOptions(),
+    select: result => ('reconnectDelivery' in result ? undefined : result),
     enabled: isAuthenticated,
   });
   const preferencesQueryKey = trpc.user.getNotificationPreferences.queryOptions().queryKey;
@@ -604,6 +609,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     if (!lock.acquire()) {
       return;
     }
+    const epoch = currentAuthEpoch();
     setEnablePhase('requesting-permission');
     try {
       const currentStatus = await getNotificationPermissionStatus();
@@ -642,13 +648,15 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       // `requesting-permission` while the token is being written.
       setEnablePhase('registering-token');
       try {
-        await registerToken.mutateAsync({
-          token,
-          platform: getPlatform(),
-          appVersion: Application.nativeApplicationVersion ?? undefined,
-          // Without this the row is written with a null locale, so every push
-          // to a device enrolled from this screen arrives in English.
-          locale: getResolvedLanguage(),
+        await registerPushAtEpoch(epoch, async () => {
+          await registerToken.mutateAsync({
+            token,
+            platform: getPlatform(),
+            appVersion: Application.nativeApplicationVersion ?? undefined,
+            // Without this the row is written with a null locale, so every push
+            // to a device enrolled from this screen arrives in English.
+            locale: getResolvedLanguage(),
+          });
         });
         emitNotificationTokenUpdated('registered');
       } catch {

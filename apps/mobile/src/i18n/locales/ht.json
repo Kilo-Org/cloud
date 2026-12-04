@@ -232,6 +232,8 @@
     "signInCode": "Kòd koneksyon ou:",
     "signInCodeAccessibility": "Kòd koneksyon: {{code}}",
     "openSignInPageInBrowser": "Louvri paj koneksyon an nan navigatè a",
+    "reconnectThisAccount": "Rekonekte kont sa a",
+    "reconnectWrongAccount": "Nan navigatè sa a, ou konekte sou yon lòt kont Kilo. Nan navigatè w la, efase sèlman bonbon sit entènèt kote w konekte sou Kilo a, epi eseye ankò.",
     "copySignInLink": "Kopye lyen koneksyon an",
     "cancelSignIn": "Anile koneksyon",
     "startingSignIn": "Ap kòmanse koneksyon…",

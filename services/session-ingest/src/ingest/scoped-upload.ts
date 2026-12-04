@@ -16,7 +16,7 @@ export async function lockScopedUploadAccess(
   kiloUserId: string,
   sessionId: string,
   organizationId: string | null
-): Promise<boolean> {
+): Promise<{ personalDiffEligible: boolean; revision: string | null } | false> {
   const [account] = await tx
     .select({ id: kilocode_users.id })
     .from(kilocode_users)
@@ -31,7 +31,12 @@ export async function lockScopedUploadAccess(
   if (!account) return false;
 
   const [session] = await tx
-    .select({ id: cli_sessions_v2.session_id })
+    .select({
+      revision: cli_sessions_v2.ingest_scope_revision,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+      cloudAgentWorktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+    })
     .from(cli_sessions_v2)
     .where(
       and(
@@ -44,10 +49,18 @@ export async function lockScopedUploadAccess(
     )
     .for('no key update');
   if (!session) return false;
-  if (organizationId === null) return true;
+  if (organizationId === null) {
+    return {
+      revision: session.revision,
+      personalDiffEligible:
+        session.cloudAgentSessionId === null &&
+        session.cloudAgentSessionScopeId === null &&
+        session.cloudAgentWorktreeId === null,
+    };
+  }
 
   const [direct] = await organizationAccessQuery(tx, { kiloUserId, organizationId }).for('share');
-  if (direct) return true;
+  if (direct) return { personalDiffEligible: false, revision: session.revision };
 
   const [inherited] = await tx
     .select({ id: parentOrganizationMembershipsTable.id })
@@ -63,10 +76,13 @@ export async function lockScopedUploadAccess(
     )
     .where(and(eq(organizations.id, organizationId), liveOrganizationCondition(organizations)))
     .for('share');
-  return inherited !== undefined;
+  return inherited === undefined
+    ? false
+    : { personalDiffEligible: false, revision: session.revision };
 }
 
 export function stripScopedUploadMutations(item: SessionDataItem): void {
   if (item.type === 'kilo_meta') delete item.data.orgId;
   else if (item.type === 'session') delete item.data.parentID;
+  else if (item.type === 'session_diff') delete item.orgId;
 }

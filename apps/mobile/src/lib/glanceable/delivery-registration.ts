@@ -1,17 +1,17 @@
+/* eslint-disable max-lines -- activity token publishers and reconnect retirement share one owner and mutation queue */
 import { Platform } from 'react-native';
 
 import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
   hasPendingActivityUnregister,
 } from '@/lib/auth/logout-reconciliation';
-import { readStoredValueSafe } from '@/lib/auth/secure-store-value';
-import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
 import {
@@ -35,18 +35,28 @@ import {
 import {
   _resetSessionTokenIdentityForTests,
   readSessionTokenIdentitiesForScope,
+  rememberSessionTokenIdentity,
   retireSessionTokenIdentities,
   type SessionTokenAccount,
 } from './session-token-identity';
-import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
 import {
-  _resetUnregisterSessionForTests,
-  deleteActivityTokens,
-  readUnregisterAuthToken,
-  unionTokens,
-} from './unregister-session';
+  activityUpsertsPaused,
+  enqueueTokenMutation,
+  resetTokenMutationQueue,
+} from './token-mutation-queue';
+import {
+  assertActivityRetirementCurrent,
+  rememberActivityRecovery,
+  retireReconnectActivityTokens,
+} from './reconnect-activity-retirement';
+import { deleteActivityTokens, unionTokens } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
-import { type GlanceableDelivery, setGlanceableDelivery } from './sink-registry';
+import {
+  type GlanceableActivity,
+  type GlanceableDelivery,
+  type ReconnectActivityRetirement,
+  setGlanceableDelivery,
+} from './sink-registry';
 
 let pushToStartToken: string | null = null;
 let scopeRegistration: Registration | null = null;
@@ -105,10 +115,22 @@ async function registerToken(target: Registration, token: string): Promise<void>
       return;
     }
     await enqueueTokenMutation(async () => {
-      if (!isCurrent(target) || target.token !== token || target.registeredToken === token) {
+      if (
+        activityUpsertsPaused(target.authEpoch) ||
+        !isCurrent(target) ||
+        target.token !== token ||
+        target.registeredToken === token
+      ) {
         return;
       }
       target.tokens.add(token);
+      if (target.kind === 'ios_push_to_start' && target.userId !== null) {
+        rememberSessionTokenIdentity(
+          'scope:ios_push_to_start',
+          { userId: target.userId, organizationId: target.organizationId },
+          token
+        );
+      }
       await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: target.kind,
@@ -176,19 +198,16 @@ async function registerAndroidToken(target: Registration): Promise<void> {
   }
 }
 
-/**
- * The account whose delivery records this teardown retires. The device's active
- * user id still names the leaving account while the teardown runs (it is
- * deleted later in the same sign-out); a keychain that cannot answer leaves the
- * identities alone rather than attributing them to the wrong account.
- */
-async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
-  const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
-  return userId === null || userId.length === 0 ? null : { userId };
+function retiringAccountFromSession(): SessionTokenAccount | null {
+  const owner = getManagedAuthOwner();
+  return owner.kind === 'account' ? { userId: owner.userId } : null;
 }
 
 const delivery: GlanceableDelivery = {
   registerScopeTokens(organizationId, userId) {
+    if (activityUpsertsPaused(currentAuthEpoch())) {
+      return;
+    }
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
       return;
     }
@@ -202,33 +221,18 @@ const delivery: GlanceableDelivery = {
 
   // eslint-disable-next-line max-params -- preserve the existing delivery arguments and pass the sink's stable native handle
   registerTokens(_snapshot, organizationId, userId, instance) {
-    delivery.registerScopeTokens(organizationId, userId);
-    if (Platform.OS !== 'ios' || scopeRegistration === null) {
-      return;
-    }
-    try {
-      const current = instance ?? getActiveAgentsLiveActivity().getInstances().at(-1);
-      if (current) {
-        void observeActivity({
-          observation,
-          target: scopeRegistration,
-          instance: current,
-          onSuperseded: () => {
-            delivery.cleanupTokens('activity');
-          },
-          registerToken,
-        });
-      }
-    } catch {
-      // getInstances can throw on unsupported surfaces; the sink owns retry.
-    }
+    registerCurrentActivity(organizationId, userId, instance);
   },
 
   cleanupTokens(lifetime, activityToken) {
+    if (activityUpsertsPaused(currentAuthEpoch())) {
+      return;
+    }
     void unregisterActivityTokensAndTombstone(lifetime, activityToken);
   },
 
-  async unregisterTokens(lifetime, activityToken) {
+  async unregisterTokens(lifetime, activityToken, reconnect) {
+    const authEpoch = currentAuthEpoch();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -242,6 +246,13 @@ const delivery: GlanceableDelivery = {
         // Recorded tokens remain available when native discovery fails.
       }
     }
+    const recovery =
+      reconnect === undefined
+        ? undefined
+        : {
+            attempt: reconnect,
+            dispatched: prepareActivityReconnect(reconnect),
+          };
     // Read every session card's token before its end drops it.
     const sessionScope = includeScope ? collectSessionScopeTokens() : null;
     if (includeScope) {
@@ -257,6 +268,12 @@ const delivery: GlanceableDelivery = {
     detachActivity(observation);
     const nativeToken = collectActivityToken(instance, activityToken);
     const result = await enqueueTokenMutation(async () => {
+      if (recovery) {
+        assertActivityRetirementCurrent(recovery.attempt);
+      }
+      if (!isCurrentAuthEpoch(authEpoch)) {
+        return { ok: true, tokens: [] };
+      }
       const capturedToken = await nativeToken;
       if (capturedToken) {
         activityTokens.add(capturedToken);
@@ -276,7 +293,7 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? await readRetiringAccount() : null;
+      const retiringAccount = includeScope ? (reconnect ?? retiringAccountFromSession()) : null;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
       const tokens = unionTokens(
@@ -284,12 +301,14 @@ const delivery: GlanceableDelivery = {
           ? [...records, new Set(recorded.flatMap(identity => identity.tokens))]
           : [activityTokens]
       );
-      // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
-      const authToken = tokens.length > 0 ? await readUnregisterAuthToken() : null;
-      if (authToken === null) {
-        return { ok: tokens.length === 0, tokens };
+      if (recovery) {
+        await retireReconnectActivityTokens(tokens, recovery.attempt, recovery.dispatched);
+        return { ok: true, tokens: [] };
       }
-      const failed = await deleteActivityTokens(tokens, authToken, records);
+      if (!isCurrentAuthEpoch(authEpoch)) {
+        return { ok: true, tokens: [] };
+      }
+      const failed = await deleteActivityTokens(tokens, records);
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */
@@ -304,6 +323,41 @@ const delivery: GlanceableDelivery = {
     return result;
   },
 };
+
+function registerCurrentActivity(
+  organizationId: string | null,
+  userId: string | null,
+  instance?: GlanceableActivity
+): void {
+  if (activityUpsertsPaused(currentAuthEpoch())) {
+    return;
+  }
+  delivery.registerScopeTokens(organizationId, userId);
+  if (Platform.OS !== 'ios' || scopeRegistration === null) {
+    return;
+  }
+  try {
+    const current = instance ?? getActiveAgentsLiveActivity().getInstances().at(-1);
+    if (current) {
+      void observeActivity({
+        observation,
+        target: scopeRegistration,
+        instance: current,
+        onSuperseded: () => {
+          delivery.cleanupTokens('activity');
+        },
+        registerToken,
+      });
+    }
+  } catch {
+    // Native discovery can fail; the sink owns retry.
+  }
+}
+
+function prepareActivityReconnect(reconnect: ReconnectActivityRetirement): Set<string> {
+  assertActivityRetirementCurrent(reconnect);
+  return rememberActivityRecovery(reconnect, registerCurrentActivity);
+}
 
 if (Platform.OS === 'ios') {
   // Cache early tokens without registering an unauthenticated scope.
@@ -326,7 +380,6 @@ export function _resetDeliveryRegistrationForTests(): void {
   _resetAndroidSessionTokensForTests();
   _resetSessionTokenIdentityForTests();
   resetTokenMutationQueue();
-  _resetUnregisterSessionForTests();
   if (Platform.OS === 'ios') {
     observePushToStart(null);
   }

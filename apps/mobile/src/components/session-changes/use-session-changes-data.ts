@@ -8,7 +8,9 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
+import { useAuth } from '@/lib/auth/auth-context';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
+import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -24,11 +26,18 @@ export function useSessionChangesData(sessionId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
+  const { utsUserId } = useAuth();
+  const personalDiffAvailable = utsUserId !== undefined;
 
-  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
-  const cloudAgentSessionId = parseCloudAgentSessionId(sessionQuery.data?.cloud_agent_session_id);
-  const organizationId = parseOrganizationScope(sessionQuery.data?.organization_id);
-  const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  const sessionQuery = useQuery({
+    ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
+    enabled: !personalDiffAvailable,
+  });
+  const session = personalDiffAvailable ? undefined : sessionQuery.data;
+  const cloudAgentSessionId = parseCloudAgentSessionId(session?.cloud_agent_session_id);
+  const organizationId = parseOrganizationScope(session?.organization_id);
+  const readOnly =
+    personalDiffAvailable || (sessionQuery.isSuccess && cloudAgentSessionId === null);
 
   const cloudSessionKey = [
     'session-changes',
@@ -75,10 +84,7 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const legacyDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly,
-  });
+  const legacyDiffQuery = useQuery(personalSessionDiffQuery(utsUserId, sessionId));
 
   const refreshMutation = useMutation({
     mutationFn: () => {
@@ -155,6 +161,7 @@ export function useSessionChangesData(sessionId: string) {
 
   return {
     sessionQuery,
+    personalDiffAvailable,
     cloudAgentSessionId,
     organizationId,
     readOnly,

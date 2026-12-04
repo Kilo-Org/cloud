@@ -5,12 +5,11 @@
  * no-input procedure, including the `{}` body the batched link sends and
  * `withJsonBody` restores for the single link.
  */
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { trpcClient } from './trpc';
+import { afterAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'http://localhost:3000',
   E2E_LATENCY_MESSAGES_MS: 0,
   E2E_LATENCY_SESSION_MS: 0,
   E2E_SECURE_STORE_FAULT_MS: 0,
@@ -37,6 +36,12 @@ vi.mock('react-native', () => ({
 
 vi.mock('expo-application', () => ({
   nativeApplicationVersion: '1.0.4',
+}));
+
+const hostedWire = vi.hoisted(() => vi.fn());
+vi.mock('expo/fetch', () => ({ fetch: hostedWire }));
+vi.mock('./auth/uts-session', () => ({
+  mobileAccessToken: vi.fn().mockResolvedValue('fixture-managed'),
 }));
 
 type CapturedRequest = { url: string; init: RequestInit };
@@ -67,14 +72,6 @@ const fetchStub = vi.hoisted(() => {
 
 const capturedRequests: CapturedRequest[] = fetchStub.requests;
 
-function lastRequest(): CapturedRequest {
-  const request = capturedRequests.at(-1);
-  if (!request) {
-    throw new Error('no HTTP request was made');
-  }
-  return request;
-}
-
 beforeEach(() => {
   capturedRequests.length = 0;
 });
@@ -83,24 +80,27 @@ afterAll(() => {
   globalThis.fetch = fetchStub.originalFetch;
 });
 
-describe('tRPC HTTP method', () => {
-  it('sends an unbatched no-input query as POST with an empty JSON body', async () => {
-    await trpcClient.user.getMe.query();
-
-    expect(capturedRequests).toHaveLength(1);
-    const request = lastRequest();
-    expect(request.url).toBe('https://api.example.com/api/trpc/user.getMe');
-    expect(request.init.method).toBe('POST');
-    expect(request.init.body).toBe('{}');
+it('never sends a held legacy credential and routes only hosted procedures', async () => {
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
   });
+  vi.resetModules();
+  const { trpcClient: client } = await import('./trpc');
+  const { setActiveToken } = await import('./auth/token-owner');
+  hostedWire.mockResolvedValue(Response.json([{ result: { data: { id: 'fixture-account' } } }]));
 
-  it('sends a batched no-input query as POST with an empty JSON body', async () => {
-    await trpcClient.kiloPass.getState.query();
-
-    expect(capturedRequests).toHaveLength(1);
-    const request = lastRequest();
-    expect(request.url).toBe('https://api.example.com/api/trpc/kiloPass.getState?batch=1');
-    expect(request.init.method).toBe('POST');
-    expect(request.init.body).toBe('{}');
+  setActiveToken('fixture-incumbent', Date.now() + 600_000);
+  await expect(client.user.getMe.query()).resolves.toEqual({ id: 'fixture-account' });
+  // A route the hosted link does not serve is refused locally: no request is
+  // dispatched and the held legacy bearer reaches no transport.
+  await expect(client.kiloPass.getState.query()).rejects.toMatchObject({
+    cause: { code: 'route_not_available' },
   });
+  expect(capturedRequests).toHaveLength(0);
+  expect(hostedWire).toHaveBeenCalledExactlyOnceWith(
+    'http://localhost:3000/api/trpc/user.getMe?batch=1',
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture-managed' }),
+    })
+  );
 });

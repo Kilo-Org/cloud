@@ -232,6 +232,8 @@
     "signInCode": "Kaody fidiranao:",
     "signInCodeAccessibility": "Kaody fidirana: {{code}}",
     "openSignInPageInBrowser": "Sokafy ao amin'ny mpitety tranonkala ny pejy fidirana",
+    "reconnectThisAccount": "Ampifandraiso indray ity kaonty ity",
+    "reconnectWrongAccount": "Efa tafiditra amin'ny kaonty Kilo hafa ianao ato amin'ity mpitety tranonkala ity. Fafao ao amin'ny mpitety tranonkalanao ireo cookie an'ny tranonkala fidirana Kilo ihany, dia andramo indray.",
     "copySignInLink": "Adikao ny rohy fidirana",
     "cancelSignIn": "Foano ny fidirana",
     "startingSignIn": "Manomboka ny fidirana…",

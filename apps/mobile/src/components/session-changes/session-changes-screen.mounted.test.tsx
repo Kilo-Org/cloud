@@ -99,6 +99,7 @@ function changesData({
   changesError = false,
   snapshot = null,
   legacy = {},
+  personalDiffAvailable = legacy.isError === true || legacy.isSuccess === true,
 }: {
   sessionPending?: boolean;
   sessionError?: boolean;
@@ -107,10 +108,17 @@ function changesData({
   changesPending?: boolean;
   changesError?: boolean;
   snapshot?: Capture | null;
-  legacy?: { isSuccess?: boolean; isPending?: boolean; isError?: boolean };
+  personalDiffAvailable?: boolean;
+  legacy?: {
+    isSuccess?: boolean;
+    isPending?: boolean;
+    isError?: boolean;
+    data?: { kind: 'unavailable' };
+  };
 }): Record<string, unknown> {
   return {
     sessionQuery: { isPending: sessionPending, isError: sessionError, refetch: vi.fn() },
+    personalDiffAvailable,
     cloudAgentSessionId,
     readOnly,
     changesQuery: { isPending: changesPending, isError: changesError, refetch: vi.fn() },
@@ -120,7 +128,7 @@ function changesData({
       isPending: legacy.isPending ?? false,
       isError: legacy.isError ?? false,
       dataUpdatedAt: 1_760_000_000_000,
-      data: undefined,
+      data: legacy.data ?? (legacy.isSuccess ? { kind: 'files', files: [] } : undefined),
       refetch: vi.fn(),
     },
     legacyFiles: null,
@@ -212,6 +220,30 @@ describe('session changes header eyebrow', () => {
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
     renderer.unmount();
+  });
+
+  it('does not imply a capture time when the session diff is unavailable', () => {
+    state.data = changesData({
+      readOnly: true,
+      legacy: { isSuccess: true, data: { kind: 'unavailable' } },
+    });
+    const renderer = renderScreen();
+    const header = headerProps(renderer);
+    expect(header.eyebrow).toBeUndefined();
+    expect(header.reserveEyebrow).toBe(false);
+    renderer.unmount();
+  });
+
+  it('settles a direct legacy route instead of waiting for a disabled diff query', () => {
+    state.data = changesData({ readOnly: true, legacy: { isPending: true } });
+    const renderer = renderScreen();
+    try {
+      expect(headerProps(renderer).eyebrowPlaceholder).toBeUndefined();
+      const body = renderer.root.findByProps({ legacyUnavailable: true });
+      expect(body.props.legacyPending).toBe(false);
+    } finally {
+      renderer.unmount();
+    }
   });
 
   it('keeps the reserved line when the session read fails', () => {

@@ -30,10 +30,14 @@ import type { Env } from './env';
  * `runtime` is a runtime writer's one root session (`src/runtime-ingest.ts`): a token the Cloud
  * Agent workload holds for the session's owner, minted from a live runtime lease.
  */
+/** The native app's cumulative diff scope: the one route `diff` serves, personal sessions only. */
+export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
+
 export type SessionIngestUserRoute =
   | 'read'
   | 'write'
   | 'share'
+  | 'diff'
   | 'delete'
   | 'connect'
   | 'instances'
@@ -56,6 +60,7 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     // ingest already titles. The handler restricts a UTS bearer to personal rows.
     title: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    diff: { scope: SESSION_INGEST_DIFF_SCOPE, requiresSession: true, org: 'forbidden' },
     'active-sessions': {
       scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
       requiresSession: true,

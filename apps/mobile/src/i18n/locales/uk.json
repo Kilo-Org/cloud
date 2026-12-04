@@ -234,6 +234,8 @@
     "signInCode": "Ваш код для входу:",
     "signInCodeAccessibility": "Код для входу: {{code}}",
     "openSignInPageInBrowser": "Відкрити сторінку входу у браузері",
+    "reconnectThisAccount": "Повторно підключити цей обліковий запис",
+    "reconnectWrongAccount": "У цьому браузері ви ввійшли в інший обліковий запис Kilo. Видаліть у браузері лише файли cookie сайту входу в Kilo, а потім спробуйте ще раз.",
     "copySignInLink": "Скопіювати посилання для входу",
     "cancelSignIn": "Скасувати вхід",
     "startingSignIn": "Починаємо вхід…",

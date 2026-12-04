@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
-import { NativeRemoteEntryScreen } from './native-remote-entry-screen';
+import { ManagedPersonalAgents, NativeRemoteEntryScreen } from './native-remote-entry-screen';
 
 const mocks = vi.hoisted(() => ({
   token: 'native-token' as string | undefined,
@@ -14,17 +14,26 @@ const mocks = vi.hoisted(() => ({
   client: vi.fn(function NativeClient() {
     return {};
   }),
-  demo: vi.fn(() => null),
+  demo: vi.fn((_props: { onViewChanges?: (id: string) => void }) => null),
+  navigate: vi.fn(),
+  unavailable: vi.fn(() => null),
   redirect: vi.fn(() => null),
   credential: vi.fn(),
   fixture: undefined as string | undefined,
   param: undefined as string | undefined,
   hosted: false,
 }));
+vi.mock('@/lib/auth/uts-session-sync', () => ({
+  sessionSyncResourceOrigin: () => 'https://session-sync.kiloapps.io',
+}));
+vi.mock('@/components/hosted-feature-unavailable', () => ({
+  HostedFeatureUnavailable: mocks.unavailable,
+}));
 vi.mock('@kilocode/cloud-agent-sdk', () => ({ NativeSyncClient: mocks.client }));
 vi.mock('expo-router', () => ({
   Redirect: mocks.redirect,
   useLocalSearchParams: () => ({ nativeRemoteFixture: mocks.param }),
+  useRouter: () => ({ push: mocks.navigate }),
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
@@ -42,11 +51,6 @@ vi.mock('@/lib/native-remote/use-native-session', () => ({
 }));
 vi.mock('@/components/native-remote/native-remote-demo', () => ({ NativeRemoteDemo: mocks.demo }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return mocks.hosted;
-  },
-}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => mocks }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -72,6 +76,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('__DEV__', true);
   mocks.token = 'native-token';
+  mocks.utsUserId = undefined;
   mocks.authEpoch = 1;
   mocks.isSigningOut = false;
   mocks.organizationId = null;
@@ -86,10 +91,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(): ReactTestRenderer {
+function mount(Screen = NativeRemoteEntryScreen): ReactTestRenderer {
   const created: ReactTestRenderer[] = [];
   act(() => {
-    created.push(TestRenderer.create(createElement(NativeRemoteEntryScreen)));
+    created.push(TestRenderer.create(createElement(Screen)));
   });
   const [renderer] = created;
   if (!renderer) {
@@ -97,6 +102,37 @@ function mount(): ReactTestRenderer {
   }
   return renderer;
 }
+
+it('opens Changes for the selected personal session from managed Agents in a release build', () => {
+  vi.stubGlobal('__DEV__', false);
+  mocks.token = undefined;
+  mocks.url = undefined;
+  mocks.utsUserId = 'fixture-user';
+  const renderer = mount(ManagedPersonalAgents);
+  const open = mocks.demo.mock.lastCall?.[0].onViewChanges;
+  if (!open) {
+    throw new Error('The transcript does not expose Changes');
+  }
+  act(() => {
+    open('ses-fixture');
+  });
+  expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/(app)/session-changes/[session-id]',
+    params: { 'session-id': 'ses-fixture' },
+  });
+  expect(mocks.client).toHaveBeenCalledWith(
+    expect.objectContaining({ baseUrl: 'https://session-sync.kiloapps.io' })
+  );
+  mocks.organizationId = 'other-org';
+  act(() => {
+    renderer.update(createElement(ManagedPersonalAgents));
+  });
+  expect(renderer.root.findAllByType(mocks.demo)).toHaveLength(0);
+  expect(mocks.unavailable).toHaveBeenCalled();
+  act(() => {
+    renderer.unmount();
+  });
+});
 
 const REFUSALS = {
   production: () => {
@@ -150,6 +186,17 @@ describe('native remote entry', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('preserves organization relay for the incumbent in a hosted-enabled app', () => {
+    mocks.hosted = true;
+    mocks.organizationId = 'org-owned';
+    mount();
+    expect(mocks.demo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationID: 'org-owned' }),
+      undefined
+    );
+    expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
   it('accepts the hosted session without a legacy token and refuses an organization-bound relay', () => {

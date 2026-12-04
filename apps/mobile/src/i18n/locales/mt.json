@@ -235,6 +235,8 @@
     "signInCode": "Il-kodiċi tad-dħul tiegħek:",
     "signInCodeAccessibility": "Kodiċi tad-dħul: {{code}}",
     "openSignInPageInBrowser": "Iftaħ il-paġna tad-dħul fil-browser",
+    "reconnectThisAccount": "Erġa’ qabbad dan il-kont",
+    "reconnectWrongAccount": "F’dan il-browser int illoggjat f’kont Kilo differenti. Ħassar biss il-cookies tas-sit tal-login ta’ Kilo mill-browser tiegħek, imbagħad erġa’ pprova.",
     "copySignInLink": "Ikkopja l-link tad-dħul",
     "cancelSignIn": "Ikkanċella d-dħul",
     "startingSignIn": "Qed jibda d-dħul…",

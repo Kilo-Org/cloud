@@ -236,6 +236,8 @@
     "signInCode": "رمز تسجيل الدخول الخاص بك:",
     "signInCodeAccessibility": "رمز تسجيل الدخول: {{code}}",
     "openSignInPageInBrowser": "فتح صفحة تسجيل الدخول في المتصفح",
+    "reconnectThisAccount": "إعادة ربط هذا الحساب",
+    "reconnectWrongAccount": "أنت مسجّل الدخول إلى حساب Kilo آخر في هذا المتصفح. احذف من متصفحك ملفات تعريف الارتباط الخاصة بموقع تسجيل الدخول إلى Kilo فقط، ثم حاول مرة أخرى.",
     "copySignInLink": "نسخ رابط تسجيل الدخول",
     "cancelSignIn": "إلغاء تسجيل الدخول",
     "startingSignIn": "جارٍ بدء تسجيل الدخول…",

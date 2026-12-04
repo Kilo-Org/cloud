@@ -232,6 +232,8 @@
     "signInCode": "Ang iyong code sa pag-sign in:",
     "signInCodeAccessibility": "Code sa pag-sign in: {{code}}",
     "openSignInPageInBrowser": "Buksan ang pahina ng pag-sign in sa browser",
+    "reconnectThisAccount": "Ikonekta ulit ang account na ito",
+    "reconnectWrongAccount": "Naka-sign in ang browser na ito sa ibang Kilo account. Sa browser mo, i-clear ang cookies para lang sa website kung saan ka nagsa-sign in sa Kilo, at subukan ulit.",
     "copySignInLink": "Kopyahin ang link sa pag-sign in",
     "cancelSignIn": "Kanselahin ang pag-sign in",
     "startingSignIn": "Sinisimulan ang pag-sign in…",

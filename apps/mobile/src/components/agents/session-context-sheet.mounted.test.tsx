@@ -20,6 +20,7 @@ const holder = vi.hoisted(() => ({
   instances: [] as unknown[],
   isPending: false,
   copied: [] as string[],
+  utsUserId: undefined as string | undefined,
   copyResult: true as boolean | Promise<boolean>,
   copiedLinks: [] as { sessionId: string; anchorMessageId: string | null }[],
   linkCopyResult: true as boolean | Promise<boolean>,
@@ -27,6 +28,7 @@ const holder = vi.hoisted(() => ({
   // the "nothing recorded" read, which is what the model-only assertions want.
   computeCharges: undefined as SessionComputeCharges | undefined,
 }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: holder.utsUserId }) }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: { instances: holder.instances }, isPending: holder.isPending }),
@@ -223,6 +225,19 @@ function renderedTexts(root: Instance): string[] {
   );
 }
 
+it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS account (%s)', userId => {
+  holder.utsUserId = userId;
+  const view = renderSheet('unavailable');
+  try {
+    expect(
+      view.root.findAllByProps({ testID: 'session-context-sheet-view-changes' }).length > 0
+    ).toBe(userId !== undefined);
+  } finally {
+    view.unmount();
+    holder.utsUserId = undefined;
+  }
+});
+
 describe('SessionContextSheet auto-approve row', () => {
   it.each(['on', 'off', 'unavailable'] as const)(
     'renders %s controls without usage and reserves the detail rows as usage arrives',
@@ -418,6 +433,7 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 }
 
 beforeEach(() => {
+  holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;
   holder.copied = [];
@@ -730,6 +746,7 @@ describe('SessionContextSheet copy row values', () => {
 
 describe('SessionContextSheet view changes row touch target', () => {
   it('renders the view changes row on the shared full target', async () => {
+    holder.utsUserId = 'fixture-user';
     // It kept a 44 dp frame between two 48 dp copy rows, so one action list
     // used two row heights — visible the moment a row gets a pressed fill.
     const renderer = await mountSheet();

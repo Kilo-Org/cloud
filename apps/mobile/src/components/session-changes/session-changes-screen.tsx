@@ -86,6 +86,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
 
   const {
     sessionQuery,
+    personalDiffAvailable,
     cloudAgentSessionId,
     readOnly,
     changesQuery,
@@ -96,6 +97,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     failure,
     refresh,
   } = data;
+  const sessionPending = !personalDiffAvailable && sessionQuery.isPending;
+  const sessionFailed = !personalDiffAvailable && sessionQuery.isError;
   const refreshing = feedback.status === 'pending';
   const {
     dialog,
@@ -125,13 +128,17 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
+  const diffHasCapture =
+    personalDiffAvailable &&
+    legacyDiffQuery.isSuccess &&
+    legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
         time: formatDate(new Date(snapshot.capturedAt), i18n.language, { timeStyle: 'short' }),
       });
     }
-    if (legacyDiffQuery.isSuccess) {
+    if (diffHasCapture) {
       return t('agentChat.sessionChanges.asOf', {
         time: formatDate(new Date(legacyDiffQuery.dataUpdatedAt), i18n.language, {
           timeStyle: 'short',
@@ -139,7 +146,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       });
     }
     return undefined;
-  }, [snapshot, legacyDiffQuery.isSuccess, legacyDiffQuery.dataUpdatedAt, t]);
+  }, [snapshot, diffHasCapture, legacyDiffQuery.dataUpdatedAt, t]);
 
   // The eyebrow is the capture time above the title. Its line is reserved while
   // a read is pending — with the placeholder bar, because the time is on its way
@@ -148,15 +155,19 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   // successfully without a capture time: the title then centres alone instead of
   // keeping a line no label fills.
   const captureReadPending =
-    cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isPending : changesQuery.isPending;
+    cloudAgentSessionId === null
+      ? personalDiffAvailable && legacyDiffQuery.isPending
+      : changesQuery.isPending;
   const captureReadFailed =
-    cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isError : changesQuery.isError;
+    cloudAgentSessionId === null
+      ? personalDiffAvailable && legacyDiffQuery.isError
+      : changesQuery.isError;
   let eyebrow: HeaderEyebrow = { kind: 'none' };
   if (asOf !== undefined) {
     eyebrow = { kind: 'ready', text: asOf };
-  } else if (sessionQuery.isPending || captureReadPending) {
+  } else if (sessionPending || captureReadPending) {
     eyebrow = { kind: 'loading' };
-  } else if (sessionQuery.isError || captureReadFailed) {
+  } else if (sessionFailed || captureReadFailed) {
     eyebrow = { kind: 'held' };
   }
   const eyebrowProps = eyebrowHeaderProps(eyebrow);
@@ -221,16 +232,19 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
           />
         ) : (
           <SessionChangesBody
-            sessionPending={sessionQuery.isPending}
-            sessionFailed={sessionQuery.isError}
+            sessionPending={sessionPending}
+            sessionFailed={sessionFailed}
             onRetrySession={() => {
               void sessionQuery.refetch();
             }}
             readOnly={readOnly}
             legacyFiles={legacyFiles}
             legacyTooLarge={legacyDiffQuery.data?.kind === 'too_large'}
-            legacyPending={legacyDiffQuery.isPending}
-            legacyFailed={legacyDiffQuery.isError}
+            legacyUnavailable={
+              !personalDiffAvailable || legacyDiffQuery.data?.kind === 'unavailable'
+            }
+            legacyPending={personalDiffAvailable && legacyDiffQuery.isPending}
+            legacyFailed={personalDiffAvailable && legacyDiffQuery.isError}
             onRetryLegacy={() => {
               void legacyDiffQuery.refetch();
             }}

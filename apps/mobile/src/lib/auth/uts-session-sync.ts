@@ -2,14 +2,15 @@ import { audienceOfScope, resourceOriginOf } from '@kilocode/uts-contracts';
 
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { mobileAccessToken } from './uts-session';
-import { mobileUtsConfig, SESSION_SYNC_SCOPE } from './uts-config';
+import { mobileUtsEnvironment, SESSION_SYNC_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 
 const SESSION_SYNC_AUDIENCE = audienceOfScope(SESSION_SYNC_SCOPE);
 
 /** The Session Sync origin the selected environment registers, or null when it names none. */
-function sessionSyncResourceOrigin(): string | null {
-  return resourceOriginOf(mobileUtsConfig().environment, SESSION_SYNC_AUDIENCE);
+export function sessionSyncResourceOrigin(): string | null {
+  const environment = mobileUtsEnvironment();
+  return environment ? resourceOriginOf(environment, SESSION_SYNC_AUDIENCE) : null;
 }
 
 function originOf(value: string): string | null {
@@ -26,9 +27,12 @@ function originOf(value: string): string | null {
  * that is not that exact origin gets a typed refusal rather than a token for a service the build
  * is not registered with.
  */
-export async function mobileSessionSyncCredential(epoch: number): Promise<string> {
+export async function mobileSessionSyncCredential(
+  epoch: number,
+  baseUrl = SESSION_SYNC_URL
+): Promise<string> {
   const origin = sessionSyncResourceOrigin();
-  if (origin === null || SESSION_SYNC_URL === undefined || originOf(SESSION_SYNC_URL) !== origin) {
+  if (origin === null || baseUrl === undefined || originOf(baseUrl) !== origin) {
     throw new MobileUtsError('resource_not_available');
   }
   const credential = await mobileAccessToken(SESSION_SYNC_SCOPE, origin, epoch);

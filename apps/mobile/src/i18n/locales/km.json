@@ -231,6 +231,8 @@
     "signInCode": "លេខកូដចូលរបស់អ្នក៖",
     "signInCodeAccessibility": "លេខកូដចូល៖ {{code}}",
     "openSignInPageInBrowser": "បើកទំព័រចូលនៅក្នុងកម្មវិធីរុករក",
+    "reconnectThisAccount": "ភ្ជាប់គណនីនេះឡើងវិញ",
+    "reconnectWrongAccount": "ក្នុងកម្មវិធីរុករកនេះ អ្នកបានចូលដោយប្រើគណនី Kilo ផ្សេង។ សូមលុបខូគីរបស់គេហទំព័រចូលគណនី Kilo នៅក្នុងកម្មវិធីរុករករបស់អ្នក រួចព្យាយាមម្តងទៀត។",
     "copySignInLink": "ចម្លងតំណចូល",
     "cancelSignIn": "បោះបង់ការចូល",
     "startingSignIn": "កំពុងចាប់ផ្តើមចូល…",

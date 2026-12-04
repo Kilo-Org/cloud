@@ -10,6 +10,7 @@ import {
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type * as SessionAccess from '../services/session-access';
 
 import { api } from './api';
 
@@ -34,7 +35,8 @@ vi.mock('../ingest/metadata', () => ({
   applyMetadataChanges: vi.fn(async () => undefined),
 }));
 
-vi.mock('../services/session-access', () => ({
+vi.mock('../services/session-access', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAccess>()),
   resolveAccessibleKiloSession: vi.fn(),
 }));
 

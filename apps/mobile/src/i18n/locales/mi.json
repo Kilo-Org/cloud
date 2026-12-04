@@ -232,6 +232,8 @@
     "signInCode": "Tō waehere takiuru:",
     "signInCodeAccessibility": "Waehere takiuru: {{code}}",
     "openSignInPageInBrowser": "Whakatuwheratia te whārangi takiuru i te pūtirotiro",
+    "reconnectThisAccount": "Tūhono anō i tēnei pūkete",
+    "reconnectWrongAccount": "Kei te takiuru koe ki tētahi atu pūkete Kilo i tēnei pūtirotiro. Mukua ngā pihikete o te pae takiuru Kilo anake i tō pūtirotiro, kātahi ka ngana anō.",
     "copySignInLink": "Tāruatia te hononga takiuru",
     "cancelSignIn": "Whakakorea te takiuru",
     "startingSignIn": "Kei te tīmata te takiuru…",

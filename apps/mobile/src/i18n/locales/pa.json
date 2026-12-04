@@ -232,6 +232,8 @@
     "signInCode": "ਤੁਹਾਡਾ ਸਾਈਨ-ਇਨ ਕੋਡ:",
     "signInCodeAccessibility": "ਸਾਈਨ ਇਨ ਕੋਡ: {{code}}",
     "openSignInPageInBrowser": "ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਸਾਈਨ-ਇਨ ਪੰਨਾ ਖੋਲ੍ਹੋ",
+    "reconnectThisAccount": "ਇਸ ਖਾਤੇ ਨੂੰ ਦੁਬਾਰਾ ਜੋੜੋ",
+    "reconnectWrongAccount": "ਤੁਸੀਂ ਇਸ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਕਿਸੇ ਹੋਰ Kilo ਖਾਤੇ ਵਿੱਚ ਸਾਈਨ ਇਨ ਹੋ। ਆਪਣੇ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚੋਂ ਸਿਰਫ਼ Kilo ਦੀ ਸਾਈਨ ਇਨ ਵੈੱਬਸਾਈਟ ਦੀਆਂ ਕੂਕੀਜ਼ ਮਿਟਾਓ ਅਤੇ ਫਿਰ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
     "copySignInLink": "ਸਾਈਨ-ਇਨ ਲਿੰਕ ਕਾਪੀ ਕਰੋ",
     "cancelSignIn": "ਸਾਈਨ ਇਨ ਰੱਦ ਕਰੋ",
     "startingSignIn": "ਸਾਈਨ ਇਨ ਸ਼ੁਰੂ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",

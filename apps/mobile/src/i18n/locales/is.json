@@ -232,6 +232,8 @@
     "signInCode": "Innskráningarkóðinn þinn:",
     "signInCodeAccessibility": "Innskráningarkóði: {{code}}",
     "openSignInPageInBrowser": "Opna innskráningarsíðu í vafra",
+    "reconnectThisAccount": "Tengja þennan reikning aftur",
+    "reconnectWrongAccount": "Þú ert skráð(ur) inn á annan Kilo-reikning í þessum vafra. Hreinsaðu vafrakökur fyrir innskráningarvef Kilo í vafranum og reyndu svo aftur.",
     "copySignInLink": "Afrita innskráningartengil",
     "cancelSignIn": "Hætta við innskráningu",
     "startingSignIn": "Hef innskráningu…",

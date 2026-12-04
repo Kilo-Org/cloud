@@ -15,6 +15,7 @@ export type AuthenticatedOwner = Readonly<{
    * read (offline cached transcript, translations) may use the hint.
    */
   restored: boolean;
+  offlineUserId?: string;
 }>;
 
 let owner: AuthenticatedOwner = Object.freeze({
@@ -60,8 +61,13 @@ export function beginAuthenticatedOwner(): AuthenticatedOwner {
  * live owner is still unconfirmed. A fresh `signIn` calls
  * {@link beginAuthenticatedOwner}, which clears this again.
  */
-export function markRestoredAuthenticatedOwner(): AuthenticatedOwner {
-  return publish({ ...owner, restored: true });
+export function markRestoredAuthenticatedOwner(offlineUserId?: string): AuthenticatedOwner {
+  const { offlineUserId: _previous, ...current } = owner;
+  return publish({
+    ...current,
+    restored: true,
+    ...(offlineUserId === undefined ? {} : { offlineUserId }),
+  });
 }
 
 export function isCurrentOwner(captured: AuthenticatedOwner): boolean {

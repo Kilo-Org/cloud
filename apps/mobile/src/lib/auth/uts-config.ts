@@ -10,6 +10,7 @@ import {
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_TOKENS_PER_CALL,
+  type UtsEnvironment,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -21,6 +22,7 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
+export const DELIVERY_SCOPE = KILO_API_UTS_SCOPES.deliveryManage;
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -29,12 +31,20 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
  * grant bound to that organization, which this sign-in does not request.
  */
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
+/**
+ * The change view of a personal session: the cumulative diff only, never the transcript. The
+ * grant is asked for it at sign-in, so a session that predates it keeps what it consented to and
+ * the app re-authorizes before it can read a diff.
+ */
+export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
 export const MOBILE_SCOPES: readonly string[] = [
   KILO_API_PROFILE_READ_SCOPE,
   ORGANIZATIONS_SCOPE,
+  DELIVERY_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
 ];
 
 /**
@@ -56,12 +66,20 @@ function scopesNameIssuerServices(): boolean {
   });
 }
 
-export function mobileUtsConfig() {
-  const environment = UtsEnvironmentSchema.options.find(
+export function mobileUtsEnvironment() {
+  return UtsEnvironmentSchema.options.find(
     candidate =>
       (__DEV__ || candidate !== 'development') &&
       resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL
   );
+}
+
+export function mobileUtsRecordKey(environment: UtsEnvironment): string {
+  return `mobile.uts.credentials.v1.${environment}`;
+}
+
+export function mobileUtsConfig() {
+  const environment = mobileUtsEnvironment();
   if (
     !environment ||
     !scopesNameIssuerServices() ||
@@ -77,5 +95,9 @@ export function mobileUtsConfig() {
       __DEV__ &&
       environment === 'development' &&
       process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED === 'true',
+    localAndroidAttestation:
+      __DEV__ &&
+      environment === 'development' &&
+      process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_ANDROID_ATTESTATION === 'true',
   };
 }

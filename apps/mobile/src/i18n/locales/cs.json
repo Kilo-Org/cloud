@@ -234,6 +234,8 @@
     "signInCode": "Váš přihlašovací kód:",
     "signInCodeAccessibility": "Přihlašovací kód: {{code}}",
     "openSignInPageInBrowser": "Otevřít přihlašovací stránku v prohlížeči",
+    "reconnectThisAccount": "Znovu připojit tento účet",
+    "reconnectWrongAccount": "V tomto prohlížeči jste přihlášeni k jinému účtu Kilo. V prohlížeči smažte soubory cookie pouze pro přihlašovací web Kilo a zkuste to znovu.",
     "copySignInLink": "Kopírovat přihlašovací odkaz",
     "cancelSignIn": "Zrušit přihlášení",
     "startingSignIn": "Zahajuje se přihlašování…",

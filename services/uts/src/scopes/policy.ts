@@ -90,15 +90,16 @@ export function credentialScopeCheck(scope: string, orgId: string | null): Crede
 export function orgScopeRefusal(
   scopes: readonly string[],
   orgId: string | null,
-  orgRole: UtsOrgRole | null,
+  orgRole: UtsOrgRole | null | undefined,
   registry: ScopeRegistry
 ): string | null {
   for (const scope of scopes) {
     const entry = registry(scope);
     if (entry === null) return scope;
-    if (entry.requiresOrgClaim && orgId === null) return scope;
+    if (orgId === null ? entry.requiresOrgClaim : entry.forbidsOrgClaim === true) return scope;
     const { subjects } = entry;
     if (
+      orgRole !== undefined &&
       subjects.kind === 'org_member' &&
       subjects.roles !== 'any' &&
       (orgRole === null || !subjects.roles.includes(orgRole))

@@ -6,6 +6,7 @@ type ItemExtractorOptions = {
   logErrors?: boolean;
   logOversizedItems?: boolean;
   validateStructure?: boolean;
+  observeStructure?: boolean;
 };
 
 type ContainerState =
@@ -18,6 +19,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let skippedItemCount = 0;
   let oversizedItemCount = 0;
   let rootState: 'value' | 'complete' = 'value';
+  let structureInvalid = false;
   const containers: ContainerState[] = [];
 
   // Depth: 0=before root, 1=root object, 2=$.data array, 3+=inside an item
@@ -25,6 +27,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let pendingKey: string | undefined;
   let foundDataArray = false;
   let dataArray: 'present' | 'missing' | 'wrong_type' = 'missing';
+  let rootDataMembers = 0;
   let itemStartOffset = 0;
   let skippingItem = false;
   let itemParser: TokenParser | null = null;
@@ -68,7 +71,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     return true;
   }
 
-  function validateToken(token: TokenType): boolean {
+  function validateToken(token: TokenType, value: unknown): boolean {
     const current = containers.at(-1);
 
     if (current?.type === 'object') {
@@ -76,6 +79,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (current.state === 'key_or_end' || current.state === 'key') &&
         token === TokenType.STRING
       ) {
+        if (containers.length === 1 && value === 'data') rootDataMembers++;
         current.state = 'colon';
         return true;
       }
@@ -131,9 +135,17 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   const tokenizer = new Tokenizer();
   tokenizer.onToken = ({ token, value, offset }) => {
-    if (options.validateStructure && !validateToken(token)) {
-      setParseError(`Unexpected JSON token ${TokenType[token]}`);
-      return;
+    if (structureInvalid && options.validateStructure) return;
+    if (
+      !structureInvalid &&
+      (options.validateStructure || options.observeStructure) &&
+      !validateToken(token, value)
+    ) {
+      structureInvalid = true;
+      if (options.validateStructure) {
+        setParseError(`Unexpected JSON token ${TokenType[token]}`);
+        return;
+      }
     }
 
     const isOpen = token === TokenType.LEFT_BRACE || token === TokenType.LEFT_BRACKET;
@@ -241,10 +253,13 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     pending,
     getParseError: () => parseError,
     getDataArray: () => dataArray,
+    hasUniqueDataArray: () => rootDataMembers === 1 && dataArray === 'present',
     getSkippedItemCount: () => skippedItemCount,
     getOversizedItemCount: () => oversizedItemCount,
     isComplete: () =>
-      (!options.validateStructure || (rootState === 'complete' && containers.length === 0)) &&
+      (options.validateStructure || options.observeStructure
+        ? !structureInvalid && rootState === 'complete' && containers.length === 0
+        : true) &&
       depth === 0 &&
       itemParser === null &&
       !skippingItem,

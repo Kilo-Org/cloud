@@ -9,8 +9,6 @@ import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
 import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
-import ciDbMigrateStagingPolicy from '../../policy/ci-db-migrate-staging.yaml';
-import ciDbMigratePolicy from '../../policy/ci-db-migrate.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
@@ -116,8 +114,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-desktop-release-production.yaml': ciKiloDesktopReleaseProductionPolicy,
   'ci-kilo-desktop-sentry-preview.yaml': ciKiloDesktopSentryPreviewPolicy,
   'ci-kilo-desktop-sentry-production.yaml': ciKiloDesktopSentryProductionPolicy,
-  'ci-db-migrate.yaml': ciDbMigratePolicy,
-  'ci-db-migrate-staging.yaml': ciDbMigrateStagingPolicy,
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,
   'ci-deploy-cloud.yaml': ciDeployCloudPolicy,
   'ci-deploy-cloud-staging.yaml': ciDeployCloudStagingPolicy,

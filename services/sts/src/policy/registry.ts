@@ -66,8 +66,6 @@ export const POLICY_FILES = [
   'session-ingest.yaml',
   'session-sync.yaml',
   'user-data-export.yaml',
-  'ci-db-migrate.yaml',
-  'ci-db-migrate-staging.yaml',
   'migration-proxy.yaml',
   'ci-vercel-stage-production-app.yaml',
   'ci-vercel-stage-production-ai-gateway.yaml',

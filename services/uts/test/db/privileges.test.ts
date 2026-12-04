@@ -131,6 +131,21 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
 
 const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
 
+const SSO_COLUMN_GRANTS = {
+  accounts: { UPDATE: ['id'] },
+  sso_connections: {
+    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
+    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
+  },
+  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
+  org_sso_policies: {
+    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
+    UPDATE: ['enforcement', 'event_version', 'updated_at'],
+  },
+  org_memberships: { UPDATE: ['account_id'] },
+  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
+};
+
 let db: TestDatabase;
 let todayPartition: string;
 
@@ -733,6 +748,14 @@ describe('table privileges', () => {
         'device_label', 'platform', 'client_ip', 'asn', 'country', 'city', 'new_device',
         'new_network', 'notice_id',
       ].map(column => app(`uts.sign_ins(${column})`, 'INSERT')),
+      ...Object.entries(SSO_COLUMN_GRANTS).flatMap(([table, grants]) =>
+        Object.entries(grants).flatMap(([privilege, columns]) =>
+          columns.map(column => app(`uts.${table}(${column})`, privilege))
+        )
+      ),
+      app('uts.sso_domains', 'DELETE'),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,

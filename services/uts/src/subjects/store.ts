@@ -19,6 +19,7 @@ import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
+import { syncSsoOrganization } from './sso-sync';
 
 /**
  * The identity-import, authority-sync and subject-operation statements (migration
@@ -230,14 +231,6 @@ const EmailRowSchema = z.union([
     mailbox_move: z.literal('unconfirmed').nullable(),
   }),
   z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
-]);
-
-const SsoRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['applied', 'already_applied']) }),
-  z.object({
-    outcome: z.literal('retry_later'),
-    error: z.enum(['connection_conflict', 'domain_conflict']),
-  }),
 ]);
 
 const AppEventRowSchema = z.object({
@@ -492,25 +485,7 @@ export function identityStoreSubjects(
       return { outcome: row.outcome, feedEntries: row.feed_entries };
     },
 
-    async syncSsoOrganization(input) {
-      const row = await one(
-        'SELECT result.outcome, result.error FROM uts.sync_sso_organization($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.orgId,
-          input.workosOrganizationId,
-          input.workosConnectionIds,
-          input.verifiedDomains,
-          input.enforcement,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        SsoRowSchema
-      );
-      return row.outcome === 'retry_later' ? row : { outcome: row.outcome, feedEntries: [] };
-    },
+    syncSsoOrganization: input => syncSsoOrganization(store, input),
 
     async authorityHold(input) {
       const { environment, workload, action, request } = input;

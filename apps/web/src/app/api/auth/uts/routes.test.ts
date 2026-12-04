@@ -70,6 +70,9 @@ import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
 
 const APP = 'http://localhost:3000';
+const publishBrowserAuthorityActual = jest.requireActual<{
+  publishBrowserAuthority: typeof publishBrowserAuthority;
+}>('@kilocode/web-shared/lib/uts-bff/web-browser-authority').publishBrowserAuthority;
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
 
 let uts: FakeUts;
@@ -444,21 +447,30 @@ describe('UTS browser session routes', () => {
       createHash('sha256').update(verifier).digest('base64url')
     );
     jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
-    const failed = await callback(
-      new NextRequest(
-        `${REDIRECT_URI}?${new URLSearchParams({
-          code,
-          state: location.searchParams.get('state') ?? '',
-          iss: uts.issuer,
-        })}`,
-        {
-          headers: {
-            cookie: `${cookie}; ${transaction}`,
-            'sec-fetch-site': 'cross-site',
-          },
-        }
-      )
-    );
+    let failed: Response;
+    try {
+      failed = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code,
+            state: location.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: {
+              cookie: `${cookie}; ${transaction}`,
+              'sec-fetch-site': 'cross-site',
+            },
+          }
+        )
+      );
+    } finally {
+      // The once must not leak into the next test when this callback refuses before publication.
+      jest.mocked(publishBrowserAuthority).mockReset();
+      jest
+        .mocked(publishBrowserAuthority)
+        .mockImplementation(publishBrowserAuthorityActual);
+    }
     expect(failed.status).toBe(503);
     browserSends(cookie);
     const old = await session();

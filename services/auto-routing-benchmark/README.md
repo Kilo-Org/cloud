@@ -1927,8 +1927,9 @@ and `kilo-api:benchmark-catalog.read` (the executable organization model list),
 and a lifetime of 600 seconds. Each mint requests just one of these scopes and
 its audience. The AI Gateway must already serve that catalog with authenticated
 UTS feed access and a live bot membership: a Vercel production deployment pins
-`BENCHMARK_CATALOG_BEARER_ACCEPT` and `WATCH_CATALOG_BEARER_ACCEPT` to
-`legacy-and-uts` in code, so production sets neither variable. Confirm both
+both bot catalog routes to `legacy-and-uts` in code and ignores any configured
+`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
+non-production deployments still read those variables. Confirm both
 catalog reads and check that active runs use the default bot and organization
 before switching the Worker. A mint or admission failure does not retry
 through Web.

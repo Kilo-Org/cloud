@@ -43,6 +43,7 @@ import {
   BenchmarkPaidPlanError,
   computeEngineIdentity,
   deliverPaidCaseCancellations,
+  paidRunIdForRequest,
   startPaidRequestRun,
 } from './run';
 import {
@@ -104,6 +105,15 @@ export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
 const STAGE_BATCH_SLOTS = STAGE_SLICE_MAX_SLOTS;
 /** Slots one request or one browser poll may stage, so a maximal pool is paged, not dumped. */
 const STAGE_BUDGET_SLOTS = 400;
+/**
+ * Why a request whose own run already ended is closed with unmeasured cases left.
+ *
+ * The request's deterministic run is the only owner of its staged work, so once that run is
+ * terminal no retry of this request can measure the rest. The owner gets a retryable failure
+ * and a fresh estimate instead of an `active` row that waits on work nobody will do.
+ */
+export const PAID_RUN_TERMINAL_INCOMPLETE_REASON =
+  'The benchmark run ended before all cases finished.';
 /**
  * Slots the one-minute tick stages across all of its live `preparing` requests.
  *
@@ -616,7 +626,32 @@ export async function finishPaidBenchmarkRequest(
   );
   const counts = await readRequestCounts(env.BENCH_DB, request.id);
   if (counts.total < planSlotCount(plan)) return request;
-  if (counts.queued > 0 || counts.running > 0) return request;
+  if (counts.queued > 0 || counts.running > 0) {
+    // The request's deterministic run is the only owner of its staged work. Once that run is
+    // terminal, a lingering `queued`/`running` display row can never be measured again: a run
+    // that failed at initialization leaves its cases `queued`, and one that completed with
+    // dead lanes leaves the rest unmeasured. Close the request instead of letting it wait
+    // forever on work nobody owns; the typed reason is retryable, so a fresh estimate is the
+    // owner's next step. `closeRequestStatements` keeps `done`/`reused`/`paused` rows, leaves
+    // slots another active payer or the platform still covers, and never pins an incomplete run.
+    const runId = paidRunIdForRequest(
+      request.router === 'frontier' ? 'frontier' : 'efficient',
+      request.id
+    );
+    const run = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
+      .bind(runId)
+      .first<{ status: string }>();
+    if (run === null || (run.status !== 'failed' && run.status !== 'completed')) return request;
+    await env.BENCH_DB.batch(
+      failPaidBenchmarkRequestStatements(env.BENCH_DB, {
+        requestId: request.id,
+        reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+        retryable: true,
+        now: options.now,
+      })
+    );
+    return readPaidBenchmarkRequest(env.BENCH_DB, request.id);
+  }
   if (counts.done + counts.reused > 0) {
     await env.BENCH_DB.batch([
       ...completePaidBenchmarkRequestStatements(env.BENCH_DB, {

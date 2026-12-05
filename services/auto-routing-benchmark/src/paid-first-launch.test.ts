@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { BenchmarkPaidPlanError, computeEngineIdentity, startPaidRequestRun } from './run';
+import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
 import { SERVING_RECONCILE_INCOMPLETE_REASON, SERVING_REUSE_CASE_MARKER } from './paid-case-store';
 
 /**
@@ -1010,6 +1011,215 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       user_requested: 0,
     });
     expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+    expect(providerCalls).toBe(0);
+  });
+
+  // --- retryable failure reopen -------------------------------------------------------
+
+  it('reopens a retryable failed pair so the paid run can claim it', async () => {
+    // The pair's last platform attempt failed retryably: the row is neither serving evidence
+    // nor claimable, so without the reopen the launch would report `pairs_claimed` forever
+    // while nobody measured it. The owner's confirmation is the retry authorization.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_reason, failure_class, failure_attempts, model_failure_attempts,
+            first_failed_at, retry_after, requested_at, updated_at, completed_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', NULL,
+          'provider is unavailable', 'provider_unavailable', 2, 1,
+          '2026-11-20T01:00:00.000Z', '2026-12-01T00:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z',
+          '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    // The retry clears what described the last failure but keeps the budget counters and the
+    // first failure instant, so the permanent-failure rule still applies to later attempts.
+    const reopened = sqlite
+      .prepare(
+        `SELECT failure_reason, retry_after, failure_attempts, model_failure_attempts,
+          first_failed_at, completed_at FROM benchmark_profiles
+        WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+          AND engine_identity = ? AND repetitions = 3`
+      )
+      .get(engineIdentity);
+    expect(reopened).toEqual({
+      failure_reason: null,
+      retry_after: null,
+      failure_attempts: 2,
+      model_failure_attempts: 1,
+      first_failed_at: '2026-11-20T01:00:00.000Z',
+      completed_at: null,
+    });
+    // The run's snapshot names the reopened pair, so its lanes cover the staged plan.
+    expect(sqlite.prepare('SELECT model FROM run_models WHERE run_id = ?').all(runId)).toEqual([
+      { model: 'vendor/alpha' },
+    ]);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/alpha', schedulerWake: true }]);
+    expect(providerCalls).toBe(0);
+  });
+
+  it('refuses a plan with a permanently unavailable pair without claiming its sibling', async () => {
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    // `unavailable` is terminal: retrying cannot fix it, so the whole plan can never complete.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 3, 'unavailable', NULL,
+          'catalog_absent', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+
+    await expect(startPaidRequestRun(env, requestId)).rejects.toThrow(BenchmarkPaidPlanError);
+    await expect(startPaidRequestRun(env, requestId)).rejects.toThrow(/permanently unavailable/);
+
+    // The sibling claim of each attempt was handed back; nothing is run or dispatched.
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(profileRow('vendor/beta')?.status).toBe('unavailable');
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+
+    // The reconcile classifies the typed refusal as permanent: the request fails with a
+    // retryable fresh-estimate reason and frees the pool's live-request slot.
+    const summary = await reconcilePaidBenchmarkRequests({
+      ...env,
+      KILO_WEB_API_BASE_URL: 'https://web.test',
+    });
+    expect(summary.failed).toEqual([requestId]);
+    const failed = sqlite
+      .prepare(
+        'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+      )
+      .get(requestId);
+    expect(failed).toEqual({
+      status: 'failed',
+      failure_reason: 'One or more models in this benchmark plan are permanently unavailable.',
+      failure_retryable: 0,
+    });
+    expect(sent).toEqual([]);
+    expect(providerCalls).toBe(0);
+  });
+
+  it('releases a partial claim instead of creating a doomed run', async () => {
+    // Alpha is claimable, beta is live under another run. A run whose snapshot omitted beta
+    // would fail initialization with "Paid benchmark plan names a pair missing from its run.",
+    // so the launch hands alpha back and attaches for one later pass instead.
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('owner-run', 'efficient', 'decider', 'user', 'running',
+          '2026-11-20T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 3, 'running', 'owner-run', ?, ?, 0, 0)`
+      )
+      .run(engineIdentity, '2026-11-20T01:00:00.000Z', '2026-11-20T01:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    // The pair this launch took is back in the queue with no owner...
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    // ...and the other run's claim is untouched.
+    expect(profileRow('vendor/beta')).toEqual({
+      status: 'running',
+      run_id: 'owner-run',
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    // No run was created for this request and nothing was woken.
+    expect(runCount()).toBe(1);
+    expect(
+      countRows('SELECT COUNT(*) AS n FROM benchmark_runs WHERE id = ?', `user-paid-${requestId}`)
+    ).toBe(0);
+    expect(sent).toEqual([]);
+    expect(providerCalls).toBe(0);
+  });
+
+  it('does not reopen a failed pair whose live chunk still owns the next attempt', async () => {
+    // A queued/active scheduler chunk is work this engine still owns. Reopening the row would
+    // let the paid run measure the same pair twice, so the launch attaches and waits.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('live-chunk-run', 'efficient', 'decider', 'platform', 'running',
+          '2026-11-20T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', NULL,
+          'provider_unavailable', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks
+          (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+        VALUES ('live-chunk', 'live-chunk-run', 'vendor/alpha', '', '[]', 0, 0, '[]', 'active')`
+      )
+      .run();
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(profileRow('vendor/alpha')?.status).toBe('failed');
+    // Only the chunk's own run exists: no partial run was created for the request.
+    expect(runCount()).toBe(1);
     expect(sent).toEqual([]);
     expect(providerCalls).toBe(0);
   });

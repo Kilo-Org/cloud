@@ -1420,7 +1420,7 @@ and statuses only and exits 1 on any failure (a network error, 429 or 5xx is mar
 
 ```sh
 UTS_PROOF_ISSUER=https://uts-staging.kiloapps.io \
-UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78mnagua76hqnx \
+UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78sc7295on6beo \
 pnpm exec tsx scripts/provider-signin-proof.ts
 ```
 

@@ -6,7 +6,10 @@
 import { httpIntegration, init } from '@sentry/nextjs';
 import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -131,27 +134,52 @@ const CLOUD_AGENT_READ_PROCEDURES = new Set([
   'organizations.cloudAgentNext.getBackgroundActivity',
 ]);
 
+function cloudAgentWorkerErrorData(error: unknown): Record<string, unknown> | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+    return undefined;
+  }
+  return typeof cause.data === 'object' && cause.data !== null
+    ? (cause.data as Record<string, unknown>)
+    : undefined;
+}
+
 function groupCloudAgentWorkerError(event: Event, error: unknown): void {
   const path = event.contexts?.trpc?.procedure_path;
   if (event.fingerprint || typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
     return;
   }
 
-  const cause = error instanceof Error ? error.cause : undefined;
-  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
-    return;
+  const code = cloudAgentWorkerErrorData(error)?.code;
+  if (typeof code === 'string' && Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, code)) {
+    event.fingerprint = ['cloud-agent-trpc', path, code];
+  }
+}
+
+/**
+ * The wrapper socket stayed lost after a passive board or activity read's one
+ * replay. Both readers retry with backoff and the worker counts the loss in
+ * Axiom, so this 503 is expected and must not become a Sentry issue. A thrown
+ * DO RPC failure keeps the same code and message without this marker, so it is
+ * still reported.
+ */
+function isExpectedCloudAgentReadSocketLoss(error: unknown, path: unknown): boolean {
+  if (typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
+    return false;
   }
 
-  const data = cause.data;
-  if (
-    typeof data === 'object' &&
-    data !== null &&
-    'code' in data &&
-    typeof data.code === 'string' &&
-    Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, data.code)
-  ) {
-    event.fingerprint = ['cloud-agent-trpc', path, data.code];
+  const data = cloudAgentWorkerErrorData(error);
+  if (data?.code !== 'SERVICE_UNAVAILABLE') {
+    return false;
   }
+
+  const clientError = data.clientError;
+  return (
+    typeof clientError === 'object' &&
+    clientError !== null &&
+    'code' in clientError &&
+    clientError.code === WRAPPER_SOCKET_LOSS_ERROR_CODE
+  );
 }
 
 export function initServerSentry(): void {
@@ -209,6 +237,15 @@ export function initServerSentry(): void {
       // Capturing it here turns one slow read into an unhandled issue per
       // request during a burst. Every other failure keeps its own report.
       if (isAnswerBudgetError(hint.originalException)) {
+        return null;
+      }
+
+      if (
+        isExpectedCloudAgentReadSocketLoss(
+          hint.originalException,
+          event.contexts?.trpc?.procedure_path
+        )
+      ) {
         return null;
       }
 

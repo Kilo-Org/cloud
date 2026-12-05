@@ -431,6 +431,23 @@ describe('linkWorkos', () => {
     ]);
   });
 
+  it('gives up waiting for a contested row lock instead of pinning the move', async () => {
+    const target = await seedOrganization(`Link contested ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_contested', externalId: null });
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM organizations WHERE id = $1 FOR UPDATE', [target.id]);
+      // The move stops at its 5 s row-lock budget rather than the provider call's default.
+      await expect(linkWorkos(target.id, 'org_workos_contested')).rejects.toMatchObject({
+        cause: { code: '55P03' },
+      });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => {});
+      holder.release();
+    }
+  }, 30_000);
+
   it('changes nothing for an organization that no longer exists', async () => {
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();
     expect(mockGetOrganization).not.toHaveBeenCalled();

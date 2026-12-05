@@ -1,7 +1,16 @@
-import type { UtsEnvironment, WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
+import {
+  UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
+  UTS_WEB_HEARTBEAT_MAX_WINDOW_MS,
+  type UtsEnvironment,
+  type WebAuthorityHeartbeatRequest,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { webAuthorityReadiness } from '../db/schema';
+
+/** The receiver accepts one clock-skew margin beyond the window a sender may claim. */
+const leaseSeconds =
+  (UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS) / 1000;
 
 export function freshReadiness(db: UtsDb, environment: string, generation?: number) {
   return db
@@ -37,7 +46,7 @@ export async function renewReadiness(
       .where(target)
       .for('update');
     if (BigInt(generation) < BigInt(prior.generation)) return false;
-    const live = sql`${cutoff} > clock_timestamp() AND ${cutoff} <= clock_timestamp() + interval '15250 milliseconds'`;
+    const live = sql`${cutoff} > clock_timestamp() AND ${cutoff} <= clock_timestamp() + make_interval(secs => ${leaseSeconds})`;
     if (generation === prior.generation) {
       const [replay] = await tx
         .select({

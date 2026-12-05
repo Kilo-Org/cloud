@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import {
+  UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
+  UTS_WEB_HEARTBEAT_MAX_WINDOW_MS,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -75,8 +79,30 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
     ).rows[0]?.value
   );
   expect(await renew(await cutoff(-1), generation)).toMatchObject({ ready: false });
-  expect(await renew(await cutoff(20_000), generation)).toMatchObject({ ready: false });
+  expect(await renew(await cutoff(151_000), generation)).toMatchObject({ ready: false });
   expect(await committed(generation)).toBeUndefined();
+});
+
+it('accepts the lease Web sends from its one-minute cron and refuses one past the cap', async () => {
+  const generation = Number(
+    (
+      await owner.query<{ value: string }>(
+        'SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text AS value'
+      )
+    ).rows[0]?.value
+  );
+  // Web asks for the window minus its two clock margins; the receiver keeps one margin.
+  const requested = await cutoff(
+    UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS
+  );
+  expect(await renew(requested, generation)).toMatchObject({ ready: true });
+  expect(await committed(generation)).toBe(true);
+  const pastCap = await cutoff(
+    UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS + 1_000
+  );
+  expect(await renew(pastCap, generation + 1)).toMatchObject({ ready: false });
+  expect(await committed(generation + 1)).toBeUndefined();
+  expect(await committed(generation)).toBe(true);
 });
 
 it('refuses a stale first heartbeat and reports the environment as not fresh', async () => {
@@ -128,9 +154,10 @@ it('rejects an environment outside the readiness contract', async () => {
 });
 
 it('keeps the committed cutoff and generation across fresh, exact, stale and late renewals', async () => {
-  const fresh = await cutoff(12_000);
+  // A lease past the one-minute Web cron is fresh; one past the receiver cap is not.
+  const fresh = await cutoff(90_000);
   const expired = await cutoff(-1_000);
-  const tooFar = await cutoff(30_000);
+  const tooFar = await cutoff(151_000);
   const cases = [
     { accept_by: expired, generation: 1 },
     { accept_by: fresh, generation: 10 },

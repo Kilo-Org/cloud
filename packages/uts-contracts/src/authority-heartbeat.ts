@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
-export const UTS_WEB_HEARTBEAT_MAX_WINDOW_MS = 15_000;
+// Web renews readiness from a one-minute cron, so the lease must outlive a missed run.
+// The receiver refuses a cutoff past this window plus one clock-skew margin.
+export const UTS_WEB_HEARTBEAT_MAX_WINDOW_MS = 150_000;
 export const UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS = 250;
 export const WebAuthorityHeartbeatRequestSchema = z.strictObject({
   accept_by: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

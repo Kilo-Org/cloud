@@ -733,7 +733,7 @@ describe('durable Web authority hold', () => {
     }
   });
 
-  it('keeps writers fenced if the receiver clock lags and its heartbeat response is lost', async () => {
+  it('keeps writers fenced past the exact cutoff when its heartbeat response is lost', async () => {
     const subject = await setup();
     const abort = new AbortController();
     const requestStarted = Promise.withResolvers<number>();
@@ -748,39 +748,49 @@ describe('durable Web authority hold', () => {
         return undefined;
       }
     );
+    let cutoff: number | undefined;
     let writer: Promise<boolean | undefined> | undefined;
     try {
-      const cutoff = await Promise.race([
+      cutoff = await Promise.race([
         requestStarted.promise,
         renewal.then(() => {
           throw new Error('Renewal settled without sending a heartbeat');
         }),
       ]);
-      writer = withWebAuthorityWriter(async tx => {
-        const { rows: acquired } = await tx.execute<{ expired: boolean }>(sql`
-          SELECT clock_timestamp() - interval '750 milliseconds' >=
-            to_timestamp(${cutoff} / 1000.0) AS expired
-        `);
-        await tx
-          .update(kilocode_users)
-          .set({ blocked_reason: 'fixture write' })
-          .where(eq(kilocode_users.id, subject));
-        return acquired[0]?.expired;
-      });
-      const skew = jest.spyOn(Date, 'now').mockReturnValue(cutoff + 60_000);
-      try {
-        abort.abort();
-        await expect(renewal).resolves.toBe(false);
-      } finally {
-        skew.mockRestore();
-      }
-      expect(await writer).toBe(true);
-      expect(await mutationState(subject)).toBe('fixture write');
+      // The lease outlives the one-minute cron that renews it.
+      expect(cutoff - Date.now()).toBeGreaterThan(60_000);
+      // The one-second primary clock margin arms the durable fence past the exact cutoff.
+      const { rows: armed } = await db.execute(sql`
+        SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
+        WHERE held_until = to_timestamp(${cutoff + 1_000} / 1000.0)
+      `);
+      expect(armed).toHaveLength(1);
+      writer = withWebAuthorityWriter(
+        async tx => {
+          await tx
+            .update(kilocode_users)
+            .set({ blocked_reason: 'fixture write' })
+            .where(eq(kilocode_users.id, subject));
+          return true;
+        },
+        { signal: AbortSignal.timeout(2_000) }
+      );
+      abort.abort();
+      await expect(renewal).resolves.toBe(false);
+      // A lost response never clears the window: the writer cannot commit inside it.
+      await expect(writer).rejects.toThrow(/abort/i);
+      expect(await mutationState(subject)).toBeNull();
     } finally {
       abort.abort();
+      if (cutoff !== undefined) {
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE held_until = to_timestamp(${cutoff + 1_000} / 1000.0)
+        `);
+      }
       await Promise.allSettled([renewal, writer]);
     }
-  }, 25_000);
+  }, 15_000);
 
   it('keeps the renewal window durable when the renewing process is gone', async () => {
     await setup();

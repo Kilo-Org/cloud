@@ -1774,19 +1774,28 @@ requests have drained. This check does not fence overlapping Worker deployments 
 provider-side changes that were not recorded as updated evidence.
 
 **Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
-sender and precommit holds are qualified. A request outside the canary is eligible only when
-authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
-Web browser sign-in are all on. The `web` workload must separately
-receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
-from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
-`POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
+sender and precommit holds are qualified. It admits an import outside the canary to the qualified
+bulk writer and it opens the two readiness routes; `UTS_ORGANIZATION_AUTHORITY_HOLD_MODE` opens
+those routes without it. An import outside the canary is eligible only when authority sync,
+credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and Web browser
+sign-in are all on; while the receiver is on, a missing prerequisite answers
+`bulk_import_not_ready` for every import, the Web mirror copy included. The `web` workload must
+separately receive the necessary STS grants. A signed, scoped
+`POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender records readiness
+for up to 150 seconds: it carries the exact `{ accept_by, generation }`; the receiver refuses a
+cutoff behind its own clock or past that lease, and Web renews it from a one-minute cron, so one
+missed run leaves receipt open. `POST /internal/authority/readiness/check` reads the same scope
+without renewing it and accepts only `{}`. The bulk writer re-reads the stored cutoff before and
+after its write, so a receiver that stops hearing heartbeats closes receipt at the cutoff.
 The import statement checks expiration again, and refuses unsupported providers, unproved
 primary mailboxes and generic imports into a required SSO domain. The pinned account read and
 manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
 only add an approved UTS provider after confirming registration, method and authority continuity.
 
 Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
-switches. Stopping the receiver does not reverse already committed imports.
+switches. Stopping the receiver does not reverse already committed imports. Turning the receiver
+off also removes the readiness routes, so a Web sender then renews nothing and every precommit
+hold that needs freshness fails closed.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

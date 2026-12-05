@@ -12,7 +12,11 @@ export default defineConfig({
         configPath: './wrangler.test.jsonc',
       },
       remoteBindings: false,
-      miniflare: testStsWorker('cloudflare-scim-sync', scimTestSecrets),
+      miniflare: {
+        ...testStsWorker('cloudflare-scim-sync', scimTestSecrets),
+        // Outside production the legacy credential is a Secrets Store binding, not an STS name.
+        bindings: { INTERNAL_API_SECRET: scimTestSecrets.INTERNAL_API_SECRET },
+      },
     }),
   ],
   test: {

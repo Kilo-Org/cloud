@@ -106,7 +106,7 @@
     // STS serves the runtime secret bundle over the account-internal binding.
     // `props.caller` is what STS authorizes on and must equal this Worker's
     // top-level name. This config deploys only production, so it binds the
-    // production `sts`; services/sts/policy/notifications.yaml grants the four
+    // production `sts`; services/sts/policy/notifications.yaml grants the three
     // names. Production reads every runtime secret over this binding.
     {
       "binding": "STS",

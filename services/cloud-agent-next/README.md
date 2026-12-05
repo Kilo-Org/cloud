@@ -74,11 +74,12 @@ the `SESSION_INGEST` binding (`src/session-ingest-caller-auth.ts`). Unset, empty
 or `legacy` sends the internal API secret in `X-Internal-Secret`, as before.
 `binding` sends no credential header and never reads the secret. The binding declares the
 logical caller `cloud-agent-next` in both environments. Any other switch value fails closed.
-Production leaves the switch unset.
+Production sets `binding`; `env.dev` leaves it unset, so local `pnpm dev` keeps sending the
+secret to the local receiver, whose caller acceptance stays `legacy-only`.
 
-Set `binding` only after Session Ingest's HTTP receiver accepts binding callers. Its separate
-RPC setting does not change how HTTP is authenticated. Rollback is `legacy`, with the receiver
-in `legacy-and-binding` if it has already stopped accepting the internal secret.
+Session Ingest's HTTP receiver must accept binding callers first; its separate RPC setting does
+not change how HTTP is authenticated. Rollback is `legacy`, while the receiver still accepts
+the internal secret (`legacy-and-binding`).
 
 ## API Documentation
 

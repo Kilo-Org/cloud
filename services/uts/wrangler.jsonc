@@ -189,12 +189,13 @@
         "LOGIN_ROTATION": "off",
         // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Each client id is the switch: its
         // SIGNIN_<PROVIDER>_CLIENT_SECRET is set first, in the staging /workloads/uts bundle
-        // (README, "Configuration"). Production offers all five too, with its own registrations.
+        // (README, "Configuration"). LinkedIn reuses the Web app's development registration ("Kilo
+        // Code Dev"), as production reuses Web's production one.
         "SIGNIN_GITHUB_CLIENT_ID": "Ov23liHukmJusfuEp36F",
         "SIGNIN_GOOGLE_CLIENT_ID": "798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com",
         "SIGNIN_GITLAB_CLIENT_ID": "60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a",
         "SIGNIN_DISCORD_CLIENT_ID": "1575877341895196733",
-        "SIGNIN_LINKEDIN_CLIENT_ID": "78mnagua76hqnx",
+        "SIGNIN_LINKEDIN_CLIENT_ID": "78sc7295on6beo",
         // The staging `kilo-web` client key's public half; its own key pair, never production's.
         "KILO_WEB_CLIENT_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"use\":\"sig\",\"kid\":\"kilo-web-UQlBjpcQfLHdVVP-tQ89Q-2zQX-U9UORc-fYdjr78_U\",\"x\":\"f9LColt9QcxWljhkRByVv9ZD9hQhcbPAlkiBPHVoGiE\"}]}",
       },

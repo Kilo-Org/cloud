@@ -22,10 +22,9 @@
     "traces": { "enabled": false },
   },
   "vars": {
-    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads the STS
-    // bundle over the `STS` binding and never falls back; its first non-empty read in an isolate
-    // logs `container_usage_meter_secret_source_read`. `development` (local dev sets it in
-    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
+    // Fixes where a runtime secret read goes (src/secrets.ts): `production` sends the balance-alert
+    // STS token and reads no secret; `development` (local dev sets it in .dev.vars) reads the
+    // Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     // Production pins the balance-alert sender to STS; WEB_INTERNAL_AUTH governs a
@@ -52,10 +51,9 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+  // STS mints the balance-alert service token over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // container-usage-meter.yaml grants INTERNAL_API_SECRET, resolved from /shared. Production
-  // reads its secret only here.
+  // container-usage-meter.yaml grants the `web:compute-balance-alert.send` scope and no secret.
   "services": [
     {
       "binding": "STS",

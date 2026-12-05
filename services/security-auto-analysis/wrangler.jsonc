@@ -43,12 +43,11 @@
     // Production pins the lifecycle push to STS; WEB_INTERNAL_AUTH governs the development
     // environment below only.
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
-    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-binding",
+    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "binding-only",
     // New analysis and remediation targets travel over the SECURITY_AUTO_ANALYSIS service binding
-    // instead of the shared HMAC: the receiver admits binding callers above, Cloud Agent Next
-    // already delivers them (`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding`), and previously
-    // prepared legacy targets keep their HMAC, which this value still accepts. A restart target
-    // with a deterministic claim stays on that HMAC path. src/callback-credential.ts.
+    // instead of the shared HMAC, and production pins this switch to `binding-only` in code:
+    // a stale value can never re-admit the legacy HTTP HMAC. Every restart claim is upgraded to a
+    // random attempt proof before it is launched. src/callback-credential.ts, src/db/queries.ts.
     "SECURITY_CALLBACK_TARGET_AUTH": "binding",
     "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",

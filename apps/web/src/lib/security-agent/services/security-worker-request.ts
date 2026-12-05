@@ -30,19 +30,22 @@ export type SecurityWorkerSender = { sender: ServiceSenderAuth; variable: string
 
 const securitySyncIsProduction =
   process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+// `SECURITY_SYNC_SENDER_AUTH` is pinned to `sts` in Vercel production: a stale or missing value
+// can never return the confirmed production deployment to the shared secret.
+const securitySyncAuth = securitySyncIsProduction ? 'sts' : SECURITY_SYNC_SENDER_AUTH;
 const securitySyncOrigin = 'https://security-sync.kilosessions.ai';
 const securitySyncUrl =
-  securitySyncIsProduction && SECURITY_SYNC_SENDER_AUTH === 'sts'
+  securitySyncIsProduction && securitySyncAuth === 'sts'
     ? SECURITY_SYNC_WORKER_URL === securitySyncOrigin ||
       SECURITY_SYNC_WORKER_URL === `${securitySyncOrigin}/`
       ? securitySyncOrigin
       : ''
     : SECURITY_SYNC_WORKER_URL;
 
-/** Production STS is opt-in; legacy remains the default and the rollback. */
+/** Production always sends only a `security-sync` STS token; the switch governs other deployments. */
 export const SECURITY_SYNC_WORKER_SENDER = {
   sender: resolveServiceSenderAuth({
-    auth: SECURITY_SYNC_SENDER_AUTH,
+    auth: securitySyncAuth,
     url: securitySyncUrl,
     runtime: process.env,
   }),

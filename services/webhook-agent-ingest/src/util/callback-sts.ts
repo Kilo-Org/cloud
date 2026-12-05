@@ -43,6 +43,22 @@ export function callbackCredentialAcceptance(mode: string | undefined): Callback
 }
 
 /**
+ * The credentials `POST /api/callbacks/execution` accepts. Production (`ENVIRONMENT=production`)
+ * always pins `sts-only`: a stale or missing switch can never re-admit the request-bound callback
+ * token there. The switch governs the development environment only.
+ */
+export function executionCallbackAcceptance(
+  env: CallbackCredentialEnv
+): CallbackAcceptance | null {
+  const mode = env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT;
+  const admitsLegacy =
+    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
+  return callbackCredentialAcceptance(
+    env.ENVIRONMENT === 'production' && admitsLegacy ? 'sts-only' : mode
+  );
+}
+
+/**
  * The execution callback's STS contract, as `STS_SCOPE_REGISTRY` registers it. Cloud Agent Next's
  * sender (`CALLBACK_ROUTES` in services/cloud-agent-next/src/callbacks/callback-auth.ts) asks STS
  * for exactly this audience and scope. STS mints the token only once its policy grants the scope to
@@ -75,6 +91,7 @@ const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /** The Worker vars this check reads, only from its own configuration. */
 export type CallbackCredentialEnv = {
+  ENVIRONMENT?: string;
   EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
   /** The one `env` claim STS tokens must carry. */
   STS_ENVIRONMENT?: string;

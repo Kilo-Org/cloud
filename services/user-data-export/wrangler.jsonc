@@ -51,7 +51,7 @@
     // (src/index.ts), and the Web app's USER_DATA_EXPORT_SENDER_AUTH is STS-only in production
     // too. A shared-key rollback must restore the INTERNAL_API_SECRET grant in
     // services/sts/policy/user-data-export.yaml and deploy it first, then change both deployments.
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
   },

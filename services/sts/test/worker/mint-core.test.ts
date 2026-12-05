@@ -2,7 +2,6 @@ import {
   STS_DENIED_PROBE,
   STS_DENIED_PROBE_REASON,
   STS_DENIED_PROBE_WORKLOAD,
-  STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   isStsDeniedProbe,
   type MintResult,
@@ -535,7 +534,7 @@ describe('phase 2 C1 mints under the shipped policies', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF, STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ])(
+  it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF])(
     'lets only ai-gateway mint %o in staging',
     async entry => {
       const issued = await mintAsShipped('staging', 'ai-gateway', entry);

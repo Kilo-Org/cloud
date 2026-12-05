@@ -561,6 +561,7 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
       binderHash,
       intent: { kind: 'sign_in' },
       ssoDomain: 'company.example.test',
+      ssoConnectionId: null,
       returnTo: '/signin/done',
     })
   ).resolves.toMatchObject({ outcome: 'started' });
@@ -954,6 +955,7 @@ it.each([
         binderHash,
         intent: { kind: 'sign_in' },
         ssoDomain: null,
+        ssoConnectionId: null,
         returnTo: '/signin/done',
       })
     ).resolves.toMatchObject({ outcome: 'started' });
@@ -1099,6 +1101,7 @@ it('keeps a native passkey through an exact lazy replay', async () => {
       binderHash,
       intent: { kind: 'sign_in' },
       ssoDomain: null,
+      ssoConnectionId: null,
       returnTo: '/signin/done',
     })
   ).resolves.toMatchObject({ outcome: 'started' });

@@ -9,13 +9,16 @@ import { anonymousWriter } from './network';
  * anonymous writer (`anonymousWriter`: an IPv4 address or an IPv6 /48) a number of such writes per
  * minute, counted before the statement or fetch runs: 10 shared by the device authorization and
  * the provider and email starts; 60 SSO starts in their own window, because the staff of an org
- * that requires SSO often share one egress address; 60 SSO-domain lookups in a window of their
- * own, so the email start's read before an SSO start never uses up the start itself (one optional
- * flow is one lookup and one start, never two starts); 60 passkey sign-in challenges for the
- * passkey button in their own window, because nothing else may use them up; 30 of the page's
- * passkey autofill challenges in a smaller window of their own, because the autofill asks for one
- * on every sign-in page view and ordinary page loads from a shared egress must leave the button's
- * 60 free; and 10 metadata fetches in their own window, so client lookups never use up a sign-in.
+ * that requires SSO often share one egress address; 60 IdP-initiated SSO starts (an employee's
+ * tile click at their identity provider) in a window of their own, so a whole office opening the
+ * app at once never uses up the address-form SSO starts and vice versa; 60 SSO-domain lookups in a
+ * window of their own, so the email start's read before an SSO start never uses up the start
+ * itself (one optional flow is one lookup and one start, never two starts); 60 passkey sign-in
+ * challenges for the passkey button in their own window, because nothing else may use them up;
+ * 30 of the page's passkey autofill challenges in a smaller window of their own, because the
+ * autofill asks for one on every sign-in page view and ordinary page loads from a shared egress
+ * must leave the button's 60 free; and 10 metadata fetches in their own window, so client lookups
+ * never use up a sign-in.
  * The count is plain data in the isolate, like the PAT miss limit:
  * a caller spread over many isolates gets more, which the rows' short lives, the store's
  * per-writer cap on pending device codes and the pruning of unconsented clients
@@ -24,6 +27,7 @@ import { anonymousWriter } from './network';
 const ALLOWANCES = {
   shared: 10,
   sso: 60,
+  sso_idp: 60,
   sso_lookup: 60,
   passkey: 60,
   passkey_autofill: 30,
@@ -42,6 +46,7 @@ export type AnonymousWrite =
   | 'device_authorization'
   | 'provider_sign_in_start'
   | 'sso_sign_in_start'
+  | 'sso_idp_start'
   | 'sso_domain_lookup'
   | 'email_sign_in_start'
   | 'client_metadata_fetch';
@@ -52,6 +57,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   device_authorization: 'shared',
   provider_sign_in_start: 'shared',
   sso_sign_in_start: 'sso',
+  sso_idp_start: 'sso_idp',
   sso_domain_lookup: 'sso_lookup',
   email_sign_in_start: 'shared',
   client_metadata_fetch: 'client_metadata',

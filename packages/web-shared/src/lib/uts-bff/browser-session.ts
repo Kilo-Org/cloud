@@ -195,6 +195,19 @@ export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Reque
   return request.headers.get('sec-fetch-site') === 'same-origin';
 }
 
+/**
+ * Whether this request is a speculative fetch (a prefetch or prerender), which must never start a
+ * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
+ * cover the browser's own speculation.
+ */
+export function isSpeculativeRequest(request: Request): boolean {
+  if (request.method === 'HEAD') return true;
+  if (request.headers.get('next-router-prefetch') === '1') return true;
+  if (request.headers.get('x-middleware-prefetch') === '1') return true;
+  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
+  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+}
+
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */
 function cookie(setup: BrowserSessionSetup, name: string, value: string, maxAge: number): string {
   const secure = setup.environment === 'development' ? '' : '; Secure';
@@ -336,7 +349,8 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
 function prepareBrowserSignIn(
   setup: BrowserSessionSetup,
   returnTo: string | null,
-  hint?: SignInRoutingHint
+  hint?: SignInRoutingHint,
+  connectionId?: string | null
 ) {
   const startedAt = Date.now();
   const transaction: Transaction = {
@@ -364,6 +378,9 @@ function prepareBrowserSignIn(
   // issuer, audience, organization, callback or return host.
   if (hint?.sso) query.set('sso', 'true');
   if (hint?.domain) query.set('domain', hint.domain);
+  // The IdP-initiated sign-in's connection: UTS starts that connection's SSO flow at once. It is
+  // a selector, never authority; the callback checks the profile's connection and organization.
+  if (connectionId !== undefined && connectionId !== null) query.set('connection_id', connectionId);
   return { transaction, query, codeChallenge, startedAt };
 }
 
@@ -383,13 +400,18 @@ function browserSignInRedirect(
   };
 }
 
-/** Redirect to the UTS authorization endpoint with a new transaction cookie. */
+/**
+ * Redirect to the UTS authorization endpoint with a new transaction cookie. `connectionId` is the
+ * IdP-initiated sign-in's WorkOS connection (`connection_id`), which UTS turns into an immediate
+ * SSO start; it is a selector only.
+ */
 export function startBrowserSignIn(
   setup: BrowserSessionSetup,
   returnTo: string | null,
-  hint?: SignInRoutingHint
+  hint?: SignInRoutingHint,
+  connectionId?: string | null
 ) {
-  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint);
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint, connectionId);
   return browserSignInRedirect(setup, transaction, query);
 }
 

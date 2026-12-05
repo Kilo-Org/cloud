@@ -146,6 +146,20 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + 100)).toBe(60);
   });
 
+  it('gives IdP-initiated starts their own 60 a minute, apart from the address form', () => {
+    const start = 3_200_000;
+    const office = '198.51.9.11';
+    for (let click = 0; click < 60; click++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_idp_start', start + click)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_idp_start', start + 30_000)).toBe(30);
+    // The tile clicks left the address form's SSO starts their own 60.
+    for (let begin = 0; begin < 60; begin++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + begin)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
+  });
+
   it('gives the SSO-domain lookup its own window, so it leaves the start its 60', () => {
     const start = 3_500_000;
     const office = '198.51.9.10';

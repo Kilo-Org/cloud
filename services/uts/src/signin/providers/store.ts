@@ -30,6 +30,11 @@ export type StartFlowInput = {
   intent: FlowIntent;
   /** The domain of the address an SSO sign-in starts with; null for other providers. */
   ssoDomain: string | null;
+  /**
+   * The WorkOS connection an IdP-initiated SSO start names (`connection_id` from the app's sign-in
+   * endpoint); null for every other start, which selects the address's domain instead.
+   */
+  ssoConnectionId: string | null;
   returnTo: string;
 };
 

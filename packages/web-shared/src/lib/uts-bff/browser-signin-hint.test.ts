@@ -1,8 +1,29 @@
 import {
+  normalizeConnectionId,
   normalizeSignInDomain,
   signInRoutingHint,
   signInRoutingHintFromSearch,
 } from './browser-signin-hint';
+
+describe('normalizeConnectionId', () => {
+  test('accepts a WorkOS connection id and drops malformed values', () => {
+    const connection = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    expect(normalizeConnectionId(connection)).toBe(connection);
+    for (const value of [
+      null,
+      undefined,
+      '',
+      'conn_',
+      'conn_x',
+      'organization',
+      'conn_01E4ZCR3C56J083X43JQXF3JK5 ',
+      'conn_01E4ZCR3C56J083X43JQXF3JK5/../x',
+      'org_01E4ZCR3C56J083X43JQXF3JK5',
+    ]) {
+      expect(normalizeConnectionId(value)).toBeNull();
+    }
+  });
+});
 
 describe('normalizeSignInDomain', () => {
   test('lower-cases, trims, and accepts a company domain', () => {

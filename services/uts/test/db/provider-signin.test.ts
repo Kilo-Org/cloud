@@ -120,7 +120,12 @@ type Flow = { state: string; binder: string; provider: FlowProvider };
 
 async function startFlow(
   provider: FlowProvider,
-  options: { intent?: FlowIntent; ssoDomain?: string; returnTo?: string } = {}
+  options: {
+    intent?: FlowIntent;
+    ssoDomain?: string;
+    ssoConnectionId?: string;
+    returnTo?: string;
+  } = {}
 ) {
   const flow: Flow = { state: token(), binder: token(), provider };
   const result = await store.startFlow({
@@ -130,6 +135,7 @@ async function startFlow(
     provider,
     intent: options.intent ?? { kind: 'sign_in' },
     ssoDomain: options.ssoDomain ?? null,
+    ssoConnectionId: options.ssoConnectionId ?? null,
     returnTo: options.returnTo ?? '/authorize?client_id=kilo-cli',
   });
   return { flow, result };
@@ -480,6 +486,65 @@ describe('WorkOS SSO', () => {
       outcome: 'no_sso_connection',
     });
     await ssoFlow();
+  });
+
+  it('starts the connection an IdP tile named, and only one its policy still serves', async () => {
+    // A required org's connection: the exact connection starts without any address.
+    expect((await startFlow('workos', { ssoConnectionId: connection })).result).toEqual({
+      outcome: 'started',
+      workosConnectionId: connection,
+    });
+    // An optional org's connection is served too; the policy decides what the page offers, not
+    // whether the IdP-initiated sign-in may start.
+    expect((await startFlow('workos', { ssoConnectionId: optionalConnection })).result).toEqual({
+      outcome: 'started',
+      workosConnectionId: optionalConnection,
+    });
+    // An `off` policy keeps the connection and its domain but never starts SSO, and an unknown
+    // connection answers exactly like a domain that names none.
+    for (const named of [offConnection, `conn_${randomUUID()}`]) {
+      expect((await startFlow('workos', { ssoConnectionId: named })).result).toEqual({
+        outcome: 'no_sso_connection',
+      });
+    }
+    // Inactive connections and active connections without a verified domain are not served either.
+    const pendingOrg = randomUUID();
+    const pendingConnection = `conn_${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
+      [pendingOrg, pendingConnection]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash)
+       VALUES ($1, $2, 'pending', $3)`,
+      [pendingOrg, `${randomBytes(4).toString('hex')}.example.org`, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [pendingOrg]
+    );
+    expect((await startFlow('workos', { ssoConnectionId: pendingConnection })).result).toEqual({
+      outcome: 'no_sso_connection',
+    });
+    const inactiveConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const inactiveOrg = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, status)
+       VALUES ($1, $2, 'inactive')`,
+      [inactiveOrg, inactiveConnection]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [inactiveOrg, `${randomBytes(4).toString('hex')}.example.org`, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [inactiveOrg]
+    );
+    expect((await startFlow('workos', { ssoConnectionId: inactiveConnection })).result).toEqual({
+      outcome: 'no_sso_connection',
+    });
   });
 
   it('tells the address dispatch how each domain takes SSO', async () => {

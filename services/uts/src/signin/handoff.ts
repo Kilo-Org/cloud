@@ -10,7 +10,7 @@ import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
-import { returnPathOf, signInChoices } from './flows';
+import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
 import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
 import { authorizationFormBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
@@ -89,6 +89,23 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         };
       }
       const choices = signInChoices(deps.methods, request, returnTo, pending.signInHint);
+      // An employee's tile click at their identity provider: the connection WorkOS named starts its
+      // SSO flow here, so their existing IdP session signs them in without a Kilo page. A connection
+      // this issuer does not serve, a rate-limited start or a broken store answers the ordinary page
+      // instead, exactly as a browser that named no connection: nothing about it is revealed.
+      if (pending.ssoConnectionId !== undefined) {
+        const sso = deps.methods.settings.sso;
+        if (sso.status === 'on') {
+          const started = await beginConnectionFlow(
+            request,
+            deps.methods,
+            sso,
+            pending.ssoConnectionId,
+            returnTo
+          );
+          if (started !== null) return { status: 'interaction', response: started };
+        }
+      }
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {

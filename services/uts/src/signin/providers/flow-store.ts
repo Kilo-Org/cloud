@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import {
   accounts,
@@ -63,6 +63,36 @@ export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
 }
 
 /**
+ * The connection an IdP-initiated SSO start names (`connection_id`): active, on an org whose SSO
+ * policy is enforced (`required` or `optional`, so a policy turned `off` and a deleted org both
+ * answer nothing), with a verified domain. Undefined otherwise, which the start answers exactly
+ * like a domain that names no connection: the ordinary sign-in page.
+ */
+export async function ssoConnectionById(db: UtsDb, connectionId: string) {
+  const matches = await db
+    .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+    .from(ssoConnections)
+    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
+    .where(
+      and(
+        eq(ssoConnections.workosConnectionId, connectionId),
+        eq(ssoConnections.status, 'active'),
+        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`,
+        exists(
+          db
+            .select({ domain: ssoDomains.domain })
+            .from(ssoDomains)
+            .where(
+              and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
+            )
+        )
+      )
+    )
+    .limit(2);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
  * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): the same
  * single active connection, with the org's enforcement. Only an org that requires SSO starts it at
  * once; an org that enforces SSO optionally offers the choice, and an `off` policy (the sync keeps
@@ -88,7 +118,10 @@ export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispa
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
-    connection = await ssoConnectionOf(tx, input.ssoDomain);
+    connection =
+      input.ssoConnectionId === null
+        ? await ssoConnectionOf(tx, input.ssoDomain)
+        : await ssoConnectionById(tx, input.ssoConnectionId);
     if (connection === undefined) return { outcome: 'no_sso_connection' };
   }
   let sessionId: string | null = null;

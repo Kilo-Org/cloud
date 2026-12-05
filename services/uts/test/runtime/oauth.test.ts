@@ -1173,6 +1173,46 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('carries the WorkOS connection hint to the hand-off only for the web BFF', async () => {
+    const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    let publicPending: PendingAuthorization | undefined;
+    await call(
+      authorizeUrl({ ...base, connection_id: CONNECTION }),
+      oauthDeps(fakeGrants().access, {
+        handoff: async (_request, pending) => {
+          publicPending = pending;
+          return { status: 'denied' };
+        },
+      })
+    );
+    // A public client cannot name a connection: the hint never reaches its hand-off.
+    expect(publicPending?.ssoConnectionId).toBeUndefined();
+
+    let webPending: PendingAuthorization | undefined;
+    const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    const deps = oauthDeps(fakeGrants().access, {
+      config: { ...config, webBrowserSignIn: true },
+      handoff: async (_request, pending) => {
+        webPending = pending;
+        return { status: 'denied' };
+      },
+    });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    await call(
+      authorizeUrl({
+        ...webBase,
+        client_id: 'kilo-web',
+        redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+        scope: 'session-ingest:instances.read',
+        connection_id: CONNECTION,
+      }),
+      deps
+    );
+    expect(webPending?.ssoConnectionId).toBe(CONNECTION);
+    // The connection is its own hint: it never doubles as the page's SSO domain hint.
+    expect(webPending?.signInHint).toBeUndefined();
+  });
+
   /** A third-party client whose metadata names one redirect URI. */
   const knownClient: ThirdPartyClients = async clientId => ({
     kind: 'client',

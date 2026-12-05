@@ -5067,6 +5067,103 @@ function reopenUnrankedReadyPairStatements(
   );
 }
 
+/**
+ * Reopen the retryable `failed` rows of the exact pairs a confirmed request will measure.
+ *
+ * A paid claim can only take a `pending` row (or one already claimed by this run), so a pair
+ * whose last platform attempt failed was unmountable: the request would report `pairs_claimed`
+ * forever even though nobody was measuring it. Retrying is what the owner paid for, and the
+ * row's own failure counters stay untouched, so the permanent-failure budget still turns a pair
+ * that keeps failing into `unavailable` exactly as before.
+ *
+ * Permanently `unavailable` rows are never reopened (retrying cannot fix them), a `running` row
+ * keeps its live owner, and a `ready` row keeps serving. A row with a live scheduler chunk is
+ * left alone too: that chunk's run still owns the pair's next attempt, and reopening it would
+ * let two runs measure the same pair.
+ *
+ * Cost: one statement per asked model, admitted by the registry's full leading primary-key
+ * prefix (`router`, `model`), so a large pool costs one bounded seek per model.
+ */
+function reopenRetryableFailedPairStatements(
+  db: D1Database,
+  current: { router: string; engineIdentity: string; repetitions: number },
+  entries: readonly { model: string; variant: string | null }[],
+  nowIso: string
+): D1PreparedStatement[] {
+  if (entries.length === 0) return [];
+  const variantsByModel = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const variants = variantsByModel.get(entry.model) ?? new Set<string>();
+    variants.add(variantToStorage(entry.variant));
+    variantsByModel.set(entry.model, variants);
+  }
+  return [...variantsByModel].map(([model, variants]) =>
+    db
+      .prepare(
+        `UPDATE benchmark_profiles
+        SET status = 'pending', run_id = NULL, failure_reason = NULL, retry_after = NULL,
+          requested_at = ?1, updated_at = ?1, completed_at = NULL
+        WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
+          AND status = 'failed'
+          AND variant IN (SELECT value FROM json_each(?6))
+          AND NOT EXISTS (
+            SELECT 1 FROM benchmark_runs AS owner_run
+            WHERE owner_run.id = benchmark_profiles.run_id
+              AND owner_run.status = 'running'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM scheduler_chunks AS live_chunk
+            JOIN benchmark_runs AS live_run ON live_run.id = live_chunk.run_id
+            WHERE live_run.router = benchmark_profiles.router
+              AND live_run.kind = 'decider'
+              AND live_run.engine_identity = benchmark_profiles.engine_identity
+              AND live_run.repetitions = benchmark_profiles.repetitions
+              AND live_chunk.model = benchmark_profiles.model
+              AND live_chunk.variant = benchmark_profiles.variant
+              AND live_chunk.status IN ('queued', 'active')
+          )`
+      )
+      .bind(
+        nowIso,
+        current.router,
+        model,
+        current.engineIdentity,
+        current.repetitions,
+        JSON.stringify([...variants])
+      )
+  );
+}
+
+/**
+ * One row when any of these exact pairs is permanently unavailable in the current registry.
+ * A paid plan naming one can never be measured to completion, so the launch refuses it instead
+ * of leaving the request attached to work nobody will do. Designed to ride in the release batch,
+ * so the diagnosis costs no extra round trip.
+ */
+function unavailablePaidPairStatement(
+  db: D1Database,
+  current: { router: string; engineIdentity: string; repetitions: number },
+  entries: readonly { model: string; variant: string | null }[]
+): D1PreparedStatement {
+  const asked = entries.map(entry => ({
+    model: entry.model,
+    variant: variantToStorage(entry.variant),
+  }));
+  return db
+    .prepare(
+      `SELECT 1 AS unavailable FROM benchmark_profiles
+      WHERE router = ?1 AND engine_identity = ?2 AND repetitions = ?3
+        AND status = 'unavailable'
+        AND EXISTS (
+          SELECT 1 FROM json_each(?4) AS wanted
+          WHERE json_extract(wanted.value, '$.model') = benchmark_profiles.model
+            AND json_extract(wanted.value, '$.variant') = benchmark_profiles.variant
+        )
+      LIMIT 1`
+    )
+    .bind(current.router, current.engineIdentity, current.repetitions, JSON.stringify(asked));
+}
+
 /** The request id a paid run id names, or null when the id is not a paid run. */
 export function paidRequestIdFromRunId(runId: string): string | null {
   const marker = 'user-paid-';
@@ -5293,16 +5390,63 @@ export async function startPaidRequestRun(
       measured,
       request.activated_at ?? request.created_at
     ),
+    // A pair whose last attempt failed is retryable, not spent: the confirmed request paid for
+    // this measurement, so its row returns to the queue in the same batch that enrolls and
+    // reopens. The row keeps its failure counters, so the permanent-failure budget is unchanged.
+    ...reopenRetryableFailedPairStatements(
+      env.BENCH_DB,
+      { router, engineIdentity, repetitions: policy.deciderRepetitions },
+      measured,
+      request.activated_at ?? request.created_at
+    ),
   ]);
   // R33 crash recovery needs no separate clear: the claim predicate accepts
   // `status = 'running' AND run_id = <this deterministic id>`, so a row a crashed activation
   // left claimed under this id is reclaimed by the same call that claims a fresh slot. The
   // id is only ever ours, so nothing else's claims can be touched.
-  const claimed = await markProfilesRunningForRun(env.BENCH_DB, runId, measured, current);
-  if (claimed.length === 0) {
-    // Every pair is claimed by a live run right now. That is attachment, not failure: the
-    // cases are being measured, the request keeps its place, and a later activation pass
-    // (after the owner settles) reuses the results. Never terminalizes anything here.
+  const claimed = await markProfilesRunningForRun(
+    env.BENCH_DB,
+    runId,
+    measured,
+    current,
+    undefined,
+    // A paid launch measures only the fresh slots this request paid for; remeasures are the
+    // platform's path to refresh a serving pair and must never be claimed here.
+    { includeRemeasures: false }
+  );
+  if (claimed.length < measured.length) {
+    // A run's snapshot must name every pair its plan stages, or initialization fails it
+    // deterministically: "Paid benchmark plan names a pair missing from its run." So a partial
+    // claim is attachment, never a run. Hand back only the claims this launch took — the
+    // release is guarded on this run id having no committed row, so a concurrent winner keeps
+    // its own — and let the next pass attach, reuse or claim the whole set together.
+    const claimedKeys = new Set(claimed.map(e => exactPairKey(e.model, e.variant)));
+    const unclaimed = measured.filter(
+      entry => !claimedKeys.has(exactPairKey(entry.model, entry.variant))
+    );
+    // One transaction for all three facts: the claims go back, and the same round trip says
+    // whether an unclaimed pair is permanently unavailable and whether a concurrent launcher
+    // already committed this run, so neither diagnosis costs another query.
+    const [, unavailable, committed] = await env.BENCH_DB.batch([
+      releaseUncommittedRunClaimsStatement(env.BENCH_DB, runId),
+      unavailablePaidPairStatement(env.BENCH_DB, current, unclaimed),
+      env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?').bind(runId),
+    ]);
+    // A launcher that committed while this claim was partial owns the claims now, so report its
+    // run instead of failing a request whose work is already measuring.
+    if ((committed?.results.length ?? 0) > 0) return { runId, claimed: 0, skipped: ['run_exists'] };
+    // A permanently unavailable pair can never be measured by anyone, so this plan can never
+    // complete. Refusing it is the typed, non-retryable outcome that frees the pool slot and
+    // asks the owner for a fresh estimate; reporting attachment instead would strand the
+    // request on work that does not exist.
+    if ((unavailable?.results.length ?? 0) > 0) {
+      throw new BenchmarkPaidPlanError(
+        'One or more models in this benchmark plan are permanently unavailable.'
+      );
+    }
+    // Every unclaimed pair is live under another owner (or became ready, or is being enrolled
+    // by a concurrent pass): the cases are being measured, so this request keeps its place and
+    // a later activation reuses the results.
     return { runId: null, claimed: 0, skipped: ['pairs_claimed'] };
   }
   const runModelRows: RunModelRow[] = claimed.map(entry => ({
@@ -5336,12 +5480,17 @@ export async function startPaidRequestRun(
         purpose: 'user',
       },
       runModelRows,
-      []
+      [],
+      // This launch claimed the rows first: admission must re-prove every pair is still ours,
+      // or a concurrent release between the claim and this insert could commit a run whose
+      // snapshot names pairs nobody owns (initialization would fail it forever).
+      { requireProfileClaims: true }
     );
     if (!admission.admitted) {
-      // Either the queue is at its cap, or a concurrent launcher of this same request already
-      // committed the run row (same deterministic id, so the insert loses). Distinguish them:
-      // a committed row means the claims now belong to that winner, so nothing is released.
+      // Either the queue is at its cap, a concurrent release of this launch's claims preceded
+      // the insert (the claim fence refused it), or a concurrent launcher of this same request
+      // already committed the run row (same deterministic id, so the insert loses). Distinguish
+      // the committed case: its claims now belong to that winner, so nothing is released.
       const committed = await env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?')
         .bind(runId)
         .first();

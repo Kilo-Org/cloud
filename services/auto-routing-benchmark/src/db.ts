@@ -363,6 +363,26 @@ const ADMIT_DECIDER_RUN_SQL = `
 `;
 
 /**
+ * Extra admission predicate for a user-purpose run whose launch claimed registry rows first
+ * (see `insertRun`'s `requireProfileClaims`). Every planned pair must still be claimed by this
+ * exact run, so a concurrent release between the claim and this insert can never commit a run
+ * whose snapshot names pairs nobody owns (which initialization would fail forever). The pairs
+ * travel as one JSON list (?20) and the expected total is ?21.
+ */
+const PROFILE_CLAIM_FENCE_SQL = `
+  AND (
+    SELECT COUNT(*) FROM benchmark_profiles AS claimed_profile
+    WHERE claimed_profile.router = ?2
+      AND claimed_profile.engine_identity = ?14
+      AND claimed_profile.repetitions = ?12
+      AND claimed_profile.status = 'running'
+      AND claimed_profile.run_id = ?1
+      AND (claimed_profile.model || char(31) || claimed_profile.variant)
+        IN (SELECT value FROM json_each(?20))
+  ) = ?21
+`;
+
+/**
  * Inserts a classifier run only while no operator pause holds the dispatch lock (?17). The
  * classifier path keeps no occupancy or starting-run predicate: the admin start picks the one
  * run, and the unique partial index is its backstop. Like the decider insert, it stamps the
@@ -422,7 +442,8 @@ export async function insertRun(
     purpose?: BenchmarkRunPurpose;
   },
   models: RunModelRow[],
-  carriedSummaries: BenchmarkModelSummary[]
+  carriedSummaries: BenchmarkModelSummary[],
+  options: { requireProfileClaims?: boolean } = {}
 ): Promise<RunAdmission> {
   const orm = drizzle(db);
   const row = {
@@ -455,6 +476,24 @@ export async function insertRun(
   for (let i = 0; i < models.length; i += RUN_MODEL_INSERT_BATCH_SIZE) {
     dependents.push(orm.insert(runModels).values(models.slice(i, i + RUN_MODEL_INSERT_BATCH_SIZE)));
   }
+
+  // Only a caller that claimed registry rows before writing this run opts in: the admission
+  // statement then re-proves those exact claims, so a concurrent release cannot commit a run
+  // whose snapshot names pairs nobody owns. Run-model rows are deduplicated by pair, which is
+  // also the registry's primary-key scope for this (router, engine, repetitions).
+  const claimedPairs = options.requireProfileClaims
+    ? [
+        ...new Map(
+          models.map(
+            model =>
+              [
+                `${model.model}\u001f${model.variant}`,
+                { model: model.model, variant: model.variant },
+              ] as const
+          )
+        ).values(),
+      ]
+    : [];
 
   for (let i = 0; i < carriedSummaries.length; i += MODEL_SUMMARY_INSERT_BATCH_SIZE) {
     const summaryChunk = carriedSummaries.slice(i, i + MODEL_SUMMARY_INSERT_BATCH_SIZE);
@@ -533,8 +572,9 @@ export async function insertRun(
     return { admitted: false, operatorHold: true };
   }
 
+  const claimFence = claimedPairs.length > 0;
   const [inserted, occupancy] = await db.batch([
-    db.prepare(ADMIT_DECIDER_RUN_SQL).bind(
+    db.prepare(`${ADMIT_DECIDER_RUN_SQL}${claimFence ? PROFILE_CLAIM_FENCE_SQL : ''}`).bind(
       row.id,
       row.router,
       row.accuracy_noise_band,
@@ -555,7 +595,13 @@ export async function insertRun(
       // The same post-cutover admission marker the classifier insert stamps.
       row.admission_marker,
       // The admission instant the operator-hold predicate compares the lease against.
-      Date.now()
+      Date.now(),
+      ...(claimFence
+        ? [
+            JSON.stringify(claimedPairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+            claimedPairs.length,
+          ]
+        : [])
     ),
     db.prepare(QUEUE_RUN_OCCUPANCY_SQL).bind(row.router, row.purpose),
     ...dependentStatements,
@@ -2608,7 +2654,8 @@ export async function markProfilesRunningForRun(
   runId: string,
   entries: readonly BenchmarkPair[],
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  options: { includeRemeasures?: boolean } = {}
 ): Promise<BenchmarkPair[]> {
   if (entries.length === 0) return [];
   const orm = drizzle(db);
@@ -2643,6 +2690,10 @@ export async function markProfilesRunningForRun(
       claimed.push(entry);
       continue;
     }
+    // A paid launch never re-measures an already-served pair, and a remeasure it claimed
+    // would be orphaned by the guarded release that only returns `benchmark_profiles` rows.
+    // So a caller that proves it owns only fresh slots opts out of this fallback entirely.
+    if (options.includeRemeasures === false) continue;
     const remeasure = await orm
       .update(profileRemeasures)
       .set({ run_id: runId, claimed_at: nowIso })

@@ -2397,7 +2397,9 @@ function closeRequestStatements(
               AND mine.case_id = benchmark_case_runs.case_id
               AND mine.request_id = ?
           )
-          -- No other active payer and no platform cover: this request owned the slot.
+          -- No other live payer and no platform cover: this request owned the slot. A
+          -- preparing sibling already staged this slot and counts it in staged_cases, so
+          -- closing one request must never cancel work its sibling is about to activate.
           AND NOT EXISTS (
             SELECT 1 FROM paid_benchmark_request_cases AS other
             JOIN paid_benchmark_requests AS request ON request.id = other.request_id
@@ -2407,7 +2409,7 @@ function closeRequestStatements(
               AND other.rep = benchmark_case_runs.rep
               AND other.case_id = benchmark_case_runs.case_id
               AND other.status IN ('queued', 'running')
-              AND request.status = 'active' AND other.request_id <> ?
+              AND request.status IN ('preparing', 'active') AND other.request_id <> ?
           )
           AND NOT EXISTS (
             SELECT 1 FROM benchmark_case_payers AS payer
@@ -2567,8 +2569,237 @@ export function syncPaidRequestCaseDisplayStatements(
   ];
 }
 
-const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;
+/**
+ * Close an active request whose own deterministic run is terminal, as one atomic decision.
+ *
+ * `finishPaidBenchmarkRequest` first syncs display rows and counts them, then reads the run
+ * status. Those reads race the final settle: a case can finish and the run complete between
+ * them, so a count-based close could fail a request whose work actually completed (and skip
+ * its pins). The decision therefore commits inside one batch that re-proves every condition
+ * against the state it writes:
+ *
+ * - `syncPaidRequestCaseDisplayStatements` runs first in the same transaction, so every
+ *   canonical result that just became terminal promotes its display row before the guard.
+ * - the request fails only while (a) its own run is `failed`/`completed`, (b) live display
+ *   rows still remain after that sync, (c) no live canonical or successor work owns any of
+ *   those rows, and (d) no ungraded recoverable pending output waits for a slot.
+ *
+ * Condition (c) defers while a successor run is finalizing a shared slot: paid finalization
+ * releases its incomplete profiles before marking the run completed, so a successor can claim
+ * them and execute the same canonical case keys. Cancelling those rows would strip work that
+ * is still running and could still make the slot usable. Condition (d) defers while a
+ * terminal run still has a pending output the recovery dispatcher can grade; cancelling its
+ * `running` canonical row would block the owned-generation check from settling it.
+ *
+ * Every statement after the guarded request update is conditioned on that exact close having
+ * committed (`closedHere`), so none can fire for a request the guard deferred. `done`,
+ * `reused` and `paused` rows, other payers' `benchmark_case_runs`, and receipts stay untouched,
+ * and a deferred request simply waits for the next pass.
+ */
+export function closeTerminalIncompletePaidRequestStatements(
+  db: D1Database,
+  input: {
+    requestId: string;
+    router: string;
+    runId: string;
+    reason: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const nowMs = input.now ?? Date.now();
+  const at = iso(nowMs);
+  const closeId = `close:${input.requestId}`;
+  const reason = input.reason;
+  // A live canonical or successor executor still owns one of the request's remaining slots:
+  // it is `running` under a live executor run, a profile of the exact pair is `running` under
+  // a live run, or a live scheduler chunk of the exact pair is queued/active.
+  const noLiveCanonicalWork = `NOT EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS pending_row
+    JOIN benchmark_case_runs AS pending_run
+      ON pending_run.engine_identity = pending_row.engine_identity
+      AND pending_run.model = pending_row.model
+      AND pending_run.variant = pending_row.variant
+      AND pending_run.rep = pending_row.rep
+      AND pending_run.case_id = pending_row.case_id
+    WHERE pending_row.request_id = ? AND pending_row.status IN ('queued', 'running')
+      AND (
+        (
+          pending_run.status = 'running'
+          AND pending_run.executor_run_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM benchmark_runs AS executor_run
+            WHERE executor_run.id = pending_run.executor_run_id
+              AND executor_run.status = 'running'
+          )
+        )
+        OR (
+          pending_run.status IN ('queued', 'running')
+          AND EXISTS (
+            SELECT 1 FROM benchmark_profiles AS owning_profile
+            JOIN benchmark_runs AS owner_run ON owner_run.id = owning_profile.run_id
+            WHERE owning_profile.router = ?
+              AND owning_profile.engine_identity = pending_run.engine_identity
+              AND owning_profile.model = pending_run.model
+              AND owning_profile.variant = pending_run.variant
+              AND owning_profile.status = 'running'
+              AND owner_run.status = 'running'
+          )
+        )
+        OR (
+          pending_run.status IN ('queued', 'running')
+          AND EXISTS (
+            SELECT 1 FROM scheduler_chunks AS live_chunk
+            JOIN benchmark_runs AS chunk_run ON chunk_run.id = live_chunk.run_id
+            WHERE chunk_run.status = 'running'
+              AND chunk_run.router = ?
+              AND chunk_run.engine_identity = pending_run.engine_identity
+              AND live_chunk.model = pending_run.model
+              AND live_chunk.variant = pending_run.variant
+              AND live_chunk.status IN ('queued', 'active')
+          )
+        )
+      )
+  )`;
+  // A pending output the recovery dispatcher can still grade for a remaining slot. Once its
+  // `case_results` row exists it is no longer pending work, so only the missing-result form
+  // defers the close.
+  const noRecoverablePendingOutput = `NOT EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS output_row
+    JOIN pending_decider_outputs AS pending_output
+      ON pending_output.model = output_row.model
+      AND pending_output.variant = output_row.variant
+      AND pending_output.case_id = output_row.case_id
+      AND pending_output.rep = output_row.rep
+    JOIN benchmark_runs AS output_run ON output_run.id = pending_output.run_id
+    WHERE output_row.request_id = ? AND output_row.status IN ('queued', 'running')
+      AND output_run.router = ?
+      AND output_run.engine_identity = output_row.engine_identity
+      AND NOT EXISTS (
+        SELECT 1 FROM case_results AS settled_result
+        WHERE settled_result.run_id = pending_output.run_id
+          AND settled_result.model = pending_output.model
+          AND settled_result.variant = pending_output.variant
+          AND settled_result.case_id = pending_output.case_id
+          AND settled_result.rep = pending_output.rep
+      )
+  )`;
+  const closedHere = `EXISTS (
+    SELECT 1 FROM paid_benchmark_requests AS closed
+    WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
+  )`;
+  return [
+    ...syncPaidRequestCaseDisplayStatements(db, { requestId: input.requestId, now: input.now }),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_requests
+        SET status = 'failed', failure_reason = ?, failure_retryable = 1, pause_reason = NULL,
+          updated_at = ?
+        WHERE id = ? AND status IN ('preparing', 'active')
+          AND EXISTS (
+            SELECT 1 FROM benchmark_runs AS terminal_run
+            WHERE terminal_run.id = ? AND terminal_run.status IN ('failed', 'completed')
+          )
+          AND EXISTS (
+            SELECT 1 FROM paid_benchmark_request_cases AS live_row
+            WHERE live_row.request_id = ? AND live_row.status IN ('queued', 'running')
+          )
+          AND ${noLiveCanonicalWork}
+          AND ${noRecoverablePendingOutput}`
+      )
+      .bind(
+        reason,
+        at,
+        input.requestId,
+        input.runId,
+        input.requestId,
+        input.requestId,
+        input.router,
+        input.router,
+        input.requestId,
+        input.router
+      ),
+    db
+      .prepare(
+        `UPDATE benchmark_case_payers SET status = 'detached', reason = ?, updated_at = ?
+        WHERE request_id = ? AND status = 'eligible' AND ${closedHere}`
+      )
+      .bind(reason, at, input.requestId, input.requestId, reason),
+    db
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'cancelled', failure_reason = ?, settled_at = ?, settlement_id = ?,
+          updated_at = ?
+        WHERE status IN ('queued', 'running') AND platform_covered = 0
+          AND EXISTS (
+            SELECT 1 FROM paid_benchmark_request_cases AS mine
+            WHERE mine.engine_identity = benchmark_case_runs.engine_identity
+              AND mine.model = benchmark_case_runs.model
+              AND mine.variant = benchmark_case_runs.variant
+              AND mine.rep = benchmark_case_runs.rep
+              AND mine.case_id = benchmark_case_runs.case_id
+              AND mine.request_id = ?
+          )
+          -- Another live payer, a preparing sibling's staged slot, or an eligible other
+          -- payer keeps the generation.
+          AND NOT EXISTS (
+            SELECT 1 FROM paid_benchmark_request_cases AS other
+            JOIN paid_benchmark_requests AS other_request ON other_request.id = other.request_id
+            WHERE other.engine_identity = benchmark_case_runs.engine_identity
+              AND other.model = benchmark_case_runs.model
+              AND other.variant = benchmark_case_runs.variant
+              AND other.rep = benchmark_case_runs.rep
+              AND other.case_id = benchmark_case_runs.case_id
+              AND other.status IN ('queued', 'running')
+              AND other_request.status IN ('preparing', 'active') AND other.request_id <> ?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM benchmark_case_payers AS payer
+            WHERE payer.engine_identity = benchmark_case_runs.engine_identity
+              AND payer.model = benchmark_case_runs.model
+              AND payer.variant = benchmark_case_runs.variant
+              AND payer.rep = benchmark_case_runs.rep
+              AND payer.case_id = benchmark_case_runs.case_id
+              AND payer.generation = benchmark_case_runs.generation
+              AND payer.status = 'eligible' AND payer.request_id <> ?
+          )
+          AND ${closedHere}`
+      )
+      .bind(
+        reason,
+        at,
+        closeId,
+        at,
+        input.requestId,
+        input.requestId,
+        input.requestId,
+        input.requestId,
+        reason
+      ),
+    db
+      .prepare(
+        `INSERT INTO paid_benchmark_cancellations (
+          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
+          executor_token, status, attempts, available_at, created_at, updated_at
+        )
+        SELECT engine_identity, model, variant, rep, case_id, generation, executor_run_id,
+          executor_token, 'pending', 0, ?, ?, ?
+        FROM benchmark_case_runs
+        WHERE status = 'cancelled' AND settlement_id = ?
+          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL
+          AND ${closedHere}
+        ON CONFLICT DO NOTHING`
+      )
+      .bind(nowMs, nowMs, nowMs, closeId, input.requestId, reason),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'failed', reason = ?, updated_at = ?
+        WHERE request_id = ? AND status IN ('queued', 'running') AND ${closedHere}`
+      )
+      .bind(reason, at, input.requestId, input.requestId, reason),
+  ];
+}
 
+const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;
 type ProgressCaseRow = {
   engine_identity: string;
   model: string;

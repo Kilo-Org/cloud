@@ -43,11 +43,13 @@ import {
   BenchmarkPaidPlanError,
   computeEngineIdentity,
   deliverPaidCaseCancellations,
+  paidRunIdForRequest,
   startPaidRequestRun,
 } from './run';
 import {
   acceptPaidAttemptUsageStatements,
   activatePaidBenchmarkRequestStatements,
+  closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
   enqueuePaidCaseBatchStatements,
@@ -104,6 +106,15 @@ export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
 const STAGE_BATCH_SLOTS = STAGE_SLICE_MAX_SLOTS;
 /** Slots one request or one browser poll may stage, so a maximal pool is paged, not dumped. */
 const STAGE_BUDGET_SLOTS = 400;
+/**
+ * Why a request whose own run already ended is closed with unmeasured cases left.
+ *
+ * The request's deterministic run is the only owner of its staged work, so once that run is
+ * terminal no retry of this request can measure the rest. The owner gets a retryable failure
+ * and a fresh estimate instead of an `active` row that waits on work nobody will do.
+ */
+export const PAID_RUN_TERMINAL_INCOMPLETE_REASON =
+  'The benchmark run ended before all cases finished.';
 /**
  * Slots the one-minute tick stages across all of its live `preparing` requests.
  *
@@ -616,7 +627,51 @@ export async function finishPaidBenchmarkRequest(
   );
   const counts = await readRequestCounts(env.BENCH_DB, request.id);
   if (counts.total < planSlotCount(plan)) return request;
-  if (counts.queued > 0 || counts.running > 0) return request;
+  if (counts.queued > 0 || counts.running > 0) {
+    // The status read below is only a cheap gate: `counts` may be stale by a settle that also
+    // completed the run. The close therefore commits as one guarded batch that re-proves the
+    // run is terminal, live rows remain after an in-batch sync, and no live successor or
+    // recoverable pending output still owns a slot. A request whose work actually finished
+    // promotes its rows to `done` in that same batch and then falls through to completion.
+    const router = request.router === 'frontier' ? 'frontier' : 'efficient';
+    const runId = paidRunIdForRequest(router, request.id);
+    const run = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
+      .bind(runId)
+      .first<{ status: string }>();
+    if (run === null || (run.status !== 'failed' && run.status !== 'completed')) return request;
+    await env.BENCH_DB.batch(
+      closeTerminalIncompletePaidRequestStatements(env.BENCH_DB, {
+        requestId: request.id,
+        router,
+        runId,
+        reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+        now: options.now,
+      })
+    );
+    const closed = await readPaidBenchmarkRequest(env.BENCH_DB, request.id);
+    if (closed?.status === 'failed') return closed;
+    // The guard deferred (a live successor or a recoverable pending output), or the in-batch
+    // sync settled the remaining rows. Only the latter may fall through to completion.
+    const settled = await readRequestCounts(env.BENCH_DB, request.id);
+    if (settled.total < planSlotCount(plan) || settled.queued > 0 || settled.running > 0) {
+      return closed ?? request;
+    }
+    return finishTerminalPaidRequest(env, closed ?? request, settled, options);
+  }
+  return finishTerminalPaidRequest(env, request, counts, options);
+}
+
+/**
+ * Complete or fail a request whose every display slot is terminal. Only a request with at
+ * least one usable result completes and pins its plan; a fully unusable request fails with a
+ * retryable fresh-estimate reason. No run exists to close here, so the decision has no race.
+ */
+async function finishTerminalPaidRequest(
+  env: PaidBenchmarkEnv,
+  request: PaidBenchmarkRequestRow,
+  counts: RequestCounts,
+  options: { now?: number }
+): Promise<PaidBenchmarkRequestRow | null> {
   if (counts.done + counts.reused > 0) {
     await env.BENCH_DB.batch([
       ...completePaidBenchmarkRequestStatements(env.BENCH_DB, {

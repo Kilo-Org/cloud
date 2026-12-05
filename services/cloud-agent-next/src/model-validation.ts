@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
+import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
@@ -19,6 +20,7 @@ const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
 const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
+const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
 
 type ModelValidationEnv = Pick<
   PersistenceEnv,
@@ -74,6 +76,15 @@ function effectiveCatalogContext(input: AssertKiloModelAvailableInput): Effectiv
     organizationId: input.env.KILOCODE_ORG_ID_OVERRIDE ?? input.originalOrganizationId,
     feature: input.createdOnPlatform ?? 'cloud-agent',
   };
+}
+
+/**
+ * The caller platform for a log line. A known label passes through; absent and
+ * unrecognized input gets a fixed value, so request text never enters telemetry.
+ */
+function loggedCreatedOnPlatform(createdOnPlatform: string | undefined): string {
+  if (!createdOnPlatform) return 'missing';
+  return KNOWN_PLATFORM_LABELS.has(createdOnPlatform) ? createdOnPlatform : 'unrecognized';
 }
 
 function requestHeaders(context: EffectiveCatalogContext): Headers {
@@ -371,7 +382,12 @@ export async function assertKiloModelAvailable(
     return;
   }
   if (result.type === 'unavailable-model') {
-    logger.withFields(fields).warn('Selected model is unavailable');
+    logger
+      .withFields({
+        ...fields,
+        createdOnPlatform: loggedCreatedOnPlatform(input.createdOnPlatform),
+      })
+      .warn('Selected model is unavailable');
     throw new TRPCError({ code: 'BAD_REQUEST', message: MODEL_UNAVAILABLE_MESSAGE });
   }
   if (result.type === 'access-denied') {

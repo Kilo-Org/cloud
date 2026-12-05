@@ -1562,13 +1562,20 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants the production Web secret names plus only the pending revocations', () => {
+  it('grants every production Web secret and only pending revocations beyond them', () => {
     // G5-2F step 1 removed these enrollments first; the policy keeps granting them until the
-    // follow-up PR revokes the grants, so the shipped set is exactly their sum until then.
-    const PENDING_REVOCATIONS = ['O11Y_KILO_GATEWAY_CLIENT_SECRET'] as const;
-    expect(policyFor('production', 'web')?.secrets.toSorted()).toEqual(
-      [...WEB_PRODUCTION_SECRET_NAMES, ...PENDING_REVOCATIONS].toSorted()
-    );
+    // follow-up PR revokes the grants, so it may grant these names beyond the reader's list and
+    // nothing else. Revoking one here passes without another test edit.
+    const PENDING_REVOCATIONS: readonly string[] = ['O11Y_KILO_GATEWAY_CLIENT_SECRET'];
+    const granted = policyFor('production', 'web')?.secrets ?? [];
+    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
+    expect(
+      granted.filter(
+        name =>
+          !PENDING_REVOCATIONS.includes(name) &&
+          !WEB_PRODUCTION_SECRET_NAMES.some(enrolled => enrolled === name)
+      )
+    ).toEqual([]);
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

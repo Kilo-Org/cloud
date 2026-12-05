@@ -491,7 +491,8 @@ environmentGrants:
 
   it('serves the sealed bundle and appends one delivery row in the same call', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    await putBundle(stub,
+    await putBundle(
+      stub,
       await workloadBundle({
         O11Y_CF_AE_API_TOKEN: { version: 3 },
         O11Y_SLACK_WEBHOOK_PAGE: { version: 5 },
@@ -610,14 +611,16 @@ environmentGrants:
 
   it('serves a stale copy with stale:true and clears the flag on the next fresh push', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    await putBundle(stub,
+    await putBundle(
+      stub,
       await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }, { stale: true })
     );
     const stale = await read(stub);
     if (stale.status !== 'ok') throw new Error('expected ok');
     expect(stale.stale).toBe(true);
 
-    const push = await putBundle(stub,
+    const push = await putBundle(
+      stub,
       await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
     );
     expect(push).toMatchObject({ status: 'stored', changed: false });
@@ -713,9 +716,9 @@ environmentGrants:
     expect(await stub.putBundleV2({ ...snapshot, fetchedAt: earlier, generation: 1 })).toEqual({
       status: 'superseded',
     });
-    expect(await stub.putBundleV2({ ...snapshot, fetchedAt: earlier, generation: 2 })).toMatchObject(
-      { status: 'stored', changed: false }
-    );
+    expect(
+      await stub.putBundleV2({ ...snapshot, fetchedAt: earlier, generation: 2 })
+    ).toMatchObject({ status: 'stored', changed: false });
     expect(
       await stub.putBundleV2({
         ...snapshot,
@@ -735,14 +738,16 @@ environmentGrants:
 
   it('delivers a value replaced under the same version with a new ETag', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    await putBundle(stub,
+    await putBundle(
+      stub,
       await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'first', version: 3, id: 'id-1' } })
     );
     const before = await read(stub);
     if (before.status !== 'ok') throw new Error('expected ok');
 
     // Deleted and recreated in the manager: a new id and value, the version starts over.
-    const recreated = await putBundle(stub,
+    const recreated = await putBundle(
+      stub,
       await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'second', version: 3, id: 'id-2' } })
     );
     expect(recreated).toMatchObject({ status: 'stored', changed: true });
@@ -752,7 +757,8 @@ environmentGrants:
     expect(after.etag).not.toBe(before.etag);
 
     // Same id and version, new value: still a change.
-    await putBundle(stub,
+    await putBundle(
+      stub,
       await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'third', version: 3, id: 'id-2' } })
     );
     const third = await read(stub, after.etag);
@@ -762,7 +768,8 @@ environmentGrants:
 
   it('cuts a copy built under another policy down to the current grants', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    const stored = await putBundle(stub,
+    const stored = await putBundle(
+      stub,
       await workloadBundle(
         { O11Y_CF_AE_API_TOKEN: { version: 1 }, REMOVED_GRANT_SECRET: { version: 1 } },
         { policyHash: 'policy-before-the-deploy' }
@@ -840,8 +847,6 @@ environmentGrants:
 });
 
 describe('empty bundle objects', () => {
-  ;
-
   it('asks the refresher for an empty bundle and serves what it returns', async () => {
     installManager({
       secrets: [
@@ -1141,7 +1146,8 @@ describe('empty bundle objects', () => {
 describe('bundle audit relay', () => {
   it('schedules pruning without a full delivery when it has only 304 counters', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    const pushed = await putBundle(stub,
+    const pushed = await putBundle(
+      stub,
       await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
     );
     if (pushed.status !== 'stored') throw new Error('expected stored bundle');

@@ -188,9 +188,7 @@ export class BundleDO extends DurableObject<Env> {
           status: 'unavailable',
           reason: 'manager_unreachable_no_copy',
           retryAfterSeconds:
-            filled === 'retry_soon'
-              ? COLD_FILL_RETRY_AFTER_SECONDS
-              : MANAGER_RETRY_AFTER_SECONDS,
+            filled === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
         };
       }
       revision = this.#readRevision() ?? { row: filled, sidecar: undefined };

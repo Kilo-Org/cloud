@@ -189,9 +189,7 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
   }
 );
 
-type InternalAdmission =
-  | { method: 'legacy_shared_secret' }
-  | { method: 'sts'; workload: string };
+type InternalAdmission = { method: 'legacy_shared_secret' } | { method: 'sts'; workload: string };
 
 const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
   403: 'FORBIDDEN',

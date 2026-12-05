@@ -8,6 +8,7 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -55,6 +56,8 @@ export const GIT_TOKEN_LEGACY_AUDIENCES = {
   '/internal/bitbucket/repositories': BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   '/internal/bitbucket/workspace-access-token': BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
   '/internal/bitbucket/code-review/pull-request': BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  '/internal/bitbucket/code-review/pull-request-summary':
+    BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   '/internal/bitbucket/code-review/webhooks/ensure': BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   '/internal/bitbucket/code-review/webhooks/delete': BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
 } as const satisfies Record<keyof typeof STS_GIT_TOKEN_SERVICE_ROUTES, string>;

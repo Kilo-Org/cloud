@@ -23,6 +23,7 @@ jest.mock('../git-token-service-auth', () => ({
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
+  fetchBitbucketCodeReviewSummaryFromTokenService,
   fetchBitbucketPullRequestFromTokenService,
 } from './token-service-client';
 
@@ -42,6 +43,23 @@ const operations = [
     scope: 'git-token-service:bitbucket.code-review.pull-request',
     call: () =>
       fetchBitbucketPullRequestFromTokenService({
+        botUserId: bot,
+        organizationId,
+        workspace,
+        repository: {
+          repositoryUuid: '55555555-5555-4555-8555-555555555555',
+          repositoryFullName: 'acme/repo',
+        },
+        pullRequestId: 7,
+      }),
+  },
+  {
+    path: '/internal/bitbucket/code-review/pull-request-summary',
+    // The summary read is the same purpose-bound pull-request read, so it
+    // reuses the existing grant scope instead of asking for a new consent.
+    scope: 'git-token-service:bitbucket.code-review.pull-request',
+    call: () =>
+      fetchBitbucketCodeReviewSummaryFromTokenService({
         botUserId: bot,
         organizationId,
         workspace,

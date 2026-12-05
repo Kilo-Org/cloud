@@ -125,6 +125,7 @@ export function AccountCredentialsCard({
     lifetime.current?.abort();
     queryClient.removeQueries({ queryKey, exact: true });
     restoreCreateFocus.current = false;
+    restoreDoneFocus.current = false;
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
@@ -194,9 +195,17 @@ export function AccountCredentialsCard({
 
   useEffect(() => {
     if (!restoreDoneFocus.current) return;
+    // The header control is disabled while a create request is still settling; a browser ignores
+    // focus on it, so keep the request and take the focus once the target is enabled.
+    if (pending) return;
+    const target = headerCreate.current ?? refreshButton.current;
+    if (target === null) {
+      restoreDoneFocus.current = false;
+      return;
+    }
+    if (target.disabled) return;
     restoreDoneFocus.current = false;
-    // Done clears the secret before its replacement control mounts; focus it after this commit.
-    (headerCreate.current ?? refreshButton.current)?.focus();
+    target.focus();
   });
 
   async function changeKey(
@@ -206,6 +215,7 @@ export function AccountCredentialsCard({
   ) {
     const signal = lifetime.current?.signal;
     if (sessionRef === null || !signal || signal.aborted || busy.current) return;
+    restoreDoneFocus.current = false;
     busy.current = true;
     setChangeState({ status: 'pending' });
     setSecret(undefined);
@@ -283,6 +293,7 @@ export function AccountCredentialsCard({
   }
 
   function startSignIn(reauth: boolean) {
+    restoreDoneFocus.current = false;
     location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, freshSetupPath));
   }
 
@@ -312,7 +323,10 @@ export function AccountCredentialsCard({
             aria-expanded={showCreate}
             aria-controls={`${fieldId}-create`}
             disabled={pending}
-            onClick={() => setCreateOpen(!showCreate)}
+            onClick={() => {
+              restoreDoneFocus.current = false;
+              setCreateOpen(!showCreate);
+            }}
           >
             <Plus className="size-4" aria-hidden />
             New {credential}
@@ -497,6 +511,7 @@ export function AccountCredentialsCard({
                     className="min-h-11"
                     disabled={pending}
                     onClick={() => {
+                      restoreDoneFocus.current = false;
                       setCreateOpen(false);
                       headerCreate.current?.focus();
                     }}
@@ -614,7 +629,10 @@ export function AccountCredentialsCard({
                           className="min-h-11 hover:border-status-destructive-border hover:bg-status-destructive-surface hover:text-status-destructive"
                           disabled={pending}
                           aria-label={`Revoke ${key.name}`}
-                          onClick={() => setRevoke(key)}
+                          onClick={() => {
+                            restoreDoneFocus.current = false;
+                            setRevoke(key);
+                          }}
                         >
                           <Trash2 className="size-3.5" aria-hidden />
                           Revoke

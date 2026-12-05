@@ -439,16 +439,26 @@ describe('AccountCredentialsCard create panel', () => {
       // The first list refresh is still pending and the list still has zero keys.
       act(() => button(mounted.container, 'Done').click());
       const header = button(mounted.container, 'New token');
-      expect(focused).toEqual([header]);
+      // The remounted header is disabled while the refresh is pending: no focus attempt may land.
+      expect(header.disabled).toBe(true);
+      expect(focused).toEqual([]);
       expect(mounted.container.querySelector('input[name="name"]')).toBeNull();
 
       refetch.resolve({});
+      await flush();
+
+      // The refresh settled: the now-enabled header takes the focus.
+      expect(header.disabled).toBe(false);
+      expect(focused).toEqual([header]);
+
       mockQueryResult.data = { status: 'ready', keys: [ROW] };
       act(() => mounted.root.render(createElement(AccountCredentialsCard, BASE)));
       await flush();
 
-      // The refresh landed with the new key: the focused header is still mounted and focused.
+      // The refresh landed with the new key: the focused header is still mounted and enabled.
       expect(header.isConnected).toBe(true);
+      expect(header.disabled).toBe(false);
+      expect(header.getAttribute('disabled')).toBeNull();
       expect(mounted.container.querySelector('input[name="name"]')).toBeNull();
       expect(focused).toEqual([header]);
     } finally {

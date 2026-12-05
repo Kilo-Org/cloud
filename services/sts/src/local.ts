@@ -14,7 +14,15 @@ import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
 import { loadPolicies } from './policy/load';
 
-export { DenialDO, DeployTokenDO, LeaseDO, SignerDO, TokenKeySetDO, TokenSignerDO } from './index';
+export {
+  DenialDO,
+  DeployTokenDO,
+  GithubAppTokenDO,
+  LeaseDO,
+  SignerDO,
+  TokenKeySetDO,
+  TokenSignerDO,
+} from './index';
 
 const scopes = {
   ...STS_SCOPE_REGISTRY,

@@ -817,7 +817,13 @@ describe('processJob — scheduler-owned execution', () => {
         BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         BOT_TOKEN_MINT_SECRET: { get: legacyGet },
-        STS: { ...stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-secret' }), mintTokens },
+        STS: {
+          ...stsBinding({
+            BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
+            BOT_TOKEN_MINT_SECRET: 'mint-secret',
+          }),
+          mintTokens,
+        },
       };
       const approved = frozenApproved ? frozen : changed;
       const observed: unknown[] = [];

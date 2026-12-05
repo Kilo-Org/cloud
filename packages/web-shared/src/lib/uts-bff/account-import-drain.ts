@@ -11,6 +11,7 @@ import {
   oldestUtsImportSeconds,
   pauseUtsImportDrain,
   releaseUtsImportDrain,
+  renewUtsImportDrain,
   settleUtsImport,
   type UtsImportClaim,
   type UtsImportConflict,
@@ -30,15 +31,20 @@ import {
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
 
-/** Rows one tick may claim. The 45 s deadline normally ends a tick first. */
-const MAX_BATCH = 10_000;
+/** Rows one tick may claim. The work-budget deadline normally ends a tick first. */
+const MAX_BATCH = 60_000;
 /**
  * Deliveries in flight together. UTS runs on Workers and serves small concurrent bursts; its
  * dedicated import store keeps this well under its PostgreSQL connection limit.
  */
-export const UTS_IMPORT_BATCH_CONCURRENCY = 32;
+export const UTS_IMPORT_BATCH_CONCURRENCY = 64;
 /** Snapshot reads in flight together, so a wave keeps the Web primary pool shallow. */
 const SNAPSHOT_CONCURRENCY = 2;
+/**
+ * Settlements in flight together. Each row keeps its own transaction and claim fence; four stays
+ * well below the Web primary pool cap of ten beside the wave's read and claim.
+ */
+const SETTLE_CONCURRENCY = 4;
 const MIN_RETRY_MS = 30_000;
 
 type Refusal = SourceRefusal | UtsImportConflict | 'deleted';
@@ -313,6 +319,9 @@ export async function drainUtsAccounts(
   if (leaseId !== null) {
     try {
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
+        // Renew before claiming, so a tick that outlives one lease window keeps its own rows. A
+        // renewal that no longer matches stops the tick instead of overlapping its successor.
+        if (!(await renewUtsImportDrain(leaseId))) break;
         const claims = await claimUtsImportBatch(
           leaseId,
           scope,
@@ -388,34 +397,38 @@ export async function drainUtsAccounts(
           }
         }
 
-        // Settle every independent row of the wave. One failed settlement must not strand the
-        // rows whose deliveries succeeded.
-        for (const [index, decision] of decisions.entries()) {
-          if (decision === null) continue;
-          const row = planned[index];
-          let status: UtsImportStatus | null;
-          try {
-            status = await settleUtsImport(
-              leaseId,
-              row.claim,
-              decision.settlement,
-              decision.pauseMs ?? 0
-            );
-          } catch (error) {
-            recordFailure(error);
-            continue;
-          }
-          if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
-          if (decision.senderFailure) counts.sender_failure_count++;
-          if (decision.throttle) counts.throttled_count++;
-          if (status !== null && decision.refusal)
-            refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
-          if (status === 'completed') counts.completed_count++;
-          if (status === 'conflict') counts.conflict_count++;
-          if (status === 'pending') {
-            if (decision.settlement.status === 'refused') counts.readmitted_count++;
-            else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
-          }
+        // Settle every independent row of the wave, four at a time. One failed settlement must not
+        // strand the rows whose deliveries succeeded.
+        for (let start = 0; start < decisions.length; start += SETTLE_CONCURRENCY) {
+          await Promise.allSettled(
+            decisions.slice(start, start + SETTLE_CONCURRENCY).map(async (decision, offset) => {
+              if (decision === null) return;
+              const row = planned[start + offset];
+              let status: UtsImportStatus | null;
+              try {
+                status = await settleUtsImport(
+                  leaseId,
+                  row.claim,
+                  decision.settlement,
+                  decision.pauseMs ?? 0
+                );
+              } catch (error) {
+                recordFailure(error);
+                return;
+              }
+              if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
+              if (decision.senderFailure) counts.sender_failure_count++;
+              if (decision.throttle) counts.throttled_count++;
+              if (status !== null && decision.refusal)
+                refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
+              if (status === 'completed') counts.completed_count++;
+              if (status === 'conflict') counts.conflict_count++;
+              if (status === 'pending') {
+                if (decision.settlement.status === 'refused') counts.readmitted_count++;
+                else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
+              }
+            })
+          );
         }
         const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);
         if (failed.first !== undefined) throw failed.first.error;

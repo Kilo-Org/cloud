@@ -1,5 +1,5 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
+import { createUtsAccountImportCron, WORK_BUDGET_MS } from '@/lib/uts-account-import-cron';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
@@ -12,8 +12,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
 }));
 
-it('limits the tick so a wave and its release finish before the next minute', () => {
-  expect(maxDuration).toBe(60);
+it('runs a four-minute budget inside a five-minute max duration', () => {
+  expect(WORK_BUDGET_MS).toBe(240_000);
+  expect(maxDuration).toBe(300);
 });
 
 const originalEnv = process.env;

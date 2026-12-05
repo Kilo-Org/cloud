@@ -42,8 +42,8 @@ describe('favicon routes', () => {
     expect(bytes[6]).toBe(32);
     expect(bytes[7]).toBe(32);
     expect(bytes.slice(22, 30)).toEqual(PNG_SIGNATURE);
-    // The PNG's IHDR follows its 8-byte signature: width and height, then bit depth and colour.
-    const ihdr = 30;
+    // The PNG's IHDR follows the 8-byte signature, its 4-byte length and its 4-byte type.
+    const ihdr = 38;
     const view = new DataView(new Uint8Array(bytes).buffer);
     expect(view.getUint32(ihdr, false)).toBe(32);
     expect(view.getUint32(ihdr + 4, false)).toBe(32);

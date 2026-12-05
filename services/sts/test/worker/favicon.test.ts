@@ -37,7 +37,7 @@ describe('favicon routes', () => {
     expect(bytes[7]).toBe(32);
     expect(bytes.slice(22, 30)).toEqual(PNG_SIGNATURE);
     const view = new DataView(new Uint8Array(bytes).buffer);
-    const ihdr = 30;
+    const ihdr = 38;
     expect(view.getUint32(ihdr, false)).toBe(32);
     expect(view.getUint32(ihdr + 4, false)).toBe(32);
     expect(bytes[ihdr + 8]).toBe(8);

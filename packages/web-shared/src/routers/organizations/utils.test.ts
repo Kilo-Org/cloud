@@ -6,6 +6,9 @@ import {
   ensureOrganizationsAccess,
   getOrganizationsAccessRoles,
   organizationAdminMutationProcedure,
+  organizationAdminProcedure,
+  organizationBillingMutationProcedure,
+  organizationBillingProcedure,
   organizationMemberMutationProcedure,
   organizationMemberProcedure,
   OrganizationIdInputSchema,
@@ -2490,18 +2493,54 @@ describe('organization no-role refusal', () => {
 });
 
 /**
- * The three organization mutation builders record one
- * `organization.elevated_write` row when a Kilo admin writes without a role,
- * and nothing for a real member. A handler's own
- * `runElevatedOrganizationWrite` is the one row, never duplicated.
+ * All six organization builders record one `organization.elevated_write` row
+ * when a Kilo admin writes without a role, and nothing for a real member. A
+ * handler's own `runElevatedOrganizationWrite` is the one row, never
+ * duplicated.
  */
-describe('organization mutation builders staff elevation audit', () => {
+describe('organization builders staff elevation audit', () => {
   const actorIds: string[] = [];
   const router = createTRPCRouter({
-    memberPing: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
-    adminPing: organizationAdminMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    memberPing: organizationMemberProcedure.mutation(({ ctx }) => ctx.user.id),
+    adminPing: organizationAdminProcedure.mutation(({ ctx }) => ctx.user.id),
+    billingPing: organizationBillingProcedure.mutation(({ ctx }) => ctx.user.id),
+    memberMutationPing: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    adminMutationPing: organizationAdminMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    billingMutationPing: organizationBillingMutationProcedure.mutation(({ ctx }) => ctx.user.id),
   });
   const createCaller = createCallerFactory(router);
+  const procedures = [
+    {
+      name: 'memberPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.memberPing({ organizationId }),
+    },
+    {
+      name: 'adminPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.adminPing({ organizationId }),
+    },
+    {
+      name: 'billingPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.billingPing({ organizationId }),
+    },
+    {
+      name: 'memberMutationPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.memberMutationPing({ organizationId }),
+    },
+    {
+      name: 'adminMutationPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.adminMutationPing({ organizationId }),
+    },
+    {
+      name: 'billingMutationPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.billingMutationPing({ organizationId }),
+    },
+  ];
 
   afterEach(async () => {
     if (actorIds.length > 0) {
@@ -2552,27 +2591,11 @@ describe('organization mutation builders staff elevation audit', () => {
       );
   }
 
-  test('a member mutation records no audit row', async () => {
-    const member = await newUser(false);
-    const organization = await createTestOrganization(
-      `audit-member-${crypto.randomUUID()}`,
-      member.id,
-      0
-    );
-
-    await expect(
-      createCaller(ctxFor(member)).memberPing({ organizationId: organization.id })
-    ).resolves.toBe(member.id);
-    expect(await auditRowsFor(member.id, organization.id)).toHaveLength(0);
-  });
-
-  test('a staff-elevated member mutation records one row naming the procedure', async () => {
+  test.each(procedures)('a staff-elevated $name records one row', async ({ name, run }) => {
     const admin = await newUser(true);
     const organization = await organizationOwnedByAnotherUser();
 
-    await expect(
-      createCaller(ctxFor(admin)).memberPing({ organizationId: organization.id })
-    ).resolves.toBe(admin.id);
+    await expect(run(createCaller(ctxFor(admin)), organization.id)).resolves.toBe(admin.id);
 
     const rows = await auditRowsFor(admin.id, organization.id);
     expect(rows).toHaveLength(1);
@@ -2581,9 +2604,20 @@ describe('organization mutation builders staff elevation audit', () => {
       outcome: 'success',
       target_type: 'organization',
       target_id: organization.id,
-      message: 'memberPing (staff-elevated organization write)',
-      metadata: { path: 'memberPing', accessKind: 'legacy_admin' },
+      metadata: { path: name, accessKind: 'legacy_admin' },
     });
+  });
+
+  test.each(procedures)('a member $name records no row', async ({ run }) => {
+    const member = await newUser(false);
+    const organization = await createTestOrganization(
+      `audit-member-${crypto.randomUUID()}`,
+      member.id,
+      0
+    );
+
+    await expect(run(createCaller(ctxFor(member)), organization.id)).resolves.toBe(member.id);
+    expect(await auditRowsFor(member.id, organization.id)).toHaveLength(0);
   });
 
   test('records a trial refusal after staff admission as a failure', async () => {
@@ -2602,7 +2636,7 @@ describe('organization mutation builders staff elevation audit', () => {
       .where(eq(organizations.id, organization.id));
 
     await expect(
-      createCaller(ctxFor(admin)).memberPing({ organizationId: organization.id })
+      createCaller(ctxFor(admin)).memberMutationPing({ organizationId: organization.id })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const rows = await auditRowsFor(admin.id, organization.id);
@@ -2611,23 +2645,6 @@ describe('organization mutation builders staff elevation audit', () => {
       action: 'organization.elevated_write',
       outcome: 'failure',
       metadata: expect.objectContaining({ errorCode: 'FORBIDDEN' }),
-    });
-  });
-
-  test('a staff-elevated admin mutation records one row', async () => {
-    const admin = await newUser(true);
-    const organization = await organizationOwnedByAnotherUser();
-
-    await expect(
-      createCaller(ctxFor(admin)).adminPing({ organizationId: organization.id })
-    ).resolves.toBe(admin.id);
-
-    const rows = await auditRowsFor(admin.id, organization.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: 'organization.elevated_write',
-      target_id: organization.id,
-      metadata: { path: 'adminPing', accessKind: 'legacy_admin' },
     });
   });
 

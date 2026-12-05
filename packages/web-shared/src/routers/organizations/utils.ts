@@ -913,23 +913,6 @@ function assertSignedOrganizationTarget(
   }
 }
 
-// The staff-elevation audit is marked on the middleware itself, so
-// `privileged-inventory.test.ts` can prove every mutation derived from a staff
-// organization builder still carries it. Both families are marked: the shared
-// read/write builders audit a mutation whose access is not a real membership,
-// and the mutation builders also cover the trial refusal.
-const staffElevationAuditedMiddlewares = new WeakSet<object>();
-
-function markStaffElevationAudit(builder: { _def: { middlewares: readonly unknown[] } }): void {
-  const middleware = builder._def.middlewares.at(-1);
-  if (typeof middleware === 'function') staffElevationAuditedMiddlewares.add(middleware);
-}
-
-/** Whether a middleware is one of the central staff-elevation audit wrappers. */
-export function carriesStaffElevationAudit(middleware: unknown): boolean {
-  return typeof middleware === 'function' && staffElevationAuditedMiddlewares.has(middleware);
-}
-
 export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, type, path }) => {
@@ -937,14 +920,15 @@ export const organizationMemberProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
     });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (type === 'mutation' && organizationAccess.kind !== 'member') {
       return runOrganizationMutationAudit(
         ctx,
         { organizationId: input.organizationId, path, access: organizationAccess },
-        () => next({ ctx: { organizationAccess } })
+        () => next({ ctx: nextCtx })
       );
     }
-    return next({ ctx: { organizationAccess } });
+    return next({ ctx: nextCtx });
   });
 
 // Member procedure that also enforces trial/subscription status on mutations
@@ -953,16 +937,17 @@ export const organizationMemberMutationProcedure = baseProcedure
   .use(async ({ ctx, next, input, path }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (organizationAccess.kind === 'member') {
       await requireActiveSubscriptionOrTrial(input.organizationId);
-      return next({ ctx: { organizationAccess } });
+      return next({ ctx: nextCtx });
     }
     return runOrganizationMutationAudit(
       ctx,
       { organizationId: input.organizationId, path, access: organizationAccess },
       async () => {
         await requireActiveSubscriptionOrTrial(input.organizationId);
-        return next({ ctx: { organizationAccess } });
+        return next({ ctx: nextCtx });
       }
     );
   });
@@ -974,14 +959,15 @@ export const organizationAdminProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (type === 'mutation' && organizationAccess.kind !== 'member') {
       return runOrganizationMutationAudit(
         ctx,
         { organizationId: input.organizationId, path, access: organizationAccess },
-        () => next({ ctx: { organizationAccess } })
+        () => next({ ctx: nextCtx })
       );
     }
-    return next({ ctx: { organizationAccess } });
+    return next({ ctx: nextCtx });
   });
 
 // Owner/admin procedure that also enforces trial/subscription status on mutations
@@ -991,16 +977,17 @@ export const organizationAdminMutationProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (organizationAccess.kind === 'member') {
       await requireActiveSubscriptionOrTrial(input.organizationId);
-      return next({ ctx: { organizationAccess } });
+      return next({ ctx: nextCtx });
     }
     return runOrganizationMutationAudit(
       ctx,
       { organizationId: input.organizationId, path, access: organizationAccess },
       async () => {
         await requireActiveSubscriptionOrTrial(input.organizationId);
-        return next({ ctx: { organizationAccess } });
+        return next({ ctx: nextCtx });
       }
     );
   });
@@ -1012,14 +999,15 @@ export const organizationBillingProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (type === 'mutation' && organizationAccess.kind !== 'member') {
       return runOrganizationMutationAudit(
         ctx,
         { organizationId: input.organizationId, path, access: organizationAccess },
-        () => next({ ctx: { organizationAccess } })
+        () => next({ ctx: nextCtx })
       );
     }
-    return next({ ctx: { organizationAccess } });
+    return next({ ctx: nextCtx });
   });
 
 // Owner or billing_manager procedure that also enforces trial/subscription status on mutations
@@ -1029,26 +1017,20 @@ export const organizationBillingMutationProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (organizationAccess.kind === 'member') {
       await requireActiveSubscriptionOrTrial(input.organizationId);
-      return next({ ctx: { organizationAccess } });
+      return next({ ctx: nextCtx });
     }
     return runOrganizationMutationAudit(
       ctx,
       { organizationId: input.organizationId, path, access: organizationAccess },
       async () => {
         await requireActiveSubscriptionOrTrial(input.organizationId);
-        return next({ ctx: { organizationAccess } });
+        return next({ ctx: nextCtx });
       }
     );
   });
-
-markStaffElevationAudit(organizationMemberProcedure);
-markStaffElevationAudit(organizationAdminProcedure);
-markStaffElevationAudit(organizationBillingProcedure);
-markStaffElevationAudit(organizationMemberMutationProcedure);
-markStaffElevationAudit(organizationAdminMutationProcedure);
-markStaffElevationAudit(organizationBillingMutationProcedure);
 
 // Membership-only procedures for payment, credential, and OAuth surfaces on the
 // support never-list (SUPPORT_NEVER_KEYS): only a real direct or inherited

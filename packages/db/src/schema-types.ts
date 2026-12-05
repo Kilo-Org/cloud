@@ -1177,6 +1177,7 @@ export const AdminActionAuditAction = z.enum([
   'code_index.delete',
   'code_index.delete_before_date',
   'organization.elevated_write',
+  'organization.owner_authority.elevate',
   'github_app.pending_installation.cancel',
   'kiloclaw.cli_run.output.view',
   'kiloclaw.file_tree.view',

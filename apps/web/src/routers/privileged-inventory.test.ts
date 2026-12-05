@@ -39,7 +39,6 @@ import {
   SUPPORT_WRITE_ALLOWLIST,
 } from '@kilocode/web-shared/lib/admin/support-access';
 import {
-  carriesStaffElevationAudit,
   organizationAdminMutationProcedure,
   organizationAdminProcedure,
   organizationBillingMemberMutationProcedure,
@@ -1023,9 +1022,10 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
     ).toEqual([]);
   });
 
-  test('every staff-reachable organization mutation carries the staff-elevation audit', () => {
-    // Identified by the guard that admits staff, not by the audit marker, so
-    // moving a mutation onto an unaudited builder fails here.
+  test('every staff-reachable organization mutation is audited by its builder', () => {
+    // Identified by the guard that admits staff, not by a marker on the
+    // builder, and checked against the guard's own body, so removing the audit
+    // call from any builder fails here.
     const staffGuards = new Set(
       [
         organizationMemberProcedure,
@@ -1041,14 +1041,18 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         procedure.type === 'mutation' &&
         (procedure.def?._def?.middlewares ?? []).some(middleware => staffGuards.has(middleware))
     );
-    const uncovered = candidates
-      .filter(
-        procedure => !(procedure.def?._def?.middlewares ?? []).some(carriesStaffElevationAudit)
-      )
-      .map(procedure => procedure.path);
+    const unaudited = candidates.flatMap(procedure => {
+      const middlewares = procedure.def?._def?.middlewares ?? [];
+      const guard = middlewares.find(middleware => staffGuards.has(middleware));
+      if (!guard) return [`${procedure.path}: no staff-reaching guard`];
+      if (!String(guard).includes('runOrganizationMutationAudit')) {
+        return [`${procedure.path}: guard does not call runOrganizationMutationAudit`];
+      }
+      return [];
+    });
 
     expect(candidates.length).toBeGreaterThan(0);
-    expect(uncovered).toEqual([]);
+    expect(unaudited).toEqual([]);
   });
 
   test('the sensitive staff writes outside the organization builders record their own rows', () => {

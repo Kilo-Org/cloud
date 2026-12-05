@@ -41,7 +41,11 @@ import {
   resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import { runElevatedOrganizationWrite } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   getGitHubAppCredentials,
@@ -700,17 +704,23 @@ export const githubAppsRouter = createTRPCRouter({
       // row. Every ordinary caller runs the unchanged service call.
       let result: { success: boolean };
       if (organizationId !== undefined && (!ordinaryCanCancel || access?.kind !== 'member')) {
-        result = await runElevatedOrganizationWrite(
-          ctx,
-          {
-            organizationId,
-            requiredRoles: ORGANIZATION_MANAGE_ROLES,
-            action: 'github_app.pending_installation.cancel',
-            message: "Cancelled another requester's pending GitHub App installation",
-            metadata: { integrationId: input.integrationId },
-          },
-          () => githubAppsService.cancelPendingInstallation(owner, input.integrationId)
-        );
+        const entry = {
+          action: 'github_app.pending_installation.cancel' as const,
+          target: organizationActionTarget(organizationId),
+          message: "Cancelled another requester's pending GitHub App installation",
+          metadata: { integrationId: input.integrationId },
+        };
+        try {
+          result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+          await recordAdminAction(ctx, entry);
+        } catch (error) {
+          await recordAdminAction(ctx, {
+            ...entry,
+            outcome: 'failure',
+            errorCode: adminAuditErrorCode(error),
+          });
+          throw error;
+        }
       } else {
         result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
       }

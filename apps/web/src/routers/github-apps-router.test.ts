@@ -1216,6 +1216,24 @@ describe('githubAppsRouter organization pending installation cancel', () => {
     expect(await auditRows()).toHaveLength(1);
   });
 
+  it('records a failed staff cancellation as a failure row and rethrows', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockRequireOrganizationStaffAuthority.mockResolvedValue({});
+    mockCancelPendingInstallation.mockRejectedValue(new Error('github down'));
+    const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).rejects.toThrow('github down');
+
+    const rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      outcome: 'failure',
+      metadata: { integrationId, errorCode: 'Error' },
+    });
+  });
+
   it('cancels nothing when the staff grant is refused', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('member');
     mockRequireOrganizationStaffAuthority.mockRejectedValue(

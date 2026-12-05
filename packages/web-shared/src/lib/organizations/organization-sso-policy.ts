@@ -123,18 +123,9 @@ async function resolveAuthorityForNormalizedDomain(
   domain: string,
   dbOrTx: DrizzleConnection
 ): Promise<SsoDomainAuthority> {
-  const match = decideDomainAuthority(await loadLiveDomainAuthorities([domain], dbOrTx));
-
-  switch (match.status) {
-    case 'unmatched':
-      return { status: 'not_required', domain };
-    case 'ambiguous':
-      return { status: 'misconfigured', domain, reason: 'ambiguous_domain' };
-    case 'conflicting_child_policy':
-      return { status: 'misconfigured', domain, reason: 'conflicting_child_policy' };
-    case 'authoritative':
-      return { status: 'required', domain, sourceOrganizationId: match.sourceOrganizationId };
-  }
+  const authority = (await resolveSsoAuthoritiesForDomains([domain], dbOrTx)).get(domain);
+  if (authority === undefined) throw new Error('Missing SSO domain authority');
+  return authority;
 }
 
 export async function resolveSsoAuthorityForDomain(
@@ -151,6 +142,63 @@ export async function resolveSsoAuthorityForDomain(
   }
 
   return resolveAuthorityForNormalizedDomain(normalizedDomain, tx ?? db);
+}
+
+/**
+ * The domain-authority decision for several domains from one read of the claiming organizations.
+ * Domains that normalize to the same value share one decision, and a domain that cannot normalize
+ * answers `invalid_domain` exactly as the single-domain reader does. Every input domain is a key
+ * of the returned map.
+ */
+export async function resolveSsoAuthoritiesForDomains(
+  domains: readonly string[],
+  dbOrTx: DrizzleConnection
+): Promise<Map<string, SsoDomainAuthority>> {
+  const authorities = new Map<string, SsoDomainAuthority>();
+  const rawByNormalized = new Map<string, string[]>();
+  for (const domain of domains) {
+    const normalized = normalizeSsoDomain(domain);
+    if (!normalized) {
+      authorities.set(domain, {
+        status: 'misconfigured',
+        domain: domain.trim().toLowerCase(),
+        reason: 'invalid_domain',
+      });
+      continue;
+    }
+    const raws = rawByNormalized.get(normalized) ?? [];
+    raws.push(domain);
+    rawByNormalized.set(normalized, raws);
+  }
+  if (rawByNormalized.size === 0) return authorities;
+
+  const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
+  const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
+  for (const row of rows) {
+    if (!row.ssoDomain) continue;
+    const normalized = normalizeSsoDomain(row.ssoDomain);
+    if (!normalized) continue;
+    const matches = matchesByDomain.get(normalized) ?? [];
+    matches.push(row);
+    matchesByDomain.set(normalized, matches);
+  }
+  for (const [normalized, raws] of rawByNormalized) {
+    const match = decideDomainAuthority(matchesByDomain.get(normalized) ?? []);
+    const authority: SsoDomainAuthority =
+      match.status === 'unmatched'
+        ? { status: 'not_required', domain: normalized }
+        : match.status === 'ambiguous'
+          ? { status: 'misconfigured', domain: normalized, reason: 'ambiguous_domain' }
+          : match.status === 'conflicting_child_policy'
+            ? { status: 'misconfigured', domain: normalized, reason: 'conflicting_child_policy' }
+            : {
+                status: 'required',
+                domain: normalized,
+                sourceOrganizationId: match.sourceOrganizationId,
+              };
+    for (const raw of raws) authorities.set(raw, authority);
+  }
+  return authorities;
 }
 
 /** An organization row together with its parent, as the policy decision reads them. */

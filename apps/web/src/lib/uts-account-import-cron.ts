@@ -44,7 +44,10 @@ export function createUtsAccountImportCron({
       backfill_mode: scan?.mode ?? 'off',
       drain_enabled: drain !== null,
     };
-    const deadline = AbortSignal.timeout(45_000);
+    // A tick ends well inside the one-minute schedule and the 75 s drain lease, so the next tick
+    // never finds its predecessor's lock. The route's 120 s limit leaves room for a cold start and
+    // the final wave's settlements after this deadline.
+    const deadline = AbortSignal.timeout(50_000);
     try {
       if (scan !== null) {
         const page = await scanUtsAccountPages(scan, AbortSignal.timeout(20_000));

@@ -280,31 +280,54 @@ function afterMs(ms: number) {
   return sql`${clock} + (${ms} * interval '1 millisecond')`;
 }
 
-export async function settleUtsImport(
-  leaseId: string,
-  claim: UtsImportClaim,
-  settlement: UtsImportSettlement,
-  cooldownMs: number
-): Promise<UtsImportStatus | null> {
-  return db.transaction(async tx => {
-    const claimFence = and(
-      eq(outbox.subject_key, claim.subjectKey),
-      eq(outbox.claim_id, claim.claimId),
-      eq(outbox.attempts, claim.attempts)
-    );
-    const { rowCount } = await tx
-      .update(drainState)
-      .set({
-        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-      })
-      // A receiver pause belongs to the current lease, even if deletion cleared its row claim.
-      .where(leaseFence(leaseId));
-    if (rowCount !== 1) return null;
+export type UtsImportSettlementEntry = {
+  claim: UtsImportClaim;
+  settlement: UtsImportSettlement;
+  cooldownMs: number;
+};
 
-    const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
-    const readmit =
-      settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
-    const [settled] = await tx
+export type UtsImportSettlementOutcome =
+  | { status: 'applied'; value: UtsImportStatus }
+  | { status: 'skipped' }
+  | { status: 'failed'; error: unknown };
+
+/**
+ * Settle the rows of one wave.
+ *
+ * The wave's longest cooldown is written once, fenced on the lease, before any row; a lost lease
+ * leaves every row unsettled, exactly as the per-row fence did. Each row then settles in its own
+ * statement, so a failed row keeps only its own claim and the rest of the wave still settles.
+ */
+export async function settleUtsImports(
+  leaseId: string,
+  entries: readonly UtsImportSettlementEntry[]
+): Promise<UtsImportSettlementOutcome[]> {
+  if (entries.length === 0) return [];
+  const cooldownMs = Math.max(0, ...entries.map(entry => entry.cooldownMs));
+  const { rowCount } = await db
+    .update(drainState)
+    .set({
+      next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+    })
+    .where(leaseFence(leaseId));
+  if (rowCount !== 1) return entries.map((): UtsImportSettlementOutcome => ({ status: 'skipped' }));
+  return Promise.all(entries.map(entry => settleOneUtsImport(entry)));
+}
+
+async function settleOneUtsImport({
+  claim,
+  settlement,
+}: UtsImportSettlementEntry): Promise<UtsImportSettlementOutcome> {
+  const claimFence = and(
+    eq(outbox.subject_key, claim.subjectKey),
+    eq(outbox.claim_id, claim.claimId),
+    eq(outbox.attempts, claim.attempts)
+  );
+  const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
+  const readmit =
+    settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
+  try {
+    const [settled] = await db
       .update(outbox)
       .set({
         status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
@@ -328,6 +351,22 @@ export async function settleUtsImport(
       })
       .where(claimFence)
       .returning({ status: outbox.status });
-    return settled?.status ?? null;
-  });
+    return settled === undefined
+      ? { status: 'skipped' }
+      : { status: 'applied', value: settled.status };
+  } catch (error) {
+    return { status: 'failed', error };
+  }
+}
+
+export async function settleUtsImport(
+  leaseId: string,
+  claim: UtsImportClaim,
+  settlement: UtsImportSettlement,
+  cooldownMs: number
+): Promise<UtsImportStatus | null> {
+  const [outcome] = await settleUtsImports(leaseId, [{ claim, settlement, cooldownMs }]);
+  if (outcome === undefined) throw new Error('Missing UTS import settlement');
+  if (outcome.status === 'failed') throw outcome.error;
+  return outcome.status === 'applied' ? outcome.value : null;
 }

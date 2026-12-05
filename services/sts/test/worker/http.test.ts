@@ -198,7 +198,14 @@ describe('worker-binding entry', () => {
     });
 
     const pending: Promise<unknown>[] = [];
-    const result = await serveWorkerCall(env, config, 'o11y', {}, promise => pending.push(promise));
+    const result = await serveWorkerCall(
+      env,
+      config,
+      'o11y',
+      {},
+      promise => pending.push(promise),
+      'worker_rpc'
+    );
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.workload).toBe('o11y');
     expect(result.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'ae-token', version: 7 });
@@ -208,7 +215,14 @@ describe('worker-binding entry', () => {
   it('denies a caller with no policy and records the denial for the audit stream', async () => {
     const pending: Promise<unknown>[] = [];
     expect(
-      await serveWorkerCall(env, config, 'unknown-worker', {}, promise => pending.push(promise))
+      await serveWorkerCall(
+        env,
+        config,
+        'unknown-worker',
+        {},
+        promise => pending.push(promise),
+        'worker_rpc'
+      )
     ).toEqual({ status: 'denied', reason: 'unknown_workload' });
     await Promise.all(pending);
     expect(await pendingDenials()).toEqual([
@@ -217,7 +231,14 @@ describe('worker-binding entry', () => {
 
     // Repeats in the same minute are counted in the isolate and cost no denial-object hop.
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      await serveWorkerCall(env, config, 'unknown-worker', {}, promise => pending.push(promise));
+      await serveWorkerCall(
+        env,
+        config,
+        'unknown-worker',
+        {},
+        promise => pending.push(promise),
+        'worker_rpc'
+      );
     }
     expect(pending).toHaveLength(1);
   });
@@ -260,7 +281,9 @@ describe('HTTP denials', () => {
 
   it('logs an empty bearer on a CI route with its stage, outcome and issuer', async () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, { method: 'POST' });
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+    });
     expect(response.status).toBe(401);
     expect(warnings).toHaveBeenCalledWith(
       'sts: github app token request refused: no bearer token',

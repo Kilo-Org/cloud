@@ -656,7 +656,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     });
   });
 
-  it('retries a transient connection failure before answering 503, and the failed tries cost no lease budget', async () => {
+  it('retries a transient connection failure before answering 503', async () => {
     const claims = makeClaims({ run_id: '779001' });
     fakePg.createResult = {
       status: 'unavailable',

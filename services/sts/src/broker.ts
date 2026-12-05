@@ -61,6 +61,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       props.data.caller,
       request,
       promise => this.ctx.waitUntil(promise),
+      'worker_rpc',
       (this.constructor as typeof SecretsBroker).mintAuthority.policies
     );
   }
@@ -195,13 +196,17 @@ function workerRefusal(
   return policy.identity.kind === 'worker-binding' ? null : 'identity_rejected';
 }
 
-/** Refuses a caller without a worker-binding policy here, and audits the refusal. */
+/**
+ * Refuses a caller without a worker-binding policy here, and audits the refusal. `channel` is how
+ * the call reached STS: a Worker binding, or the local probe's HTTP route through this helper.
+ */
 export async function serveWorkerCall(
   env: Env,
   config: StsConfig,
   caller: string,
   request: BundleRequest,
   waitUntil: WaitUntil,
+  channel: BundleChannel,
   policies = policyIndex
 ): Promise<BundleResult> {
   const reason = workerRefusal(policies, config, caller);
@@ -215,7 +220,7 @@ export async function serveWorkerCall(
     if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
-  return await serveBundle(env, config, caller, request, { channel: 'worker_rpc' });
+  return await serveBundle(env, config, caller, request, { channel });
 }
 
 /**

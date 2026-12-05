@@ -17,7 +17,7 @@ import {
   type TokenKeySetRead,
 } from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
-import { handleRequest, keySetCacheKey } from '../../src/http';
+import { handleRequest } from '../../src/http';
 import type { KeyRing, TokenJwk } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';
@@ -157,54 +157,6 @@ describe('token key-set object', () => {
     expect(stored?.keys.length).toBeGreaterThan(0);
     for (const key of stored?.keys ?? []) expect(Object.keys(key).sort()).toEqual(PUBLIC_FIELDS);
     expect(JSON.stringify(stored)).not.toMatch(/"d"|pkcs8/);
-  });
-
-  it('serves one colo edge copy of the key set per revoked list and minute, always no-store', async () => {
-    const now = Date.now();
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(now);
-    try {
-      const list = [unusedKid()];
-      const listConfig = { ...config, revokedTokenKids: list };
-      const cacheKey = keySetCacheKey(listConfig);
-      expect(await caches.default.match(cacheKey)).toBeUndefined();
-
-      const first = await served(list);
-      expect(first.status).toBe(200);
-      expect(first.cacheControl).toBe('no-store');
-      expect(first.keys).toHaveLength(TOKEN_SIGNER_SHARDS);
-
-      const stored = await caches.default.match(cacheKey);
-      expect(stored?.headers.get('cache-control')).toBe('max-age=60');
-      expect(await stored?.json()).toEqual({ keys: first.keys });
-
-      // The route answers from that copy: what this test puts there wins over every other source.
-      const sentinel: TokenJwk = {
-        kty: 'OKP',
-        crv: 'Ed25519',
-        x: 'edge-copy-sentinel',
-        kid: 'edge-copy-kid',
-        alg: 'EdDSA',
-        use: 'sig',
-      };
-      await caches.default.put(
-        cacheKey,
-        new Response(JSON.stringify({ keys: [sentinel] }), {
-          headers: { 'cache-control': 'max-age=60' },
-        })
-      );
-      const cached = await served(list);
-      expect(cached.keys).toEqual([sentinel]);
-      expect(cached.cacheControl).toBe('no-store');
-
-      // An emergency removal changes the list, so the copy built under the old one never answers it.
-      const next = await served([...list, sentinel.kid]);
-      expect(next.status).toBe(200);
-      expect(next.keys).toHaveLength(TOKEN_SIGNER_SHARDS);
-      expect(kids(next.keys)).not.toContain(sentinel.kid);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('copies only public fields from a shard answer', async () => {

@@ -119,7 +119,7 @@ describe('SecretsBroker', () => {
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
   });
 
-  it('logs the channel, elapsed time and one bounded error line when the bundle object call fails', async () => {
+  it('logs the hop channel, elapsed time and one bounded error line', async () => {
     standInBundleObject(() => {
       throw Object.assign(new Error('rpc failed\n with internal detail'), { name: 'RpcError' });
     });

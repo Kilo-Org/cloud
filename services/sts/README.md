@@ -196,11 +196,8 @@ call should the alarm be late:
 Each change appends one `ai.kilo.sts.token_key.rotated` event (`change`: `created`, `published`,
 `activated`, `removed`). `GET /.well-known/jwks.json` serves the next, current and retired keys
 with `Cache-Control: no-store`: removing a kid from this set is the only recall of an STS token
-(design 6.1), so no client or proxy holds it or serves it stale while STS answers 503; a verifier
-keeps its own copy for 5 minutes and never serves it longer. STS keeps one copy of its own at each
-colo's edge, keyed by the `TOKEN_SIGNING_KIDS_REVOKED` list and the minute, so many isolates share
-one key-set read and the answer is at most a minute older than the key-set object's document. An
-emergency removal changes the list, so it never reads a copy built under the older one.
+(design 6.1), so no HTTP cache may hold it or serve it stale while STS answers 503; a verifier
+keeps its own copy for 5 minutes and never serves it longer.
 
 The set is one document per `TOKEN_SIGNING_KIDS_REVOKED` list, held by the environment's
 `TokenKeySetDO` (`eu` jurisdiction in production and staging), so a cold isolate reads it with one
@@ -229,10 +226,10 @@ together with the list it was read under, until 5 minutes after the shard reads 
 document, not after its own call, so the object's document and the isolate copy together are
 never older than 5 minutes. Requests of one isolate that find the copy stale at the same moment
 each make the object call, because no promise is shared across requests. So a scheduled removal
-(a retired key leaving its ring) reaches verifiers up to 11 minutes later: up to 5 minutes from the
-shard read in the object's document and an isolate copy, up to 1 minute from the edge copy, then
-up to 5 in the verifier's. An emergency removal is filtered from every answer, so it reaches them
-within 5 minutes (see the runbook below for the rollout of the list itself).
+(a retired key leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes from the
+shard read in the object's document and an isolate copy, then up to 5 in the verifier's. An
+emergency removal is filtered from every answer, so it reaches them within 5 minutes (see the
+runbook below for the rollout of the list itself).
 
 ### Cost per request
 
@@ -2430,9 +2427,9 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 - **Scripts.** Every script whose `modified_on` falls inside a closed window, and not inside a
   window checked before (that check already compared it), is compared with the `intendedScripts`
   of every token live at that moment. A script none of them names gets one
-  `deploy_token.unexpected_script` row. A production check never considers a script whose name
-  ends in `-staging`: staging deploys share the account (above), and no production token can
-  intend one of their Workers.
+  `deploy_token.unexpected_script` row, labelled `scriptEnvironment` (`staging` when its name ends
+  in `-staging`, otherwise `production`): staging deploys share the account (above), so no row is
+  dropped and a production deploy's review filters out the staging rows it cannot intend.
 - **Routes.** A route list carries no modification time, so STS keeps each zone's list from its
   previous check and compares: a route added or changed since then (its pattern or its Worker)
   gets one `deploy_token.unexpected_route` row (with the previous Worker) unless a token with that
@@ -2503,10 +2500,10 @@ channel, `provider: cloudflare`, `permissionSet`, `tokenId`, `tokenName`, `ttlSe
 `grant_mismatch` or `audit_failed`; `result`: `deleted`, `gone` or `delete_failed`, with outcome
 `failure`); `ai.kilo.sts.deploy_token.reaped` (`source: ledger` with the workload and run, or
 `source: sweep` with the token's name; `result` as above); and
-`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `modifiedAt`, and the `tokenIds`,
-`workloads`, `runIds` and `intendedScripts` of the tokens live then, `unexpectedInCheck`; outcome
-`failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`, `routeId`, `pattern`, `script`,
-`previousScript`, `firstListOfZone`, and the tokens as above); and
+`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `scriptEnvironment`, `modifiedAt`, and the
+`tokenIds`, `workloads`, `runIds` and `intendedScripts` of the tokens live then,
+`unexpectedInCheck`; outcome `failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`,
+`routeId`, `pattern`, `script`, `previousScript`, `firstListOfZone`, and the tokens as above); and
 `ai.kilo.sts.deploy_token.script_check_failed` (the token, its workload and run, `attempts`, the
 last `reason`). Refusals go through the denial object as `ai.kilo.sts.deploy_token.denied` with
 their reason, the token id for a revoke, and the caller's stable claims.

@@ -422,12 +422,12 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const validUntil = new Date(expiresAt);
 
     const { outcome: created, retried } = await this.#withConnectionRetry(
-      () =>
-        DbMigrationLeaseDO.postgresClient.createLease(resolved.connection, {
-          roleName,
-          passwordVerifier: verifier,
-          validUntil,
-        }),
+      timeoutMs =>
+        DbMigrationLeaseDO.postgresClient.createLease(
+          resolved.connection,
+          { roleName, passwordVerifier: verifier, validUntil },
+          timeoutMs
+        ),
       deadline
     );
 
@@ -593,8 +593,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (resolved.status !== 'ok') {
       return await this.#recordDropFailure(row, caller, cause, now, resolved.detail);
     }
-    const { outcome: dropped } = await this.#withConnectionRetry(() =>
-      DbMigrationLeaseDO.postgresClient.dropLease(resolved.connection, row.roleName)
+    const { outcome: dropped } = await this.#withConnectionRetry(timeoutMs =>
+      DbMigrationLeaseDO.postgresClient.dropLease(resolved.connection, row.roleName, timeoutMs)
     );
     if (dropped.status === 'dropped' || dropped.status === 'gone') {
       this.#db
@@ -680,15 +680,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
   /**
    * One Postgres call, with a quick retry after each transient connection failure (SQLSTATE
-   * 08006); the server often answers the next one. Any other outcome comes back at once, and no
-   * retry starts when it would pass `deadline`. `retried` tells the caller a create may have
+   * 08006); the server often answers the next one. Any other outcome comes back at once. With a
+   * `deadline`, no retry starts (or finishes its wait) past it, and each call gets only the
+   * remaining budget for its connect and queries. `retried` tells the caller a create may have
    * committed before the failure answered, so a role may exist even though no call said `ok`.
    */
   async #withConnectionRetry<T extends { status: string; sqlState?: string }>(
-    call: () => Promise<T>,
+    call: (timeoutMs?: number) => Promise<T>,
     deadline?: number
   ): Promise<{ outcome: T; retried: boolean }> {
-    let outcome = await call();
+    const remaining = () =>
+      deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
+    let outcome = await call(remaining());
     let retried = false;
     for (const delayMs of PG_QUICK_RETRY_DELAYS_MS) {
       if (outcome.status !== 'unavailable' || outcome.sqlState !== TRANSIENT_CONNECTION_SQLSTATE) {
@@ -696,7 +699,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       }
       if (deadline !== undefined && Date.now() + delayMs >= deadline) break;
       await sleep(delayMs);
-      outcome = await call();
+      // The wait may have used the rest of the budget: no call may start past the deadline.
+      if (deadline !== undefined && Date.now() >= deadline) break;
+      outcome = await call(remaining());
       retried = true;
     }
     return { outcome, retried };

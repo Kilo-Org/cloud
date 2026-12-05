@@ -95,16 +95,10 @@ export function mintingLogin(config: StsConfig): {
 const HOUR_MS = 60 * 60 * 1000;
 
 /**
- * A staging Worker's name ends in this, and it shares the production Cloudflare account: a
- * production deploy never names one, and a staging deploy changes it outside every production
- * token's window. The window check must not report it as unexpected there.
+ * A staging Worker's name ends in this and it shares the account with production, so the window
+ * check labels its rows `scriptEnvironment: 'staging'`; every script is still audited.
  */
 const STAGING_SCRIPT_SUFFIX = '-staging';
-
-/** Whether the window check of `environment` considers a Worker script named `name`. */
-export function auditedInEnvironment(environment: StsConfig['environment'], name: string): boolean {
-  return environment !== 'production' || !name.endsWith(STAGING_SCRIPT_SUFFIX);
-}
 
 const CallerSchema = z.strictObject({
   workload: WorkloadNameSchema,
@@ -1467,7 +1461,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     // A change inside a window checked before was compared then, against every token live then.
     const checked = windows.filter(window => window.row.windowCheck === 'checked');
     const unexpected = scripts
-      .filter(script => auditedInEnvironment(this.#config.environment, script.name))
       .filter(
         script =>
           batch.some(window => inside(window, script.modifiedAt)) &&
@@ -1491,6 +1484,11 @@ export class DeployTokenDO extends DurableObject<Env> {
         deployTokenUnexpectedScriptEvent({
           environment: this.#config.environment,
           script: script.name,
+          // A staging Worker shares the account: label it so a production deploy can filter it
+          // out of its own review without dropping it from the audit trail.
+          scriptEnvironment: script.name.endsWith(STAGING_SCRIPT_SUFFIX)
+            ? 'staging'
+            : 'production',
           modifiedAt: script.modifiedAt,
           ...liveTokens(live),
           unexpectedInCheck: unexpected.length,

@@ -40,7 +40,6 @@ import {
 } from '../../src/constants';
 import {
   DeployTokenDO,
-  auditedInEnvironment,
   deployTokenPolicies,
   returnedGrantProblem,
   type DeployTokenRevokeOutcome,
@@ -1957,6 +1956,7 @@ describe('window check', () => {
         environment: 'staging',
         provider: 'cloudflare',
         script: 'evil-worker',
+        scriptEnvironment: 'production',
         modifiedAt: expect.any(String),
         tokenIds: [token.tokenId],
         workloads: ['ci-deploy-bouncer'],
@@ -2261,7 +2261,7 @@ describe('window check', () => {
     expect(cloudflare.scriptLists()).toHaveLength(3);
   });
 
-  it('names the refused zone in a failed route list, so the 403 points at the zone to grant', async () => {
+  it('names the refused zone in a failed route list', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const token = issued((await mint()).result);
@@ -2279,26 +2279,29 @@ describe('window check', () => {
     ]);
   });
 
-  it('keeps a staging Worker out of a production window check, and in a staging one', async () => {
-    // A staging Worker shares the production account, so a production check must not call it
-    // unexpected; a staging environment still reports every change in its own account.
-    expect(auditedInEnvironment('production', 'notifications-staging')).toBe(false);
-    expect(auditedInEnvironment('production', 'notifications')).toBe(true);
-    expect(auditedInEnvironment('staging', 'notifications-staging')).toBe(true);
-
-    // This test environment is staging: the same Worker is still audited here.
+  it('audits a staging Worker and labels its rows', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const token = issued((await mint()).result);
     expect((await revoke(token.tokenId)).status).toBe(200);
-    cloudflare.scripts.push({
-      id: 'notifications-staging',
-      modified_on: cloudflareIso(Date.now()),
-    });
+    const modifiedAt = Date.now();
+    cloudflare.scripts.push(
+      { id: 'notifications-staging', modified_on: cloudflareIso(modifiedAt) },
+      { id: 'notifications', modified_on: cloudflareIso(modifiedAt) }
+    );
     advanceClock(3 * 60_000);
     await alarmNow();
-    const flagged = await deployTokenEvents('unexpected_script');
-    expect(flagged.map(event => event.data.attributes.script)).toEqual(['notifications-staging']);
+    // A staging Worker shares the account, so it is still audited: only its label separates it.
+    const flagged = (await deployTokenEvents('unexpected_script'))
+      .map(event => ({
+        script: event.data.attributes.script,
+        scriptEnvironment: event.data.attributes.scriptEnvironment,
+      }))
+      .sort((left, right) => left.script.localeCompare(right.script));
+    expect(flagged).toEqual([
+      { script: 'notifications', scriptEnvironment: 'production' },
+      { script: 'notifications-staging', scriptEnvironment: 'staging' },
+    ]);
   });
 });
 

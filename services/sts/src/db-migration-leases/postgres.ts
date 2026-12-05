@@ -85,11 +85,20 @@ export type DropLeaseOutcome =
       errno?: string;
     };
 export interface DbMigrationPostgresClient {
+  /**
+   * `timeoutMs` bounds the connect and each query; the implementation never exceeds its step
+   * timeout.
+   */
   createLease(
     connection: DbMigrationIssuerConnection,
-    params: { roleName: string; passwordVerifier: string; validUntil: Date }
+    params: { roleName: string; passwordVerifier: string; validUntil: Date },
+    timeoutMs?: number
   ): Promise<CreateLeaseOutcome>;
-  dropLease(connection: DbMigrationIssuerConnection, roleName: string): Promise<DropLeaseOutcome>;
+  dropLease(
+    connection: DbMigrationIssuerConnection,
+    roleName: string,
+    timeoutMs?: number
+  ): Promise<DropLeaseOutcome>;
 }
 
 const AUTH_SQLSTATE = /^(28P01|28000)$/;
@@ -199,17 +208,28 @@ export function buildMigrationConnectionUrl(
   return `postgresql://${encodeURIComponent(roleName)}:${encodeURIComponent(password)}@${formattedHost}:${port}/${encodeURIComponent(database)}?sslmode=${target.sslMode}`;
 }
 
-async function openClient(connection: DbMigrationIssuerConnection): Promise<pg.Client> {
+/**
+ * `timeoutMs` lowers the connect and query timeouts for one call (a retry near its deadline); it
+ * never raises them past `DB_MIGRATION_LEASE_STEP_TIMEOUT_MS`.
+ */
+async function openClient(
+  connection: DbMigrationIssuerConnection,
+  timeoutMs?: number
+): Promise<pg.Client> {
   // Dynamic import keeps `pg` off cold-start isolate paths that do not issue DB migration leases
   // (same pattern as src/leases/replica-sweep.ts).
   const { default: pgModule } = await import('pg');
+  const timeout = Math.min(
+    Math.max(1, timeoutMs ?? DB_MIGRATION_LEASE_STEP_TIMEOUT_MS),
+    DB_MIGRATION_LEASE_STEP_TIMEOUT_MS
+  );
   let notScram = false;
   let client: pg.Client;
   if (connection.mode === 'hyperdrive') {
     client = new pgModule.Client({
       connectionString: connection.connectionString,
-      connectionTimeoutMillis: DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
-      query_timeout: DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
+      connectionTimeoutMillis: timeout,
+      query_timeout: timeout,
     });
   } else {
     const loopback = isLoopbackHost(connection.host);
@@ -223,8 +243,8 @@ async function openClient(connection: DbMigrationIssuerConnection): Promise<pg.C
         return connection.password;
       },
       ssl: loopback ? false : { rejectUnauthorized: true },
-      connectionTimeoutMillis: DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
-      query_timeout: DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
+      connectionTimeoutMillis: timeout,
+      query_timeout: timeout,
       application_name: 'sts-db-migration-lease',
     });
     if (!loopback) {
@@ -288,14 +308,15 @@ export function classifyDbError(error: unknown): {
 export class PgDbMigrationClient implements DbMigrationPostgresClient {
   async createLease(
     connection: DbMigrationIssuerConnection,
-    params: { roleName: string; passwordVerifier: string; validUntil: Date }
+    params: { roleName: string; passwordVerifier: string; validUntil: Date },
+    timeoutMs?: number
   ): Promise<CreateLeaseOutcome> {
     if (!SCRAM_VERIFIER_PATTERN.test(params.passwordVerifier)) {
       return { status: 'refused', detail: 'invalid SCRAM verifier format' };
     }
     let client: pg.Client | null = null;
     try {
-      client = await openClient(connection);
+      client = await openClient(connection, timeoutMs);
       await client.query('SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)', [
         params.roleName,
         params.passwordVerifier,
@@ -317,11 +338,12 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
    */
   async dropLease(
     connection: DbMigrationIssuerConnection,
-    roleName: string
+    roleName: string,
+    timeoutMs?: number
   ): Promise<DropLeaseOutcome> {
     let client: pg.Client | null = null;
     try {
-      client = await openClient(connection);
+      client = await openClient(connection, timeoutMs);
       await client.query('BEGIN');
       try {
         await client.query('SELECT kilo_mig_lease.block_lease($1)', [roleName]);

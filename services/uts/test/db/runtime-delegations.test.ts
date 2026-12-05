@@ -1115,7 +1115,16 @@ it.each(
       root: false,
       organization: false,
     },
-  ].flatMap(job => [
+  ] as const satisfies readonly {
+    actor: string;
+    scope: string;
+    purpose: string;
+    audience: string;
+    kind: 'run' | 'installation';
+    principal: 'security_actor' | 'session';
+    root: boolean;
+    organization: boolean;
+  }[]).flatMap(job => [
     { ...job, stopDuringIssue: false },
     { ...job, stopDuringIssue: true },
   ])

@@ -93,7 +93,16 @@ const EXPECTED: Expected[] = [
     ref: V2,
     workflows: ['kilo-v2.yml'],
     events: ['push'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 12,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-scan-notify',
@@ -620,9 +629,17 @@ secrets: [APP_SECRET]
     const JOB = pinned('kilo-v2.yml', V2);
     const v2Claims = claims('automation', 'kilo-v2.yml', 'push', V2);
 
-    it('issues only KILOCODE_MAINTAINER_APP_KEY to the progress-commit job, with either subject', async () => {
-      expect(policyIndex.get('production', 'ci-kilocode-app-key-v2')?.secrets).toEqual([
-        'KILOCODE_MAINTAINER_APP_KEY',
+    it('grants only its installation token, with either subject', async () => {
+      const policy = policyIndex.get('production', 'ci-kilocode-app-key-v2');
+      expect(policy?.secrets).toEqual([]);
+      expect(policy?.dynamic).toEqual([
+        {
+          grant: 'github-app-token',
+          installation: 'kilo-maintainer',
+          repositories: ['Kilo-Org/kilocode'],
+          permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+          maxPerHour: 12,
+        },
       ]);
       const { verify } = await fixture('production');
       for (const sub of [v2Claims.sub, 'repo:Kilo-Org/kilocode:environment:automation']) {

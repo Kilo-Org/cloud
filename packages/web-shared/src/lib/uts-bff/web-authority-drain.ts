@@ -284,7 +284,7 @@ async function settleSsoConflict(
     const updated = await tx
       .update(uts_web_authority_outbox)
       .set({
-        body: sql`${uts_web_authority_outbox.body} || jsonb_build_object(${proof}, true)`,
+        body: sql`${uts_web_authority_outbox.body} || ${JSON.stringify({ [proof]: true })}::jsonb`,
         due_at: sql`now() + ${retryDelay} * interval '1 second'`,
         lease_id: null,
       })

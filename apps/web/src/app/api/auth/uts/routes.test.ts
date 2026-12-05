@@ -864,22 +864,19 @@ describe('UTS browser session routes', () => {
         status: 'signed_in',
         family: 'nextauth',
       });
+      // The disabled 404 consumed nothing: the same original flow now publishes.
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+      const published = await flow.request();
+      expect(published.status).toBe(303);
+      expect(
+        published.headers
+          .getSetCookie()
+          .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+      ).toBe(true);
+      expect(uts.calls.some(call => call.path === '/token')).toBe(true);
     } finally {
       process.env.UTS_BROWSER_SESSIONS = 'on';
     }
-  });
-
-  test('the same pending UTS flow publishes when UTS_BROWSER_SESSIONS is on', async () => {
-    const owner = await insertTestUser();
-    const flow = await pendingBrowserFlow(owner.id);
-    const completed = await flow.request();
-    expect(completed.status).toBe(303);
-    expect(
-      completed.headers
-        .getSetCookie()
-        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
-    ).toBe(true);
-    expect(uts.calls.some(call => call.path === '/token')).toBe(true);
   });
 
   test('a start with an orphan authority cookie expires it and binds the browser', async () => {

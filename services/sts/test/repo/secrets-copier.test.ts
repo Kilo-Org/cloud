@@ -83,7 +83,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
-  'auto-routing-benchmark|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing-benchmark|BOT_TOKEN_MINT_SECRET': '/shared/BOT_TOKEN_MINT_SECRET',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
@@ -116,6 +115,15 @@ async function proveWorker<N extends string>(worker: {
    * reader no longer serves it, but the Secrets Store item stays until its deletion pass.
    */
   retired?: readonly string[];
+  /**
+   * Retired store entries pinned in full (binding, store_id, secret_name), so a repointed binding
+   * or store item fails here instead of passing by binding name alone.
+   */
+  retainedStoreEntries?: readonly {
+    binding: string;
+    store_id: string;
+    secret_name: string;
+  }[];
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
@@ -212,8 +220,16 @@ async function proveWorker<N extends string>(worker: {
   // One-to-one: no two policy entries share a binding, and the manifest holds no Secrets Store
   // binding the reader does not serve.
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
+  const retained = worker.retainedStoreEntries ?? [];
+  for (const expected of retained) {
+    expect(
+      storeEntries.find(candidate => candidate.binding === expected.binding),
+      `${worker.workload}: ${expected.binding}`
+    ).toEqual(expected);
+  }
   for (const entry of storeEntries) {
     if (worker.retired?.includes(entry.binding)) continue;
+    if (retained.some(expected => expected.binding === entry.binding)) continue;
     expect(
       rows.map(row => row.oldBinding),
       `${worker.workload}: ${entry.binding}`
@@ -286,11 +302,15 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'BOT_TOKEN_MINT_SECRET',
-          'OPENROUTER_API_KEY',
-          'BENCHMARK_CASE_CAPABILITY_SECRET',
+        names: ['BOT_TOKEN_MINT_SECRET', 'OPENROUTER_API_KEY', 'BENCHMARK_CASE_CAPABILITY_SECRET'],
+        // Production pins BENCHMARK_CASE_GATEWAY_AUTH=sts, so no production path reads the
+        // shared internal secret; only the non-production legacy gateway arm does.
+        retainedStoreEntries: [
+          {
+            binding: 'INTERNAL_API_SECRET_PROD',
+            store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
+            secret_name: 'INTERNAL_API_SECRET_PROD',
+          },
         ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
@@ -321,7 +341,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 4 + 2 + 1);
+    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 3 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

@@ -96,7 +96,7 @@ function admissionHeaders(value: 'admitted' | 'refused'): Record<string, string>
 
 function deps(overrides: Partial<CaseInferenceDeps> = {}): CaseInferenceDeps {
   return {
-    capabilitySecrets: [{ secret: SECRET, legacy: true }],
+    capabilitySecrets: [SECRET],
     gatewayBaseUrl: GATEWAY,
     resolvePayer: async () => PAYER,
     refusePayer: async () => true,

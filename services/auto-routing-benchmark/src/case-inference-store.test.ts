@@ -195,8 +195,8 @@ function assignmentHeader(payer: CaseInferencePayer): Record<string, unknown> {
 }
 
 /** A capability-signed case request for the shared invocation, reused by both suites. */
-async function caseRequest(modelRequestId: string): Promise<Request> {
-  const issued = await issueCaseInferenceCapability(SECRET, INVOCATION);
+async function caseRequest(modelRequestId: string, secret = SECRET): Promise<Request> {
+  const issued = await issueCaseInferenceCapability(secret, INVOCATION);
   return new Request(`https://bench.test${BENCHMARK_CASE_INFERENCE_PATH}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -1512,15 +1512,12 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
 });
 
 describe('case inference capability configuration', () => {
-  it('answers the marked not-configured stop when every candidate secret is blank', async () => {
-    const resolved = await createCaseInferenceDeps({
-      ...bindings,
-      STS: stsBinding({
-        INTERNAL_API_SECRET: '   ',
-        BENCHMARK_CASE_CAPABILITY_SECRET: '',
-      }),
-    });
+  const SPLIT_SECRET = 'split-secret';
+
+  it('answers the marked not-configured stop when both candidate secrets are absent', async () => {
+    const resolved = await createCaseInferenceDeps({ ...bindings, STS: stsBinding({}) });
     expect(resolved.capabilitySecrets).toEqual([]);
+    expect(resolved.resolvePayer).toBeUndefined();
 
     const response = await handleCaseInference(resolved, {
       api: 'chat/completions',
@@ -1532,17 +1529,41 @@ describe('case inference capability configuration', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'not_configured' } });
   });
 
+  it('refuses before payer selection when the legacy signing key is blank', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      STS: stsBinding({
+        INTERNAL_API_SECRET: '   ',
+        BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,
+      }),
+    });
+    expect(resolved.capabilitySecrets).toEqual([{ secret: SPLIT_SECRET, legacy: false }]);
+    expect(resolved.resolvePayer).toBeUndefined();
+
+    const response = await handleCaseInference(resolved, {
+      api: 'chat/completions',
+      request: await caseRequest(crypto.randomUUID(), SPLIT_SECRET),
+      db,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(await response.json()).toMatchObject({ error: { code: 'gateway_jit_unavailable' } });
+    // Nothing was selected or charged before the refusal.
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM paid_model_requests').get()).toEqual({ n: 0 });
+  });
+
   it('tries the dedicated split secret first and marks only the shared fallback legacy', async () => {
     const resolved = await createCaseInferenceDeps({
       ...bindings,
       STS: stsBinding({
         INTERNAL_API_SECRET: SECRET,
-        BENCHMARK_CASE_CAPABILITY_SECRET: 'split-secret',
+        BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,
       }),
     });
     expect(resolved.capabilitySecrets).toEqual([
-      { secret: 'split-secret', legacy: false },
+      { secret: SPLIT_SECRET, legacy: false },
       { secret: SECRET, legacy: true },
     ]);
+    expect(resolved.resolvePayer).toBeDefined();
   });
 });

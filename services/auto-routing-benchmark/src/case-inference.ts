@@ -1004,9 +1004,16 @@ export async function createCaseInferenceDeps(
     ctx
   );
   const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
-  const legacySecret = gatewayMode === 'legacy' ? internalApiSecret : undefined;
-  if (gatewayMode === 'legacy' && legacySecret === undefined)
-    throw new Error('the legacy gateway assignment secret is unavailable');
+  // The legacy gateway arm signs its assignment with the shared secret. A blank or missing one
+  // cannot sign, so payer selection stays off and the route answers its marked 503 before any
+  // store selection; it must never reach `assignmentHeaders` with an unusable key. A Worker with
+  // no capability key at all still reaches the route, which answers its marked `not_configured`.
+  const legacySecret =
+    gatewayMode === 'legacy' &&
+    internalApiSecret !== undefined &&
+    internalApiSecret.trim().length > 0
+      ? internalApiSecret
+      : undefined;
   // A blank value is an unconfigured key, never a signing key; the original bytes stay intact.
   const capabilitySecrets: CaseCapabilityCandidate[] = [
     ...(splitCapabilitySecret === undefined
@@ -1203,7 +1210,9 @@ export async function createCaseInferenceDeps(
             return credential.kind === 'sts' ? credential.token : null;
           },
         }),
-    resolvePayer: selectPayer,
+    ...(gatewayMode === 'legacy' && legacySecret === undefined
+      ? {}
+      : { resolvePayer: selectPayer }),
     refusePayer,
     reconcilePayer,
     fetchImpl,

@@ -3180,9 +3180,13 @@ type PaidCaseStart =
   | { kind: 'attached' };
 
 /**
- * The case-scoped inference transport for one paid generation, or null when the worker has
- * no internal secret to sign with (the caller then refuses the paid start rather than
- * sending a request the gateway cannot attribute to a payer).
+ * The case-scoped inference transport for one paid generation. It refuses the paid start when
+ * the worker has no dedicated capability key rather than sending a request the gateway cannot
+ * attribute to a payer.
+ *
+ * The capability is signed only with `BENCHMARK_CASE_CAPABILITY_SECRET`; the receiver keeps
+ * accepting the shared `INTERNAL_API_SECRET` fallback so a 15-minute container spawned before
+ * this cutover still lands.
  *
  * Every provider invocation carries this envelope — platform-covered runs included — so the
  * gateway bills exactly one case generation and the CLI holds no payer credential. Only the
@@ -3208,8 +3212,9 @@ async function caseInferenceProxy(
   },
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceProxy> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
-  if (!secret) throw new Error('benchmark case inference secret is unavailable');
+  const secret = await readAutoRoutingBenchmarkSecret(env, 'BENCHMARK_CASE_CAPABILITY_SECRET', ctx);
+  if (secret.trim().length === 0)
+    throw new Error('benchmark case inference capability secret is unavailable');
   const issued = await issueCaseInferenceCapability(secret, {
     engineIdentity: input.engineIdentity,
     runId: input.runId,

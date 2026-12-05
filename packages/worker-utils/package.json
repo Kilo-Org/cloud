@@ -40,6 +40,7 @@
     "./network-secrets": "./src/network-secrets.ts",
     "./network-secret-substitution": "./src/network-secret-substitution.ts",
     "./egress-http": "./src/egress-http.ts",
+    "./github-egress-route": "./src/github-egress-route.ts",
     "./scm-capability-contract": "./src/scm-capability-contract.ts",
     "./sha256": "./src/sha256.ts",
     "./session-delete-attempt": "./src/session-delete-attempt.ts",

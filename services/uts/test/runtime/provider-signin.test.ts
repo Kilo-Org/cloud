@@ -15,7 +15,7 @@ import {
 } from '../../src/signin/flows';
 import { signInHandoff } from '../../src/signin/handoff';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
-import { signInPage } from '../../src/signin/pages';
+import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import type { BrowserSession } from '../../src/signin/store';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
@@ -241,6 +241,70 @@ describe('provider routes', () => {
         },
       },
     ]);
+  });
+
+  it('keeps a step-up device flow through the provider start and callback', async () => {
+    const flowId = 'ab'.repeat(16);
+    const returnTo = `/device?flow=${flowId}`;
+    let started: string | undefined;
+    const { methods, calls } = methodsWith({
+      startFlow: async input => {
+        started = input.returnTo;
+        return { outcome: 'started', workosConnectionId: null };
+      },
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: started ?? returnTo,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: started ?? returnTo,
+        signedIn: {
+          sessionId: crypto.randomUUID(),
+          accountId: 'a',
+          accountCreated: false,
+          methodLinked: false,
+        },
+      }),
+    });
+    // The rendered step-up tile carries the device continuation.
+    const html = await signUpStepUpPage({ providers: ['google'], returnTo }).text();
+    const href = /href="(\/signin\/oauth\/google\/start\?[^"]+)"/.exec(html)?.[1] ?? '';
+    expect(href).toContain(encodeURIComponent(returnTo));
+    // The provider route keeps it instead of stripping the query to bare /device.
+    const start = await handleProviderRequest(
+      new Request(`${ISSUER}${href}`, { headers: { 'CF-Connecting-IP': '198.51.100.99' } }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(start?.status).toBe(303);
+    expect(started).toBe(returnTo);
+    expect(calls.find(call => call.method === 'startFlow')?.input).toMatchObject({ returnTo });
+    const state = new URL(start?.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+    const [startCookie] = setCookies(start ?? new Response());
+    const cookie = cookiePair(startCookie ?? '');
+    // The callback returns to the same device flow, so the page still reads its code.
+    const callback = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, { headers: { Cookie: cookie } }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'g-1',
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(callback.status).toBe(303);
+    expect(callback.headers.get('Location')).toBe(returnTo);
   });
 
   it('serves no route for a provider that is not configured, and 500 for a partial one', async () => {

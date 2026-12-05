@@ -40,6 +40,11 @@ const MAX_AGE_SECONDS = 600;
 const SEAL_LABEL = 'kilo-uts-device-continuation';
 const IV_BYTES = 12;
 
+/** True for a continuation id this issuer mints (16 random bytes in hex; never a secret). */
+export function isDeviceFlow(value: string): boolean {
+  return FLOW_FORMAT.test(value);
+}
+
 function cookie(flow: string, normalized: string | null): string {
   const [value, maxAge] = normalized === null ? ['', 0] : [normalized, MAX_AGE_SECONDS];
   return `${COOKIE_PREFIX}${flow}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;

@@ -19,7 +19,13 @@ import {
 import { clientReturnOrigin } from '../form-action';
 import { anonymousWriteRetryAfter } from '../limits';
 import { requestNetwork } from '../network';
-import { messagePage, signUpCardPage, signUpStepUpPage, unavailablePage } from '../pages';
+import {
+  messagePage,
+  signUpCardPage,
+  signUpStepUpPage,
+  signUpStepUpUnavailablePage,
+  unavailablePage,
+} from '../pages';
 import type { CompleteSignUpResult, PendingSignUp } from '../providers/store';
 import { isSameOriginPost } from '../requests';
 import { clearedSignUpCookie, signUpCookieName } from './cookie';
@@ -190,13 +196,14 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
 
   const network = requestNetwork(request);
   const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'signup_create');
-  if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
+  if (retryAfter !== null) return rateLimitedPage(retryAfter, cardPath({ id: id.data }));
 
   let pending: PendingSignUp | null;
   try {
     pending = await loadPending(request, id.data, methods);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signup_card') === 'retryable');
+    const retryable = classifyFailure(error, 'signup_card') === 'retryable';
+    return unavailablePage(retryable, retryable ? cardPath({ id: id.data }) : null);
   }
   // A row that is gone, expired or consumed answers plainly; no identity is echoed.
   if (pending === null) return expiredPageWithCleared(request, id.data);
@@ -230,16 +237,9 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
   if (pending.provider !== 'email' || !pending.turnstilePassed) {
     const check = methods.turnstile ?? null;
     if (check === null) {
-      if (pending.provider !== 'email') {
-        return withCleared(
-          messagePage(
-            'Create your Kilo account',
-            'Creating an account is not available right now. Try again in a moment.',
-            500,
-            back
-          )
-        );
-      }
+      // An OAuth card whose check disappeared since its GET has no usable submit: keep the row
+      // and the binder, and send the browser back to the same card.
+      if (pending.provider !== 'email') return upstreamFailurePage(true, retry);
     } else {
       const checked = await check(
         form.get(TURNSTILE_RESPONSE_FIELD),
@@ -315,7 +315,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
       const destination = await stepUpDestination(methods, pending, origin);
       if (destination === null) return upstreamFailurePage(true, retry);
       if (providers.length === 0) {
-        return withCleared(existingAccountPage(back));
+        return withCleared(signUpStepUpUnavailablePage());
       }
       const response = withCleared(signUpStepUpPage({ providers, returnTo: destination.returnTo }));
       for (const cookie of destination.cookies) response.headers.append('Set-Cookie', cookie);

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { NetworkContext } from '../../src/signin/store';
 import {
@@ -8,6 +8,7 @@ import {
   type ProviderSignInStore,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
+import { completeSignUp } from '../../src/signin/signup/store';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 /**
@@ -39,6 +40,23 @@ const network: NetworkContext = {
   country: 'DE',
   city: 'Berlin',
 };
+
+/**
+ * Waits until the session `pid` waits for a lock, so a test knows the statement it started there
+ * is blocked rather than finished or not yet sent. `pg_locks` is readable by every role.
+ */
+async function waitUntilBlocked(pid: number): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const { rows } = await owner.query<{ waiting: boolean }>(
+        'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting',
+        [pid]
+      );
+      expect(rows[0]?.waiting).toBe(true);
+    },
+    { timeout: 5_000 }
+  );
+}
 
 async function oauthPending(subject: string, email: string) {
   const started = await store.beginSignUp({
@@ -218,18 +236,20 @@ describe('pending sign-ups', () => {
   it('refuses a completion bound to another account', async () => {
     const email = address();
     const subject = randomUUID();
-    await accountWithMethod('google', subject, email);
+    const ownerAccount = await accountWithMethod('google', subject, email);
     const other = await insertAccount(owner);
     const { id, cookieHash } = await oauthPending(subject, email);
     expect(await store.completeSignUp(completion(id, cookieHash, other))).toEqual({
       outcome: 'link_required',
     });
     expect(await store.readSignUp(id, cookieHash)).not.toBeNull();
-    const sessions = await owner.query(
-      `SELECT count(*)::int AS n FROM uts.browser_sessions WHERE account_id = $1`,
-      [other]
-    );
-    expect(sessions.rows[0].n).toBe(0);
+    for (const account of [ownerAccount, other]) {
+      const sessions = await owner.query(
+        `SELECT count(*)::int AS n FROM uts.browser_sessions WHERE account_id = $1`,
+        [account]
+      );
+      expect(sessions.rows[0].n).toBe(0);
+    }
   });
 
   it('lets exactly one of two concurrent completions win', async () => {
@@ -237,12 +257,22 @@ describe('pending sign-ups', () => {
     const subject = randomUUID();
     const accountId = await accountWithMethod('google', subject, email);
     const { id, cookieHash } = await oauthPending(subject, email);
-    const second = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_b')));
-    const [first, secondResult] = await Promise.all([
-      store.completeSignUp(completion(id, cookieHash, accountId)),
-      second.completeSignUp(completion(id, cookieHash, accountId)),
-    ]);
-    expect([first.outcome, secondResult.outcome].sort()).toEqual(['expired', 'signed_in']);
+    const firstClient = await db.connect('uts_app_a');
+    const secondClient = await db.connect('uts_app_b');
+    const secondPid = (await secondClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+      .rows[0].pid;
+    const second = identityStoreProviderSignIn(new IdentityStore(secondClient));
+    // The first transaction completes the row and keeps its lock; the second is proven blocked on
+    // it before the first commits, so a completion without `FOR UPDATE` fails this test rather
+    // than racing. The loser then finds the row consumed.
+    const { first, contender } = await new IdentityStore(firstClient).transaction(async tx => {
+      const first = await completeSignUp(tx, completion(id, cookieHash, accountId));
+      const contender = second.completeSignUp(completion(id, cookieHash, accountId));
+      await waitUntilBlocked(secondPid);
+      return { first, contender };
+    });
+    expect(first.outcome).toBe('signed_in');
+    expect(await contender).toEqual({ outcome: 'expired' });
     const sessions = await owner.query(
       `SELECT count(*)::int AS n FROM uts.browser_sessions WHERE account_id = $1`,
       [accountId]

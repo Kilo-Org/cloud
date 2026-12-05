@@ -17,7 +17,7 @@ import { base64url, isRandomCredential, randomCredential, sha256 } from '../toke
 import type { EmailSignIn } from './email/delivery';
 import type { TurnstileCheck } from './email/turnstile';
 import { mailAddress, maskedAddress } from './email/address';
-import { continuedReturnPath, plainReturnPath } from './device/continuation';
+import { continuedReturnPath, isDeviceFlow, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
@@ -129,9 +129,10 @@ const MAX_RETURN_LENGTH = 4096;
 
 /**
  * The path a sign-in returns to: a relative path to one of the issuer's sign-in destinations, or
- * the signed-in page. Anything else, such as another origin, becomes the signed-in page. Only an
- * authorization request keeps its query; the other destinations take none, so no device code
- * (src/signin/device/continuation.ts) rides in a return path accepted from a request.
+ * the signed-in page. Anything else, such as another origin, becomes the signed-in page. An
+ * authorization request keeps its query, and the device page keeps only a continuation id: an id
+ * is not a secret (the cookie it names is), and a step-up's device flow needs it back. No device
+ * code (src/signin/device/continuation.ts) rides in a return path accepted from a request.
  */
 export function returnPathOf(value: string | null): string {
   if (value === null || value.length > MAX_RETURN_LENGTH || !value.startsWith('/')) {
@@ -147,6 +148,12 @@ export function returnPathOf(value: string | null): string {
     return UTS_SIGNED_IN_PATH;
   }
   // The parsed form, so no backslash or dot segment survives.
+  if (url.pathname === UTS_DEVICE_VERIFICATION_PATH) {
+    const flow = url.searchParams.get('flow');
+    return flow !== null && isDeviceFlow(flow)
+      ? `${url.pathname}?${new URLSearchParams({ flow }).toString()}`
+      : url.pathname;
+  }
   return url.pathname === UTS_AUTHORIZE_PATH ? `${url.pathname}${url.search}` : url.pathname;
 }
 

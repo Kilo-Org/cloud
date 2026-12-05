@@ -1214,9 +1214,11 @@ it('keeps settling the wave when the first settlement fails', async () => {
   await db.execute(sql`
     CREATE FUNCTION fixture_settle_failure() RETURNS trigger AS $$
     BEGIN
-      IF OLD.user_id IN ('settle-first-a', 'settle-first-b', 'settle-first-c')
-        AND nextval('fixture_settle_failure_seq') = 1 THEN
-        RAISE EXCEPTION 'fixture first settlement failure';
+      IF OLD.claim_id IS NOT NULL
+        AND OLD.user_id IN ('settle-first-a', 'settle-first-b', 'settle-first-c') THEN
+        IF nextval('fixture_settle_failure_seq') = 1 THEN
+          RAISE EXCEPTION 'fixture first settlement failure';
+        END IF;
       END IF;
       RETURN NEW;
     END;

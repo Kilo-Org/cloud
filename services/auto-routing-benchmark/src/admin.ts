@@ -128,6 +128,7 @@ import { loadRunModelTotals, loadRunTotals } from './run-totals';
 import { loadRoutingTableResponse } from './routing-table-response';
 import { getSchedulerOverrides, resolveSchedulerConfig, saveSchedulerOverrides } from './scheduler';
 import type { HonoEnv } from './hono-env';
+import { routeFamily } from './auth';
 import {
   benchmarkDebugCliTokenMode,
   DEBUG_CLI_API_DESTINATION,
@@ -466,6 +467,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   // registerAdminRoutes(app). Keep the registration in that order. A new route also needs its
   // entry in GOVERNED_ROUTES (./auth), or no STS token can reach it.
   app.use('/admin/*', async (c, next) => {
+    // Only a registered admin route reads `router`. An unregistered path skips this validator so
+    // the app answers its 404, never this validator's 400.
+    if (routeFamily(c.req.method, c.req.path) === null) return next();
     const router = AutoRouterSchema.safeParse(c.req.query('router') ?? DEFAULT_AUTO_ROUTER);
     if (!router.success) return c.json({ error: 'Invalid router' }, 400);
     await next();

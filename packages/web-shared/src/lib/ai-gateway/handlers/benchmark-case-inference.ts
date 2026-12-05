@@ -36,7 +36,7 @@ const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i
 let verifier: Verifier<false> | undefined;
 
 export function handleBenchmarkCaseInferenceMetadata(): Response {
-  const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
+  const mode = internalCredentialAcceptance(credentialAcceptMode());
   if (!mode?.sts || process.env.VERCEL_ENV !== 'production') {
     return new Response(null, { status: 404 });
   }
@@ -82,6 +82,21 @@ function stampBenchmarkHeaders(
     statusText: response.statusText,
     headers,
   });
+}
+
+/**
+ * The credential families this route admits, from `BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT`.
+ * A confirmed Vercel production deployment defaults to `legacy-and-sts`: the Benchmark Worker's
+ * sender switch can move to `sts` in its own step with no Gateway environment edit, and the
+ * shared secret stays available until it does. Staging, previews and local development keep the
+ * `legacy-only` default, so their rollback is the configured value.
+ */
+function credentialAcceptMode(): string | undefined {
+  const configured = process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
+  if (configured !== undefined && configured !== '') return configured;
+  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'
+    ? 'legacy-and-sts'
+    : undefined;
 }
 
 /**
@@ -132,7 +147,7 @@ async function authenticateCaseInference(
       { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
     ),
   });
-  const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
+  const mode = internalCredentialAcceptance(credentialAcceptMode());
   if (mode === null) {
     console.error(
       JSON.stringify({

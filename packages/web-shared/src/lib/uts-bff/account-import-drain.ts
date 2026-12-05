@@ -11,7 +11,9 @@ import {
   oldestUtsImportSeconds,
   pauseUtsImportDrain,
   releaseUtsImportDrain,
+  renewUtsImportDrain,
   settleUtsImport,
+  UTS_IMPORT_LEASE_MS,
   type UtsImportClaim,
   type UtsImportConflict,
   type UtsImportSettlement,
@@ -30,15 +32,25 @@ import {
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
 
-/** Rows one tick may claim. The 45 s deadline normally ends a tick first. */
-const MAX_BATCH = 10_000;
+/** Rows one tick may claim. The work-budget deadline normally ends a tick first. */
+const MAX_BATCH = 60_000;
 /**
  * Deliveries in flight together. UTS runs on Workers and serves small concurrent bursts; its
  * dedicated import store keeps this well under its PostgreSQL connection limit.
  */
-export const UTS_IMPORT_BATCH_CONCURRENCY = 32;
+export const UTS_IMPORT_BATCH_CONCURRENCY = 64;
 /** Snapshot reads in flight together, so a wave keeps the Web primary pool shallow. */
 const SNAPSHOT_CONCURRENCY = 2;
+/**
+ * Settlements in flight together. Each row keeps its own transaction and claim fence; four stays
+ * well below the Web primary pool cap of ten beside the wave's read and claim.
+ */
+const SETTLE_CONCURRENCY = 4;
+/**
+ * Dispatch time of one wave. It stays strictly inside the drain lease, so a slow wave never lets
+ * another tick dispatch UTS beside it; the rest of the lease covers the pause and the settlement.
+ */
+const DISPATCH_LEASE_BUDGET_MS = UTS_IMPORT_LEASE_MS - 15_000;
 const MIN_RETRY_MS = 30_000;
 
 type Refusal = SourceRefusal | UtsImportConflict | 'deleted';
@@ -243,6 +255,31 @@ function deliverWithinDeadline(
   );
 }
 
+/**
+ * Deliver one wave inside the drain lease. The wave renews the lease right before this call, so a
+ * delivery cancelled at the boundary is a stalled sender, not a receiver failure, and no other tick
+ * can dispatch UTS beside this wave.
+ */
+async function deliverWaveInsideLease(
+  send: SendUtsImport,
+  sending: Extract<PlannedImport, { decision: null }>[],
+  deadline: AbortSignal
+): Promise<PromiseSettledResult<AccountImportDelivery>[]> {
+  const wave = new AbortController();
+  const forward = () => wave.abort();
+  deadline.addEventListener('abort', forward, { once: true });
+  if (deadline.aborted) wave.abort();
+  const timer = setTimeout(() => wave.abort(), DISPATCH_LEASE_BUDGET_MS);
+  try {
+    return await Promise.allSettled(
+      sending.map(row => deliverWithinDeadline(send, row.snapshot, wave.signal))
+    );
+  } finally {
+    clearTimeout(timer);
+    deadline.removeEventListener('abort', forward);
+  }
+}
+
 /** Read snapshots so one wave never needs more than two primary connections. */
 async function loadSources(
   claims: UtsImportClaim[],
@@ -313,6 +350,11 @@ export async function drainUtsAccounts(
   if (leaseId !== null) {
     try {
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
+        // Renew before claiming, so a tick that outlives one lease window keeps its own rows. A
+        // renewal that no longer matches stops the tick instead of overlapping its successor.
+        if (!(await renewUtsImportDrain(leaseId))) break;
+        // The tick may have ended while the renewal was in flight; do not spend attempts on a claim.
+        if (deadline.aborted) break;
         const claims = await claimUtsImportBatch(
           leaseId,
           scope,
@@ -356,9 +398,12 @@ export async function drainUtsAccounts(
         const sending = planned.filter(
           (row): row is Extract<PlannedImport, { decision: null }> => row.decision === null
         );
-        const deliveries = await Promise.allSettled(
-          sending.map(row => deliverWithinDeadline(send, row.snapshot, deadline))
-        );
+        // Renew right before dispatch: a snapshot load that outlived the lease must not send UTS
+        // calls beside the tick that took the lease over.
+        const leaseHeld = sending.length === 0 || (await renewUtsImportDrain(leaseId));
+        const deliveries: PromiseSettledResult<AccountImportDelivery>[] = leaseHeld
+          ? await deliverWaveInsideLease(send, sending, deadline)
+          : [];
         const delivered = new Map<string, AccountImportDelivery>();
         for (const [index, result] of deliveries.entries()) {
           if (result.status === 'fulfilled')
@@ -370,6 +415,8 @@ export async function drainUtsAccounts(
         // persisted first and a later settlement failure cannot drop it.
         const decisions = planned.map((row): Decision | null => {
           if (row.decision !== null) return row.decision;
+          // A delivery that never started under this lease releases the claim as work budget.
+          if (!leaseHeld) return WORK_BUDGET;
           const delivery = delivered.get(row.claim.subjectKey);
           // A thrown delivery has an unknown outcome: leave its claim to expire and replay.
           if (delivery === undefined) return null;
@@ -379,47 +426,60 @@ export async function drainUtsAccounts(
         for (const decision of decisions) {
           if (decision?.pauseMs !== undefined) pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
         }
+        let pauseCommitted = false;
         if (pauseMs !== undefined) {
           try {
-            await pauseUtsImportDrain(leaseId, pauseMs);
+            // Renew immediately before the pause: this write makes a receiver pause authoritative
+            // for every tick, so it must run under a lease this tick still owns.
+            pauseCommitted =
+              (await renewUtsImportDrain(leaseId)) && (await pauseUtsImportDrain(leaseId, pauseMs));
           } catch (error) {
             // The cooldown write failed; the rows below still settle under their own fences.
             recordFailure(error);
           }
+          // An unrecorded pause lets another tick dispatch into the receiver's Retry-After window,
+          // so the run reports it instead of dropping the cooldown silently.
+          if (!pauseCommitted) counts.invariant_failure_count++;
         }
 
-        // Settle every independent row of the wave. One failed settlement must not strand the
-        // rows whose deliveries succeeded.
-        for (const [index, decision] of decisions.entries()) {
-          if (decision === null) continue;
-          const row = planned[index];
-          let status: UtsImportStatus | null;
-          try {
-            status = await settleUtsImport(
-              leaseId,
-              row.claim,
-              decision.settlement,
-              decision.pauseMs ?? 0
-            );
-          } catch (error) {
-            recordFailure(error);
-            continue;
-          }
-          if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
-          if (decision.senderFailure) counts.sender_failure_count++;
-          if (decision.throttle) counts.throttled_count++;
-          if (status !== null && decision.refusal)
-            refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
-          if (status === 'completed') counts.completed_count++;
-          if (status === 'conflict') counts.conflict_count++;
-          if (status === 'pending') {
-            if (decision.settlement.status === 'refused') counts.readmitted_count++;
-            else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
-          }
+        // Settle every independent row of the wave, four at a time. One failed settlement must not
+        // strand the rows whose deliveries succeeded.
+        for (let start = 0; start < decisions.length; start += SETTLE_CONCURRENCY) {
+          await Promise.allSettled(
+            decisions.slice(start, start + SETTLE_CONCURRENCY).map(async (decision, offset) => {
+              if (decision === null) return;
+              const row = planned[start + offset];
+              let status: UtsImportStatus | null;
+              try {
+                status = await settleUtsImport(
+                  leaseId,
+                  row.claim,
+                  decision.settlement,
+                  // The wave already recorded its longest pause; a committed pause needs no
+                  // singleton write, so an expired lease cannot block this row's settlement.
+                  pauseCommitted ? 0 : (decision.pauseMs ?? 0)
+                );
+              } catch (error) {
+                recordFailure(error);
+                return;
+              }
+              if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
+              if (decision.senderFailure) counts.sender_failure_count++;
+              if (decision.throttle) counts.throttled_count++;
+              if (status !== null && decision.refusal)
+                refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
+              if (status === 'completed') counts.completed_count++;
+              if (status === 'conflict') counts.conflict_count++;
+              if (status === 'pending') {
+                if (decision.settlement.status === 'refused') counts.readmitted_count++;
+                else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
+              }
+            })
+          );
         }
         const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);
         if (failed.first !== undefined) throw failed.first.error;
-        if (pauseMs !== undefined || budgetExhausted) break;
+        if (!leaseHeld || pauseMs !== undefined || budgetExhausted) break;
       }
     } finally {
       await releaseUtsImportDrain(leaseId);

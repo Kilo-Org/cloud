@@ -23,7 +23,14 @@ import type { SourceRefusal } from './account-import-source';
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
 const clock = sql`clock_timestamp()`;
-const leaseWindow = sql`interval '75 seconds'`;
+/** The drain lease window. A tick renews it before dispatch and before a receiver pause. */
+export const UTS_IMPORT_LEASE_MS = 75_000;
+const LEASE_WINDOW = sql`(${UTS_IMPORT_LEASE_MS} * interval '1 millisecond')`;
+/**
+ * The claim window. It must outlast one tick's whole work budget, so another tick cannot claim a
+ * row that a still-running tick holds.
+ */
+const CLAIM_WINDOW = sql`interval '300 seconds'`;
 export const UTS_IMPORT_SPACING_MS = 100;
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
@@ -141,11 +148,23 @@ export async function acquireUtsImportDrain(): Promise<string | null> {
   const leaseId = randomUUID();
   const { rowCount } = await db
     .update(drainState)
-    .set({ lease_id: leaseId, lease_expires_at: sql`${clock} + ${leaseWindow}` })
+    .set({ lease_id: leaseId, lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
     .where(
       sql`${drainState.lease_expires_at} <= ${clock} AND ${drainState.next_dispatch_at} <= ${clock}`
     );
   return rowCount === 1 ? leaseId : null;
+}
+
+/**
+ * Extend this tick's lease by one window, fenced on the lease ID. A tick that a newer one replaced
+ * stops instead of running beside it; a dead tick still frees the lease within one window.
+ */
+export async function renewUtsImportDrain(leaseId: string): Promise<boolean> {
+  const { rowCount } = await db
+    .update(drainState)
+    .set({ lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
+    .where(eq(drainState.lease_id, leaseId));
+  return rowCount === 1;
 }
 
 /**
@@ -200,7 +219,7 @@ export async function claimUtsImportBatch(
     .update(outbox)
     .set({
       claim_id: claimId,
-      available_at: sql`${clock} + ${leaseWindow}`,
+      available_at: sql`${clock} + ${CLAIM_WINDOW}`,
       attempts: sql`${outbox.attempts} + 1`,
       signaled_during_claim: false,
     })
@@ -292,14 +311,17 @@ export async function settleUtsImport(
       eq(outbox.claim_id, claim.claimId),
       eq(outbox.attempts, claim.attempts)
     );
-    const { rowCount } = await tx
-      .update(drainState)
-      .set({
-        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-      })
-      // A receiver pause belongs to the current lease, even if deletion cleared its row claim.
-      .where(leaseFence(leaseId));
-    if (rowCount !== 1) return null;
+    // A receiver cooldown belongs to the current lease, even if deletion cleared the row claim.
+    // The wave records its longest pause before any row settles; this fallback is best effort, so a
+    // lease this tick no longer owns never strands a valid claim. The claim fence decides.
+    if (cooldownMs > 0) {
+      await tx
+        .update(drainState)
+        .set({
+          next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+        })
+        .where(leaseFence(leaseId));
+    }
 
     const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
     const readmit =

@@ -1071,25 +1071,31 @@ it.each([null, 200] as const)(
   }
 );
 
-it('still honors a throttle reply that arrives after the deadline', async () => {
-  const ids = ['late-throttle-a', 'late-throttle-b'];
-  await seedAccounts(ids);
-  for (const id of ids) await enqueueUtsAccountImport(id);
-  const controller = new AbortController();
-  const send: SendUtsImport = async () => {
-    controller.abort();
-    return { result: { outcome: 'unavailable' }, status: 429, retryAfterMs: 120_000 };
-  };
-  expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
-    claimed_count: 2,
-    completed_count: 0,
-    retry_count: 2,
-    throttled_count: 2,
-    sender_failure_count: 0,
-  });
-  const [state] = await db.select().from(drainState);
-  expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
-});
+it.each([
+  { status: 429, throttled: 2, senderFailures: 0 },
+  { status: 503, throttled: 0, senderFailures: 2 },
+] as const)(
+  'still honors a real $status reply that arrives after the deadline',
+  async ({ status, throttled, senderFailures }) => {
+    const ids = ['late-reply-a', 'late-reply-b'];
+    await seedAccounts(ids);
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    const controller = new AbortController();
+    const send: SendUtsImport = async () => {
+      controller.abort();
+      return { result: { outcome: 'unavailable' }, status, retryAfterMs: 120_000 };
+    };
+    expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+      claimed_count: 2,
+      completed_count: 0,
+      retry_count: 2,
+      throttled_count: throttled,
+      sender_failure_count: senderFailures,
+    });
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  }
+);
 
 it.each([
   [40_000, 120_000],

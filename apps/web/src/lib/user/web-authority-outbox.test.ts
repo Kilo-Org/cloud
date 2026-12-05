@@ -534,6 +534,47 @@ describe('Web lifecycle authority outbox', () => {
     expect(await binding).toEqual([{ workos: null }]);
   });
 
+  it('records a live binding at the freeze and keeps it after settlement', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const domain = 'live.example.invalid';
+    await withWebAuthorityWriter(async tx => {
+      await tx
+        .update(organizations)
+        .set({ sso_domain: domain })
+        .where(eq(organizations.id, org.id));
+      await enqueueSsoAuthority(tx, org.id, { actor, domain, released: false });
+    });
+    const binding = db
+      .select({ workos: uts_web_authority_versions.workos_organization_id })
+      .from(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, org.id));
+    let during: { workos: string | null }[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso: async () => ({
+          id: 'org_live',
+          connectionIds: ['conn_live'],
+          verifiedDomains: [domain],
+        }),
+        send: async row => {
+          expect(row.body).toMatchObject({
+            enforcement: 'required',
+            workos_organization_id: 'org_live',
+          });
+          // The frozen payload records the binding it enforces.
+          during = await binding;
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ done: 1 });
+    expect(during).toEqual([{ workos: 'org_live' }]);
+    // A live binding stays recorded after its sync settles.
+    expect(await binding).toEqual([{ workos: 'org_live' }]);
+  });
+
   it('never freezes a superseded SSO intent during organization deletion', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();

@@ -226,8 +226,9 @@ async function materializeSso(
   ) {
     return { state: 'retry' };
   }
-  // The recorded binding survives the freeze: a deletion that supersedes this unacknowledged
-  // release must still name the connection UTS holds, so only the acknowledged settlement clears it.
+  // A live binding is recorded at the freeze, so a later move releases it. A release keeps the
+  // recorded binding until UTS acknowledges it: a deletion that supersedes the unacknowledged
+  // release must still name the connection UTS holds.
   const frozen = await db.transaction(async tx => {
     const [version] = await tx
       .select({ id: uts_web_authority_versions.subject })
@@ -244,7 +245,13 @@ async function materializeSso(
           eq(uts_web_authority_outbox.lease_id, leaseId)
         )
       );
-    return updated.rowCount === 1;
+    if (updated.rowCount !== 1) return false;
+    if (body.data.enforcement !== 'off')
+      await tx
+        .update(uts_web_authority_versions)
+        .set({ workos_organization_id: body.data.workos_organization_id })
+        .where(versionWhere);
+    return true;
   });
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
 }

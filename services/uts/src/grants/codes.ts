@@ -265,7 +265,11 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
           grantId: code.grantId,
         },
       });
-      return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
+      return {
+        outcome: 'invalid_grant',
+        feedEntries: await feedEntriesOfTransaction(tx),
+        deniedAudited: true,
+      };
     }
     return { outcome: 'invalid_grant', feedEntries: [] };
   }

@@ -1818,22 +1818,33 @@ describe('mint Worker wiring', () => {
 });
 
 describe('token endpoint: refused grants', () => {
-  /** Refusal deps that record each denied row, with a clock the test moves. */
+  /** Refusal deps that record each scheduled write, on a clock the test moves. */
   function refusalRecorder() {
     const rows: { environment: string; refusal: TokenRefusal }[] = [];
+    const pending: Promise<unknown>[] = [];
     const windows = new Map<string, number>();
     let now = 1_000_000;
     const refusals = {
       write: async (environment: string, refusal: TokenRefusal) => {
         rows.push({ environment, refusal });
       },
+      background: (work: Promise<unknown>) => {
+        pending.push(work);
+      },
       windows,
       now: () => now,
     };
-    return { rows, refusals, advance: (ms: number) => (now += ms) };
+    return {
+      rows,
+      refusals,
+      settled: () => Promise.all(pending),
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
   }
 
-  const linesOf = (errors: { mock: { calls: unknown[][] } }): Record<string, unknown>[] =>
+  const parse = (errors: { mock: { calls: unknown[][] } }): Record<string, unknown>[] =>
     errors.mock.calls.map(([line]) => JSON.parse(String(line)));
 
   it('logs one line and writes one denied row per kind per minute for a stored grant', async () => {
@@ -1859,6 +1870,7 @@ describe('token endpoint: refused grants', () => {
       expect(refused.status).toBe(400);
       expect(await errorOf(refused)).toBe('invalid_grant');
       await call(request(), oauthDeps(grants.access, { refusals: recorder.refusals }));
+      await recorder.settled();
 
       const expected = {
         event: 'uts.token.refused',
@@ -1866,9 +1878,8 @@ describe('token endpoint: refused grants', () => {
         reason: 'invalid_grant',
         grantType: 'authorization_code',
         clientKind: 'third_party',
-        client: THIRD_PARTY,
       };
-      expect(linesOf(errors)).toEqual([expected, expected]);
+      expect(parse(errors)).toEqual([expected, expected]);
       expect(recorder.rows).toEqual([
         {
           environment: config.environment,
@@ -1880,13 +1891,16 @@ describe('token endpoint: refused grants', () => {
           },
         },
       ]);
-      // Neither the line nor the row carries the code or the verifier.
-      expect(errors.mock.calls.flat().join('\n')).not.toContain(code);
+      // Neither the line nor the row carries the code, the verifier or the raw client URL.
+      const loggedText = errors.mock.calls.flat().join('\n');
+      expect(loggedText).not.toContain(code);
+      expect(loggedText).not.toContain(THIRD_PARTY);
       expect(JSON.stringify(recorder.rows)).not.toContain(code);
       expect(JSON.stringify(recorder.rows)).not.toContain(VERIFIER);
 
       recorder.advance(REFUSAL_AUDIT_INTERVAL_MS);
       await call(request(), oauthDeps(grants.access, { refusals: recorder.refusals }));
+      await recorder.settled();
       expect(recorder.rows).toHaveLength(2);
     } finally {
       errors.mockRestore();
@@ -1909,14 +1923,14 @@ describe('token endpoint: refused grants', () => {
         oauthDeps(grants.access, { refusals: recorder.refusals })
       );
       expect(refused.status).toBe(400);
-      expect(linesOf(errors)).toEqual([
+      await recorder.settled();
+      expect(parse(errors)).toEqual([
         {
           event: 'uts.token.refused',
           error: 'invalid_grant',
           reason: 'invalid_grant',
           grantType: 'authorization_code',
           clientKind: 'third_party',
-          client: THIRD_PARTY,
         },
       ]);
       expect(recorder.rows).toEqual([]);
@@ -1964,17 +1978,18 @@ describe('token endpoint: refused grants', () => {
       );
       expect(reused.status).toBe(400);
       expect(await errorOf(reused)).toBe('invalid_grant');
-      expect(linesOf(errors).map(line => line.reason)).toEqual([
-        'dpop_mismatch',
-        'reuse_detected',
-      ]);
+      await recorder.settled();
+      const lines = parse(errors);
+      expect(lines.map(line => line.reason)).toEqual(['dpop_mismatch', 'reuse_detected']);
+      expect(lines[0]).toMatchObject({ clientKind: 'first_party', client: 'kilo-cli' });
+      expect(lines[1]).not.toHaveProperty('client');
       expect(recorder.rows).toEqual([]);
     } finally {
       errors.mockRestore();
     }
   });
 
-  it('writes a denied row for a dpop_replay no statement audits', async () => {
+  it('logs a dpop_replay as a refused proof and audits it', async () => {
     const recorder = refusalRecorder();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -1997,6 +2012,17 @@ describe('token endpoint: refused grants', () => {
       );
       expect(refused.status).toBe(400);
       expect(await errorOf(refused)).toBe('invalid_dpop_proof');
+      await recorder.settled();
+      expect(parse(errors)).toEqual([
+        {
+          event: 'uts.token.refused',
+          error: 'invalid_dpop_proof',
+          reason: 'dpop_replay',
+          grantType: 'refresh_token',
+          clientKind: 'first_party',
+          client: 'kilo-cli',
+        },
+      ]);
       expect(recorder.rows).toEqual([
         {
           environment: config.environment,
@@ -2008,6 +2034,37 @@ describe('token endpoint: refused grants', () => {
           },
         },
       ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('logs a reused code whose statement already audited the denial without a second row', async () => {
+    const recorder = refusalRecorder();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const grants = fakeGrants({
+        exchangeCode: async () => ({
+          outcome: 'invalid_grant',
+          feedEntries: [],
+          deniedAudited: true,
+        }),
+      });
+      const refused = await call(
+        formRequest('/token', {
+          grant_type: 'authorization_code',
+          code: randomCredential(),
+          redirect_uri: 'https://client.example.com/callback',
+          client_id: THIRD_PARTY,
+          code_verifier: VERIFIER,
+        }),
+        oauthDeps(grants.access, { refusals: recorder.refusals })
+      );
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe('invalid_grant');
+      await recorder.settled();
+      expect(parse(errors)).toHaveLength(1);
+      expect(recorder.rows).toEqual([]);
     } finally {
       errors.mockRestore();
     }

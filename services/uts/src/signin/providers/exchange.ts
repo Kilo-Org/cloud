@@ -132,10 +132,12 @@ function oauthErrorCode(body: unknown): string | null {
 type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
 
 /**
- * One outbound call; a network failure, a timeout or a 5xx is retryable. The failure reason is
- * `<step>_<status>`, followed by `_<code>` when the body carries an OAuth error code; an answer
- * with an error code is a denial even with status 200, as GitHub answers a refused code, and so
- * is a 4xx: the provider refused the sign-in itself, not an upstream failure.
+ * One outbound call; a network failure, a timeout, a 5xx or a 429 (the provider's own rate limit)
+ * is retryable. The failure reason is `<step>_<status>`, followed by `_<code>` when the body
+ * carries an OAuth error code. An error code is a denial even with status 200, as GitHub answers
+ * a refused code, and so is a 4xx: the provider refused the sign-in itself. A client
+ * authentication error is our configuration, and a redirect (never followed) or a body without
+ * the fields a provider must send is a broken upstream answer, so both are refusals.
  */
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
@@ -153,11 +155,12 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   const code = oauthErrorCode(body);
   const reason =
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
-  if (response.status >= 500) throw new ProviderError('retryable', reason);
-  // A 4xx is the provider refusing the sign-in; a redirect, which is never followed, is a broken
-  // upstream answer, as a body without the fields a provider must send is.
-  if (response.status >= 400) throw new ProviderError('denied', reason);
-  if (!response.ok || code !== null) throw new ProviderError('refused', reason);
+  if (response.status >= 500 || response.status === 429)
+    throw new ProviderError('retryable', reason);
+  if (code === 'invalid_client' || code === 'unauthorized_client')
+    throw new ProviderError('refused', reason);
+  if (code !== null || response.status >= 400) throw new ProviderError('denied', reason);
+  if (!response.ok) throw new ProviderError('refused', reason);
   return body;
 }
 

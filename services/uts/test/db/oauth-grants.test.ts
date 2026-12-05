@@ -509,6 +509,7 @@ describe('code exchange', () => {
     expect(await grants.exchangeCode({ ...grant, grantId: randomUUID() })).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', grant.grantId)],
+      deniedAudited: true,
     });
     const stored = await owner.query(
       `SELECT grant_row.status, grant_row.revoke_reason, session.status AS session_status
@@ -652,6 +653,7 @@ describe('code exchange', () => {
     expect(await grants.exchangeCode(retry)).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', first.grantId)],
+      deniedAudited: true,
     });
     const stored = await owner.query(
       'SELECT status, revoke_reason, token_hash FROM uts.refresh_grants WHERE id = $1',
@@ -686,6 +688,7 @@ describe('code exchange', () => {
     expect(await grants.exchangeCode(retry)).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', first.grantId)],
+      deniedAudited: true,
     });
     const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
       first.grantId,
@@ -703,6 +706,7 @@ describe('code exchange', () => {
     ).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('third_party_family', family.familyId)],
+      deniedAudited: true,
     });
     const stored = await owner.query(
       'SELECT status, revoke_reason FROM uts.third_party_grant_families WHERE id = $1',
@@ -791,7 +795,12 @@ describe('first-party refresh', () => {
         loginRotation: { status: 'off' },
       },
       grants: work => work(grants),
-      refusals: { write: async () => undefined, windows: new Map(), now: Date.now },
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
       scopes: utsScopeEntry,
       sign: async (_grant, claims) => ({
         status: 'signed',
@@ -1775,12 +1784,14 @@ describe('OAuth row maintenance', () => {
 });
 
 describe('refused grants', () => {
-  it('writes one token.denied row with no account for a refusal, and hashes an oversized client id', async () => {
-    const clientId = `https://${'a'.repeat(600)}.example.com/oauth/metadata.json`;
+  it('writes one token.denied row with no account and only the hash of a third-party client', async () => {
+    const clientId = 'https://client.example.com/oauth/metadata.json';
     const closing: Promise<unknown>[] = [];
     try {
       await tokenRefusalAccess(db.url('uts_app_a'), {
-        waitUntil: promise => closing.push(promise),
+        waitUntil: promise => {
+          closing.push(promise);
+        },
       })(environment, {
         grantType: 'refresh_token',
         clientKind: 'third_party',

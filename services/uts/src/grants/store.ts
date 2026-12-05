@@ -118,7 +118,12 @@ type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
  */
 export type ExchangeResult =
   | ({ outcome: 'issued'; refreshExpiresAt: Date } & Minted)
-  | { outcome: SelectionFailure | 'dpop_replay'; feedEntries: FeedEntry[] };
+  | {
+      outcome: SelectionFailure | 'dpop_replay';
+      feedEntries: FeedEntry[];
+      /** The statement already wrote a denied audit row for this refusal (a reused code). */
+      deniedAudited?: true;
+    };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
   | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' };

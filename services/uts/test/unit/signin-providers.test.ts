@@ -532,6 +532,25 @@ describe('OpenID Connect identity', () => {
     });
   });
 
+  it('retries a rate limit and treats a client-auth error as a refusal', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () => Response.json({ error: 'invalid_client' }, { status: 401 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_401_invalid_client' },
+    });
+    vi.restoreAllMocks();
+    standIn({
+      [spec.endpoints.token]: () => Response.json({ error: 'slow_down' }, { status: 429 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'token_429_slow_down' },
+    });
+  });
+
   it("names the provider's OAuth error code, never its description", async () => {
     const spec = testSpec();
     const answers: [Response, string][] = [

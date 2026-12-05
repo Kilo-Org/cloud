@@ -16,28 +16,31 @@ function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & Prin
   return typeof binding?.mintTokens === 'function';
 }
 
-/** The step of the resolve call that refused it; ids and outcomes only, never a token or an input. */
+/** The step of the resolve call that refused it; ids and outcomes only, never a token or input. */
 type LazyImportStage = 'unavailable' | 'token' | 'request' | 'http' | 'response' | 'outcome';
+
+/**
+ * A fixed category of a failed step. An error's own name or message can quote a response body,
+ * which may hold account data, so only these categories reach a log line.
+ */
+type LazyImportError = 'timeout' | 'network' | 'threw' | 'invalid_json' | 'invalid_schema';
 
 type LazyImportFailure = {
   stage: LazyImportStage;
   reason: string;
   elapsedMs: number;
-  /** The HTTP status or the token read's own reason, when there is one. */
+  /** The HTTP status of a refused answer. */
   status?: number;
+  /** Why STS refused the token. */
   deniedReason?: string;
-  error?: unknown;
+  error?: LazyImportError;
 };
 
-/** Longest error message a line carries; a fetch error names no token or input. */
-const MAX_ERROR_MESSAGE = 200;
-
 /**
- * One line for a resolve the lazy import refused. The input names a provider subject, a
- * WorkOS email or a passkey credential, so it never reaches the line; a token never does either.
+ * One line for a resolve the lazy import refused. The input names a provider subject, a WorkOS
+ * email or a passkey credential, so it never reaches the line; a token never does either.
  */
 function logLazyImportFailed(failure: LazyImportFailure): void {
-  const error = failure.error instanceof Error ? failure.error : null;
   console.error(
     JSON.stringify({
       event: 'uts.signin.lazy_import_failed',
@@ -46,9 +49,7 @@ function logLazyImportFailed(failure: LazyImportFailure): void {
       elapsedMs: failure.elapsedMs,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.deniedReason === undefined ? {} : { deniedReason: failure.deniedReason }),
-      ...(error === null
-        ? {}
-        : { error: error.name, message: error.message.slice(0, MAX_ERROR_MESSAGE) }),
+      ...(failure.error === undefined ? {} : { error: failure.error }),
     })
   );
 }
@@ -77,8 +78,13 @@ export function signInResolver(
         { audience: 'web', scope: UTS_SIGN_IN_RESOLVE_SCOPE },
         context
       );
-    } catch (error) {
-      logLazyImportFailed({ stage: 'token', reason: 'threw', elapsedMs: elapsed(), error });
+    } catch {
+      logLazyImportFailed({
+        stage: 'token',
+        reason: 'threw',
+        elapsedMs: elapsed(),
+        error: 'threw',
+      });
       return { outcome: 'retry' };
     }
     if (read.kind !== 'token') {
@@ -100,7 +106,12 @@ export function signInResolver(
         signal: AbortSignal.timeout(8_000),
       });
     } catch (error) {
-      logLazyImportFailed({ stage: 'request', reason: 'failed', elapsedMs: elapsed(), error });
+      logLazyImportFailed({
+        stage: 'request',
+        reason: 'failed',
+        elapsedMs: elapsed(),
+        error: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network',
+      });
       return { outcome: 'retry' };
     }
     if (!response.ok) {
@@ -112,16 +123,31 @@ export function signInResolver(
       });
       return { outcome: 'retry' };
     }
-    let resolved: UtsSignInResolveResponse;
+    let body: unknown;
     try {
-      resolved = UtsSignInResolveResponseSchema.parse(await response.json());
-    } catch (error) {
-      logLazyImportFailed({ stage: 'response', reason: 'invalid', elapsedMs: elapsed(), error });
+      body = await response.json();
+    } catch {
+      logLazyImportFailed({
+        stage: 'response',
+        reason: 'invalid',
+        elapsedMs: elapsed(),
+        error: 'invalid_json',
+      });
       return { outcome: 'retry' };
     }
-    if (resolved.outcome === 'retry') {
+    const parsed = UtsSignInResolveResponseSchema.safeParse(body);
+    if (!parsed.success) {
+      logLazyImportFailed({
+        stage: 'response',
+        reason: 'invalid',
+        elapsedMs: elapsed(),
+        error: 'invalid_schema',
+      });
+      return { outcome: 'retry' };
+    }
+    if (parsed.data.outcome === 'retry') {
       logLazyImportFailed({ stage: 'outcome', reason: 'retry', elapsedMs: elapsed() });
     }
-    return resolved;
+    return parsed.data;
   };
 }

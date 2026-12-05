@@ -203,7 +203,12 @@ export function oauthDeps(
     config,
     grants,
     // A refusal's denied row is written by the store; the runtime tests record none by default.
-    refusals: { write: async () => undefined, windows: new Map(), now: Date.now },
+    refusals: {
+      write: async () => undefined,
+      background: () => undefined,
+      windows: new Map(),
+      now: Date.now,
+    },
     sign: signerAccess(env, config),
     scopes: testScopes,
     publish: recordingPublisher().publish,

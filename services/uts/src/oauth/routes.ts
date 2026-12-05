@@ -273,6 +273,7 @@ export function oauthService(
       grants: grantsAccess(binding.connectionString, ctx),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
+        background: work => ctx.waitUntil(work),
         windows: tokenRefusalWindows,
         now: Date.now,
       },

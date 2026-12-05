@@ -20,6 +20,7 @@ import type { PendingAuthorization } from '../../src/oauth/authorize';
 import type { BrowserSession } from '../../src/signin/store';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import type { ProviderFailure } from '../../src/signin/providers/exchange';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
 import { SIGNIN_STYLE_PATH, SIGNIN_STYLE_URL } from '../../src/signin/style';
 import { envSettings, signInInput } from '../secrets-support';
@@ -540,11 +541,8 @@ describe('provider routes', () => {
     });
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      const callback = (failure: {
-        kind: 'retryable' | 'denied' | 'refused';
-        reason: string;
-      }) =>
-        finishFlow(
+      function callback(failure: ProviderFailure) {
+        return finishFlow(
           new Request(`${ISSUER}/signin/oauth/google/callback`, {
             headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
           }),
@@ -553,6 +551,7 @@ describe('provider routes', () => {
           state,
           async () => ({ status: 'failed', failure })
         );
+      }
       const denied = await callback({ kind: 'denied', reason: 'token_400_invalid_grant' });
       expect(denied.status).toBe(400);
       expect(await denied.text()).toContain('Start the sign-in again.');

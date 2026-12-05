@@ -8,14 +8,18 @@ import { config } from '../runtime/test-env';
 
 /**
  * The lazy import's one call to the Web app: each failure logs one line with the step, the status
- * or the error and the elapsed time, and never the token or the sign-in input.
+ * or a fixed error category and the elapsed time, and never the token, the sign-in input or an
+ * error's message.
  */
 
 type StsBinding = NonNullable<Env['STS']>;
 
-/** An STS binding that answers `answer` to every mint. */
+/** An STS binding that mints `answer`; its bundle is never read here. */
 function sts(answer: MintResult): StsBinding {
-  return { mintTokens: async () => answer };
+  return {
+    getBundle: async () => ({ status: 'denied', reason: 'unknown_workload' }),
+    mintTokens: async () => answer,
+  };
 }
 
 /** A token that lives an hour: the client serves it and asks for no renewal. */
@@ -57,9 +61,9 @@ function logged(errors: { mock: { calls: unknown[][] } }): Record<string, unknow
   return errors.mock.calls.map(([line]) => JSON.parse(String(line)));
 }
 
-/** `Date.now` answers the start time, then one elapsed time; nothing else reads the clock early. */
-function clockAt(elapsedMs: number): void {
-  vi.spyOn(Date, 'now').mockReturnValueOnce(1_000_000).mockReturnValue(1_000_000 + elapsedMs);
+/** `Date.now` answers `startedAt` first, then `startedAt + elapsedMs` for the line. */
+function clockAt(startedAt: number, elapsedMs: number): void {
+  vi.spyOn(Date, 'now').mockReturnValueOnce(startedAt).mockReturnValue(startedAt + elapsedMs);
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -71,13 +75,12 @@ describe('lazy import failures', () => {
     const resolve = signInResolver(undefined, config, createExecutionContext());
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
     expect(fetches).toEqual([]);
-    expect(logged(errors)).toEqual([
-      expect.objectContaining({
-        event: 'uts.signin.lazy_import_failed',
-        stage: 'unavailable',
-        reason: 'no_binding',
-      }),
-    ]);
+    const [line] = logged(errors);
+    expect(line).toMatchObject({
+      event: 'uts.signin.lazy_import_failed',
+      stage: 'unavailable',
+      reason: 'no_binding',
+    });
   });
 
   it('logs an STS token that cannot be minted', async () => {
@@ -91,19 +94,16 @@ describe('lazy import failures', () => {
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
     expect(fetches).toEqual([]);
     const [line] = logged(errors);
-    expect(line).toMatchObject({
-      event: 'uts.signin.lazy_import_failed',
-      stage: 'token',
-      reason: 'token_unavailable',
-    });
+    expect(line).toMatchObject({ stage: 'token', reason: 'token_unavailable' });
   });
 
   it('logs a non-2xx answer with its status and the elapsed time', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fetches = standIn(() => Response.json({ error: 'unavailable' }, { status: 502 }));
-    clockAt(340);
+    const expiresAt = futureSeconds();
+    clockAt(1_000_000, 340);
     const resolve = signInResolver(
-      sts(issued('sts-token-value', futureSeconds())),
+      sts(issued('sts-token-value', expiresAt)),
       config,
       createExecutionContext()
     );
@@ -125,16 +125,17 @@ describe('lazy import failures', () => {
     expect(JSON.stringify(line)).not.toContain('sts-token-value');
   });
 
-  it('logs a timed-out request with the error name and message', async () => {
+  it('logs a timed-out request as a category, never its message', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     standIn(() => {
       throw Object.assign(new Error('The operation was aborted due to timeout'), {
         name: 'TimeoutError',
       });
     });
-    clockAt(8_000);
+    const expiresAt = futureSeconds();
+    clockAt(1_000_000, 8_000);
     const resolve = signInResolver(
-      sts(issued('sts-token-value', futureSeconds())),
+      sts(issued('sts-token-value', expiresAt)),
       config,
       createExecutionContext()
     );
@@ -144,23 +145,76 @@ describe('lazy import failures', () => {
       event: 'uts.signin.lazy_import_failed',
       stage: 'request',
       reason: 'failed',
-      elapsedMs: 8000,
-      error: 'TimeoutError',
-      message: 'The operation was aborted due to timeout',
+      elapsedMs: 8_000,
+      error: 'timeout',
     });
   });
 
-  it('logs a body that is not a resolve answer', async () => {
+  it('logs another failed request as the network category', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    standIn(() => Response.json({ outcome: 'ready' }));
+    standIn(() => {
+      throw new TypeError('no route to someone@example.test');
+    });
+    const expiresAt = futureSeconds();
+    clockAt(1_000_000, 120);
     const resolve = signInResolver(
-      sts(issued('sts-token-value', futureSeconds())),
+      sts(issued('sts-token-value', expiresAt)),
       config,
       createExecutionContext()
     );
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
     const [line] = logged(errors);
-    expect(line).toMatchObject({ stage: 'response', reason: 'invalid', error: 'ZodError' });
+    expect(line).toEqual({
+      event: 'uts.signin.lazy_import_failed',
+      stage: 'request',
+      reason: 'failed',
+      elapsedMs: 120,
+      error: 'network',
+    });
+    expect(JSON.stringify(line)).not.toContain('someone@example.test');
+  });
+
+  it('logs a body that is not JSON, without quoting it', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(() => new Response('someone@example.test is not a resolve answer'));
+    const expiresAt = futureSeconds();
+    clockAt(1_000_000, 90);
+    const resolve = signInResolver(
+      sts(issued('sts-token-value', expiresAt)),
+      config,
+      createExecutionContext()
+    );
+    expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    const [line] = logged(errors);
+    expect(line).toEqual({
+      event: 'uts.signin.lazy_import_failed',
+      stage: 'response',
+      reason: 'invalid',
+      elapsedMs: 90,
+      error: 'invalid_json',
+    });
+    expect(JSON.stringify(line)).not.toContain('someone@example.test');
+  });
+
+  it('logs a JSON body that is not a resolve answer', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(() => Response.json({ outcome: 'ready' }));
+    const expiresAt = futureSeconds();
+    clockAt(1_000_000, 75);
+    const resolve = signInResolver(
+      sts(issued('sts-token-value', expiresAt)),
+      config,
+      createExecutionContext()
+    );
+    expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    const [line] = logged(errors);
+    expect(line).toEqual({
+      event: 'uts.signin.lazy_import_failed',
+      stage: 'response',
+      reason: 'invalid',
+      elapsedMs: 75,
+      error: 'invalid_schema',
+    });
   });
 
   it('logs a resolve that answered retry, and answers it as it is', async () => {
@@ -172,13 +226,8 @@ describe('lazy import failures', () => {
       createExecutionContext()
     );
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
-    expect(logged(errors)).toEqual([
-      expect.objectContaining({
-        event: 'uts.signin.lazy_import_failed',
-        stage: 'outcome',
-        reason: 'retry',
-      }),
-    ]);
+    const [line] = logged(errors);
+    expect(line).toMatchObject({ stage: 'outcome', reason: 'retry' });
   });
 
   it('answers a resolve outcome without a line and never logs an input', async () => {

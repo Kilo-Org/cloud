@@ -37,7 +37,7 @@ import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { type Params, audiencesOfResources, parseScopes, readForm, targetMismatch } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
-import { type TokenRefusal, type TokenRefusals, auditTokenRefusal } from './refusals';
+import { type TokenRefusals, auditTokenRefusal } from './refusals';
 
 /**
  * POST /token (design 5.3 and 5.4). Grants: `authorization_code` (DPoP-bound for a first-party
@@ -163,9 +163,17 @@ type GrantErrorOutcome =
   | 'reuse_detected'
   | 'dpop_replay';
 
-/** The OAuth error the client sees for an outcome. */
-function grantErrorCode(outcome: GrantErrorOutcome): string {
+/** The grant errors a refusal answers with; `dpop_replay` answers a refused proof instead. */
+type GrantErrorCode = keyof typeof GRANT_ERRORS;
+
+/** The OAuth error the client sees for an outcome other than a refused proof. */
+function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
+}
+
+/** The wire error of any outcome, as a refusal line names it. */
+function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpop_proof' {
+  return outcome === 'dpop_replay' ? 'invalid_dpop_proof' : grantErrorCode(outcome);
 }
 
 /**
@@ -189,46 +197,50 @@ const AUDITED_BY_STATEMENT: Readonly<Partial<Record<GrantErrorOutcome, true>>> =
   reuse_detected: true,
 };
 
-/** One line for a refused grant: ids and outcomes only, never a token, a code or a subject. */
-function logGrantRefusal(outcome: GrantErrorOutcome, refusal: TokenRefusal): void {
+/**
+ * One line for a refused grant: outcomes only, never a token, a code or a subject. A first-party
+ * client id is a registered public id; a third-party one is a URL a caller supplied unverified,
+ * so it stays out of the line.
+ */
+function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantErrorOutcome): void {
   console.error(
     JSON.stringify({
       event: 'uts.token.refused',
-      error: grantErrorCode(outcome),
+      error: refusalError(outcome),
       reason: outcome,
-      grantType: refusal.grantType,
-      clientKind: refusal.clientKind,
-      client: refusal.clientId,
+      grantType,
+      clientKind: client.kind,
+      ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
     })
   );
 }
 
 /** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
-function refuseGrant(outcome: GrantErrorOutcome, refusal: TokenRefusal): Response {
-  logGrantRefusal(outcome, refusal);
+function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorOutcome): Response {
+  logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
 }
 
-/** A refusal of a stored grant: logged, and audited unless its statement already wrote the row. */
-async function refuseStoredGrant(
+/**
+ * A refusal of a stored grant: logged, and audited in the background unless its statement already
+ * wrote the denial. The 400 answer never waits on the audit store.
+ */
+function refuseStoredGrant(
   deps: Pick<TokenDeps, 'config' | 'refusals'>,
-  outcome: GrantErrorOutcome,
-  refusal: TokenRefusal
-): Promise<Response> {
-  logGrantRefusal(outcome, refusal);
-  if (AUDITED_BY_STATEMENT[outcome] !== true) {
-    await auditTokenRefusal(deps.refusals, deps.config.environment, refusal);
-  }
-  return grantError(outcome);
-}
-
-/** The refusal context of one grant endpoint. */
-function tokenRefusal(
   grantType: string,
   client: MintClient,
-  reason: GrantErrorOutcome
-): TokenRefusal {
-  return { grantType, clientKind: client.kind, reason, clientId: client.clientId };
+  outcome: GrantErrorOutcome,
+  auditedByStatement = false
+): Response {
+  logGrantRefusal(grantType, client, outcome);
+  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) return grantError(outcome);
+  auditTokenRefusal(deps.refusals, deps.config.environment, {
+    grantType,
+    clientKind: client.kind,
+    reason: outcome,
+    clientId: client.clientId,
+  });
+  return grantError(outcome);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };
@@ -478,11 +490,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   const client = mintClient(identity);
   const selection = tokenSelection(params, deps, client);
   if (selection instanceof Response) return selection;
-  if (!isRandomCredential(code))
-    return refuseGrant(
-      'invalid_grant',
-      tokenRefusal('authorization_code', client, 'invalid_grant')
-    );
+  if (!isRandomCredential(code)) return refuseGrant('authorization_code', client, 'invalid_grant');
 
   const grantId = await grantIdOfCode(code);
   const codeHash = await sha256(code);
@@ -551,11 +559,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   );
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
-    return refuseStoredGrant(
-      deps,
-      result.outcome,
-      tokenRefusal('authorization_code', client, result.outcome)
-    );
+    const audited = result.deniedAudited === true;
+    return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
   }
   return await completeMint(
     deps,
@@ -578,11 +583,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
 
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
-    if (grantId === null)
-      return refuseGrant(
-        'invalid_grant',
-        tokenRefusal('refresh_token', client, 'invalid_grant')
-      );
+    if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
     const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>
@@ -596,21 +597,13 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       })
     );
     if (result.outcome !== 'issued')
-      return refuseStoredGrant(
-        deps,
-        result.outcome,
-        tokenRefusal('refresh_token', client, result.outcome)
-      );
+      return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
     return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 
   const refused = refuseThirdPartyProof(request);
   if (refused !== null) return refused;
-  if (!isRandomCredential(token))
-    return refuseGrant(
-      'invalid_grant',
-      tokenRefusal('refresh_token', client, 'invalid_grant')
-    );
+  if (!isRandomCredential(token)) return refuseGrant('refresh_token', client, 'invalid_grant');
   const rotated = randomCredential();
   const result = await deps.grants(async grants =>
     grants.refreshThirdParty({
@@ -624,11 +617,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   );
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
-    return refuseStoredGrant(
-      deps,
-      result.outcome,
-      tokenRefusal('refresh_token', client, result.outcome)
-    );
+    return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
   return await completeMint(
     deps,

@@ -736,7 +736,8 @@ GitHub Actions workloads of `Kilo-Org/kilocode` (`github-oidc`, production only,
 `refs/heads/main`, each workflow file pinned to `@refs/heads/main`, except `ci-kilocode-app-key-v2`
 on `refs/heads/v2`; see [GitHub Actions callers](#github-actions-callers)). All are in
 `Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no token, lease or
-deploy token; their bundles are `/ci/<workload>`:
+deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation token; their bundles are
+`/ci/<workload>`:
 
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
@@ -752,10 +753,11 @@ deploy token; their bundles are `/ci/<workload>`:
 `Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its seven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
-`kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only
-`KILOCODE_MAINTAINER_APP_KEY`. The loader refuses a production policy off `main` unless it equals a
-`GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every field (`src/policy/schema.ts`). No policy admits
-`release-v2`.
+`kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only a
+`github-app-token` for `kilo-maintainer` on `Kilo-Org/kilocode` with `contents`, `pull_requests` and
+`workflows` write. It delivers no secret: the job mints the token itself. The loader refuses a
+production policy off `main` unless it equals a `GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every
+field (`src/policy/schema.ts`). No policy admits `release-v2`.
 
 These kilocode-side rules hold these policies to what they name:
 
@@ -1167,7 +1169,7 @@ Preconditions on the GitHub side, which STS cannot check:
   has no required reviewers, so the branch rulesets carry the review: `v2` requires an approved
   pull request with no bypass actor, the same bar as `main`. `ci-kilocode-app-key-v2` pins the
   whole `kilo-v2.yml` file, so a job added to that file later with `environment: automation`
-  would also receive the key; such a change needs an approved pull request on `v2`.
+  would also receive the installation token; such a change needs an approved pull request on `v2`.
 - **Environment names** use only letters, digits, `.`, `_` and `-`, and the workflow spells them
   exactly as the policy does.
 - **Desktop rollout.** The STS identity belongs to the workflow file, not to a job name or matrix
@@ -1763,9 +1765,8 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
    `github-app-relay` journald logs (`caller: "sts"`, `environment: "production"`, no tokens), and
    `ai.kilo.sts.github_app_token.minted` in `kilo-audit`.
 5. Migrate remaining callers to `POST /v1/ci/github-app-token`.
-6. Once every caller holds an installation token (including `ci-kilocode-app-key-v2` on `v2`, or
-   after `v2` retires), remove `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete
-   the `/shared` secret.
+6. Once every caller holds an installation token (the remaining callers are on `main`), remove
+   `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete the `/shared` secret.
 
 
 ## Database migration leases

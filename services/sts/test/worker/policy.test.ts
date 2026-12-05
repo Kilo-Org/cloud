@@ -780,6 +780,15 @@ ${options.extra ?? ''}`;
 
     describe('the production exception for kilocode v2 (M76)', () => {
       const V2_WORKFLOW = 'Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2';
+      const GRANT = `dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 12`;
       const exact = `
 workload: ci-kilocode-app-key-v2
 environments: [production]
@@ -793,7 +802,8 @@ identity:
   refs: [refs/heads/v2]
   jobWorkflowRefs: [${V2_WORKFLOW}]
   events: [push]
-secrets: [KILOCODE_MAINTAINER_APP_KEY]
+secrets: []
+${GRANT}
 `;
       const REFUSED = 'a github-oidc policy that grants production accepts only refs/heads/main';
 
@@ -837,16 +847,47 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
           `events: [push]\n  jobWorkflowEvents: {${V2_WORKFLOW}: [schedule]}`,
         ],
         [
-          'a second secret',
+          'the old secret instead of the grant',
+          `secrets: []\n${GRANT}`,
           'secrets: [KILOCODE_MAINTAINER_APP_KEY]',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY, KILOCODE_AUR_KEY]',
         ],
-        ['another secret', 'secrets: [KILOCODE_MAINTAINER_APP_KEY]', 'secrets: [KILOCODE_AUR_KEY]'],
+        ['a secret beside the grant', 'secrets: []', 'secrets: [KILOCODE_MAINTAINER_APP_KEY]'],
+        [
+          'another repository in the grant',
+          'repositories: [Kilo-Org/kilocode]',
+          'repositories: [Kilo-Org/bouncer]',
+        ],
+        [
+          'a second repository in the grant',
+          'repositories: [Kilo-Org/kilocode]',
+          'repositories: [Kilo-Org/kilocode, Kilo-Org/cloud]',
+        ],
+        [
+          'another permission level in the grant',
+          '      workflows: write',
+          '      workflows: read',
+        ],
+        [
+          'a permission missing from the grant',
+          '      pull_requests: write\n      workflows: write',
+          '      pull_requests: write',
+        ],
+        [
+          'a second grant',
+          `    maxPerHour: 12`,
+          `    maxPerHour: 12
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      metadata: read
+    maxPerHour: 1`,
+        ],
         ['staging as well', 'environments: [production]', 'environments: [production, staging]'],
         [
           'an environment grant',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY]',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY]\nenvironmentGrants:\n  production:\n    secrets: [KILOCODE_AUR_KEY]',
+          '    maxPerHour: 12',
+          '    maxPerHour: 12\nenvironmentGrants:\n  production:\n    secrets: [KILOCODE_AUR_KEY]',
         ],
       ])('refuses it with %s', (_label, from, to) => {
         expect(exact).toContain(from);

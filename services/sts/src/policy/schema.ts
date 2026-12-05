@@ -79,14 +79,14 @@ export const GITHUB_PRODUCTION_REF = 'refs/heads/main';
 /**
  * The production GitHub policies that may accept a ref other than `GITHUB_PRODUCTION_REF`, each
  * pinned to the whole policy: its workload, repository and ids, GitHub environment, one ref, one
- * workflow file at that ref, events, and exactly its secrets, with no token, dynamic or
- * environment grant. A policy that differs in any field is refused like any other production
- * policy off `main`. Today it holds one entry:
+ * workflow file at that ref, events, exactly its secrets, and either its one pinned
+ * `github-app-token` grant or no token, dynamic or environment grant. A policy that differs in any
+ * field is refused like any other production policy off `main`. Today it holds one entry:
  *
  * - `ci-kilocode-app-key-v2` (manager ruling M76, the pattern of M62's v2 publish rule): the
  *   `progress-commit` job of kilocode's `kilo-v2.yml` on `v2`, which opens the progress-map pull
- *   request with the Kilo Maintainer app. The job runs only on a push to `v2`; the `automation`
- *   environment admits deployments from `main` and `v2` alone.
+ *   request with a Kilo Maintainer installation token it mints from STS. The job runs only on a
+ *   push to `v2`; the `automation` environment admits deployments from `main` and `v2` alone.
  */
 export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
   {
@@ -99,7 +99,12 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
     jobWorkflowRefs: ['Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2'],
     events: ['push'],
     environments: ['production'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    githubAppToken: {
+      installation: 'kilo-maintainer',
+      repositories: ['Kilo-Org/kilocode'],
+      permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+    },
   },
 ] as const;
 
@@ -1022,9 +1027,11 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
 /**
  * A GitHub App installation-token grant serves only a GitHub job bound to a protected GitHub
  * environment on `main`: the token can write where the App is installed, so the same main-only
- * gate as every deploy grant applies in every STS environment. No grant may hold a permission
- * whose write level can mint or grant a credential that outlives the one-hour token, and every
- * list is explicit (the schema refuses a wildcard).
+ * gate as every deploy grant applies in every STS environment. A production ref exception that
+ * pins this grant exactly (its workload, repository and ids, environment, ref, workflow file,
+ * events, secrets and permissions) is the one way a policy off `main` holds it. No grant may hold
+ * a permission whose write level can mint or grant a credential that outlives the one-hour token,
+ * and every list is explicit (the schema refuses a wildcard).
  */
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
@@ -1037,7 +1044,10 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} must bind identity.environment`
       );
     }
-    if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
+    if (
+      (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) &&
+      !matchesProductionRefException(policy, identity)
+    ) {
       problems.push(
         `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
       );
@@ -1252,6 +1262,34 @@ function usesCloudflareDeployCarveOut(policy: Policy, identity: GithubIdentity):
 
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
+/**
+ * True when the policy is exactly one `GITHUB_PRODUCTION_REF_EXCEPTIONS` entry: the same workload,
+ * repository and ids, GitHub environment, refs, job workflow files, events, manager environments,
+ * secrets, and (where the entry pins one) its one exact `github-app-token` grant.
+ */
+function matchesProductionRefException(policy: Policy, identity: GithubIdentity): boolean {
+  return GITHUB_PRODUCTION_REF_EXCEPTIONS.some(
+    exception =>
+      policy.workload === exception.workload &&
+      identity.repository === exception.repository &&
+      identity.repositoryId === exception.repositoryId &&
+      identity.repositoryOwnerId === exception.repositoryOwnerId &&
+      identity.environment === exception.environment &&
+      sameList(identity.refs, exception.refs) &&
+      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
+      sameList(identity.events, exception.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      sameList(policy.environments, exception.environments) &&
+      sameList(policy.secrets, exception.secrets) &&
+      ('githubAppToken' in exception
+        ? matchesPinnedGithubAppGrant(policy, exception.githubAppToken)
+        : policy.dynamic.length === 0) &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
 function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   const problems: string[] = [];
   if (!policy.workload.startsWith(GITHUB_WORKLOAD_PREFIX)) {
@@ -1391,24 +1429,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     if (identity.environment === undefined) {
       problems.push('a github-oidc policy that grants production must bind identity.environment');
     }
-    const pinnedException = GITHUB_PRODUCTION_REF_EXCEPTIONS.some(
-      exception =>
-        policy.workload === exception.workload &&
-        identity.repository === exception.repository &&
-        identity.repositoryId === exception.repositoryId &&
-        identity.repositoryOwnerId === exception.repositoryOwnerId &&
-        identity.environment === exception.environment &&
-        sameList(identity.refs, exception.refs) &&
-        sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
-        sameList(identity.events, exception.events) &&
-        identity.jobWorkflowEvents === undefined &&
-        sameList(policy.environments, exception.environments) &&
-        sameList(policy.secrets, exception.secrets) &&
-        policy.audiences.length === 0 &&
-        policy.scopes.length === 0 &&
-        policy.dynamic.length === 0 &&
-        Object.keys(policy.environmentGrants).length === 0
-    );
+    const pinnedException = matchesProductionRefException(policy, identity);
     if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {
       problems.push(
         `a github-oidc policy that grants production accepts only ${GITHUB_PRODUCTION_REF}`

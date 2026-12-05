@@ -11,10 +11,8 @@ import { deliverSnapshot, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
 import {
   planSignupImport,
   signupIdentity,
-  signupIdentitySubject,
   type SignupIdentity,
 } from '@/lib/auth/uts-signup-import';
-import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { kilocode_users as users, user_auth_provider as methods } from '@kilocode/db/schema';
@@ -36,7 +34,7 @@ import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_CREATE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -56,43 +54,32 @@ async function admittedAccount(
 ): Promise<string | 'reused' | null> {
   const admitted = await db.query.kilocode_users.findFirst({
     where: eq(users.id, admissionId),
-    columns: { id: true, google_user_email: true, created_at: true },
+    columns: { id: true },
   });
   if (!admitted) return null;
-  if (getDeliveredEmailAddress(admitted.google_user_email) !== email) return 'reused';
-  const linkedMethods = await db.query.user_auth_provider.findMany({
-    where: eq(methods.kilo_user_id, admitted.id),
-    columns: {
-      provider: true,
-      provider_account_id: true,
-      email: true,
-      created_at: true,
-      uts_import_proof: true,
-    },
-  });
-  const target = linkedMethods.find(
-    row =>
-      row.provider === webAuthProviderId(provider) &&
-      row.provider_account_id ===
-        (provider === 'email' ? email : webProviderAccountId(provider, subject))
-  );
-  if (!target?.email || getDeliveredEmailAddress(target.email) !== email) return 'reused';
-  // The initial method and its owner are written in one transaction with one timestamp; a method
-  // linked later never shares it.
-  if (new Date(target.created_at).getTime() !== new Date(admitted.created_at).getTime())
-    return 'reused';
-  if (provider === 'email' || webAuthProviderId(provider) === 'anaconda') {
-    return linkedMethods.length === 1 ? admitted.id : 'reused';
-  }
-  // The signup proof records the admission it was created for; a NextAuth link never carries it.
-  const stored = utsAuthMethodProofSchema.safeParse(target.uts_import_proof).data;
-  return stored?.admissionId === admissionId &&
-    stored.provider === webAuthProviderId(provider) &&
-    stored.providerAccountId === webProviderAccountId(provider, subject) &&
-    stored.subject === signupIdentitySubject(provider, subject, email) &&
-    stored.verifiedEmail === email
-    ? admitted.id
-    : 'reused';
+  // The signup owner and its one method share the transaction's `now()`. A method linked later
+  // runs in a later transaction, so its timestamp is strictly greater, and a callback proof
+  // refresh never touches it.
+  const [method] = await db
+    .select({ userEmail: users.google_user_email, methodEmail: methods.email })
+    .from(methods)
+    .innerJoin(users, eq(methods.kilo_user_id, users.id))
+    .where(
+      and(
+        eq(methods.kilo_user_id, admissionId),
+        eq(methods.provider, webAuthProviderId(provider)),
+        eq(
+          methods.provider_account_id,
+          provider === 'email' ? email : webProviderAccountId(provider, subject)
+        ),
+        eq(methods.created_at, users.created_at)
+      )
+    )
+    .limit(1);
+  if (!method) return 'reused';
+  if (getDeliveredEmailAddress(method.userEmail) !== email) return 'reused';
+  if (getDeliveredEmailAddress(method.methodEmail) !== email) return 'reused';
+  return admitted.id;
 }
 
 /** Resumes the durable admission a concurrent request with this id committed, if any. */
@@ -220,7 +207,6 @@ async function create(
     subject: input.provider === 'email' ? email : input.subject,
     email,
     emailVerified: input.provider === 'email' ? true : input.emailVerified,
-    admissionId,
     ...(input.provider === 'email'
       ? {}
       : { clientId: input.clientId, hostedDomain: input.hostedDomain }),

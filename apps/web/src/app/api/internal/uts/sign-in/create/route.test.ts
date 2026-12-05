@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   blacklisted_domains,
   kilocode_users,
@@ -354,7 +354,8 @@ it.each([
 
 it('refuses an approved and attested GitLab continuity signup for its missing mailbox', async () => {
   const context = productionContext();
-  const gitlab = { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null };
+  const gitlabLegacy = { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null };
+  const gitlabUts = { ...gitlabLegacy, clientId: 'gitlab-uts' };
   continuityContext.mockReturnValue({
     ...context,
     approvedProviders: new Set<ContinuityProvider>([
@@ -365,7 +366,7 @@ it('refuses an approved and attested GitLab continuity signup for its missing ma
       'linkedin',
       'gitlab',
     ]),
-    registrations: { ...context.registrations, gitlab },
+    registrations: { ...context.registrations, gitlab: gitlabLegacy },
     uts: {
       ...context.uts,
       gitlab: {
@@ -373,8 +374,8 @@ it('refuses an approved and attested GitLab continuity signup for its missing ma
         pair: {
           sourceEnvironment: 'production',
           basis: 'gitlab_rest_id_equals_oidc_sub',
-          legacy: gitlab,
-          uts: gitlab,
+          legacy: gitlabLegacy,
+          uts: gitlabUts,
           utsRegistrationVersion: CONTINUITY_VERSION,
           evidence: 'evidence-1',
         },
@@ -387,7 +388,7 @@ it('refuses an approved and attested GitLab continuity signup for its missing ma
     await callJson(
       oauthCreate(email, {
         provider: 'gitlab',
-        clientId: 'gitlab-web',
+        clientId: 'gitlab-uts',
         subject: '12345',
       })
     )
@@ -669,7 +670,6 @@ it('refuses an OAuth admission retry for a later link carrying a valid proof', a
       googleHostedDomain: null,
       observedAt: new Date().toISOString(),
       sourceEnvironment: 'production',
-      admissionId: randomUUID(),
     },
   });
   expect(await callJson(oauthCreate(first.email, { admissionId, subject: later }))).toEqual({
@@ -697,6 +697,71 @@ it('refuses an Anaconda admission retry after a later method is linked', async (
     avatar_url: '',
   });
   expect(await callJson({ ...first, subject: later })).toEqual({ outcome: 'refused' });
+});
+
+it('resumes an admission after a legacy callback refreshes the original method proof', async () => {
+  const admissionId = randomUUID();
+  const first = oauthCreate(uniqueEmail('gmail.com'), { admissionId });
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+  // persistAcceptedProof keeps the row and its created_at, replacing only the observation.
+  await db
+    .update(user_auth_provider)
+    .set({
+      uts_import_proof: {
+        provider: 'google',
+        providerAccountId: first.subject,
+        subject: first.subject,
+        issuer: 'https://accounts.google.com',
+        clientId: 'callback-client',
+        verifiedEmail: first.email,
+        googleHostedDomain: null,
+        observedAt: new Date().toISOString(),
+        sourceEnvironment: 'production',
+      },
+    })
+    .where(
+      and(
+        eq(user_auth_provider.kilo_user_id, admissionId),
+        eq(user_auth_provider.provider, 'google'),
+        eq(user_auth_provider.provider_account_id, first.subject)
+      )
+    );
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+});
+
+it('resumes an email admission after an unrelated method is linked', async () => {
+  const input = emailCreate(uniqueEmail());
+  expect(await callJson(input)).toEqual({ outcome: 'ready', accountId: input.admissionId });
+  users.push(input.admissionId);
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: randomUUID(),
+    kilo_user_id: input.admissionId,
+    email: input.email,
+    avatar_url: '',
+  });
+  expect(await callJson(input)).toEqual({ outcome: 'ready', accountId: input.admissionId });
+});
+
+it('resumes an Anaconda admission after an unrelated method is linked', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  deployment.mockResolvedValue(production);
+  const input = oauthCreate(uniqueEmail('gmail.com'), {
+    admissionId: randomUUID(),
+    provider: 'anaconda',
+    clientId: 'anaconda-uts',
+  });
+  expect(await callJson(input)).toEqual({ outcome: 'ready', accountId: input.admissionId });
+  users.push(input.admissionId);
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: randomUUID(),
+    kilo_user_id: input.admissionId,
+    email: input.email,
+    avatar_url: '',
+  });
+  expect(await callJson(input)).toEqual({ outcome: 'ready', accountId: input.admissionId });
 });
 
 it('keeps email_in_use for an existing email under a fresh admission id', async () => {
@@ -743,9 +808,13 @@ it('rolls back when the domain SSO policy becomes required inside the signup tra
     return result;
   });
   await started.promise;
-  // The request must not settle before Stripe compensation finishes.
-  expect(settled).toBe(false);
-  deletion.resolve();
+  try {
+    // While the delete gate stays held, drain macrotasks: a missing await would settle here.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(settled).toBe(false);
+  } finally {
+    deletion.resolve();
+  }
   expect(await response).toEqual({ outcome: 'sso_required' });
   expect(
     await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })

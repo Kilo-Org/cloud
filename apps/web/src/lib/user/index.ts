@@ -1042,16 +1042,12 @@ export async function createOrUpdateUser(
   });
 
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url) ?? '';
-  // One timestamp for the account and its first method, so only this signup's method shares the
-  // owner's creation time after a later link.
-  const createdAt = new Date().toISOString();
   const newUser = {
     id: newUserId,
     google_user_email: args.google_user_email,
     google_user_name: args.google_user_name,
     google_user_image_url: validatedImageUrl,
     hosted_domain: args.hosted_domain,
-    created_at: createdAt,
     is_admin: shouldAutoProvisionPlatformAdmin(
       args.google_user_email,
       args.hosted_domain,
@@ -1111,7 +1107,10 @@ export async function createOrUpdateUser(
         return failureResult('SYSTEM_ERROR');
       }
 
-      const [inserted] = await tx.insert(kilocode_users).values(newUser).returning();
+      const [inserted] = await tx
+        .insert(kilocode_users)
+        .values({ ...newUser, created_at: sql`now()` })
+        .returning();
       assert(inserted, 'Failed to save new user');
 
       const importProof = sso ? sso.proof : options.utsImportProof;
@@ -1123,7 +1122,7 @@ export async function createOrUpdateUser(
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
-        created_at: createdAt,
+        created_at: sql`now()`,
         ...(importProof ? { uts_import_proof: importProof } : {}),
       });
       if (

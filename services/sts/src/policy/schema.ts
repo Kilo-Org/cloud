@@ -353,12 +353,8 @@ const KILO_MCP_RELEASE_APP_GRANT = {
 /** M64: only the protected Cloud MCP release workflow called by deploy-production may use this exception. */
 function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
   const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
-  const holdsLegacyKey =
-    policy.secrets.length === 1 && policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY';
-  const holdsPinnedGrant = matchesPinnedGithubAppGrant(policy, KILO_MCP_RELEASE_APP_GRANT);
   const grantsMatch =
-    (holdsLegacyKey && (policy.dynamic.length === 0 || holdsPinnedGrant)) ||
-    (policy.secrets.length === 0 && holdsPinnedGrant);
+    policy.secrets.length === 0 && matchesPinnedGithubAppGrant(policy, KILO_MCP_RELEASE_APP_GRANT);
   return (
     policy.workload === 'ci-kilo-mcp-release' &&
     identity.repository === cloud.repository &&
@@ -422,9 +418,9 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
  * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so trusted parties do
  * not alone start the event; the workflow itself refuses every comment that is not the bot's exact
  * SHA-bound signal, and this entry pins the whole policy: one workload, one repository and its
- * ids, one GitHub environment, one ref, one workflow file, one event and one secret, with no
- * token, dynamic or environment grant. `githubProblems` refuses `issue_comment` for every other
- * policy, so adding an event here never widens another one. The App key comes from `/shared`.
+ * ids, one GitHub environment, one ref, one workflow file, one event and one pinned
+ * `github-app-token` grant, with no bundle secret, token or environment grant. `githubProblems`
+ * refuses `issue_comment` for every other policy, so adding an event here never widens another one.
  */
 export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
   {
@@ -437,7 +433,6 @@ export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
     events: ['issue_comment'],
     environments: ['production'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
     githubAppToken: {
       installation: 'kilo-maintainer',
       repositories: ['Kilo-Org/cloud'],
@@ -449,11 +444,8 @@ export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
 /** True for the policy inside one `CI_META_JANITOR_BUNDLE_EXCEPTION` entry. */
 function usesMetaJanitorException(policy: Policy, identity: GithubIdentity): boolean {
   return CI_META_JANITOR_BUNDLE_EXCEPTION.some(exception => {
-    const holdsLegacyKey = sameList(policy.secrets, exception.secrets);
-    const holdsPinnedGrant = matchesPinnedGithubAppGrant(policy, exception.githubAppToken);
     const grantsMatch =
-      (holdsLegacyKey && (policy.dynamic.length === 0 || holdsPinnedGrant)) ||
-      (policy.secrets.length === 0 && holdsPinnedGrant);
+      policy.secrets.length === 0 && matchesPinnedGithubAppGrant(policy, exception.githubAppToken);
     return (
       policy.workload === exception.workload &&
       identity.repository === exception.repository &&

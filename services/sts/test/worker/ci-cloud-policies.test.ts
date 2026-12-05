@@ -133,7 +133,7 @@ const EXPECTED: Expected[] = [
     environment: 'release-kilo-mcp',
     workflow: 'kilo-mcp-release.yml',
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
     callers: ['deploy-production.yml'],
     dynamic: [
       {
@@ -163,7 +163,7 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'extension-store-release.yml',
     events: ['workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -182,7 +182,7 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
-    secrets: ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: ['EXPO_TOKEN'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -232,7 +232,7 @@ const EXPECTED: Expected[] = [
     environment: 'kilo-app-changelog-pr',
     workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -253,7 +253,7 @@ const EXPECTED: Expected[] = [
     environment: 'meta-janitor-approve',
     workflow: 'meta-janitor-approve.yml',
     events: ['issue_comment'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
     dynamic: [
       {
         grant: 'github-app-token',

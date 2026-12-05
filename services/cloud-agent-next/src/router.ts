@@ -28,6 +28,7 @@ import { getSandboxSelectionOptions } from './router/handlers/sandbox-selection.
 import { getPreviewOptions } from './router/handlers/preview-options.js';
 import { listPreviewServices } from './router/handlers/preview-services.js';
 import { listHostedSessions } from './router/handlers/hosted-session-list.js';
+import { getHostedTurnResult } from './router/handlers/hosted-turn-result.js';
 import {
   getHostedWorkspace,
   listHostedWorkspaces,
@@ -66,6 +67,7 @@ export const appRouter = router({
   getPreviewOptions,
   listPreviewServices,
   listHostedSessions,
+  getHostedTurnResult,
   listChildSessions,
   authorizeWorkspaceSidebar,
   listHostedWorkspaces,

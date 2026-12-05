@@ -8,6 +8,9 @@ import {
 } from '@/lib/cloud-agent-next/websocket-manager';
 import { sandboxStatusTicketRefusalStatus } from './sandbox-status-ticket';
 
+/** Why the subscription has no current evidence: a missing stream, or a refused ticket. */
+export type SandboxStatusDisconnectReason = 'transient' | 'refused';
+
 export function subscribeSandboxStatus({
   baseUrl,
   sessionId,
@@ -23,7 +26,7 @@ export function subscribeSandboxStatus({
   /** One request per reconnect attempt; the manager owns the retry bound. Defaults to getTicket. */
   refreshTicket?: () => Promise<{ ticket: string }>;
   onSnapshot: (snapshot: SandboxStatusSnapshot) => void;
-  onDisconnected: () => void;
+  onDisconnected: (reason: SandboxStatusDisconnectReason) => void;
   onStreamFailure?: (code: WebSocketFailureCode) => void;
 }) {
   let disposed = false;
@@ -51,10 +54,10 @@ export function subscribeSandboxStatus({
                 onStreamFailure?.(state.code);
               }
             }
-            if (state.status !== 'connected') onDisconnected();
+            if (state.status !== 'connected') onDisconnected('transient');
           },
           onError: () => {
-            if (!disposed) onDisconnected();
+            if (!disposed) onDisconnected('transient');
           },
           onEvent: event => {
             if (
@@ -65,7 +68,7 @@ export function subscribeSandboxStatus({
               return;
             const snapshot = baseGetSandboxStatusNextOutputSchema.safeParse(event.data);
             if (!snapshot.success) {
-              onDisconnected();
+              onDisconnected('transient');
               return;
             }
             onSnapshot(snapshot.data);
@@ -75,11 +78,12 @@ export function subscribeSandboxStatus({
       })
       .catch(error => {
         if (disposed) return;
-        onDisconnected();
         // A refusal (no session, no access, a rejected body) answers the same
         // request the same way, so retrying only repeats it. The next focus or
         // visibility change starts a fresh subscription with a fresh cookie.
-        if (sandboxStatusTicketRefusalStatus(error) !== null) return;
+        const refusalStatus = sandboxStatusTicketRefusalStatus(error);
+        onDisconnected(refusalStatus === null ? 'transient' : 'refused');
+        if (refusalStatus !== null) return;
         retryTimer = setTimeout(connect, retryDelayMs);
         retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
       });

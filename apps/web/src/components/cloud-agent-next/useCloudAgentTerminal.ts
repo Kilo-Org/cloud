@@ -75,6 +75,9 @@ export function useCloudAgentTerminal({
   const trpc = useTRPC();
   const [status, setStatus] = useState<TerminalStatus>('disconnected');
   const [statusText, setStatusText] = useState('Disconnected');
+  // The status subscription ends on a refused ticket. A user recovery restarts it,
+  // but it never retries a refusal in the background.
+  const [statusRestartKey, setStatusRestartKey] = useState(0);
   const terminalRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const terminalInstanceRef = useRef<Terminal | null>(null);
@@ -184,6 +187,9 @@ export function useCloudAgentTerminal({
 
   const reconnect = useCallback(() => {
     reconnectNowRef.current();
+    // A recovery also restarts the sleeping and waking observation that a refused
+    // ticket ended, so the same pane sees the next sleep or wake without a remount.
+    setStatusRestartKey(key => key + 1);
   }, []);
 
   useEffect(() => {
@@ -217,7 +223,7 @@ export function useCloudAgentTerminal({
       disposed = true;
       unsubscribe();
     };
-  }, [cloudAgentSessionId, enabled, organizationId]);
+  }, [cloudAgentSessionId, enabled, organizationId, statusRestartKey]);
 
   useEffect(() => {
     if (!enabled || !cloudAgentSessionId) return;

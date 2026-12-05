@@ -202,7 +202,7 @@ describe('sandbox status subscription', () => {
     const dispose = subscribe();
     await Promise.resolve();
     await Promise.resolve();
-    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(onDisconnected).toHaveBeenCalledWith('refused');
     await jest.advanceTimersByTimeAsync(120_000);
     expect(getTicket).toHaveBeenCalledTimes(1);
     expect(createManager).not.toHaveBeenCalled();
@@ -216,6 +216,7 @@ describe('sandbox status subscription', () => {
     const stopFirst = subscribe();
     await Promise.resolve();
     await Promise.resolve();
+    expect(onDisconnected).toHaveBeenCalledWith('refused');
     stopFirst();
 
     getTicket.mockResolvedValue({ ticket: 'fresh-ticket', expiresAt: 100 });

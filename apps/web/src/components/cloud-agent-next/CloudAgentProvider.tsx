@@ -17,7 +17,6 @@ import {
   type UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
 import type { SendMessagePayload } from '@/lib/cloud-agent-next/cloud-agent-client';
-import { requestStreamTicket } from '@/lib/cloud-agent/stream-ticket-client';
 import { CLOUD_AGENT_NEXT_WS_URL, SESSION_INGEST_WS_URL } from '@kilocode/web-shared/lib/constants';
 import { toFetchedSessionData } from './fetched-session-data';
 import { usePostHog } from 'posthog-js/react';
@@ -204,8 +203,20 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
         ),
       }),
 
-      getTicket: (sessionId: CloudAgentSessionId) =>
-        requestStreamTicket({ cloudAgentSessionId: sessionId, organizationId }),
+      getTicket: async (sessionId: CloudAgentSessionId) => {
+        const body: Record<string, string> = { cloudAgentSessionId: sessionId };
+        if (organizationId) body.organizationId = organizationId;
+        const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) {
+          const errorData = (await response.json()) as { error?: string };
+          throw new Error(errorData.error ?? 'Failed to get stream ticket');
+        }
+        return (await response.json()) as { ticket: string; expiresAt: number };
+      },
 
       fetchSnapshot: async (id: KiloSessionId) => {
         const [sessionData, messagesResult] = await Promise.all([

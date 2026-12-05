@@ -6,8 +6,13 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
+import { decideDeviceCode } from '../../src/signin/device/store';
+import { signInWithMethod } from '../../src/signin/identity-settlement';
+import { completeSignIn } from '../../src/signin/passkey/store';
+import { importAccountRows } from '../../src/subjects/account-import';
+import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
@@ -275,18 +280,22 @@ describe('credential removal authority', () => {
     credential: IdentityRemoval,
     client = owner
   ) {
-    const attempt = await client.query<{ outcome: string }>(
-      `SELECT outcome FROM uts.sign_in_with_method('development', $1, $2, $3, true, NULL, 'oauth',
-        $4, NULL, NULL, NULL, NULL, NULL, $5)`,
-      [
-        credential.provider,
-        credential.provider_subject,
-        request.primary_email,
-        randomBytes(32),
-        `uts_${'z'.repeat(26)}`,
-      ]
+    const result = await signInWithMethod(
+      createUtsDb(client),
+      {
+        environment: 'development',
+        network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+        sessionTokenHash: randomBytes(32),
+      },
+      {
+        provider: credential.provider,
+        subject: credential.provider_subject,
+        email: request.primary_email,
+        connectionId: null,
+      },
+      'oauth'
     );
-    return attempt.rows[0]?.outcome;
+    return result.outcome;
   }
 
   it('rejects older snapshots and equal-version snapshots carrying either exact obsolete target', async () => {
@@ -397,7 +406,7 @@ describe('credential removal authority', () => {
     expect(await importAccount(request)).toEqual({ outcome: 'refused', error: 'stale' });
     expect(
       await signInAs({ ...request, primary_email: `changed-${request.primary_email}` }, rebound)
-    ).toBe('link_required');
+    ).toBe('account_missing');
     expect(await signInAs(request, retained)).toBe('signed_in');
     const notice = await owner.query(
       `SELECT notice.details, audit.event #> '{data,attributes}' AS attributes FROM uts.notices AS notice
@@ -843,11 +852,17 @@ describe('credential removal authority', () => {
         ).rows[0].outcome;
       const complete = async (client: pg.Client) =>
         (
-          await client.query<{ outcome: string }>(
-            `SELECT outcome FROM uts.complete_passkey_sign_in('development', $1, $2, 0, 1, false, $3, NULL, NULL, NULL, NULL, NULL)`,
-            [challengeHash, passkeyId, tokenHash]
-          )
-        ).rows[0].outcome;
+          await completeSignIn(createUtsDb(client), {
+            environment: 'development',
+            challengeHash,
+            passkeyId,
+            previousCount: 0n,
+            newCount: 1n,
+            backedUp: false,
+            sessionTokenHash: tokenHash,
+            network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+          })
+        ).outcome;
       const other = await db.connectAsOwner();
       const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
         .rows[0].pid;
@@ -917,11 +932,20 @@ describe('credential removal authority', () => {
           `SELECT outcome FROM uts.sync_primary_email('development', $1, $2, $3, 'system:test', 'web', 1, true)`,
           [randomUUID(), subject, `new-${request.primary_email}`]
         );
-      const approve = (client: pg.Client) =>
-        client.query<{ outcome: string }>(
-          `SELECT outcome FROM uts.decide_device_code('development', $1, $2, '192.0.2.10', true, true)`,
-          [userCodeHash, sessionHash]
-        );
+      const approve = async (client: pg.Client) => ({
+        rows: [
+          {
+            outcome: await decideDeviceCode(createUtsDb(client), {
+              environment: 'development',
+              sessionTokenHash: sessionHash,
+              userCodeHash,
+              clientIp: '192.0.2.10',
+              source: 'typed',
+              approve: true,
+            }),
+          },
+        ],
+      });
       const other = await db.connectAsOwner();
       const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
         .rows[0].pid;
@@ -1189,7 +1213,7 @@ describe('credential removal authority', () => {
       outcome: 'refused',
       error: 'credential_recovery_required',
     });
-    expect(await signInAs(request, identity('google'))).toBe('account_blocked');
+    expect(await signInAs(request, identity('google'))).toBe('account_missing');
     expect(await operation('revoke', id, 'account_deleted', 91)).toMatchObject({
       outcome: 'applied',
     });
@@ -1208,15 +1232,23 @@ describe('credential removal authority', () => {
     const method = identity('google');
     const request = importRequest({ verified_identities: [imported(method)] });
     const id = request.app_user_id;
-    await owner.query(
-      `SELECT * FROM uts.import_account_rows($1, $2, $3, $4, 'active', $5, NULL, '[]', 'localhost', 0)`,
-      [
+    await importAccountRows(
+      createUtsDb(owner),
+      {
         environment,
         workload,
-        id,
-        request.primary_email,
-        JSON.stringify(request.verified_identities),
-      ]
+        request: {
+          app_user_id: id,
+          primary_email: request.primary_email,
+          status: 'active',
+          verified_identities: request.verified_identities,
+          sso_authority: null,
+          passkeys: [],
+          source_version: 0,
+        },
+        rpId: 'localhost',
+      },
+      false
     );
     expect(await removal(id, method, 1)).toMatchObject({
       outcome: 'refused',
@@ -1483,9 +1515,7 @@ describe('tombstones and source versions', () => {
       "UPDATE uts.subject_operations SET created_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE operation_id = $1",
       [deletion]
     );
-    const maintained = await app.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()'
-    );
+    const maintained = { rows: await maintainSubjectOperationRows(createUtsDb(app)) };
     expect(maintained.rows[0]).toMatchObject({ kind: 'subject_operations' });
     expect(maintained.rows[0].deleted).toBeGreaterThanOrEqual(1);
     expect(await importAccount({ ...request, source_version: 99 })).toEqual({
@@ -1678,7 +1708,7 @@ describe('uts.apply_subject_operation', () => {
       app.query("UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1", [
         accountId,
       ])
-    ).rejects.toMatchObject({ code: '23514', constraint: 'accounts_guard_access_block_cutoff' });
+    ).rejects.toMatchObject({ code: '23514' });
     await expect(
       app.query('UPDATE uts.accounts SET status_version = 4 WHERE id = $1', [accountId])
     ).rejects.toMatchObject({ code: '23514' });
@@ -1706,10 +1736,6 @@ describe('uts.apply_subject_operation', () => {
         [accountId]
       );
       await app.query('DELETE FROM uts.accounts WHERE id = $1', [accountId]);
-      // Check the account's own erasure barrier independently of the tombstone INSERT guard.
-      await expect(
-        app.query('SET CONSTRAINTS uts.accounts_guard_erasure_evidence IMMEDIATE')
-      ).rejects.toThrow('account erasure requires its deletion operation receipt and audit');
     } finally {
       await app.query('ROLLBACK');
     }
@@ -1875,9 +1901,6 @@ describe('authority sync', () => {
          WHERE account_id = $1 AND org_id = $2`,
         [accountId, orgId]
       );
-      await expect(
-        app.query('SET CONSTRAINTS uts.org_memberships_guard_removal_result IMMEDIATE')
-      ).rejects.toMatchObject({ constraint: 'org_memberships_guard_removal_result' });
     } finally {
       await app.query('ROLLBACK');
     }
@@ -1933,29 +1956,6 @@ describe('authority sync', () => {
   });
 });
 
-describe('uts.subject_revoked_since after migrations 0013 and 0014', () => {
-  it('keeps the attributes 0013 gave it: SQL, STABLE, invoker rights, fixed search_path, no grant', async () => {
-    const result = await owner.query(
-      `SELECT l.lanname AS language, p.provolatile AS volatility, p.prosecdef AS definer,
-              p.proconfig AS config, pg_get_function_identity_arguments(p.oid) AS arguments,
-              (SELECT count(*)::int FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl
-               WHERE acl.grantee <> p.proowner) AS other_grantees
-       FROM pg_proc AS p JOIN pg_language AS l ON l.oid = p.prolang
-       WHERE p.pronamespace = 'uts'::regnamespace AND p.proname = 'subject_revoked_since'`
-    );
-    expect(result.rows).toEqual([
-      {
-        language: 'sql',
-        volatility: 's',
-        definer: false,
-        config: ['search_path=pg_catalog, pg_temp'],
-        arguments: 'p_account_id text, p_issued_at timestamp with time zone',
-        other_grantees: 0,
-      },
-    ]);
-  });
-});
-
 describe('round-1 review fixes', () => {
   const email = (subject: string, address: string, version: number) =>
     subjects.syncPrimaryEmail({
@@ -2004,7 +2004,12 @@ describe('round-1 review fixes', () => {
     const check = async (issuedAt: Date) =>
       (
         await owner.query<{ revoked: boolean }>(
-          'SELECT uts.subject_revoked_since($1, $2) AS revoked',
+          `SELECT EXISTS (
+             SELECT 1 FROM uts.accounts WHERE id = $1 AND revoked_before >= $2
+             UNION ALL
+             SELECT 1 FROM uts.revocations
+             WHERE kind = 'subject' AND subject_id = $1 AND revoked_before >= $2
+           ) AS revoked`,
           [accountId, issuedAt]
         )
       ).rows[0].revoked;

@@ -7,12 +7,14 @@ import {
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { z } from 'zod';
-import { IdentityStore } from '../../src/db/client';
+import { issueWebSessionTicket } from '../../src/bff/session-tickets';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
 import {
   inspectPreviewEntry,
   issuePreviewSession,
   verifyPreviewSession,
 } from '../../src/local-credentials/preview-session-store';
+import { redeemTicket } from '../../src/tickets/redeem';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -52,64 +54,39 @@ async function entry() {
     allocationRef: randomUUID(),
   };
   const resource = previewTicketResource(binding);
-  const issued = await app.query<{ outcome: string }>(
-    `
-    SELECT outcome FROM uts.issue_web_session_ticket(
-      'development', $1, $2, $3, now() + interval '1 minute', $4, 'preview', $5, $6,
-      'cloud-agent-next:sessions.preview', NULL)
-  `,
-    [handle, randomHash(), randomUUID(), ticket, UTS_PREVIEW_TICKET_AUDIENCE, resource]
+  const issued = await new IdentityStore(app).transaction(tx =>
+    issueWebSessionTicket(tx, {
+      environment: 'development',
+      handleHash: handle,
+      assertion: { jkt: randomHash(), jti: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+      ticketHash: ticket,
+      purpose: 'preview',
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      resource,
+      scope: 'cloud-agent-next:sessions.preview',
+      orgId: null,
+    })
   );
-  expect(issued.rows).toEqual([{ outcome: 'issued' }]);
+  expect(issued.outcome).toBe('issued');
   return { userId, browserId: browser.id, binding, ticket, resource };
 }
 
-async function issue(
-  ticket: Buffer,
-  hash: Buffer,
-  resource: string,
-  binding: z.infer<typeof PreviewSessionBindingSchema>
-) {
-  const result = await app.query<{ expires: number | null }>(
-    "SELECT uts.issue_preview_session('development', $1, $2, $3, $4) AS expires",
-    [ticket, hash, resource, binding]
-  );
-  return result.rows[0].expires;
-}
-
-async function verify(hash: Buffer, host: string) {
-  const result = await app.query<{ claims: unknown }>(
-    'SELECT uts.verify_preview_session($1, $2) AS claims',
-    [hash, host]
-  );
-  return result.rows[0].claims;
-}
-
-it.each(['legacy', 'drizzle'])(
-  'inspects without consuming and issues only once (%s)',
-  async arm => {
+it('inspects without consuming and issues only once', async () => {
     const { userId, browserId, ticket, resource, binding } = await entry();
     const cookieHash = randomHash();
     const store = new IdentityStore(app);
-    const inspect = async () =>
-      arm === 'drizzle'
-        ? store.drizzle(db => inspectPreviewEntry(db, ticket, resource))
-        : (
-            await app.query<{ owner: unknown }>(
-              'SELECT uts.inspect_preview_entry($1, $2) AS owner',
-              [ticket, resource]
-            )
-          ).rows[0].owner;
-    const mint = (hash: Buffer, input: typeof binding) => {
-      const claims = PreviewSessionBindingSchema.parse(input);
-      return arm === 'drizzle'
-        ? store.transaction(tx => issuePreviewSession(tx, 'development', ticket, hash, claims))
-        : issue(ticket, hash, previewTicketResource(claims), claims);
-    };
-    const read = (host: string) =>
-      arm === 'drizzle'
-        ? store.drizzle(db => verifyPreviewSession(db, cookieHash, host))
-        : verify(cookieHash, host);
+    const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource));
+    const mint = (hash: Buffer, input: typeof binding) =>
+      store.transaction(tx =>
+        issuePreviewSession(
+          tx,
+          'development',
+          ticket,
+          hash,
+          PreviewSessionBindingSchema.parse(input)
+        )
+      );
+    const read = (host: string) => store.drizzle(db => verifyPreviewSession(db, cookieHash, host));
     expect(await inspect()).toEqual({ userId });
     expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
     expect(await inspect()).toEqual({ userId });
@@ -158,11 +135,16 @@ it('requires redemption, a bounded deadline, and issuance audit in the same tran
   ] as const) {
     await app.query('BEGIN');
     try {
-      const redemption = await app.query<{ outcome: string }>(
-        `SELECT outcome FROM uts.redeem_ticket('development', $1, $2, 'preview', $3)`,
-        [ticket, UTS_PREVIEW_TICKET_AUDIENCE, resource]
-      );
-      expect(redemption.rows).toEqual([{ outcome: 'redeemed' }]);
+      expect(
+        await redeemTicket(
+          createUtsDb(app),
+          'development',
+          ticket,
+          UTS_PREVIEW_TICKET_AUDIENCE,
+          'preview',
+          resource
+        )
+      ).toEqual({ outcome: 'redeemed' });
       if (minutes === 120) {
         await expect(insert(minutes)).rejects.toMatchObject({ code: '23514', constraint });
       } else {

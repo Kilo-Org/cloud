@@ -1968,9 +1968,13 @@ selectors to `legacy-and-uts` in code, and every other deployment sets them
 explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
-successfully. Only then retire the Web mint. For rollback, unset
-`BENCHMARK_BOT_TOKEN_SOURCE` to restore Web minting, and verify a legacy mint
-and use before rolling any caller back.
+successfully. Only then retire the Web mint. To roll back, first verify or
+restore the Web `/api/internal/bot-token` endpoint, then unset
+`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER` before or together with unsetting
+`BENCHMARK_BOT_TOKEN_SOURCE`; unsetting the source alone after split debug was
+enabled makes `/admin/debug-cli` answer 503 `uts-source-required`, and it
+cannot restore a retired Web mint. Verify a legacy mint and use before rolling
+any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

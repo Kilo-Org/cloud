@@ -364,8 +364,10 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
-  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed and no
+  // SESSION_INGEST binding to authorize on: it keeps neither credential switch.
   delete vars.USER_BEARER_ACCEPT;
+  delete vars.SESSION_INGEST_CALLER_AUTH;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
   delete vars.CALLBACK_SENDER_AUTH_WEB;
   delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;

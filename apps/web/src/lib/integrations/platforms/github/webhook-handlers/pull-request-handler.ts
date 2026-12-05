@@ -4,7 +4,7 @@ import type { PullRequestPayload } from '../webhook-schemas';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  createCodeReview,
+  createCodeReviewIfAbsent,
   cancelSupersededReviewsForPR,
   findExistingReview,
   findActiveReviewsForPR,
@@ -413,8 +413,10 @@ export async function handlePullRequestCodeReview(
       );
     }
 
-    // The review record's session_id is updated async.
-    const reviewId = await createCodeReview({
+    // The review record's session_id is updated async. Creation is idempotent so a
+    // duplicate or concurrent delivery at this head resolves to the existing review
+    // instead of failing the webhook on the review identity unique index.
+    const createdReview = await createCodeReviewIfAbsent(reviewScope, {
       owner,
       reviewType,
       platformIntegrationId: integration.id,
@@ -431,6 +433,21 @@ export async function handlePullRequestCodeReview(
       providerRepositoryId: String(repository.id),
       triggerSource: 'webhook',
     });
+
+    if (!createdReview.created) {
+      logExceptInTest(
+        `Duplicate code review detected for ${repository.full_name}#${pull_request.number} @ ${pull_request.head.sha}`
+      );
+      return NextResponse.json(
+        {
+          message: 'Review already exists for this commit',
+          reviewId: createdReview.reviewId,
+        },
+        { status: 200 }
+      );
+    }
+
+    const reviewId = createdReview.reviewId;
 
     logExceptInTest(
       `Created code review ${reviewId} for ${repository.full_name}#${pull_request.number}`

@@ -414,6 +414,42 @@ export async function createCodeReview(params: CreateReviewParams): Promise<stri
   }
 }
 
+/**
+ * Creates a review unless one already exists for the same webhook identity, then
+ * returns the review that already exists instead of failing the caller with a
+ * unique violation.
+ *
+ * A webhook delivery can repeat, or race with a parallel delivery at the same
+ * head SHA. The insert decides the winner, so two callers that both read no
+ * review still resolve to one row. The ledger row is admitted after commit, and
+ * only for the caller that created the review.
+ */
+export async function createCodeReviewIfAbsent(
+  scope: ReviewScope,
+  params: CreateReviewParams
+): Promise<{ reviewId: string; created: boolean }> {
+  try {
+    const result = await db.transaction(tx =>
+      createCodeReviewIfAbsentInTransaction(tx, scope, params)
+    );
+    if (result.created) {
+      await admitCodeReviewLedgerRow({
+        reviewId: result.reviewId,
+        userId: params.owner.userId,
+        orgId: params.owner.type === 'org' ? params.owner.id : null,
+        triggerSource: params.triggerSource ?? null,
+      });
+    }
+    return result;
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'createCodeReviewIfAbsent' },
+      extra: { params: createCodeReviewErrorMetadata(params) },
+    });
+    throw error;
+  }
+}
+
 export async function createVerifiedGitLabWebhookReview(
   params: CreateReviewParams & {
     gitLabInstanceUrl: string;

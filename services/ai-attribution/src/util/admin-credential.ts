@@ -27,9 +27,11 @@ export const AI_ATTRIBUTION_STS_AUDIENCE = STS_AI_ATTRIBUTION_ADMIN_READ.audienc
 export const ADMIN_SECRET_HEADER = 'X-Admin-Secret';
 
 /**
- * The two routes the web app's AI attribution debug page calls
- * (`apps/web/src/lib/ai-attribution-service.ts`). Other `/admin/*` routes stay legacy-only: they
- * have no STS contract, so an STS token never opens them.
+ * Every `/admin/*` route the Worker serves: the four GETs take the read scope, the DELETE the
+ * write scope. The web app's AI attribution debug page calls `GET /admin/attribution-events`,
+ * `GET /admin/debug-data` and `DELETE /admin/attribution/{id}`
+ * (`apps/web/src/lib/ai-attribution-service.ts`); `GET /admin/health` and `GET /admin/attributions`
+ * take the same read contract.
  */
 export const ADMIN_READ_ROUTE: InternalRouteContract = {
   label: 'admin-read',
@@ -46,6 +48,8 @@ export const ADMIN_WRITE_ROUTE: InternalRouteContract = {
 };
 
 const ADMIN_READ_PATHS: Readonly<Record<string, true>> = {
+  '/admin/health': true,
+  '/admin/attributions': true,
   '/admin/attribution-events': true,
   '/admin/debug-data': true,
 };

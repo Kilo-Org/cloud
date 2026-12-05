@@ -26,10 +26,13 @@ const ORIGIN = 'https://ai-attribution.kiloapps.io';
 const METADATA_PATH = '/.well-known/oauth-protected-resource';
 const METADATA_CHALLENGE = `resource_metadata="${ORIGIN}${METADATA_PATH}"`;
 const TARGET = '?organization_id=fixture-org&project_id=fixture-project&file_path=index.ts';
+const HEALTH = '/admin/health';
+const ATTRIBUTIONS = '/admin/attributions';
 const READ = '/admin/attribution-events';
 const DEBUG = '/admin/debug-data';
 const DELETE = '/admin/attribution/42';
-const LEGACY_ROUTES = ['/admin/health', '/admin/attributions'];
+const READ_ROUTES = [HEALTH, ATTRIBUTIONS, READ, DEBUG];
+const ADMIN_ROUTES = [...READ_ROUTES, DELETE];
 
 const tracker = {
   getAttributionEvents: jest.fn(async () => []),
@@ -123,13 +126,12 @@ describe('selector', () => {
     expect((await call(env(), METADATA_PATH)).status).toBe(404);
   });
 
-  it('stands in front of exactly the two web-called read routes and the one delete', () => {
-    expect(adminRouteFor('GET', '/admin/attribution-events')).toBe(ADMIN_READ_ROUTE);
-    expect(adminRouteFor('GET', '/admin/debug-data')).toBe(ADMIN_READ_ROUTE);
-    expect(adminRouteFor('DELETE', '/admin/attribution/42')).toBe(ADMIN_WRITE_ROUTE);
-    expect(adminRouteFor('GET', '/admin/attributions')).toBeNull();
-    expect(adminRouteFor('GET', '/admin/health')).toBeNull();
-    expect(adminRouteFor('DELETE', '/admin/attribution-events')).toBeNull();
+  it('stands in front of every admin route the worker serves', () => {
+    for (const path of READ_ROUTES) expect(adminRouteFor('GET', path)).toBe(ADMIN_READ_ROUTE);
+    expect(adminRouteFor('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('DELETE', READ)).toBeNull();
+    expect(adminRouteFor('GET', DELETE)).toBeNull();
+    expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();
   });
 
   it('does not read the shared secret for a refused STS token', async () => {
@@ -245,30 +247,34 @@ describe('legacy-and-sts', () => {
     );
   });
 
-  it.each(LEGACY_ROUTES)('keeps %s legacy-only', async path => {
-    const legacy = await call(env(DUAL), path, { 'X-Admin-Secret': LEGACY_SECRET });
-    expect(legacy.status).toBe(200);
-    const sts = await call(env(DUAL), path, { authorization: `Bearer ${await token()}` });
-    expect(sts.status).toBe(401);
-    expect(sts.headers.get('www-authenticate')).toBeNull();
+  it.each([HEALTH, ATTRIBUTIONS])('accepts a valid read token on %s', async path => {
+    const response = await call(env(DUAL), path, { authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(200);
   });
 });
 
 describe('sts-only', () => {
-  it('refuses the legacy secret', async () => {
-    const response = await call(env(STS_ONLY), '/admin/attribution-events', {
-      'X-Admin-Secret': LEGACY_SECRET,
-    });
+  it.each(ADMIN_ROUTES)('refuses the legacy secret on %s', async path => {
+    const method = path === DELETE ? 'DELETE' : 'GET';
+    const response = await call(env(STS_ONLY), path, { 'X-Admin-Secret': LEGACY_SECRET }, method);
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('www-authenticate')).toBe(`Bearer ${METADATA_CHALLENGE}`);
   });
 
-  it.each(LEGACY_ROUTES)('refuses legacy credentials on %s', async path => {
-    const response = await call(env(STS_ONLY), path, {
-      'X-Admin-Secret': LEGACY_SECRET,
-    });
-    expect(response.status).toBe(401);
+  it.each(READ_ROUTES)('accepts a valid web read token on GET %s', async path => {
+    const response = await call(env(STS_ONLY), path, { authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(200);
+  });
+
+  it('accepts a valid write token on the delete route', async () => {
+    const response = await call(
+      env(STS_ONLY),
+      DELETE,
+      { authorization: `Bearer ${await token({}, 'web', ADMIN_WRITE_ROUTE.scope)}` },
+      'DELETE'
+    );
+    expect(response.status).toBe(200);
   });
 
   it('accepts a valid token and serves the metadata document', async () => {
@@ -310,19 +316,12 @@ it.each([
 ])('refuses all admin routes in mode %s and does not advertise STS', async (mode, status) => {
   const configured = env({ ...DUAL, AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: mode });
   const credentials = { authorization: `Bearer ${await token()}`, 'X-Admin-Secret': LEGACY_SECRET };
-  const responses = await Promise.all([
-    call(configured, READ, credentials),
-    call(configured, DEBUG, credentials),
-    call(configured, DELETE, credentials, 'DELETE'),
-    ...LEGACY_ROUTES.map(path => call(configured, path, credentials)),
-  ]);
-  expect(responses.map(response => response.status)).toEqual([
-    status,
-    status,
-    status,
-    status,
-    status,
-  ]);
+  const responses = await Promise.all(
+    ADMIN_ROUTES.map(path =>
+      call(configured, path, credentials, path === DELETE ? 'DELETE' : 'GET')
+    )
+  );
+  expect(responses.map(response => response.status)).toEqual(ADMIN_ROUTES.map(() => status));
   expect((await call(configured, METADATA_PATH)).status).toBe(404);
   expect(fetchMock).not.toHaveBeenCalled();
   expect(tracker.deleteAttribution).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   github_app_installations,
@@ -215,6 +216,8 @@ export async function processSecurityFindingDismissal(params: {
   db: WorkerDb;
   gitTokenService: DismissTokenService;
   message: SecurityDismissMessage;
+  /** Sends the GitHub writeback through the shared egress for an enrolled organization. */
+  githubEgress?: GitHubEgressFetch | null;
 }): Promise<FindingDismissalResult> {
   const stageContext = {
     commandId: params.message.commandId,
@@ -477,7 +480,7 @@ export async function processSecurityFindingDismissal(params: {
       const alertPath = repositoryId
         ? `repositories/${repositoryId}`
         : `repos/${target.repoOwner}/${target.repoName}`;
-      const response = await fetch(
+      const response = await (params.githubEgress ?? fetch)(
         `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
         {
           method: 'PATCH',

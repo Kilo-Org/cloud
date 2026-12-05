@@ -27,6 +27,8 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
@@ -595,7 +597,8 @@ async function resolveConnectedGitHubSource(
       appType,
       integration.id
     );
-    const result = await fetchGitHubPullRequest(parsed, tokenData.token);
+    const egress = await gitHubEgressFetchForInstallation(integration.platform_installation_id);
+    const result = await fetchGitHubPullRequest(parsed, tokenData.token, egress);
     if (result.status === 'ok') {
       validateOpenGitHubPullRequest(result.pullRequest);
       return buildGitHubSource(result.pullRequest, integration.id);
@@ -849,16 +852,21 @@ async function fetchPublicGitHubPullRequest(
 
 async function fetchGitHubPullRequest(
   parsed: ParsedGitHubPullRequestUrl,
-  token: string
+  token: string,
+  egress: GitHubEgressFetch | null
 ): Promise<GitHubPullRequestFetchResult> {
   const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pulls/${parsed.prNumber}`;
   try {
-    const data = await fetchJson(url, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+    const data = await fetchJson(
+      url,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+        },
       },
-    });
+      egress ?? undefined
+    );
     return { status: 'ok', pullRequest: GitHubPullRequestApiSchema.parse(data) };
   } catch (error) {
     if (error instanceof ProviderFetchError && (error.status === 403 || error.status === 404)) {
@@ -876,8 +884,12 @@ async function fetchPublicGitLabMergeRequest(
   return GitLabMergeRequestApiSchema.parse(data);
 }
 
-async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
-  const response = await fetch(url, {
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+  transport: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await transport(url, {
     ...init,
     redirect: 'error',
     signal: AbortSignal.timeout(MANUAL_REVIEW_REQUEST_TIMEOUT_MS),

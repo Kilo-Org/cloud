@@ -372,11 +372,13 @@ describe('prepareReviewPayload', () => {
       repo: REPO.split('/')[1],
       path: 'REVIEW.md',
       ref: 'main',
+      egress: null,
     });
     expect(mockFetchGitHubRepositorySize).toHaveBeenCalledWith({
       token: 'github-token',
       owner: 'test-org',
       repo: REPO.split('/')[1],
+      egress: null,
     });
     expect(payload.repositorySize).toBe('100 MB');
     expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(

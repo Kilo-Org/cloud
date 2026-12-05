@@ -1118,6 +1118,9 @@ importers:
       '@kilocode/event-service':
         specifier: workspace:*
         version: link:../../packages/event-service
+      '@kilocode/github-egress-client':
+        specifier: workspace:*
+        version: link:../../packages/github-egress-client
       '@kilocode/kilo-chat':
         specifier: workspace:*
         version: link:../../packages/kilo-chat
@@ -3971,6 +3974,9 @@ importers:
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../../packages/encryption
+      '@kilocode/github-egress-client':
+        specifier: workspace:*
+        version: link:../../packages/github-egress-client
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client
@@ -4023,9 +4029,15 @@ importers:
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../../packages/encryption
+      '@kilocode/github-egress-client':
+        specifier: workspace:*
+        version: link:../../packages/github-egress-client
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client
+      '@kilocode/service-token-client':
+        specifier: workspace:*
+        version: link:../../packages/service-token-client
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
@@ -4042,9 +4054,6 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 4.20260605.1
-      '@kilocode/service-token-client':
-        specifier: workspace:*
-        version: link:../../packages/service-token-client
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4

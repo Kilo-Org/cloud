@@ -72,6 +72,8 @@ scopes:
 # secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
 # reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
 # primary.
+# The two GitHub egress audiences and scopes are production grants: installation-token GitHub
+# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
 environmentGrants:
   custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
@@ -124,6 +126,8 @@ environmentGrants:
       - ai-attribution
       - uts-feed
       - git-token-service
+      - github-egress-rest
+      - github-egress-git
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -190,6 +194,8 @@ environmentGrants:
       - git-token-service:bitbucket.pull-request.read
       - git-token-service:bitbucket.webhooks.ensure
       - git-token-service:bitbucket.webhooks.delete
+      - github-egress-rest:web
+      - github-egress-git:web
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

@@ -285,6 +285,25 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
   });
 
+  it('reads the alerts through the egress fetch when the caller passes one', async () => {
+    const alert = createDependabotAlert();
+    const globalFetch = stubFetch(new Response('unexpected direct call', { status: 500 }));
+    const egressFetch = vi.fn(async () => new Response(JSON.stringify([alert]), { status: 200 }));
+
+    await expect(fetchAllDependabotAlerts('github-token', 23, egressFetch)).resolves.toEqual({
+      status: 'success',
+      alerts: [alert],
+    });
+
+    expect(egressFetch).toHaveBeenCalledWith(
+      'https://api.github.com/repositories/23/dependabot/alerts?per_page=100',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer github-token' }),
+      })
+    );
+    expect(globalFetch).not.toHaveBeenCalled();
+  });
+
   it('persists the first GitHub 401 and stops syncing remaining repos', async () => {
     const { db, sets, wheres } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
     const gitTokenService = createGitTokenService();

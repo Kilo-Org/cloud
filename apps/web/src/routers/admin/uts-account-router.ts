@@ -71,6 +71,7 @@ export const adminUtsAccountRouter = createTRPCRouter({
             message: 'The Web account snapshot does not meet the UTS import contract.',
           });
         case 'unavailable':
+        case 'budget_exhausted':
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: 'UTS did not confirm the import. Check the account before retrying.',

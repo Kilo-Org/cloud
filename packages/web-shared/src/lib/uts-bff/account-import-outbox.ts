@@ -148,6 +148,21 @@ export async function acquireUtsImportDrain(): Promise<string | null> {
   return rowCount === 1 ? leaseId : null;
 }
 
+/**
+ * Record the longest receiver pause of a dispatch wave before any row settles, so a row settlement
+ * that fails cannot drop a `Retry-After` cooldown.
+ */
+export async function pauseUtsImportDrain(leaseId: string, cooldownMs: number): Promise<boolean> {
+  if (cooldownMs <= 0) return true;
+  const { rowCount } = await db
+    .update(drainState)
+    .set({
+      next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+    })
+    .where(leaseFence(leaseId));
+  return rowCount === 1;
+}
+
 export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
   await db
     .update(drainState)
@@ -159,7 +174,7 @@ export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
     .where(eq(drainState.lease_id, leaseId));
 }
 
-type Claim = {
+export type UtsImportClaim = {
   subjectKey: string;
   userId: string;
   claimId: string;
@@ -167,12 +182,21 @@ type Claim = {
   sourceVersion: number | null;
 };
 
-export async function claimUtsImport(
+/**
+ * Claim up to `limit` due rows for one dispatch wave in a single statement.
+ *
+ * The `FOR UPDATE SKIP LOCKED` subquery picks and locks the rows, so a concurrent claimer takes
+ * different rows instead of blocking. Every row shares this claim's ID; settlement still fences
+ * each row on its own subject key, claim ID and attempt count.
+ */
+export async function claimUtsImportBatch(
   leaseId: string,
-  scope: UtsImportScope
-): Promise<Claim | null> {
+  scope: UtsImportScope,
+  limit: number
+): Promise<UtsImportClaim[]> {
+  if (limit < 1) return [];
   const claimId = randomUUID();
-  const [row] = await db
+  const rows = await db
     .update(outbox)
     .set({
       claim_id: claimId,
@@ -181,7 +205,7 @@ export async function claimUtsImport(
       signaled_during_claim: false,
     })
     .where(
-      eq(
+      inArray(
         outbox.subject_key,
         db
           .select({ subjectKey: outbox.subject_key })
@@ -210,7 +234,7 @@ export async function claimUtsImport(
             )
           )
           .orderBy(outbox.available_at, outbox.subject_key)
-          .limit(1)
+          .limit(limit)
           .for('update', { skipLocked: true })
       )
     )
@@ -220,12 +244,13 @@ export async function claimUtsImport(
       attempts: outbox.attempts,
       sourceVersion: outbox.source_version,
     });
-  if (!row) return null;
-  if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
-  return { ...row, userId: row.userId, claimId };
+  return rows.map(row => {
+    if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
+    return { ...row, userId: row.userId, claimId };
+  });
 }
 
-type Status = typeof outbox.$inferSelect.status;
+export type UtsImportStatus = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
 export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
 export type UtsImportSettlement =
@@ -257,10 +282,10 @@ function afterMs(ms: number) {
 
 export async function settleUtsImport(
   leaseId: string,
-  claim: Claim,
+  claim: UtsImportClaim,
   settlement: UtsImportSettlement,
   cooldownMs: number
-): Promise<Status | null> {
+): Promise<UtsImportStatus | null> {
   return db.transaction(async tx => {
     const claimFence = and(
       eq(outbox.subject_key, claim.subjectKey),

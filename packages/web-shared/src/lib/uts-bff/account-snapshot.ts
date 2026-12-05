@@ -96,11 +96,14 @@ export type AccountSnapshotRefusal =
 
 export type AccountSnapshotResult =
   | { outcome: 'snapshot'; snapshot: AccountImportRequest }
-  | AccountSnapshotRefusal;
+  | AccountSnapshotRefusal
+  // The tick's deadline ended a registration readback; the account was not evaluated.
+  | { outcome: 'budget_exhausted' };
 type SnapshotRead = AccountSnapshotResult | { outcome: 'needs_registration' };
 export type WebMirrorSnapshotResult =
   | { outcome: 'snapshot'; snapshot: WebMirrorImportRequest }
-  | AccountSnapshotRefusal;
+  | AccountSnapshotRefusal
+  | { outcome: 'budget_exhausted' };
 type MirrorRead = WebMirrorSnapshotResult | { outcome: 'needs_registration' };
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
@@ -271,6 +274,7 @@ async function readQualifiedSnapshot(
   const first = await readSnapshot(userId, mode, continuity);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
+  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
   if (result.status === 'unavailable') {
     return {
       outcome: 'temporarily_unavailable',

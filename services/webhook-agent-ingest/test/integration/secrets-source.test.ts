@@ -26,7 +26,6 @@ const NAMESPACE = 'user/source-user';
 const TRIGGER_ID = 'source-trigger';
 const REQUEST_ID = 'source-request';
 
-const UNAUTHORIZED = { status: 401, body: { success: false, error: 'Unauthorized' } };
 const UNAVAILABLE = { status: 503, body: { success: false, error: 'Internal key unavailable' } };
 
 function storeSecret(value: string) {
@@ -92,10 +91,11 @@ function captureLogs() {
 async function send(serviceEnv: object, request: Request) {
   const ctx = createExecutionContext();
   const response = await worker.fetch(request, serviceEnv as Env, ctx);
+  const text = await response.text();
   const result = {
     status: response.status,
     retryAfter: response.headers.get('Retry-After'),
-    body: await response.json(),
+    body: text ? JSON.parse(text) : null,
   };
   await waitOnExecutionContext(ctx);
   return result;

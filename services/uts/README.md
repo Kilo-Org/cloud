@@ -571,7 +571,6 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   client; the app login has no DML on the table. A Worker cannot see the address a name resolves
   to, so a public name that resolves to a private address relies on Workers not reaching private
   networks.
-
 - **Errors before consent**: a third-party client listed its own redirect URIs, so every
   `/authorize` error before the user acts in the hand-off is shown (400 JSON), never redirected;
   a denial or a later error, once the user signed in and consented or denied, goes back to the
@@ -759,7 +758,6 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   production; production accepts only `refs/heads/main`; `legacySubject` only for
   Kilo-Org/kilocode (decision Q62a). CI access tokens may carry `kilo-api:profile.read` or
   `kilo-gateway:inference` (the latter only under the exact approved Gateway workflows).
-
 - **Subject.** Each policy names a dedicated UTS account, not an org bot. The token carries `sub`,
   `client_id` (the policy name), `scope`, `aud`, `env`, `jti` and expiry; no `sid`, `org`, `act` or
   refresh token is issued. Gateway CI inference has a separate admission rule below.
@@ -865,7 +863,6 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   Load rules (`src/bot-token/policy.ts`): every scope is registered for bot mint or eligible grant
   issuance, needs no session (a bot token has no `sid`), no step-up, is not privileged, changes no
   credential, belongs to no staff list and is not a `uts` scope; at most 8 scopes and 1 hour.
-
 - **Caller.** `Authorization: Bearer <STS token>` for audience `uts` and the one STS scope
   `uts:bot-token.mint`, checked by `@kilocode/verify` against the environment's STS key set
   (`botTokenCallers` in `src/sts-callers.ts`). A valid token from a workload with no policy gets a
@@ -1046,7 +1043,8 @@ organization a request names against the subject itself.
 | `POST /account/orgs/<org>/bot-keys/<id>/keep` | `uts:bot-keys.manage` | Keeps a flagged key before its 7-day cutoff; tier B gate, since keeping restores long-lived access | `uts.keep_bot_key` |
 
 - The CLI and the web BFF `kilo-web` hold `uts:pats.manage` and `uts:bot-keys.manage` (design
-  5.5). A `kilo-web` token names its browser session in `sid`: `uts.account_session` (migration 0025) finds a live browser session of the token's subject that holds a BFF handle, or a CLI
+  5.5). A `kilo-web` token names its browser session in `sid`: `uts.account_session` (migration
+  0025) finds a live browser session of the token's subject that holds a BFF handle, or a CLI
   grant and its device session, and refuses a session of any other account. The token's `sub` and
   `sid` come from the same session row at the mint, so the BFF manages the credentials of its
   signed-in user only. A create's tier B gate, and a keep's, runs on that session, and the consumed
@@ -1241,19 +1239,17 @@ an account it chose.
 
 A code exchange the provider refused (`token_400`, `token_403`, an OAuth error code) answers 400
 with the `provider_refused` page: the code expired or was reused, or the provider refused the
-user's authorization, so the user starts again. A provider that did not answer, answered 5xx, or
-asked for a slower retry (429, or a 403 whose `x-ratelimit-remaining` is `0`) answers 503 with
-`Retry-After`: the answer's own delay (clamped to 1..300 seconds), else the time to its
-`x-ratelimit-reset`, else two seconds. An answer that fails its checks (an ID token that does not
-verify, a body without its fields, a redirect), a 401, and a client-authentication error
-(`invalid_client`, `unauthorized_client`, `incorrect_client_credentials`) answer 502: our
-configuration or a broken upstream, not the user's sign-in. Each failure logs
-`uts.signin.provider_failed` with the provider, kind and reason. The lazy import's own failures
-(`src/signin/lazy-import.ts`: no origin or binding, no STS token, a non-2xx answer, a timeout or
-a failed request, a body that is not a resolve answer, a resolve that answered `retry`) log
-`uts.signin.lazy_import_failed` with the step, the status or a fixed error category (`timeout`,
-`network`, `invalid_json`, `invalid_schema`) and the elapsed time, and never the token, the
-sign-in input or an error's own message.
+user's authorization, so the user starts again. A provider that did not answer, or answered 5xx,
+answers 503 with `Retry-After`; an answer that fails its checks (an ID token that does not verify,
+a body without its fields, a redirect) answers 502. Each failure logs
+`uts.signin.provider_failed` with the provider, kind and reason. A provider's 429 is retryable
+(503); a client-authentication error (`invalid_client`, `unauthorized_client`) is a refusal (502),
+not the user's denial. The lazy import's own failures (`src/signin/lazy-import.ts`: no origin or
+binding, no STS token, a non-2xx answer, a timeout or a failed request, a body that is not a
+resolve answer, a resolve that answered `retry`) log `uts.signin.lazy_import_failed` with the
+step, the status or a fixed error category (`timeout`, `network`, `invalid_json`,
+`invalid_schema`) and the elapsed time, and never the token, the sign-in input or an error's own
+message.
 
 **Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
 each request), so no sign-in route asks for a reusable secret in one: the email link's token
@@ -1262,14 +1258,14 @@ code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `
 URL but is not a secret: it only names a cookie that the browser holds. These values still
 arrive in a URL:
 
-- A provider or SSO callback's `code` and `state`, by protocol. A callback `code` is single-use
+* A provider or SSO callback's `code` and `state`, by protocol. A callback `code` is single-use
   and redeemable only with UTS's client authentication (client secret, client secret JWT, private
   key JWT or API key), which a log reader does not hold, and with the flow's PKCE verifier (S256)
   where the provider offers PKCE; the callback consumes the flow's `state` in its one statement
   and needs the flow's binder cookie.
-- `/authorize`'s `state`, the client's own value (RFC 6749 section 4.1.1), which UTS only returns
+* `/authorize`'s `state`, the client's own value (RFC 6749 section 4.1.1), which UTS only returns
   to the client's redirect URI.
-- The user code of a `verification_uri_complete` issued in the query form (`/device?user_code=`)
+* The user code of a `verification_uri_complete` issued in the query form (`/device?user_code=`)
   before the fragment form, in the first request of that link only, which reaches Logpush once.
   RFC 8628 section 3.3.1 puts the code in the URI, so this is the residual of links already
   issued; they live 10 minutes. The 303 stops the code from spreading: the next URL, every return
@@ -1278,7 +1274,7 @@ arrive in a URL:
   carries it once, and a return path accepted now keeps a query only for `/authorize`. A flow or
   email row that stored that path finishes with a continuation (`/device?flow=`), never with the
   stored path.
-- The token of an emailed link in the query form (`/signin/email/link?token=`, issued before the
+* The token of an emailed link in the query form (`/signin/email/link?token=`, issued before the
   fragment form), in that link's first request only. UTS answers it as expired and reads nothing,
   but the token stays redeemable by POST (`step=confirm`) for the rest of its 10-minute life. No
   such link exists in production or staging.
@@ -2208,7 +2204,6 @@ In this order:
    the delivery and the line appear within minutes of the write while STS reaches the manager. The
    gate does not prove that Discord accepts the secret; the real Discord sign-in in step 5 is the
    final proof.
-
 4. **The client id change merged** after the flip was on the base branch; the deploy workflow
    deploys it on merge.
 5. **Prove it** against production with the client ids from `wrangler.jsonc`. After #13070
@@ -2316,7 +2311,8 @@ with Infisical JWT Auth, the way STS logs in as its own identity:
   holds an ECDSA P-256 login key. It generates the key at the first login and never exports the
   private half. It is not a token signer key.
 - `GET /manager-auth/.well-known/jwks.json` on the issuer host serves the public half. Before the
-  first login the set is empty; while the object fails it answers 503 with `Retry-After: 30`, never 500. An isolate keeps the key set for 60 seconds, and an empty set or a failure for 5 seconds, so
+  first login the set is empty; while the object fails it answers 503 with `Retry-After: 30`, never
+  500. An isolate keeps the key set for 60 seconds, and an empty set or a failure for 5 seconds, so
   a client that polls the route reaches the one key object at most once per window. A login JWT
   signed in an isolate drops that isolate's empty set, so its next read asks the object again. A
   manager read that reaches another isolate can still get the empty set for up to 5 seconds after

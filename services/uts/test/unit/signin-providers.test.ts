@@ -536,10 +536,7 @@ describe('OpenID Connect identity', () => {
     const spec = testSpec();
     standIn({
       [spec.endpoints.token]: () =>
-        Response.json(
-          { error: 'slow_down' },
-          { status: 429, headers: { 'Retry-After': '20' } }
-        ),
+        Response.json({ error: 'slow_down' }, { status: 429, headers: { 'Retry-After': '20' } }),
     });
     expect(await providerIdentity(spec, secret, callback)).toEqual({
       status: 'failed',

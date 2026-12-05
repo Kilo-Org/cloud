@@ -106,6 +106,20 @@ function userBearerEnv(env: ExportEnv): UserBearerEnv {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
+/**
+ * Production requires the STS service token without a selector, so no deployment mode can admit
+ * the shared key there; staging keeps its own switch. Mirrors notifications' `webReceiverEnv`;
+ * rollback is a redeploy of the previous version.
+ */
+function productionReceiverEnv(env: ExportEnv): ExportEnv {
+  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
+  const admitsLegacy =
+    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
+  return env.WORKER_ENV === 'production' && admitsLegacy
+    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
+    : env;
+}
+
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
 async function legacyUserId(token: string, nextAuthSecret: string): Promise<string | null> {
   const verified = await verifyKiloToken(token, nextAuthSecret, {
@@ -136,18 +150,7 @@ async function authenticatedUserId(
   gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
   const route = userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
-  // Production requires the STS service token without a selector, so no deployment mode can admit
-  // the shared key there; staging keeps its own switch. Rollback is a redeploy of this version.
-  const configuredMode = env.INTERNAL_CREDENTIAL_ACCEPT;
-  const admitsLegacy =
-    configuredMode === undefined ||
-    configuredMode === '' ||
-    configuredMode === 'legacy-only' ||
-    configuredMode === 'legacy-and-sts';
-  const receiverEnv: ExportEnv =
-    env.WORKER_ENV === 'production' && admitsLegacy
-      ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
-      : env;
+  const receiverEnv = productionReceiverEnv(env);
   let internalApiSecret: string | undefined;
   let nextAuthSecret: string | undefined;
   async function checkLegacy(): Promise<Response | null> {
@@ -296,7 +299,8 @@ export default {
       return userDataExportGate.metadata(userBearerEnv(env));
     }
     if (request.method === 'GET' && url.pathname === serviceReceiver.metadataPath) {
-      const metadata = serviceReceiver.protectedResourceMetadata(env);
+      // The challenge every production 401 sends must resolve against the same pinned profile.
+      const metadata = serviceReceiver.protectedResourceMetadata(productionReceiverEnv(env));
       if (metadata !== null) return metadata;
     }
     const authentication = await authenticatedUserId(request, env, ctx);

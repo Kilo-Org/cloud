@@ -17,6 +17,11 @@ void test('local Session Ingest accepts the legacy Web and Worker credentials be
   );
 });
 
+void test('local Session Ingest keeps the legacy caller arm while production accepts the binding', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
+  assert.equal(config.vars?.SESSION_INGEST_CALLER_ACCEPT, 'legacy-only');
+});
+
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
   const workloads = JSON.parse(
     readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')

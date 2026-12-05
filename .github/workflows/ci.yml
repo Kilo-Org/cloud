@@ -657,8 +657,13 @@ jobs:
             excludes+=(--exclude packages/harness-sdk)
           fi
           matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
-          # The STS mint file takes about as long as all the other STS suites combined.
-          matrix=$(jq -c '[.[] | if .name == "cloudflare-sts" then . + {suite:"mint"}, . + {suite:"rest"} else . end]' <<< "$matrix")
+          # The STS Worker suite splits by file so its rows run in parallel: each mint file is one
+          # row, and the rest of the suite runs in two shards beside the repo and runtime suites.
+          # One mint file alone ran about as long as every other STS suite combined.
+          matrix=$(jq -c '[.[] | if .name == "cloudflare-sts"
+            then (. + {suite:"mint-core"}), (. + {suite:"mint-policy"}), (. + {suite:"mint-ci"}),
+                 (. + {suite:"mint-refusals"}), (. + {suite:"rest-1"}), (. + {suite:"rest-2"})
+            else . end]' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # The workflow wiring suites and the checks that read the workflows. No job
@@ -2023,7 +2028,7 @@ jobs:
       fail-fast: false
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
-    name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite == 'mint' && ' mint' || matrix.workspace.suite == 'rest' && ' rest' || '') }}
+    name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -2079,15 +2084,26 @@ jobs:
           pnpm exec oxlint --config .oxlintrc.json apps/web/proof/benchmark-web-mint.test.ts apps/web/jest.benchmark-mint.config.ts
           pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand
 
+      # One mint file per row: the matrix names the file, so four rows run the four files in
+      # parallel and no row pays for the others' tests.
       - name: Run STS mint tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint'
-        run: pnpm --filter cloudflare-sts run test:workers test/worker/mint.test.ts
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: pnpm --filter cloudflare-sts run test:workers "test/worker/$SUITE.test.ts"
 
+      # The rest of the Worker suite shards by file. The repo and runtime suites need no Postgres
+      # and run in one row, so the second shard carries the Worker files alone.
       - name: Run remaining STS tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest'
+        if: matrix.workspace.name == 'cloudflare-sts'
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}
         run: |
-          pnpm --filter cloudflare-sts run test:workers --exclude test/worker/mint.test.ts
-          pnpm --filter cloudflare-sts run test:node
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"
+
+      - name: Run STS repo and runtime tests
+        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest-1'
+        run: pnpm --filter cloudflare-sts run test:node
 
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.

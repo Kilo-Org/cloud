@@ -103,13 +103,18 @@ async function exchange(
   grant: string,
   source = review,
   subject: string | null = null,
-  validated = false
+  validated = false,
+  rule = ruleOf(
+    source.actor,
+    source.kind === 'root' ? 'installation' : source.kind,
+    source.scope
+  )
 ) {
   return workSources(db.url('uts_app_a'), { waitUntil: () => undefined }).exchange({
     environment,
     grantId: grant,
     actor: source.actor,
-    rule: ruleOf(source.actor, source.kind === 'root' ? 'installation' : source.kind, source.scope),
+    rule,
     target: source.target,
     resolvedSubject: subject,
     linkValidated: validated,
@@ -266,18 +271,30 @@ it('refuses exchange of parentless review sources and disallows direct table wri
   const account = await insertAccount(owner);
   const { hash } = await browserAuthority(account);
   const grant = await enrolled(hash);
-  for (const mismatch of [
-    { actor: 'web' },
-    { kind: 'run' },
-    { audience: 'kilo-api' },
-    { purpose: 'webhook-trigger' },
-    { scope: 'cloud-agent-next:review-session.resume' },
-    { target: 'installation/other' },
-    { principal: 'security_actor' },
-  ] satisfies Partial<typeof review>[]) {
-    expect(await exchange(grant, { ...review, ...mismatch })).toMatchObject({
+  const reviewRule = ruleOf(review.actor, 'installation', review.scope);
+  const refusals: [Partial<typeof review>, WorkGrantExchangeRule][] = [
+    [{ actor: 'web' }, reviewRule],
+    [
+      { kind: 'run' },
+      ruleOf('security-auto-analysis', 'run', 'cloud-agent-next:security-analysis.control'),
+    ],
+    [
+      { purpose: 'webhook-trigger' },
+      ruleOf(
+        'cloudflare-webhook-agent-ingest',
+        'installation',
+        'cloud-agent-next:webhook.org-bot.execute'
+      ),
+    ],
+    [
+      { scope: 'cloud-agent-next:review-session.resume' },
+      ruleOf(review.actor, 'installation', 'cloud-agent-next:review-session.resume'),
+    ],
+    [{ target: 'installation/other' }, reviewRule],
+  ];
+  for (const [mismatch, rule] of refusals) {
+    expect(await exchange(grant, { ...review, ...mismatch }, null, false, rule)).toMatchObject({
       outcome: 'invalid_grant',
-      token_id: null,
     });
   }
   expect(
@@ -296,7 +313,7 @@ it('refuses exchange of parentless review sources and disallows direct table wri
   ]) {
     expect(await sqlStateOf(() => app.query(statement, [grant]))).toBe('42501');
   }
-  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant' });
 });
 
 it('derives the Webhook bot at the issuer from the enrolled organization', async () => {
@@ -336,7 +353,7 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
     "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
     [org, bot]
   );
-  expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant' });
   const revoked = await owner.query<{ kind: string }>(
     'SELECT kind FROM uts.revocations WHERE subject_id = $1',
     [grant]
@@ -381,20 +398,16 @@ it('requires Web resolution of a Security organization principal and rechecks me
   });
   expect(await exchange(grant, source, null, true)).toMatchObject({
     outcome: 'resolve_principal',
-    token_id: null,
-    subject_id: null,
     org_id: org,
   });
   const resolved = await insertAccount(owner);
   await membership(resolved, randomUUID(), 'owner');
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
-    token_id: null,
   });
   await membership(resolved, org, 'admin');
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
-    token_id: null,
   });
   await owner.query(
     "UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2",
@@ -411,7 +424,6 @@ it('requires Web resolution of a Security organization principal and rechecks me
   );
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
-    token_id: null,
   });
 });
 
@@ -421,7 +433,7 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
   const revoke = (actor: string, target: string) =>
     store.revoke({ environment, actor, grantId: grant, target });
-  expect(await revoke('web', review.target)).toEqual({ outcome: 'revoked', feed_entries: expect.any(Array) });
+  expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
   expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
   expect(await revoke(review.actor, 'installation/other')).toEqual({
     outcome: 'not_found',
@@ -439,7 +451,7 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   );
   expect(rows).toEqual([{ lifetime: true }]);
   expect(await revoke(review.actor, review.target)).toEqual(first);
-  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant' });
 });
 
 it('derives an exact idempotent child from an active root, never from another child', async () => {

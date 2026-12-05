@@ -951,10 +951,11 @@ describe('selected organization MCP delegation', () => {
       });
       expect(refreshed).toMatchObject({ outcome: 'issued', familyId: freshGrantId });
 
-      const withdrawing = withdrawer.query(
-        'SELECT * FROM uts.withdraw_third_party_consent($1, $2, $3)',
-        [environment, freshBrowserToken, freshConsent.consentId]
-      );
+      const withdrawing = withdrawConsent(createUtsDb(withdrawer), {
+        environment,
+        sessionTokenHash: freshBrowserToken,
+        consentId: freshConsent.consentId,
+      });
       void withdrawing.catch(() => undefined);
       await vi.waitFor(
         async () => {
@@ -967,7 +968,7 @@ describe('selected organization MCP delegation', () => {
         { timeout: 1_000, interval: 10 }
       );
       await refresher.query('COMMIT');
-      expect((await withdrawing).rows).toEqual([{ outcome: 'withdrawn', ended_families: 1 }]);
+      expect(await withdrawing).toMatchObject({ outcome: 'withdrawn', endedFamilies: 1 });
       await withdrawer.query('COMMIT');
     } finally {
       // Release the family before rolling back a withdrawal that may still be waiting for it.

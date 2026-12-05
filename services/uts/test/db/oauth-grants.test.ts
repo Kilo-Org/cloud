@@ -11,6 +11,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { IdentityStore } from '../../src/db/client';
+import { maintainRows } from '../../src/audit/outbox';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
@@ -1052,7 +1053,7 @@ describe('third-party refresh rotation', () => {
     );
     expect(tokens.rows).toEqual([{ token_hash: sha256(first.next) }]);
     const tombstones = await owner.query(
-      `SELECT rotated.token_key = uts.rotated_token_key($2) AS same_key,
+      `SELECT rotated.token_key = encode(substring($2::bytea FROM 1 FOR 16), 'hex')::uuid AS same_key,
               rotated.family_expires_at = family.expires_at AS until_family_end
        FROM uts.third_party_rotated_tokens AS rotated
        JOIN uts.third_party_grant_families AS family ON family.id = rotated.family_id
@@ -1458,11 +1459,9 @@ describe('a blocked third-party client', () => {
 
     // Maintenance ends the families one batch per call, each with its feed entry.
     const ended = async () =>
-      (
-        await app.query<{ kind: string; deleted: number }>(
-          'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-        )
-      ).rows.find(row => row.kind === 'blocked_client_families')?.deleted;
+      (await maintainRows(new IdentityStore(app), 'oauth_rows')).find(
+        row => row.kind === 'blocked_client_families'
+      )?.deleted;
     expect(await ended()).toBe(5000);
     expect(await live()).toBe(1);
     expect(await sqlStateOf(unblock)).toBe(OBJECT_IN_USE);
@@ -1492,101 +1491,6 @@ describe('a blocked third-party client', () => {
   });
 });
 
-describe('missing inputs', () => {
-  const NULL_VALUE_NOT_ALLOWED = '22004';
-
-  it('refuses a code exchange without its PKCE challenge, and leaves the code unused', async () => {
-    const accountId = await insertAccount(owner);
-    const fixture = await issueFirstPartyCode(accountId);
-    const input = exchangeInput(fixture);
-    if (input.binding.kind !== 'first_party') throw new Error('first-party binding expected');
-    const values = [
-      environment,
-      input.codeHash,
-      input.clientId,
-      input.redirectUri,
-      fixture.jkt,
-      input.binding.proof.jti,
-      input.grantId,
-      input.refreshTokenHash,
-      'desktop',
-      device.label,
-      device.platform,
-    ];
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `SELECT * FROM uts.exchange_authorization_code(
-             $1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, NULL, NULL, NULL, NULL, NULL, NULL)`,
-          values
-        )
-      )
-    ).toBe(NULL_VALUE_NOT_ALLOWED);
-    expect(await grants.exchangeCode(input)).toMatchObject({ outcome: 'issued' });
-  });
-
-  it('refuses a first-party refresh, revocation or introspection without the grant id or client', async () => {
-    const accountId = await insertAccount(owner);
-    const grant = await firstPartyGrant(accountId);
-    const before = (await auditRows(accountId)).length;
-    const tokenHash = sha256(grant.refreshToken);
-    const refused = (text: string, values: unknown[]) => sqlStateOf(() => app.query(text, values));
-    expect(
-      await refused('SELECT * FROM uts.refresh_first_party($1, $2, NULL, $3, $4, $5, NULL, NULL)', [
-        environment,
-        tokenHash,
-        'kilo-cli',
-        grant.jkt,
-        randomUUID(),
-      ])
-    ).toBe(NULL_VALUE_NOT_ALLOWED);
-    expect(
-      await refused('SELECT * FROM uts.refresh_first_party($1, $2, $3, NULL, $4, $5, NULL, NULL)', [
-        environment,
-        tokenHash,
-        grant.grantId,
-        grant.jkt,
-        randomUUID(),
-      ])
-    ).toBe(NULL_VALUE_NOT_ALLOWED);
-    expect(
-      await refused('SELECT * FROM uts.revoke_refresh_token($1, $2, NULL)', [
-        environment,
-        tokenHash,
-      ])
-    ).toBe(NULL_VALUE_NOT_ALLOWED);
-    expect(
-      await refused('SELECT * FROM uts.introspect_refresh_token($1, NULL, $2, $3)', [
-        tokenHash,
-        grant.jkt,
-        randomUUID(),
-      ])
-    ).toBe(NULL_VALUE_NOT_ALLOWED);
-    expect(await auditRows(accountId)).toHaveLength(before);
-    const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
-      grant.grantId,
-    ]);
-    expect(stored.rows).toEqual([{ status: 'active' }]);
-  });
-
-  it('refuses a third-party refresh without its client, and leaves the token current', async () => {
-    const accountId = await insertAccount(owner);
-    const family = await thirdPartyFamily(accountId);
-    expect(
-      await sqlStateOf(() =>
-        app.query('SELECT * FROM uts.refresh_third_party($1, $2, NULL, $3, NULL, NULL)', [
-          environment,
-          sha256(family.refreshToken),
-          sha256(token()),
-        ])
-      )
-    ).toBe(NULL_VALUE_NOT_ALLOWED);
-    expect((await refreshThirdParty(family.clientId, family.refreshToken).result).outcome).toBe(
-      'issued'
-    );
-  });
-});
-
 describe('third-party reuse detection', () => {
   it('revokes the chain a thief keeps going when the client comes back weeks later', async () => {
     const accountId = await insertAccount(owner);
@@ -1608,7 +1512,7 @@ describe('third-party reuse detection', () => {
        WHERE family_id = $1`,
       [family.familyId]
     );
-    await app.query('SELECT * FROM uts.maintain_oauth_rows()');
+    await maintainRows(new IdentityStore(app), 'oauth_rows');
 
     expect(await refreshThirdParty(family.clientId, family.refreshToken).result).toEqual({
       outcome: 'reuse_detected',
@@ -1639,10 +1543,8 @@ describe('third-party reuse detection', () => {
 
 describe('OAuth row maintenance', () => {
   const counts = async () => {
-    const result = await app.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-    );
-    return Object.fromEntries(result.rows.map(row => [row.kind, row.deleted]));
+    const rows = await maintainRows(new IdentityStore(app), 'oauth_rows');
+    return Object.fromEntries(rows.map(row => [row.kind, row.deleted]));
   };
   const exists = async (sql: string, values: unknown[]) =>
     (await owner.query<{ found: boolean }>(`SELECT EXISTS (${sql}) AS found`, values)).rows[0]

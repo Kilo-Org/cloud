@@ -688,48 +688,56 @@ describe('drizzle', () => {
 
     it('retries VACUUM until a concurrent reader releases its snapshot', async () => {
       const reader = await pool.connect();
-      let committed = false;
+      let ended = false;
+      let destroyed = false;
       try {
         // A snapshot older than the DELETE keeps every deleted page until it ends, so the first
         // VACUUM cannot truncate. The horizon is database-wide: reading any table takes one.
         await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-        await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
-
-        const owner = await insertTestUser();
-        await createTestOrganization('Cleanup reader pin', owner.id, 0);
-        // A partitioned table stores its rows only in its leaves, so the page check must follow
-        // pg_inherits instead of trusting the root's own size.
-        await db.insert(exa_usage_log).values({
-          kilo_user_id: owner.id,
-          path: '/search',
-          cost_microdollars: 1,
-        });
-        expect(await leafPages('exa_usage_log')).toBeGreaterThan(0);
-
-        const attempts: CleanupVacuumAttempt[] = [];
         try {
+          await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
+
+          const owner = await insertTestUser();
+          await createTestOrganization('Cleanup reader pin', owner.id, 0);
+          // A partitioned table stores its rows only in its leaves, so the page check must follow
+          // pg_inherits instead of trusting the root's own size.
+          await db.insert(exa_usage_log).values({
+            kilo_user_id: owner.id,
+            path: '/search',
+            cost_microdollars: 1,
+          });
+          expect(await leafPages('exa_usage_log')).toBeGreaterThan(0);
+
+          const attempts: CleanupVacuumAttempt[] = [];
           await cleanupDbForTest({
             async onVacuumAttempt(attempt) {
               attempts.push(attempt);
               // Release the snapshot after the first pass finished without truncating, so the
               // retry can truncate. Without the retry this test never reaches zero pages.
-              if (!committed) {
+              if (!ended) {
                 await reader.query('COMMIT');
-                committed = true;
+                ended = true;
               }
             },
           });
-        } finally {
-          // End the pinned transaction even when the cleanup throws before its first pass.
-          if (!committed) await reader.query('ROLLBACK').catch(() => {});
-          committed = true;
-        }
 
-        expect(attempts.length).toBeGreaterThan(1);
-        expect(attempts[0].untruncated).toContain('public.exa_usage_log');
-        expect(await zeroPageHeaps()).toEqual([]);
+          expect(attempts.length).toBeGreaterThan(1);
+          expect(attempts[0].untruncated).toContain('public.exa_usage_log');
+          expect(await zeroPageHeaps()).toEqual([]);
+        } finally {
+          // End the pinned transaction however the fixtures or the cleanup failed.
+          if (!ended) {
+            try {
+              await reader.query('ROLLBACK');
+            } catch (error) {
+              // Never return an open or aborted transaction to the pool.
+              reader.release(error as Error);
+              destroyed = true;
+            }
+          }
+        }
       } finally {
-        reader.release();
+        if (!destroyed) reader.release();
       }
     });
   });

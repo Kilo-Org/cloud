@@ -319,21 +319,19 @@ async function resolve(
     if (isGoneOrDeletingBlockedReason(owner.blocked_reason)) return refuse('account_deleted');
     if (isBlockedAccount(owner)) return refuse('account_blocked');
   }
-  // The SSO requirement is decided before the copy-only snapshot, so an active SSO-required
-  // account still goes to SSO while the copy's provider-registration lookup is unavailable.
-  const goesToSso =
-    input.provider !== 'workos' && input.provider !== 'passkey' && (await ssoRequiredFor(subject));
+  // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
+  // for the whole outer deadline, and no copy state can change that answer.
+  if (
+    input.provider !== 'workos' &&
+    input.provider !== 'passkey' &&
+    (await ssoRequiredFor(subject))
+  )
+    return refuse('sso_required', ssoRequired);
   const source = await loadWebAccountMirror(subject);
-  if (source.outcome === 'temporarily_unavailable')
-    return goesToSso ? refuse('sso_required', ssoRequired) : retry;
-  if (source.outcome !== 'snapshot') {
-    // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
-    // SSO goes to SSO, even while the copy cannot run.
-    if (goesToSso) return refuse('sso_required', ssoRequired);
-    return refuse(source.reason);
-  }
+  if (source.outcome === 'temporarily_unavailable') return retry;
+  if (source.outcome !== 'snapshot') return refuse(source.reason);
+  // The authority version can mark the account deleted before its row carries the reason.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
-  if (goesToSso) return refuse('sso_required', ssoRequired);
   const snapshot = source.snapshot;
   if (input.provider === 'passkey') {
     const key = snapshot.passkeys.find(row => row.credential_id === input.subject);

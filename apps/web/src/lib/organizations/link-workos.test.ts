@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
+import type { PoolClient } from 'pg';
 import {
   organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
@@ -61,6 +62,31 @@ async function ssoEvents(subject: string) {
         eq(uts_web_authority_outbox.kind, 'sso-organization')
       )
     );
+}
+
+/** Pauses between lock probes; Postgres emits no event when a backend starts waiting. */
+function pause(ms: number) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
+/**
+ * True once some backend waits for an advisory lock in this database. The database exposes a lock
+ * wait only as live state, so this integration check probes it in real time.
+ */
+async function isBlockedOnAdvisoryLock(reader: PoolClient) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const { rows } = await reader.query<{ waiting: number }>(`
+      SELECT count(*)::int AS waiting
+      FROM pg_locks
+      WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    `);
+    if (rows[0].waiting > 0) return true;
+    await pause(25);
+  }
+  return false;
 }
 
 describe('linkWorkos', () => {
@@ -192,15 +218,25 @@ describe('linkWorkos', () => {
     ]);
   });
 
-  it('still releases the previous organization when WorkOS already points at the target', async () => {
+  it('releases a recorded predecessor when WorkOS already points at the target', async () => {
+    // A run whose provider write succeeded and whose transaction failed leaves the predecessor's
+    // recorded binding behind; a plain rerun must still release it.
     const target = await seedOrganization(`Link resumed ${crypto.randomUUID()}`, 'target.test');
     const previous = await seedOrganization(`Link resumed ${crypto.randomUUID()}`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: previous.id,
+      source_version: 1,
+      workos_organization_id: 'org_workos',
+    });
     mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: target.id });
 
-    await expect(linkWorkos(target.id, 'org_workos', previous.id)).resolves.toEqual({
+    await expect(linkWorkos(target.id, 'org_workos')).resolves.toEqual({
       id: 'org_workos',
-      previousExternalId: previous.id,
+      previousExternalId: null,
     });
+    // The provider already points here, so the rerun does not write it again.
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
     expect((await ssoEvents(previous.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
@@ -209,6 +245,58 @@ describe('linkWorkos', () => {
         workosOrganizationId: 'org_workos',
       },
     ]);
+    expect((await ssoEvents(target.id)).map(row => row.body)).toEqual([
+      {
+        actor: 'system:link-workos',
+        domain: 'target.test',
+        released: false,
+        workosOrganizationId: 'org_workos',
+      },
+    ]);
+  });
+
+  it('refuses when a recorded predecessor still requires SSO', async () => {
+    const target = await seedOrganization(`Link target ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link previous ${crypto.randomUUID()}`, 'previous.test');
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: previous.id,
+      source_version: 1,
+      workos_organization_id: 'org_workos_recorded',
+    });
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_recorded', externalId: null });
+
+    await expect(linkWorkos(target.id, 'org_workos_recorded')).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'previous_org_requires_sso',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('waits for a concurrent linker holding the WorkOS organization lock', async () => {
+    const target = await seedOrganization(`Link serialized ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_serial', externalId: null });
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('link-workos:org_workos_serial', 0))`
+      );
+      const linking = linkWorkos(target.id, 'org_workos_serial');
+      // The move reads and writes the provider only after the lock, so a concurrent run cannot
+      // interleave its read with this run's write.
+      expect(await isBlockedOnAdvisoryLock(holder)).toBe(true);
+      expect(mockUpdateOrganization).not.toHaveBeenCalled();
+      await holder.query('COMMIT');
+      await expect(linking).resolves.toEqual({
+        id: 'org_workos_serial',
+        previousExternalId: null,
+      });
+      expect(mockUpdateOrganization).toHaveBeenCalledTimes(1);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => {});
+      holder.release();
+    }
   });
 
   it('syncs only the target when the WorkOS organization had no app organization', async () => {

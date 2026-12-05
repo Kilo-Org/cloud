@@ -1,13 +1,9 @@
 import { LinkWorkosRefused, linkWorkos } from '@/lib/organizations/link-workos';
 
-export async function run(
-  organizationId: string,
-  workosOrgId: string,
-  previousOrganizationId?: string
-) {
+export async function run(organizationId: string, workosOrgId: string) {
   if (!organizationId || !workosOrgId) {
     console.error(
-      'Usage: pnpm script src/scripts/orgs/link-workos.ts <organization_id> <workos_org_id> [previous_organization_id]'
+      'Usage: pnpm script src/scripts/orgs/link-workos.ts <organization_id> <workos_org_id>'
     );
     process.exit(1);
   }
@@ -18,7 +14,7 @@ export async function run(
     organizationId
   );
   try {
-    const linked = await linkWorkos(organizationId, workosOrgId, previousOrganizationId);
+    const linked = await linkWorkos(organizationId, workosOrgId);
     if (!linked) {
       console.error('Organization not found:', organizationId);
       process.exit(1);

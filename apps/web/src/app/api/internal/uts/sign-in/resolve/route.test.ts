@@ -431,11 +431,12 @@ it.each([
     } finally {
       warn.mockRestore();
     }
+    expect(mockMirror).not.toHaveBeenCalled();
     expect(mockSend).not.toHaveBeenCalled();
   }
 );
 
-it('sends an active SSO member to SSO while the copy registration lookup is unavailable', async () => {
+it('answers sso_required without a copy lookup for an active SSO member', async () => {
   const { id, input } = await seedWorkosMember();
   const google = randomUUID();
   await db.insert(user_auth_provider).values({
@@ -445,14 +446,11 @@ it('sends an active SSO member to SSO while the copy registration lookup is unav
     email: input.email,
     avatar_url: '',
   });
-  mockMirror.mockResolvedValueOnce({
-    outcome: 'temporarily_unavailable',
-    reason: 'uts_registration_unavailable',
-    retryAfterMs: 0,
-  });
   expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
     outcome: 'sso_required',
   });
+  // A stalled provider-registration lookup would otherwise consume the outer deadline.
+  expect(mockMirror).not.toHaveBeenCalled();
   expect(mockSend).not.toHaveBeenCalled();
 });
 

@@ -92,7 +92,8 @@ export async function scanUtsAccounts(
       // Admit refusals a later pass clears on its own: a deletion hold that expires, a mailbox
       // proof a Web sign-in records, and a primary proof a newer observation replaces. A correction
       // obligation is durable instead of time-based: it clears only when the correction commits or
-      // its originating method is removed, and the scan observes it again.
+      // its originating method is removed, and the drain (account-import-drain.ts) reloads the
+      // snapshot after this scan advances its cursor and rechecks the obligation then.
       if (
         source.reason === 'account_deletion_requested' ||
         source.reason === 'mailbox_proof_pending' ||

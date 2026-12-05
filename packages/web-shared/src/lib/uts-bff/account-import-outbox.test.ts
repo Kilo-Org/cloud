@@ -1080,20 +1080,28 @@ it('releases rows whose continuity readback the deadline cancelled', async () =>
   });
   try {
     for (const id of ids) await enqueueUtsAccountImport(id);
-    expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
-      claimed_count: 2,
-      completed_count: 0,
-      retry_count: 0,
-      sender_failure_count: 0,
-      throttled_count: 0,
-    });
+    // Canary scopes keep this independent of any other due row in the shared queue.
+    for (const id of ids) {
+      await makeDue(id);
+      expect(
+        await drainUtsAccounts({ mode: 'canary', userId: id }, send, deadline())
+      ).toMatchObject({
+        claimed_count: 1,
+        completed_count: 0,
+        retry_count: 0,
+        sender_failure_count: 0,
+        throttled_count: 0,
+      });
+    }
     expect(send).not.toHaveBeenCalled();
     const [state] = await db.select().from(drainState);
     expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
-    expect(await db.select({ last: outbox.last_outcome }).from(outbox)).toEqual([
-      { last: 'work_budget' },
-      { last: 'work_budget' },
-    ]);
+    expect(
+      await db
+        .select({ last: outbox.last_outcome })
+        .from(outbox)
+        .where(inArray(outbox.user_id, ids))
+    ).toEqual([{ last: 'work_budget' }, { last: 'work_budget' }]);
   } finally {
     read.mockRestore();
     restoreEnvironment();

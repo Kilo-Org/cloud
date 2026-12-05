@@ -43,10 +43,12 @@
     "ENVIRONMENT": "production",
     // Every admin route (/admin/health, /admin/attributions, /admin/attribution-events,
     // /admin/debug-data, DELETE /admin/attribution/:id) accepts only the production STS `web`
-    // bearer (src/util/admin-credential.ts); X-Admin-Secret is never read. Roll back by restoring
-    // `legacy-and-sts` or `legacy-only` here; the Secrets Store binding and STS policy stay, so no
-    // secret is reprovisioned. Wrangler inherits no vars into env.dev, so these settings apply to
-    // production only.
+    // bearer (src/util/admin-credential.ts); X-Admin-Secret is never read. Roll back in this
+    // order: deploy the Worker with `legacy-and-sts` first, then switch the web app's
+    // AI_ATTRIBUTION_ADMIN_SENDER_AUTH to `legacy`, and only then set this to `legacy-only` if
+    // desired. Switching Web first, or this straight to `legacy-only` while Web still sends STS,
+    // answers 401. The Secrets Store binding and STS policy stay, so no secret is reprovisioned.
+    // Wrangler inherits no vars into env.dev, so these settings apply to production only.
     "AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT": "sts-only",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",

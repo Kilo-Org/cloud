@@ -1,5 +1,11 @@
 /**
- * Test script to hit the AI Attribution Worker's /admin/attributions endpoint
+ * Test script to hit the AI Attribution Worker's /admin/attributions endpoint.
+ *
+ * It defaults to the local dev Worker (http://localhost:8787), where the
+ * X-Admin-Secret check applies. Production /admin/* routes run sts-only: they
+ * accept only an STS `web` bearer token and refuse X-Admin-Secret. Set
+ * AI_ATTRIBUTION_SERVICE_URL to target another origin that still admits the
+ * legacy secret.
  *
  * Usage:
  *   pnpm script:run ai-attribution test-admin-attributions <organization_id> <project_id> <file_path> [branch]
@@ -11,7 +17,8 @@
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
-const AI_ATTRIBUTION_SERVICE_URL = 'https://ai-attribution.kiloapps.io';
+const AI_ATTRIBUTION_SERVICE_URL =
+  getEnvVariable('AI_ATTRIBUTION_SERVICE_URL') || 'http://localhost:8787';
 
 export async function run(
   organization_id?: string,

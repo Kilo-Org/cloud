@@ -407,6 +407,56 @@ describe('AccountCredentialsCard create panel', () => {
     }
   });
 
+  it('keeps focus on a live control when Done is clicked before the first refresh lands', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [] };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const refetch = Promise.withResolvers<unknown>();
+    mockRefetch.mockImplementationOnce(() => refetch.promise);
+    const mounted = mountCard();
+    const focused: Element[] = [];
+    // linkedom defines focus on its shared Element prototype, which is the only place to observe it.
+    type FocusOwner = { focus: () => void };
+    const focusOwner = Object.getPrototypeOf(
+      mounted.container.querySelector('button')
+    ) as FocusOwner;
+    const originalFocus = focusOwner.focus;
+    focusOwner.focus = function (this: Element) {
+      focused.push(this);
+    };
+    try {
+      // The empty account auto-opens the form.
+      const nameInput = mounted.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() => reactProps(nameInput!).onChange?.({ target: { value: 'CI' } }));
+      const form = mounted.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+
+      expect(mounted.container.textContent).toContain('Token created — copy it now');
+
+      // The copy button's mount focus is not the behavior under test.
+      focused.length = 0;
+
+      // The first list refresh is still pending and the list still has zero keys.
+      act(() => button(mounted.container, 'Done').click());
+      const header = button(mounted.container, 'New token');
+      expect(focused).toEqual([header]);
+      expect(mounted.container.querySelector('input[name="name"]')).toBeNull();
+
+      refetch.resolve({});
+      mockQueryResult.data = { status: 'ready', keys: [ROW] };
+      act(() => mounted.root.render(createElement(AccountCredentialsCard, BASE)));
+      await flush();
+
+      // The refresh landed with the new key: the focused header is still mounted and focused.
+      expect(header.isConnected).toBe(true);
+      expect(mounted.container.querySelector('input[name="name"]')).toBeNull();
+      expect(focused).toEqual([header]);
+    } finally {
+      focusOwner.focus = originalFocus;
+      mounted.cleanup();
+    }
+  });
+
   it('returns focus to the header control when the create form is cancelled', () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const mounted = mountCard();

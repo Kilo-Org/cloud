@@ -375,10 +375,12 @@ export function AccountCredentialsCard({
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  const formReopens =
-                    load.status === 'ready' && (createOpen ?? load.keys.length === 0);
-                  restoreCreateFocus.current = formReopens;
-                  restoreDoneFocus.current = !formReopens;
+                  // The reveal can precede the first list refresh. Closing the panel here keeps
+                  // the form from transiently reopening (and then unmounting) when that refresh
+                  // lands, so the focus restored below stays on a live control.
+                  setCreateOpen(false);
+                  restoreCreateFocus.current = false;
+                  restoreDoneFocus.current = true;
                   setSecret(undefined);
                   setCopied(false);
                 }}

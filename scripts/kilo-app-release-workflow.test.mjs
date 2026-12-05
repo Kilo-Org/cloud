@@ -419,11 +419,9 @@ function validate(workflow) {
     'validate must depend on check-changes'
   );
 
-  // The Expo family flag selects scoped bundles or the original GitHub secret.
-  // The install job cannot request OIDC, and STS failure never falls back.
-  const stsCondition = "vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'";
-  const selectedExpoToken =
-    "${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}";
+  // The Expo bundle is the only source of EXPO_TOKEN. The install job cannot
+  // request OIDC, and a failed read never falls back to a stored secret.
+  const selectedExpoToken = '${{ steps.sts.outputs.EXPO_TOKEN }}';
   // The preflight holds EXPO_TOKEN alone, so the build's release bundle can
   // later carry the release App key without the preflight receiving it.
   const tokenJobs = {
@@ -454,7 +452,7 @@ function validate(workflow) {
       ['EXPO_TOKEN'],
       `${jobName}: only required keys are requested`
     );
-    assert.equal(read.if, stsCondition, `${jobName}: the read is behind the family switch`);
+    assert.equal(read.if, undefined, `${jobName}: the read runs in the main-only job`);
     assert.equal(
       read['continue-on-error'],
       undefined,
@@ -1768,7 +1766,7 @@ const mutations = {
     const job = workflow.jobs['build-and-submit'];
     job.needs = job.needs.filter(need => need !== 'reuse');
   },
-  'the release reads the secret under the STS switch': workflow => {
+  'the release keeps a stored-secret fallback': workflow => {
     const consumer = workflow.jobs.preflight.steps.find(item => item.env?.EXPO_TOKEN);
     consumer.env.EXPO_TOKEN = '${{ steps.sts.outputs.EXPO_TOKEN || secrets.EXPO_TOKEN }}';
   },

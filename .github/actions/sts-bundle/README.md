@@ -41,10 +41,10 @@ or `/shared`. The `ci-cloud-agent-e2e` policy pins `cloud-agent-e2e.yml` at `ref
 environment `cloud-agent-e2e` and the event `workflow_dispatch`. The two Expo release policies split the token readers by GitHub environment:
 `ci-kilo-app-release-preflight` binds `release-expo-preflight` to the `preflight` job, and
 `ci-kilo-app-release` binds `release` to the `build-and-submit` job. Both accept `push`, `schedule`
-and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for `EXPO_TOKEN` in both jobs;
-unset or `secret` selects the original GitHub secret. Release tag and pull-request tokens are
-minted directly by `.github/actions/sts-github-app-token` (`POST /v1/ci/github-app-token`) rather
-than reading an App private key from the bundle.
+and `workflow_dispatch`. Both jobs read `EXPO_TOKEN` from their own bundle and keep no stored GitHub
+secret as a fallback. Release tag and pull-request tokens are minted directly by
+`.github/actions/sts-github-app-token` (`POST /v1/ci/github-app-token`) rather than reading an App
+private key from the bundle.
 
 The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/main`, the environment
 `production-vercel-decision` and the three events its callers run on. Both values resolve from the

@@ -2186,12 +2186,15 @@ test('the joined Benchmark Web mint proof runs in the Benchmark matrix row', () 
   assert.ok(ciJobs.test.needs.includes('workspace-tests'));
 });
 
-test('both STS suite partitions are in the required test fan-in', () => {
+test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  assert.match(
-    matrix.run,
-    /if \.name == "cloudflare-sts" then \. \+ \{suite:"mint"\}, \. \+ \{suite:"rest"\} else \. end/
-  );
+  // One row per mint file and two shards of the rest: every partition is a matrix row, so the
+  // parallel rows replace the single mint row that took about as long as all the others together.
+  const suites = ['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals', 'rest-1', 'rest-2'];
+  for (const suite of suites) {
+    assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
+  }
+  assert.doesNotMatch(matrix.run, /suite:"mint"/, 'the single mint partition must be gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
@@ -2203,18 +2206,31 @@ test('both STS suite partitions are in the required test fan-in', () => {
   );
   assert.equal(scripts.test, 'pnpm run test:workers && pnpm run test:node');
   const workerTest = 'pnpm --filter cloudflare-sts run test:workers';
-  const mint = 'test/worker/mint.test.ts';
-  for (const [suite, run] of [
-    ['mint', `${workerTest} ${mint}`],
-    ['rest', `${workerTest} --exclude ${mint}\npnpm --filter cloudflare-sts run test:node`],
-  ]) {
-    const step = workspace.steps.find(
-      step =>
-        step.if ===
-        `matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == '${suite}'`
-    );
-    assert.equal(step?.run?.trim(), run);
-  }
+  const mint = workspace.steps.find(step => step.name === 'Run STS mint tests');
+  assert.equal(
+    mint?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')"
+  );
+  assert.equal(mint?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.equal(mint?.run, `${workerTest} "test/worker/$SUITE.test.ts"`);
+
+  const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
+  assert.equal(
+    rest?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')"
+  );
+  assert.equal(rest?.env.SHARD, "${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}");
+  assert.equal(
+    rest?.run.trim(),
+    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"`
+  );
+
+  const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
+  assert.equal(
+    node?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest-1'"
+  );
+  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
 });
 
 // A selection document from scripts/affected-workspaces.mjs, as the root script

@@ -83,7 +83,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
-  'auto-routing-benchmark|BOT_TOKEN_MINT_SECRET': '/shared/BOT_TOKEN_MINT_SECRET',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
@@ -302,14 +301,21 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
-        names: ['BOT_TOKEN_MINT_SECRET', 'OPENROUTER_API_KEY', 'BENCHMARK_CASE_CAPABILITY_SECRET'],
+        names: ['OPENROUTER_API_KEY', 'BENCHMARK_CASE_CAPABILITY_SECRET'],
+        // Production mints every bot token at UTS and pins BENCHMARK_BOT_MINT_SENDER_AUTH=sts,
+        // so only the non-production legacy Web-mint arm reads the shared mint secret.
         // Production pins BENCHMARK_CASE_GATEWAY_AUTH=sts, so no production path reads the
-        // shared internal secret; only the non-production legacy gateway arm does.
+        // shared internal secret either; only the non-production legacy gateway arm does.
         retainedStoreEntries: [
           {
             binding: 'INTERNAL_API_SECRET_PROD',
             store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
             secret_name: 'INTERNAL_API_SECRET_PROD',
+          },
+          {
+            binding: 'BOT_TOKEN_MINT_SECRET',
+            store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
+            secret_name: 'BOT_TOKEN_MINT_SECRET',
           },
         ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
@@ -341,7 +347,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 3 + 2 + 1);
+    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 2 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

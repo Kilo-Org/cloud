@@ -13,17 +13,22 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
- * `BOT_TOKEN_MINT_SECRET` and `OPENROUTER_API_KEY` resolve from `/shared`;
- * `BENCHMARK_CASE_CAPABILITY_SECRET` is this workload's own credential from
- * `/workloads/auto-routing-benchmark` and has no Secrets Store binding, so STS holds its only
- * copy. services/sts/policy/auto-routing-benchmark.yaml grants those three.
+ * `OPENROUTER_API_KEY` resolves from `/shared`; `BENCHMARK_CASE_CAPABILITY_SECRET` is this
+ * workload's own credential from `/workloads/auto-routing-benchmark` and has no Secrets Store
+ * binding, so STS holds its only copy. services/sts/policy/auto-routing-benchmark.yaml grants
+ * both.
  *
  * `INTERNAL_API_SECRET` has no production read: the non-production legacy gateway arm
  * (`BENCHMARK_CASE_GATEWAY_AUTH=legacy`, local `pnpm dev`) reads it from its local STS bundle and
  * signs the gateway assignment with it. It never verifies a case capability; only
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
- * no longer grants the name. Nothing reads the bindings below: they are the rollback copy the
- * copier table and the policy/reader name check still track.
+ * no longer grants the name.
+ *
+ * `BOT_TOKEN_MINT_SECRET` has no production read either: production mints every bot token at UTS
+ * over `uts:bot-token.mint` and pins `BENCHMARK_BOT_MINT_SENDER_AUTH=sts`, so only the
+ * non-production legacy Web-mint arm reads it from its local STS bundle. The policy no longer
+ * grants it. Nothing reads the bindings below in production: they are the rollback copies the
+ * policy/reader name check and the copier table's retained entries still track.
  */
 export const BINDINGS = {
   BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',

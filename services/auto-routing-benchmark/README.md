@@ -1978,7 +1978,11 @@ every other deployment sets them explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire the Web mint. To roll back, first verify or
-restore the Web `/api/internal/bot-token` endpoint, then unset
+restore the Web `/api/internal/bot-token` endpoint and the `BOT_TOKEN_MINT_SECRET`
+grants in `services/sts/policy/web.yaml` and
+`services/sts/policy/auto-routing-benchmark.yaml`, and deploy them: production
+reads every secret over STS, so the retained Secrets Store bindings are no
+runtime fallback. Then unset
 `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER` before or together with unsetting
 `BENCHMARK_BOT_TOKEN_SOURCE`; unsetting the source alone after split debug was
 enabled makes `/admin/debug-cli` answer 503 `uts-source-required`, and it

@@ -182,7 +182,7 @@ describe('relay routing and auth handling', () => {
         );
       },
       {
-        baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+        baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
         relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
       }
     );
@@ -200,21 +200,21 @@ describe('relay routing and auth handling', () => {
     expect(seen).toEqual([
       {
         method: 'GET',
-        url: 'https://github-relay.kiloapps.io/sts-github-app/orgs/Kilo-Org/installation',
+        url: 'https://github-app-relay.kiloapps.io/sts-github-app/orgs/Kilo-Org/installation',
         authorization: 'Bearer app-jwt',
         relayAuthorization: 'Bearer sts-relay-jwt',
         userAgent: 'kilo-sts',
       },
       {
         method: 'POST',
-        url: 'https://github-relay.kiloapps.io/sts-github-app/app/installations/109297838/access_tokens',
+        url: 'https://github-app-relay.kiloapps.io/sts-github-app/app/installations/109297838/access_tokens',
         authorization: 'Bearer app-jwt',
         relayAuthorization: 'Bearer sts-relay-jwt',
         userAgent: 'kilo-sts',
       },
       {
         method: 'DELETE',
-        url: 'https://github-relay.kiloapps.io/sts-github-app/installation/token',
+        url: 'https://github-app-relay.kiloapps.io/sts-github-app/installation/token',
         authorization: 'token ghs_relayed',
         relayAuthorization: 'Bearer sts-relay-jwt',
         userAgent: 'kilo-sts',
@@ -233,12 +233,12 @@ describe('relay routing and auth handling', () => {
             headers: {
               [GITHUB_RELAY_ERROR_HEADER]: 'expired',
               'www-authenticate':
-                'Bearer resource_metadata="https://github-relay.kiloapps.io/.well-known/oauth-protected-resource"',
+                'Bearer resource_metadata="https://github-app-relay.kiloapps.io/.well-known/oauth-protected-resource"',
             },
           }
         ),
       {
-        baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+        baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
         relayAuth: {
           token: async () => 'stale-sts-jwt',
           invalidate: token => invalidated.push(token),
@@ -256,7 +256,7 @@ describe('relay routing and auth handling', () => {
 
   it('treats an old relay 403 {"error":"not_allowed"} without upstream provenance header as unavailable relay_refused', async () => {
     const { tokens } = client(() => Response.json({ error: 'not_allowed' }, { status: 403 }), {
-      baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+      baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
       relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
     });
     expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
@@ -292,7 +292,7 @@ describe('relay routing and auth handling', () => {
           }
         ),
       {
-        baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+        baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
         relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
       }
     );
@@ -306,7 +306,7 @@ describe('relay routing and auth handling', () => {
 
   it('returns unavailable relay_refused without calling fetch when no relay token can be minted', async () => {
     const { tokens, seen } = client(200, {
-      baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+      baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
       relayAuth: { token: async () => null, invalidate: () => undefined },
     });
     expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({

@@ -2,7 +2,7 @@ import {
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   SERVICE_TOKEN_RENEW_FRACTION,
-  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
   StsEnvironmentSchema,
   WorkloadNameSchema,
@@ -136,7 +136,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   #pendingKey: Promise<PrivateKeyRead> | null = null;
   /** The installation id resolved from the App JWT; memory only. */
   #installation: { name: string; id: number; readAt: number } | null = null;
-  /** Cached STS service token for `services/github-relay`; memory only. */
+  /** Cached STS service token for `services/github-app-relay`; memory only. */
   #relayToken: { token: string; renewAt: number } | null = null;
   #pendingRelayToken: Promise<string | null> | null = null;
 
@@ -477,7 +477,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     return { status: 'ok', key };
   }
 
-  /** Mints and caches STS's own short-lived service token for `services/github-relay`. */
+  /** Mints and caches STS's own short-lived service token for `services/github-app-relay`. */
   async #relayTokenForGithub(): Promise<string | null> {
     const cached = this.#relayToken;
     if (cached !== null && Date.now() < cached.renewAt) return cached.token;
@@ -498,8 +498,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
           request: {
             tokens: [
               {
-                audience: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.audience,
-                scope: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope,
+                audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+                scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
               },
             ],
           },

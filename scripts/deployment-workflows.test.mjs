@@ -1328,7 +1328,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
     [
       'production',
       production,
-      ['check-changes', 'db-gate', 'deploy-github-relay', 'detect-workers'],
+      ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
     ],
     ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
   ]) {
@@ -1756,7 +1756,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
       'stage-ai-gateway': 'skipped',
       'promote-ai-gateway': 'skipped',
     },
-    { 'deploy-github-relay': 'skipped' },
+    { 'deploy-github-app-relay': 'skipped' },
   ]) {
     assert.equal(
       run(productionRecord, skipped),
@@ -1770,7 +1770,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'stage-ai-gateway': 'failure' },
     { 'promote-ai-gateway': 'failure' },
     { 'deploy-workers': 'failure' },
-    { 'deploy-github-relay': 'failure' },
+    { 'deploy-github-app-relay': 'failure' },
     { 'db-gate': 'failure' },
     { should_deploy: 'false' },
   ]) {
@@ -2277,7 +2277,7 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
     );
   }
   assert.equal(
-    deployRuns({ 'deploy-github-relay': 'skipped' }),
+    deployRuns({ 'deploy-github-app-relay': 'skipped' }),
     true,
     'an unchanged GitHub relay must not block the Worker deploy'
   );
@@ -2497,7 +2497,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       base_sha: deployedSha,
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
-      github_relay_changed: 'false',
+      github_app_relay_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
@@ -3451,7 +3451,7 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
           : []),
         ...(name === 'production'
           ? [
-              ['deploy-github-relay', 'write'],
+              ['deploy-github-app-relay', 'write'],
               ['kilo-mcp-release', 'write'],
             ]
           : []),
@@ -4848,20 +4848,20 @@ test('Cloud Agent deploy requires every selected prerequisite to succeed', () =>
   assert.match(upload.if, /inputs\.deploy_cloud_agent_after_session_sync == 'true'/);
 });
 
-test('deploy-github-relay deploys only on relay changes, keyless via WIF, before STS', () => {
+test('deploy-github-app-relay deploys only on relay changes, keyless via WIF, before STS', () => {
   assert.equal(
-    gate.on.workflow_call.outputs.github_relay_changed.value,
-    '${{ jobs.check.outputs.github_relay_changed }}'
+    gate.on.workflow_call.outputs.github_app_relay_changed.value,
+    '${{ jobs.check.outputs.github_app_relay_changed }}'
   );
   assert.equal(
-    gate.jobs.check.outputs.github_relay_changed,
-    '${{ steps.changes.outputs.github_relay_changed }}'
+    gate.jobs.check.outputs.github_app_relay_changed,
+    '${{ steps.changes.outputs.github_app_relay_changed }}'
   );
 
-  const relayJob = production.jobs['deploy-github-relay'];
-  assert.ok(relayJob, 'production workflow defines deploy-github-relay');
+  const relayJob = production.jobs['deploy-github-app-relay'];
+  assert.ok(relayJob, 'production workflow defines deploy-github-app-relay');
   assert.equal(relayJob.needs, 'check-changes');
-  assert.equal(relayJob.environment, 'production-github-relay');
+  assert.equal(relayJob.environment, 'production-github-app-relay');
   assert.deepEqual(relayJob.permissions, {
     contents: 'read',
     'id-token': 'write',
@@ -4869,48 +4869,48 @@ test('deploy-github-relay deploys only on relay changes, keyless via WIF, before
   assert.match(relayJob.if, /github\.repository == 'Kilo-Org\/cloud'/);
   assert.match(relayJob.if, /github\.ref == 'refs\/heads\/main'/);
   assert.match(relayJob.if, /needs\.check-changes\.outputs\.should_deploy == 'true'/);
-  assert.match(relayJob.if, /needs\.check-changes\.outputs\.github_relay_changed == 'true'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.github_app_relay_changed == 'true'/);
 
   const authStep = relayJob.steps.find(step =>
     step.uses?.startsWith('google-github-actions/auth@')
   );
-  assert.ok(authStep, 'deploy-github-relay uses google-github-actions/auth');
+  assert.ok(authStep, 'deploy-github-app-relay uses google-github-actions/auth');
   assert.match(authStep.uses, /^google-github-actions\/auth@[0-9a-f]{40}$/);
   assert.equal(
     authStep.with.workload_identity_provider,
-    '${{ vars.GCP_GITHUB_RELAY_WORKLOAD_IDENTITY_PROVIDER }}'
+    '${{ vars.GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER }}'
   );
   assert.equal(
     authStep.with.service_account,
-    '${{ vars.GCP_GITHUB_RELAY_DEPLOY_SERVICE_ACCOUNT }}'
+    '${{ vars.GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT }}'
   );
   assert.equal(authStep.with.credentials_json, undefined, 'no JSON keys');
 
   const gcloudStep = relayJob.steps.find(step =>
     step.uses?.startsWith('google-github-actions/setup-gcloud@')
   );
-  assert.ok(gcloudStep, 'deploy-github-relay uses google-github-actions/setup-gcloud');
+  assert.ok(gcloudStep, 'deploy-github-app-relay uses google-github-actions/setup-gcloud');
   assert.match(gcloudStep.uses, /^google-github-actions\/setup-gcloud@[0-9a-f]{40}$/);
 
   const installStep = relayJob.steps.find(step => step.name === 'Install relay dependencies');
   assert.ok(installStep);
   assert.match(installStep.run, /--ignore-scripts/);
 
-  const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub relay');
+  const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub App relay');
   assert.ok(deployStep);
-  assert.equal(deployStep.run, 'bash services/github-relay/deploy/deploy.sh');
+  assert.equal(deployStep.run, 'bash services/github-app-relay/deploy/deploy.sh');
 
   assert.ok(
-    production.jobs['deploy-workers'].needs.includes('deploy-github-relay'),
-    'deploy-workers (including STS) waits for deploy-github-relay'
+    production.jobs['deploy-workers'].needs.includes('deploy-github-app-relay'),
+    'deploy-workers (including STS) waits for deploy-github-app-relay'
   );
   assert.ok(
-    production.jobs['record-deployment'].needs.includes('deploy-github-relay'),
-    'record-deployment waits for deploy-github-relay'
+    production.jobs['record-deployment'].needs.includes('deploy-github-app-relay'),
+    'record-deployment waits for deploy-github-app-relay'
   );
 });
 
-test('check-deployment-changes sets github_relay_changed only for relay sources, deploy files, or its workspace deps', () => {
+test('check-deployment-changes sets github_app_relay_changed only for relay sources, deploy files, or its workspace deps', () => {
   const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
   const directory = mkdtempSync(join(tmpdir(), 'relay-gate-'));
   const gitEnv = {
@@ -4990,19 +4990,22 @@ test('check-deployment-changes sets github_relay_changed only for relay sources,
     git('init', '-q');
     for (const dir of [
       'apps/web',
-      'services/github-relay/src',
-      'services/github-relay/deploy',
-      'services/github-relay/test',
+      'services/github-app-relay/src',
+      'services/github-app-relay/deploy',
+      'services/github-app-relay/test',
       'packages/sts-contracts/src',
       'packages/verify/src',
     ]) {
       mkdirSync(join(directory, dir), { recursive: true });
     }
     writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 1;\n');
-    writeFileSync(join(directory, 'services/github-relay/src/main.ts'), 'export const b = 1;\n');
-    writeFileSync(join(directory, 'services/github-relay/deploy/deploy.sh'), 'echo hi\n');
-    writeFileSync(join(directory, 'services/github-relay/README.md'), '# Relay\n');
-    writeFileSync(join(directory, 'services/github-relay/test/relay.test.ts'), 'test\n');
+    writeFileSync(
+      join(directory, 'services/github-app-relay/src/main.ts'),
+      'export const b = 1;\n'
+    );
+    writeFileSync(join(directory, 'services/github-app-relay/deploy/deploy.sh'), 'echo hi\n');
+    writeFileSync(join(directory, 'services/github-app-relay/README.md'), '# Relay\n');
+    writeFileSync(join(directory, 'services/github-app-relay/test/relay.test.ts'), 'test\n');
     writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 1;\n');
     writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 1;\n');
     const base = commit('initial');
@@ -5010,53 +5013,59 @@ test('check-deployment-changes sets github_relay_changed only for relay sources,
     writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 2;\n');
     const webOnly = commit('web change');
     assert.equal(runGate(base).should_deploy, 'true');
-    assert.equal(runGate(base).github_relay_changed, 'false');
+    assert.equal(runGate(base).github_app_relay_changed, 'false');
 
-    writeFileSync(join(directory, 'services/github-relay/README.md'), '# Relay v2\n');
+    writeFileSync(join(directory, 'services/github-app-relay/README.md'), '# Relay v2\n');
     const docsOnly = commit('relay docs');
-    assert.equal(runGate(webOnly).github_relay_changed, 'false');
+    assert.equal(runGate(webOnly).github_app_relay_changed, 'false');
 
-    writeFileSync(join(directory, 'services/github-relay/test/relay.test.ts'), 'test v2\n');
+    writeFileSync(join(directory, 'services/github-app-relay/test/relay.test.ts'), 'test v2\n');
     const testOnly = commit('relay test');
-    assert.equal(runGate(docsOnly).github_relay_changed, 'false');
+    assert.equal(runGate(docsOnly).github_app_relay_changed, 'false');
 
-    writeFileSync(join(directory, 'services/github-relay/src/main.ts'), 'export const b = 2;\n');
+    writeFileSync(
+      join(directory, 'services/github-app-relay/src/main.ts'),
+      'export const b = 2;\n'
+    );
     const relaySrc = commit('relay src');
     assert.equal(runGate(testOnly).should_deploy, 'true');
-    assert.equal(runGate(testOnly).github_relay_changed, 'true');
+    assert.equal(runGate(testOnly).github_app_relay_changed, 'true');
 
-    writeFileSync(join(directory, 'services/github-relay/deploy/deploy.sh'), 'echo hi2\n');
+    writeFileSync(join(directory, 'services/github-app-relay/deploy/deploy.sh'), 'echo hi2\n');
     const relayDeploy = commit('relay deploy');
     assert.equal(runGate(relaySrc).should_deploy, 'true');
-    assert.equal(runGate(relaySrc).github_relay_changed, 'true');
+    assert.equal(runGate(relaySrc).github_app_relay_changed, 'true');
 
     writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 2;\n');
     const contracts = commit('sts-contracts');
-    assert.equal(runGate(relayDeploy).github_relay_changed, 'true');
+    assert.equal(runGate(relayDeploy).github_app_relay_changed, 'true');
 
     writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 2;\n');
     commit('verify');
-    assert.equal(runGate(contracts).github_relay_changed, 'true');
+    assert.equal(runGate(contracts).github_app_relay_changed, 'true');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test('services/github-relay/deploy/deploy.sh verifies artifacts, checks health, and rolls back on external failure', () => {
+test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires legacy unit after health check, and rolls back on failure', () => {
   const scriptPath = fileURLToPath(
-    new URL('../services/github-relay/deploy/deploy.sh', import.meta.url)
+    new URL('../services/github-app-relay/deploy/deploy.sh', import.meta.url)
   );
   const syntax = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
   assert.equal(syntax.status, 0, syntax.stderr);
 
   const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
   try {
-    const relayDir = join(fixture, 'services', 'github-relay');
+    const relayDir = join(fixture, 'services', 'github-app-relay');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
-    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-relay.kiloapps.io {}\n');
-    writeFileSync(join(relayDir, 'deploy', 'github-relay.service'), '[Unit]\nDescription=relay\n');
+    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'github-app-relay.service'),
+      '[Unit]\nDescription=relay\n'
+    );
     const copiedScript = join(relayDir, 'deploy', 'deploy.sh');
     writeFileSync(copiedScript, readFileSync(scriptPath, 'utf8'), { mode: 0o755 });
 
@@ -5071,6 +5080,9 @@ printf 'gcloud %s\\n' "$*" >> "$CALLS_LOG"
 if [[ "$2" == "ssh" ]]; then
   if [[ "$*" == *"server.mjs.rollback"* && "$*" != *"sha256sum --check"* ]]; then
     printf 'ROLLBACK_EXECUTED\\n' >> "$CALLS_LOG"
+  fi
+  if [[ "$*" == *"Removed retired legacy github-relay.service unit."* ]]; then
+    printf 'LEGACY_FINALIZED\\n' >> "$CALLS_LOG"
   fi
   cat > /dev/null
 fi
@@ -5108,6 +5120,8 @@ fi
           RELAY_SSH_KEY_FILE: fakeKey,
           RELAY_HEALTH_ATTEMPTS: '2',
           RELAY_HEALTH_SLEEP_SECONDS: '0',
+          RELAY_EXTERNAL_HEALTH_ATTEMPTS: '2',
+          RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS: '0',
         },
       });
       return { result, log: readFileSync(logFile, 'utf8') };
@@ -5115,17 +5129,20 @@ fi
 
     const ok = runDeploy('ok', '403');
     assert.equal(ok.result.status, 0, ok.result.stderr);
-    assert.match(ok.result.stdout, /GitHub relay deployed and verified/);
+    assert.match(ok.result.stdout, /GitHub App relay deployed and verified/);
     assert.match(ok.log, /gcloud compute scp .*--tunnel-through-iap/);
+    assert.match(ok.log, /LEGACY_FINALIZED/);
     assert.doesNotMatch(ok.log, /ROLLBACK_EXECUTED/);
 
     const badHealth = runDeploy('502', '403');
     assert.equal(badHealth.result.status, 1);
     assert.match(badHealth.log, /ROLLBACK_EXECUTED/);
+    assert.doesNotMatch(badHealth.log, /LEGACY_FINALIZED/);
 
     const badRefusal = runDeploy('ok', '500');
     assert.equal(badRefusal.result.status, 1);
     assert.match(badRefusal.log, /ROLLBACK_EXECUTED/);
+    assert.doesNotMatch(badRefusal.log, /LEGACY_FINALIZED/);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

@@ -1,11 +1,11 @@
 {
-  "name": "github-relay",
+  "name": "github-app-relay",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/server.mjs",
     "typecheck": "tsgo --noEmit",
-    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/github-relay/src services/github-relay/test",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/github-app-relay/src services/github-app-relay/test",
     "test": "vitest run"
   },
   "dependencies": {

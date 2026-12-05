@@ -4,7 +4,7 @@ import {
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppTokenResultSchema,
-  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
   githubAppTokenResultHttpStatus,
   type GithubAppTokenResult,
@@ -237,7 +237,7 @@ function installFakes(
     }
     const isGithubDirect = url.origin === 'https://api.github.com';
     const isGithubRelay =
-      url.origin === 'https://github-relay.sts-test.invalid' &&
+      url.origin === 'https://github-app-relay.sts-test.invalid' &&
       url.pathname.startsWith('/sts-github-app/');
     if (!isGithubDirect && !isGithubRelay) return await issuer(input, init);
     const method = init?.method ?? 'GET';
@@ -730,7 +730,7 @@ describe('mint', () => {
     if (grant === undefined) throw new Error('no grant');
     const relayEnv = {
       ...env,
-      GITHUB_APP_RELAY_URL: 'https://github-relay.sts-test.invalid/sts-github-app',
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
     };
     const mintRequest = (runId: string): GithubAppTokenMintRequest => ({
       environment: config.environment,
@@ -774,7 +774,7 @@ describe('mint', () => {
     expect(result.authFailed).toMatchObject({ status: 'unavailable' });
     expect(result.recovered.status).toBe('minted');
     expect(
-      installed.calls.every(call => call.origin === 'https://github-relay.sts-test.invalid')
+      installed.calls.every(call => call.origin === 'https://github-app-relay.sts-test.invalid')
     ).toBe(true);
     expect(installed.calls.map(call => `${call.method} ${call.path}`)).toEqual([
       'GET /orgs/Kilo-Org/installation',
@@ -795,14 +795,14 @@ describe('mint', () => {
         const token = (call.relayAuthorization ?? '').slice('Bearer '.length);
         const { payload } = await jwtVerify(token, verifyKey, {
           issuer: config.issuer,
-          audience: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.audience,
+          audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
         });
         expect(payload).toMatchObject({
           sub: `service:${STS_INTERNAL_WORKLOAD}`,
           client_id: STS_INTERNAL_WORKLOAD,
           req: STS_INTERNAL_WORKLOAD,
           env: config.environment,
-          scope: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope,
+          scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
         });
         return payload.jti;
       })
@@ -822,7 +822,7 @@ describe('mint', () => {
     if (grant === undefined) throw new Error('no grant');
     const relayEnv = {
       ...env,
-      GITHUB_APP_RELAY_URL: 'https://github-relay.sts-test.invalid/sts-github-app',
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
     };
     const error = vi.spyOn(console, 'error');
     const result = await runInDurableObject(

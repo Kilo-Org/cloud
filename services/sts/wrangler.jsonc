@@ -67,7 +67,7 @@
     // accepts (README "Migration run attestation"); empty attests no run.
     "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.kiloapps.io",
     // GitHub relay base URL for Kilo Maintainer App calls (README "GitHub App installation tokens").
-    "GITHUB_APP_RELAY_URL": "https://github-relay.kiloapps.io/sts-github-app",
+    "GITHUB_APP_RELAY_URL": "https://github-app-relay.kiloapps.io/sts-github-app",
     // Cloudflare account STS mints CI deploy tokens in; empty mints none (README "Cloudflare deploy tokens").
     "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     // Hyperdrive bindings of the read replicas the lease object sweeps (README "Replica sessions");

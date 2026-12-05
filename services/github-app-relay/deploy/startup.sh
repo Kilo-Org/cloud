@@ -29,10 +29,10 @@ if [ "$(/opt/node/bin/node --version 2> /dev/null || true)" != "v${NODE_VERSION}
   rm -rf "${workdir}"
 fi
 
-mkdir -p /opt/github-relay
+mkdir -p /opt/github-app-relay
 systemctl enable --now caddy
 
 # The first boot has no relay files yet; the deploy step copies them and starts the unit.
-if [ -f /etc/systemd/system/github-relay.service ] && [ -f /opt/github-relay/server.mjs ]; then
-  systemctl enable --now github-relay
+if [ -f /etc/systemd/system/github-app-relay.service ] && [ -f /opt/github-app-relay/server.mjs ]; then
+  systemctl enable --now github-app-relay
 fi

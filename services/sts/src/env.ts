@@ -39,8 +39,8 @@ const MigrationProxyAudienceSchema = z.union([
 ]);
 
 /**
- * Base URL of `services/github-relay` for GitHub App installation calls (e.g.
- * `https://github-relay.kiloapps.io/sts-github-app`), whose fixed address is on the Kilo-Org IP
+ * Base URL of `services/github-app-relay` for GitHub App installation calls (e.g.
+ * `https://github-app-relay.kiloapps.io/sts-github-app`), whose fixed address is on the Kilo-Org IP
  * allow list. Empty calls `https://api.github.com` directly (local dev and tests only).
  */
 const GithubAppRelayUrlSchema = z.union([

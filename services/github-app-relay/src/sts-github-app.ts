@@ -441,7 +441,7 @@ async function revokeUnverifiedToken(
         authorization: `token ${token}`,
         accept: 'application/vnd.github+json',
         'x-github-api-version': GITHUB_API_VERSION,
-        'user-agent': 'kilo-github-relay (sts)',
+        'user-agent': 'kilo-github-app-relay (sts)',
       },
       redirect: 'manual',
       signal,
@@ -468,7 +468,7 @@ export async function forwardStsGithubAppRequest(options: {
     authorization: githubAuthorization,
     accept: 'application/vnd.github+json',
     'x-github-api-version': GITHUB_API_VERSION,
-    'user-agent': 'kilo-github-relay (sts)',
+    'user-agent': 'kilo-github-app-relay (sts)',
   };
   if (mintRequest !== null) headers['content-type'] = 'application/json';
 

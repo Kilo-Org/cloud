@@ -233,21 +233,21 @@ jobs:
       base_sha: ${{ needs.check-changes.outputs.base_sha }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
-  # The GitHub relay runs on one fixed-IP GCP VM for allowlisted GitHub API
-  # traffic (including STS App token minting). It deploys only when its own
-  # sources, deploy files, or workspace dependencies changed, and must be live
-  # and healthy before deploy-workers rolls out STS.
-  deploy-github-relay:
+  # The GitHub App relay runs on one fixed-IP GCP VM for allowlisted STS GitHub
+  # App token calls. It deploys only when its own sources, deploy files, or
+  # workspace dependencies changed, and must be live and healthy before
+  # deploy-workers rolls out STS.
+  deploy-github-app-relay:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo on main may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.check-changes.outputs.github_relay_changed == 'true'
+      needs.check-changes.outputs.github_app_relay_changed == 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
-    environment: production-github-relay
+    environment: production-github-app-relay
     permissions:
       contents: read
       id-token: write
@@ -270,19 +270,19 @@ jobs:
           cache: 'pnpm'
 
       - name: Install relay dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-relay...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-app-relay...' --filter kilocode-monorepo
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: ${{ vars.GCP_GITHUB_RELAY_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_GITHUB_RELAY_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Setup Google Cloud CLI
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - name: Deploy GitHub relay
-        run: bash services/github-relay/deploy/deploy.sh
+      - name: Deploy GitHub App relay
+        run: bash services/github-app-relay/deploy/deploy.sh
 
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
   # soon as the gate and the matrix are done, beside the Vercel stage-and-promote
@@ -292,7 +292,7 @@ jobs:
   # deploy-order contract). record-deployment below still requires every Vercel
   # leg and this deploy.
   deploy-workers:
-    needs: [db-gate, check-changes, detect-workers, deploy-github-relay]
+    needs: [db-gate, check-changes, detect-workers, deploy-github-app-relay]
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
@@ -300,7 +300,7 @@ jobs:
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.detect-workers.result == 'success' &&
         needs.db-gate.result == 'success' &&
-        (needs.deploy-github-relay.result == 'success' || needs.deploy-github-relay.result == 'skipped')
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped')
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy.
@@ -365,7 +365,7 @@ jobs:
         stage-ai-gateway,
         promote-app,
         promote-ai-gateway,
-        deploy-github-relay,
+        deploy-github-app-relay,
         deploy-workers,
       ]
     if: >-
@@ -378,7 +378,7 @@ jobs:
         (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
         (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&
         (needs.promote-ai-gateway.result == 'success' || needs.promote-ai-gateway.result == 'skipped') &&
-        (needs.deploy-github-relay.result == 'success' || needs.deploy-github-relay.result == 'skipped') &&
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}

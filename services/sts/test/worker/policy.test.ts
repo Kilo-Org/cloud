@@ -4,7 +4,7 @@ import {
   STS_ENVIRONMENTS,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
@@ -1806,7 +1806,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'github-relay:migration-proxy.read': 'staging-only relay',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
-    [STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope]:
+    [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
       'STS internal relay mint; never granted to external policies',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
@@ -2181,12 +2181,12 @@ describe('GitHub relay mint proof', () => {
   });
 });
 
-describe('GitHub relay STS GitHub App mint', () => {
+describe('GitHub App relay STS mint', () => {
   it.each(STS_ENVIRONMENTS)('is not granted by any shipped policy in %s', environment => {
     expect(
       policyIndex
         .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope))
+        .filter(policy => policy.scopes.includes(STS_GITHUB_APP_RELAY_STS_MINT.scope))
     ).toEqual([]);
   });
 });

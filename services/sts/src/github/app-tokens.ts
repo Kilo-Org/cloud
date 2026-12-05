@@ -10,7 +10,7 @@ import { GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS, GITHUB_FETCH_TIMEOUT_MS } from '.
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';
 
-/** Carries the STS service token to `services/github-relay`; `Authorization` stays GitHub's. */
+/** Carries the STS service token to `services/github-app-relay`; `Authorization` stays GitHub's. */
 export const RELAY_AUTHORIZATION_HEADER = 'Kilo-Relay-Authorization';
 
 /** GitHub's API version header; the installation-token endpoints are stable under it. */

@@ -126,13 +126,13 @@ export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
 } as const;
 
 /**
- * STS calls GitHub App installation endpoints for Kilo Maintainer through the GitHub relay, whose
- * fixed address is on the Kilo-Org IP allow list (services/github-relay). No external policy
- * grants this scope; STS mints it internally for workload `sts`.
+ * STS calls GitHub App installation endpoints for Kilo Maintainer through the GitHub App relay,
+ * whose fixed address is on the Kilo-Org IP allow list (services/github-app-relay). No external
+ * policy grants this scope; STS mints it internally for workload `sts`.
  */
-export const STS_GITHUB_RELAY_STS_GITHUB_APP_MINT = {
-  audience: 'github-relay',
-  scope: 'github-relay:sts.github-app-mint',
+export const STS_GITHUB_APP_RELAY_STS_MINT = {
+  audience: 'github-app-relay',
+  scope: 'github-app-relay:sts.github-app-mint',
 } as const;
 
 /**
@@ -1009,8 +1009,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
-      STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope,
     ],
+  },
+  [STS_GITHUB_APP_RELAY_STS_MINT.audience]: {
+    scopes: [STS_GITHUB_APP_RELAY_STS_MINT.scope],
   },
   [STS_BOUNCER_DECIDE.audience]: {
     scopes: [

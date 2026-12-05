@@ -689,8 +689,10 @@ shared key there must restore this grant first.
 `web` does not read `BOT_TOKEN_MINT_SECRET` from its bundle: a Vercel production deployment
 answers `410 use_uts_bot_token` on `POST /api/internal/bot-token` before it reads a credential,
 so the legacy mint's shared secret serves staging, previews and local development from their
-environment values alone. A rollback to the legacy mint must restore this grant and deploy it
-first.
+environment values alone. A rollback to the shared-secret mint must first restore and deploy this
+grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
+`apps/web/src/production-secret-names.ts` (otherwise `sts-secret-reader.ts` reads the environment
+value instead of the STS bundle).
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,

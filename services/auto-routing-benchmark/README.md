@@ -1977,17 +1977,22 @@ and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
 every other deployment sets them explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
-successfully. Only then retire the Web mint. To roll back, first verify or
-restore the Web `/api/internal/bot-token` endpoint and the `BOT_TOKEN_MINT_SECRET`
-grants in `services/sts/policy/web.yaml` and
-`services/sts/policy/auto-routing-benchmark.yaml`, and deploy them: production
-reads every secret over STS, so the retained Secrets Store bindings are no
-runtime fallback. Then unset
+successfully. Only then retire the Web mint. To roll back to the shared-secret
+mint, follow the full sequence: (1) restore the `BOT_TOKEN_MINT_SECRET` grants
+in `services/sts/policy/web.yaml` and
+`services/sts/policy/auto-routing-benchmark.yaml` and deploy them first, because
+production reads every secret over STS and the retained Secrets Store bindings
+are no runtime fallback; (2) restore the Web `/api/internal/bot-token` endpoint
+in production and re-enroll `BOT_TOKEN_MINT_SECRET` in
+`apps/web/src/production-secret-names.ts` (otherwise `sts-secret-reader.ts`
+reads the environment value instead of the STS bundle); (3) switch the Worker's
+`BENCHMARK_BOT_MINT_SENDER_AUTH` to `legacy` (leaving it at `sts` sends a marked
+STS proof that bypasses the shared-secret check on Web) while unsetting
 `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER` before or together with unsetting
-`BENCHMARK_BOT_TOKEN_SOURCE`; unsetting the source alone after split debug was
-enabled makes `/admin/debug-cli` answer 503 `uts-source-required`, and it
-cannot restore a retired Web mint. Verify a legacy mint and use before rolling
-any caller back.
+`BENCHMARK_BOT_TOKEN_SOURCE` (unsetting the source alone after split debug was
+enabled makes `/admin/debug-cli` answer 503 `uts-source-required`, and it cannot
+restore a retired Web mint). Verify a legacy shared-secret mint and use before
+rolling any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

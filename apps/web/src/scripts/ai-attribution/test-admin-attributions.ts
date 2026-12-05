@@ -17,8 +17,29 @@
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
-const AI_ATTRIBUTION_SERVICE_URL =
-  getEnvVariable('AI_ATTRIBUTION_SERVICE_URL') || 'http://localhost:8787';
+const DEFAULT_SERVICE_URL = 'http://localhost:8787';
+// The WHATWG URL parser keeps the brackets on an IPv6 hostname.
+const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '[::1]': true,
+  '::1': true,
+};
+
+function resolveServiceUrl(): URL {
+  const raw = getEnvVariable('AI_ATTRIBUTION_SERVICE_URL') || DEFAULT_SERVICE_URL;
+  try {
+    const url = new URL(raw);
+    const loopback = Object.hasOwn(LOOPBACK_HOSTS, url.hostname);
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url;
+    console.error(
+      'Error: AI_ATTRIBUTION_SERVICE_URL must be https, or http on localhost, 127.0.0.1 or [::1]'
+    );
+  } catch {
+    console.error(`Error: AI_ATTRIBUTION_SERVICE_URL is not a valid URL: ${raw}`);
+  }
+  process.exit(1);
+}
 
 export async function run(
   organization_id?: string,
@@ -45,7 +66,7 @@ export async function run(
     process.exit(1);
   }
 
-  const url = new URL('/admin/attributions', AI_ATTRIBUTION_SERVICE_URL);
+  const url = new URL('/admin/attributions', resolveServiceUrl());
   url.searchParams.set('organization_id', organization_id);
   url.searchParams.set('project_id', project_id);
   url.searchParams.set('file_path', file_path);
@@ -58,6 +79,8 @@ export async function run(
 
   const response = await fetch(url.toString(), {
     method: 'GET',
+    // A redirect would carry X-Admin-Secret to another origin.
+    redirect: 'error',
     headers: {
       'X-Admin-Secret': adminSecret,
     },

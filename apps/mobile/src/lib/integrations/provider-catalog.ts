@@ -45,8 +45,15 @@ type ProviderDefinition = {
  *
  * Bitbucket's row runs the same organization procedures its connect sheet does
  * (`organizations.bitbucket.connect`/`replaceToken`/`refreshRepositories`/
- * `disconnect`), and every one of them is an `organizationBillingProcedure`.
+ * `disconnect`), and every one of them takes `BITBUCKET_MANAGE_ROLES`: the
+ * owner and the billing manager, which is the `canManage` the server's status
+ * reads report. An admin is not in it.
  */
+export const BITBUCKET_MANAGE_ROLES = [
+  'owner',
+  'billing_manager',
+] as const satisfies readonly OrganizationRole[];
+
 const PROVIDERS = {
   github: {
     scope: ['personal', 'organization'],
@@ -84,8 +91,8 @@ const PROVIDERS = {
   bitbucket: {
     scope: ['organization'],
     hiddenUnlessInstalled: false,
-    connectRoles: ORGANIZATION_BILLING_ROLES,
-    disconnectRoles: ORGANIZATION_BILLING_ROLES,
+    connectRoles: BITBUCKET_MANAGE_ROLES,
+    disconnectRoles: BITBUCKET_MANAGE_ROLES,
   },
 } satisfies Record<IntegrationProvider, ProviderDefinition>;
 

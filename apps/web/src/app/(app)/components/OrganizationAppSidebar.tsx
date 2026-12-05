@@ -253,7 +253,8 @@ export default function OrganizationAppSidebar({
       icon: Sliders,
       url: `/organizations/${organizationId}/custom-modes`,
     },
-    ...(hasOwnerLevelAccess && currentOrg?.plan === 'enterprise'
+    // The audit log page and its procedures answer only an owner.
+    ...(currentRole === 'owner' && currentOrg?.plan === 'enterprise'
       ? [
           {
             title: 'Audit Logs',

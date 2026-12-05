@@ -12,7 +12,7 @@ import {
 } from '@/lib/integrations/oauth/common';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { BITBUCKET_MANAGE_ROLES } from '@/lib/integrations/platforms/bitbucket/manage-roles';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
 function detailPath(organizationId: string | null): string {
@@ -34,7 +34,7 @@ export async function handleBitbucketOAuthConnect(request: NextRequest): Promise
       ? { type: 'org', id: organizationId }
       : { type: 'user', id: user.id };
     if (owner.type === 'org') {
-      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, BITBUCKET_MANAGE_ROLES);
     }
 
     const returnToParam = request.nextUrl.searchParams.get('returnTo');

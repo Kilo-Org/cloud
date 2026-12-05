@@ -50,11 +50,11 @@ describe('providerKeyPermissions', () => {
     expect(providerKeyPermissions({ kind: 'personal' }, undefined)).toEqual({ canEdit: true });
   });
 
-  it('takes a billing role for an organization’s keys', () => {
+  it('takes an owner or admin for an organization’s keys', () => {
     for (const role of ['owner', 'admin', 'billing_manager', 'member'] as const) {
       expect(
         providerKeyPermissions({ kind: 'organization', organizationId: 'org_1' }, role)
-      ).toEqual({ canEdit: role !== 'member' });
+      ).toEqual({ canEdit: role === 'owner' || role === 'admin' });
     }
   });
 

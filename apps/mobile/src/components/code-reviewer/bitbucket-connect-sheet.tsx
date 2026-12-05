@@ -3,7 +3,6 @@ import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 import { BitbucketConnectForm } from '@/components/code-reviewer/bitbucket-connect-form';
 import { StateAction } from '@/components/empty-state';
@@ -21,6 +20,7 @@ import { bitbucketRepair } from '@/lib/code-reviewer-bitbucket';
 import { notificationHaptic } from '@/lib/haptics';
 import { useBitbucketIntegrationStatus, useBitbucketReadiness } from '@/lib/hooks/use-bitbucket';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { BITBUCKET_MANAGE_ROLES } from '@/lib/integrations/provider-catalog';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { isPermissionDeniedError, trpcErrorVariant } from '@/lib/trpc-error';
 
@@ -107,9 +107,9 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   // The readiness read describes workspace access tokens only, so this is what
   // tells a Bitbucket OAuth connection apart from a workspace with none.
   const status = useBitbucketIntegrationStatus(scope);
-  // The contract the connect mutations enforce (`organizationBillingProcedure`),
-  // so a deep link never offers a submit the server would refuse.
-  const canManage = canManageOrganizationBilling(role);
+  // The contract the connect mutations enforce (`BITBUCKET_MANAGE_ROLES`), so a
+  // deep link never offers a submit the server would refuse.
+  const canManage = BITBUCKET_MANAGE_ROLES.some(allowed => allowed === role);
 
   const integrationId = readiness.data?.integrationId ?? null;
   const repair = readiness.data === undefined ? null : bitbucketRepair(readiness.data, status.data);

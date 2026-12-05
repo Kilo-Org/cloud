@@ -78,6 +78,8 @@ import {
   type BitbucketCodeReviewWebhookWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
+import { canManageBitbucket } from '@/lib/integrations/platforms/bitbucket/manage-roles';
+import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   bitbucketCodeReviewIssuer,
   enrollBitbucketCodeReviewGrant,
@@ -429,6 +431,22 @@ async function ensureBitbucketWorkspaceWebhook(input: {
   }
 }
 
+// The Bitbucket reviewer is configured by the roles its readiness read reports
+// as `canManage`; the other platforms keep the billing roles the procedure
+// already required. Staff and support access is not a membership role.
+function assertBitbucketReviewerRole(access: OrganizationAccess, platform: string | undefined) {
+  if (
+    platform === PLATFORM.BITBUCKET &&
+    access.kind === 'member' &&
+    !canManageBitbucket(access.role)
+  ) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    });
+  }
+}
+
 export const organizationReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: organizationMemberMutationProcedure
     .input(CreateManualReviewJobInputSchema)
@@ -463,7 +481,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       const readiness = await getBitbucketCodeReviewerReadiness(input.organizationId);
       return {
         ...readiness,
-        canManage: role === 'owner' || role === 'billing_manager',
+        canManage: canManageBitbucket(role),
         canTriggerManualReview: ctx.user.is_admin,
       };
     }),
@@ -719,6 +737,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   saveReviewConfig: organizationBillingMutationProcedure
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
+      assertBitbucketReviewerRole(ctx.organizationAccess, input.platform);
       try {
         const platform = input.platform ?? 'github';
         const isBitbucket = platform === PLATFORM.BITBUCKET;
@@ -979,6 +998,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   patchReviewConfig: organizationBillingMutationProcedure
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
+      assertBitbucketReviewerRole(ctx.organizationAccess, input.platform);
       try {
         const platform = input.platform;
         const isBitbucket = platform === PLATFORM.BITBUCKET;
@@ -1385,6 +1405,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      assertBitbucketReviewerRole(ctx.organizationAccess, input.platform);
       try {
         const platform = input.platform ?? 'github';
         const owner = {

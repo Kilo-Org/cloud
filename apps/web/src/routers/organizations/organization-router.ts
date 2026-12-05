@@ -625,11 +625,13 @@ export const organizationsRouter = createTRPCRouter({
     return rows[0];
   }),
 
-  creditTransactions: organizationMemberProcedure.query(async opts => {
+  // Credit history is billing data: the web and mobile surfaces that list it
+  // open only for a billing role, so the procedures answer only those roles.
+  creditTransactions: organizationBillingProcedure.query(async opts => {
     return await getCreditTransactionsForOrganization(opts.input.organizationId);
   }),
 
-  creditTransactionsPage: organizationMemberProcedure
+  creditTransactionsPage: organizationBillingProcedure
     .input(OrganizationTransactionsPageInputSchema)
     .query(async opts => {
       return await getCreditTransactionsForOrganizationPage(

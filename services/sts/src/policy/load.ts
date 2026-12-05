@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 import { DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, type CloudflareDeployPins } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import {
+  DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
   RegistrationSchema,
@@ -47,6 +48,9 @@ export type PolicySnapshotEntry = {
 function dynamicKey(entry: DynamicGrant): string {
   if (isLeaseDynamicGrant(entry)) {
     return `${entry.grant}:${entry.maxTtlSeconds}:${entry.defaultTtlSeconds}:${entry.maxActive}`;
+  }
+  if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
+    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}`;
   }
   if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
     const repositories = [...entry.repositories].sort().join('+');

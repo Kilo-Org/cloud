@@ -267,9 +267,18 @@ export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
  */
 export const GITHUB_APP_PRIVATE_KEY_SECRET = 'KILOCODE_MAINTAINER_APP_PRIVATE_KEY';
 
+/**
+ * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
+ * in `MINTING_FOLDER` and never grantable in any bundle policy.
+ */
+export const DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_APP_PASSWORD';
+export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
+
 export const MINTING_SECRET_NAMES: readonly string[] = [
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   GITHUB_APP_PRIVATE_KEY_SECRET,
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
 ];
 
 /**
@@ -494,3 +503,34 @@ export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Request body limit for DB migration lease issue/revoke endpoints. */
+export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;
+
+/** One Postgres connect or statement step gives up after this long. */
+export const DB_MIGRATION_LEASE_STEP_TIMEOUT_MS = 8_000;
+
+/**
+ * The DB migration lease object gives up on an issuance that took longer than this from when STS
+ * called it: a minting secret read (at most 8 s) and one Postgres create call (at most 8 s).
+ */
+export const DB_MIGRATION_LEASE_ISSUE_BUDGET_MS = 20_000;
+
+/** STS stops waiting for the DB migration lease object after this long, past its own budget. */
+export const DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS = 25_000;
+
+/** Retry-After seconds returned on transient DB migration lease failures. */
+export const DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS = 30;
+
+/** Base retry delay for an owed role drop; doubles per failure up to the cap. */
+export const DB_MIGRATION_LEASE_DROP_RETRY_MS = 30_000;
+export const DB_MIGRATION_LEASE_DROP_RETRY_CAP_MS = 60 * 60 * 1000;
+
+/** How long past expiry the alarm retries an owed drop before marking the lease `unconfirmed`. */
+export const DB_MIGRATION_LEASE_DROP_CLEANUP_MS = 24 * 60 * 60 * 1000;
+
+/** Maximum owed drops attempted per alarm invocation. */
+export const DB_MIGRATION_LEASE_DROPS_PER_ALARM = 5;
+
+/** How long ended DB migration lease rows stay in DO SQLite for revoke idempotency and limits. */
+export const DB_MIGRATION_LEASE_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;

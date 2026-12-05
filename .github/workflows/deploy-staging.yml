@@ -68,10 +68,12 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: staging
+    permissions:
+      contents: read
+      id-token: write
 
     env:
       DATABASE_CA: ${{ secrets.DATABASE_CA }}
-      POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
 
     steps:
       - name: Checkout code
@@ -100,12 +102,31 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
 
+      - name: Issue DB migration lease from STS
+        id: db-lease
+        if: vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: app
+          sts-url: https://sts-staging.kiloapps.io
+
       - name: Check staging DB startup path
+        env:
+          POSTGRES_URL: ${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}
         run: NODE_ENV=production pnpm exec tsx scripts/check-production-db-startup.ts
 
       - name: Run Drizzle migrations
+        env:
+          POSTGRES_URL: ${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}
         run: NODE_ENV=production pnpm run drizzle migrate
 
+      - name: Revoke DB migration lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts-staging.kiloapps.io
   # The Vercel CLI for both calls below, installed once without id-token.
   vercel-cli:
     needs: check-changes

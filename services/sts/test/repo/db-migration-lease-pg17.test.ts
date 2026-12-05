@@ -1,0 +1,689 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import pg from 'pg';
+import { describe, expect, it } from 'vitest';
+import {
+  PgDbMigrationClient,
+  buildMigrationConnectionUrl,
+  type DbMigrationIssuerConnection,
+  type DbMigrationTargetConfig,
+} from '../../src/db-migration-leases/postgres';
+import {
+  newMigrationPassword,
+  newMigrationRoleName,
+  scramVerifier,
+} from '../../src/db-migration-leases/scram';
+import { repoRoot, serviceRoot } from './repo';
+
+/**
+ * Production-shaped PostgreSQL integration tests for `setup-lease-issuer-{app,uts}.sql` and
+ * `PgDbMigrationClient`.
+ *
+ * - `DB_MIGRATION_LEASE_PG15_URL`: superuser bootstrap URL on PostgreSQL 15 (matching prod 15.14,
+ *   e.g. `POSTGRES_USER=supabase_admin`) — runs the production-shaped `app` fixture (`kilocode_app`
+ *   NOLOGIN owner, `kilocode_web` runtime login, `postgres` non-superuser member of `kilocode_app`
+ *   with `admin_option = false`).
+ * - `DB_MIGRATION_LEASE_PG17_URL`: superuser bootstrap URL on PostgreSQL 17 (e.g.
+ *   `POSTGRES_USER=supabase_admin`) — runs BOTH the production-shaped `app` fixture (PG 17 safe)
+ *   AND the `uts` fixture (`0000_roles.sql`, `uts_owner`, `INHERIT FALSE`).
+ */
+const PG15_SUPER_URL = process.env.DB_MIGRATION_LEASE_PG15_URL;
+const PG17_SUPER_URL = process.env.DB_MIGRATION_LEASE_PG17_URL;
+
+const NONSUPER_POSTGRES_PASSWORD = randomBytes(24).toString('base64url');
+const WEB_RUNTIME_PASSWORD = randomBytes(24).toString('base64url');
+const ISSUER_PASSWORD = randomBytes(32).toString('base64url');
+
+function runPsqlFile(
+  conn: { host: string; port: number; database: string; user: string; password: string },
+  sqlFile: string,
+  extraVars: Record<string, string> = {}
+): string {
+  const args = ['-v', 'ON_ERROR_STOP=1'];
+  for (const [k, v] of Object.entries(extraVars)) {
+    args.push('-v', `${k}=${v}`);
+  }
+  args.push('-f', sqlFile);
+  return execFileSync('psql', args, {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PGHOST: conn.host,
+      PGPORT: String(conn.port),
+      PGDATABASE: conn.database,
+      PGUSER: conn.user,
+      PGPASSWORD: conn.password,
+      KILO_LEASE_ISSUER_PASSWORD: ISSUER_PASSWORD,
+    },
+  });
+}
+
+async function withClient<T>(dbUrl: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: dbUrl });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+async function ensureNonSuperPostgres(superHref: string): Promise<void> {
+  await withClient(superHref, async superAdmin => {
+    const { rows } = await superAdmin.query<{ superuser: boolean; exists: boolean }>(`
+      SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') AS exists,
+             COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = 'postgres'), false) AS superuser
+    `);
+    if (rows[0]?.superuser) {
+      throw new Error(
+        'Bootstrap URL must use a separate superuser (e.g. supabase_admin) so `postgres` is a non-superuser'
+      );
+    }
+    if (!rows[0]?.exists) {
+      await superAdmin.query(
+        `CREATE ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${NONSUPER_POSTGRES_PASSWORD}'`
+      );
+    } else {
+      await superAdmin.query(
+        `ALTER ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${NONSUPER_POSTGRES_PASSWORD}'`
+      );
+    }
+    await superAdmin.query('GRANT pg_signal_backend TO postgres');
+  });
+}
+
+/**
+ * Runs the production-shaped `app` fixture on either PG 15 or PG 17:
+ * - superuser `supabase_admin` + non-superuser `postgres` (`CREATEROLE`)
+ * - `kilocode_app` NOLOGIN owning `drizzle.__drizzle_migrations` (SERIAL), `public` tables,
+ *   partitioned table + child partition, view, function, and `web_uts_import` schema + table
+ * - `public.microdollar_usage_with_metadata` view owned by `postgres` (must remain untouched)
+ * - `kilocode_web` LOGIN with `SET role = kilocode_app`, `SET search_path = public`
+ * - `postgres` is a member of `kilocode_app` (`admin_option = false` on PG 15, matching prod!)
+ * - fail-closed checks on `-v migration_role`
+ * - idempotent setup (run twice) with zero ownership changes to existing app objects
+ * - isolation checks proving `kilo_lease_issuer` cannot SELECT app tables, SET ROLE kilocode_app,
+ *   or CREATE ROLE directly
+ * - issue -> Drizzle-style migration (ALTER existing table, add new partition, ALTER web_* table,
+ *   create new table + function, append ledger) -> `kilocode_web` reads & writes the new table and
+ *   partition -> drop lease with active sessions -> all objects kept & owned by `kilocode_app`
+ */
+async function runProductionShapedAppFixture(
+  superHref: string,
+  expectedMajor: 15 | 17
+): Promise<void> {
+  const superUrl = new URL(superHref);
+  const host = superUrl.hostname;
+  const port = Number(superUrl.port || '5432');
+  const pgClient = new PgDbMigrationClient();
+
+  const dbUrlFor = (user: string, password: string, dbName: string) =>
+    `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${dbName}`;
+  const psqlConnFor = (dbName: string) => ({
+    host,
+    port,
+    database: dbName,
+    user: 'postgres',
+    password: NONSUPER_POSTGRES_PASSWORD,
+  });
+  const issuerConn = (dbName: string): DbMigrationIssuerConnection => ({
+    mode: 'direct',
+    host,
+    port,
+    database: dbName,
+    user: 'kilo_lease_issuer',
+    password: ISSUER_PASSWORD,
+  });
+  const directTarget = (dbName: string): DbMigrationTargetConfig => ({
+    mode: 'direct',
+    host,
+    port,
+    database: dbName,
+    user: 'kilo_lease_issuer',
+    passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+    sslMode: 'disable',
+  });
+
+  await ensureNonSuperPostgres(superHref);
+  const dbName = `mig_lease_app_pg${expectedMajor}_test`;
+  const freshRole = `fresh_reader_pg${expectedMajor}`;
+  const otherNologin = `other_nologin_pg${expectedMajor}`;
+
+  // Bootstrap DB and roles via superuser so on PG 15 `postgres` has `admin_option = false` on
+  // `kilocode_app` (matching prod `kilocode_app|postgres|f`), while on PG 17 `postgres` creates
+  // `kilocode_app` (or holds `WITH ADMIN TRUE`) as required by PG 16+ CREATEROLE rules.
+  await withClient(superHref, async superAdmin => {
+    const ver = await superAdmin.query<{ v: number }>(
+      "SELECT current_setting('server_version_num')::int AS v"
+    );
+    expect(Math.floor((ver.rows[0]?.v ?? 0) / 10000)).toBe(expectedMajor);
+
+    await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await superAdmin.query(`DROP ROLE IF EXISTS ${freshRole}`);
+    await superAdmin.query(`DROP ROLE IF EXISTS ${otherNologin}`);
+    await superAdmin.query('DROP ROLE IF EXISTS kilocode_web');
+    await superAdmin.query('DROP ROLE IF EXISTS kilocode_app');
+
+    const freshReaderPassword = randomBytes(16).toString('base64url');
+    await superAdmin.query(`CREATE ROLE ${freshRole} LOGIN PASSWORD '${freshReaderPassword}'`);
+    await superAdmin.query(`CREATE ROLE ${otherNologin} NOLOGIN`);
+    await superAdmin.query('CREATE ROLE kilocode_app NOLOGIN');
+    if (expectedMajor === 15) {
+      // Exact prod PG 15.14 state: postgres is member of kilocode_app WITHOUT admin_option.
+      await superAdmin.query('GRANT kilocode_app TO postgres');
+    } else {
+      await superAdmin.query(
+        'GRANT kilocode_app TO postgres WITH ADMIN TRUE, INHERIT TRUE, SET TRUE'
+      );
+    }
+    await superAdmin.query(`CREATE ROLE kilocode_web LOGIN PASSWORD '${WEB_RUNTIME_PASSWORD}'`);
+    await superAdmin.query('GRANT kilocode_app TO kilocode_web');
+    await superAdmin.query("ALTER ROLE kilocode_web SET role = 'kilocode_app'");
+    await superAdmin.query('ALTER ROLE kilocode_web SET search_path = public');
+    await superAdmin.query(`CREATE DATABASE ${dbName} OWNER postgres`);
+  });
+
+  const appPgUrl = dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD, dbName);
+
+  // Grant kilocode_app CREATE on DB + public (matching prod schema ACLs), and seed all existing
+  // app objects owned by `kilocode_app` plus one `postgres`-owned legacy view (matching prod).
+  await withClient(appPgUrl, async admin => {
+    const checkSuper = await admin.query<{ is_super: boolean }>(
+      'SELECT rolsuper AS is_super FROM pg_roles WHERE rolname = current_user'
+    );
+    expect(checkSuper.rows[0]?.is_super).toBe(false);
+
+    if (expectedMajor === 15) {
+      const am = await admin.query<{ admin_option: boolean }>(`
+        SELECT admin_option FROM pg_auth_members
+        WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
+      `);
+      expect(am.rows[0]?.admin_option).toBe(false);
+    }
+
+    await admin.query(`GRANT CREATE ON DATABASE ${dbName} TO kilocode_app`);
+    await admin.query('GRANT USAGE, CREATE ON SCHEMA public TO kilocode_app');
+
+    await admin.query('SET ROLE kilocode_app');
+    await admin.query('CREATE SCHEMA drizzle');
+    await admin.query(`
+      CREATE TABLE drizzle.__drizzle_migrations (
+        id SERIAL PRIMARY KEY,
+        hash text NOT NULL,
+        created_at bigint
+      )
+    `);
+    await admin.query(
+      "INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('baseline_hash', 1)"
+    );
+    await admin.query(`
+      CREATE TABLE public.existing_serial (
+        id SERIAL PRIMARY KEY,
+        note text NOT NULL
+      )
+    `);
+    await admin.query(`
+      CREATE TABLE public.existing_partitioned (
+        id bigint NOT NULL,
+        ts date NOT NULL
+      ) PARTITION BY RANGE (ts)
+    `);
+    await admin.query(`
+      CREATE TABLE public.existing_partitioned_2026
+        PARTITION OF public.existing_partitioned
+        FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')
+    `);
+    await admin.query(
+      'CREATE VIEW public.existing_view AS SELECT id, note FROM public.existing_serial'
+    );
+    await admin.query(
+      'CREATE FUNCTION public.existing_fn(x int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT x + 1 $$'
+    );
+    await admin.query('CREATE SCHEMA web_uts_import');
+    await admin.query(
+      'CREATE TABLE web_uts_import.uts_account_import_outbox (subject_key text PRIMARY KEY)'
+    );
+    await admin.query("INSERT INTO public.existing_serial (note) VALUES ('seed')");
+    await admin.query("INSERT INTO public.existing_partitioned (id, ts) VALUES (1, '2026-06-01')");
+    await admin.query(
+      "INSERT INTO web_uts_import.uts_account_import_outbox (subject_key) VALUES ('subj-1')"
+    );
+    await admin.query('RESET ROLE');
+
+    // Prod has one legacy view owned by `postgres`; setup must leave its ownership untouched.
+    await admin.query(
+      'CREATE VIEW public.microdollar_usage_with_metadata AS SELECT 1::int AS amount'
+    );
+  });
+
+  const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql');
+
+  // Fail-closed checks on `-v migration_role` (missing, LOGIN, non-owner, CREATEROLE, CREATEDB).
+  expect(() => runPsqlFile(psqlConnFor(dbName), setupSql)).toThrow();
+  expect(() =>
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_web' })
+  ).toThrow();
+  expect(() =>
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'postgres' })
+  ).toThrow();
+  expect(() =>
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: otherNologin })
+  ).toThrow();
+  await withClient(superHref, async superAdmin => {
+    await superAdmin.query('ALTER ROLE kilocode_app CREATEROLE');
+  });
+  try {
+    expect(() =>
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+    ).toThrow();
+  } finally {
+    await withClient(superHref, async superAdmin => {
+      await superAdmin.query('ALTER ROLE kilocode_app NOCREATEROLE');
+    });
+  }
+  await withClient(superHref, async superAdmin => {
+    await superAdmin.query('ALTER ROLE kilocode_app CREATEDB');
+  });
+  try {
+    expect(() =>
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+    ).toThrow();
+  } finally {
+    await withClient(superHref, async superAdmin => {
+      await superAdmin.query('ALTER ROLE kilocode_app NOCREATEDB');
+    });
+  }
+
+  // Run setup TWICE with `-v migration_role=kilocode_app` to prove idempotence.
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+
+  // Verify zero ownership changes to existing objects and issuer role hardening.
+  await withClient(appPgUrl, async admin => {
+    const issuerAttrs = await admin.query<{
+      rolcanlogin: boolean;
+      rolinherit: boolean;
+      rolcreaterole: boolean;
+      rolcreatedb: boolean;
+      rolconnlimit: number;
+      is_member: boolean;
+    }>(`
+      SELECT rolcanlogin, rolinherit, rolcreaterole, rolcreatedb, rolconnlimit,
+             pg_has_role('kilo_lease_issuer', 'kilocode_app', 'MEMBER') AS is_member
+      FROM pg_roles WHERE rolname = 'kilo_lease_issuer'
+    `);
+    expect(issuerAttrs.rows[0]).toEqual({
+      rolcanlogin: true,
+      rolinherit: false,
+      rolcreaterole: false,
+      rolcreatedb: false,
+      rolconnlimit: 6,
+      is_member: false,
+    });
+
+    const untouchedView = await admin.query<{ owner: string }>(
+      "SELECT relowner::regrole::text AS owner FROM pg_class WHERE relname = 'microdollar_usage_with_metadata'"
+    );
+    expect(untouchedView.rows[0]?.owner).toBe('postgres');
+  });
+
+  // Verify `kilo_lease_issuer` cannot read/write app tables, SET ROLE kilocode_app, CREATE ROLE,
+  // or escalate in-session by calling `provision_lease_role` directly and skipping `finalize_lease_role`.
+  const directProvRole = newMigrationRoleName(`9100${expectedMajor}`);
+  const directProvPw = newMigrationPassword();
+  const directProvVerifier = await scramVerifier(directProvPw);
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    await expect(issuer.query('SELECT * FROM public.existing_serial')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(issuer.query('SET ROLE kilocode_app')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(issuer.query('CREATE ROLE sneaky_direct_role LOGIN')).rejects.toMatchObject({
+      code: '42501',
+    });
+
+    // Direct call to `provision_lease_role` (without `finalize_lease_role`) must NOT give
+    // `kilo_lease_issuer` any path to `kilocode_app` or a usable LOGIN role.
+    await issuer.query('SELECT kilo_mig_lease.provision_lease_role($1, $2, $3::timestamptz)', [
+      directProvRole,
+      directProvVerifier,
+      new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+    ]);
+    try {
+      await expect(issuer.query('SET ROLE kilocode_app')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await issuer.query(`SET ROLE ${directProvRole}`);
+      await expect(issuer.query('SET ROLE kilocode_app')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(issuer.query('SELECT * FROM public.existing_serial')).rejects.toMatchObject({
+        code: '42501',
+      });
+    } finally {
+      await issuer.query('RESET ROLE').catch(() => undefined);
+    }
+  });
+  // Unfinalized provisioned role must NOT accept logins.
+  const unfinalizedClient = new pg.Client({
+    connectionString: buildMigrationConnectionUrl(
+      directTarget(dbName),
+      directProvRole,
+      directProvPw
+    ),
+  });
+  await expect(unfinalizedClient.connect()).rejects.toMatchObject({ code: '28000' });
+  await unfinalizedClient.end().catch(() => undefined);
+  // Block the unfinalized role and confirm `finalize_lease_role` refuses to re-enable it, then drop.
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [directProvRole]);
+    await expect(
+      issuer.query('SELECT kilo_mig_lease.finalize_lease_role($1)', [directProvRole])
+    ).rejects.toMatchObject({ code: 'P0001' });
+  });
+  expect(await pgClient.dropLease(issuerConn(dbName), directProvRole)).toEqual({
+    status: 'dropped',
+  });
+  // Issue ephemeral migration login via `kilo_lease_issuer`.
+  const roleName = newMigrationRoleName(`4200${expectedMajor}`);
+  const password = newMigrationPassword();
+  const verifier = await scramVerifier(password);
+  const created = await pgClient.createLease(issuerConn(dbName), {
+    roleName,
+    passwordVerifier: verifier,
+    validUntil: new Date(Date.now() + 15 * 60 * 1000),
+  });
+  expect(created).toEqual({ status: 'ok' });
+
+  const leaseUrl = buildMigrationConnectionUrl(directTarget(dbName), roleName, password);
+  const mig1 = new pg.Client({ connectionString: leaseUrl });
+  const mig2 = new pg.Client({ connectionString: leaseUrl });
+  const mig3 = new pg.Client({ connectionString: leaseUrl });
+  await mig1.connect();
+  await mig2.connect();
+  try {
+    await expect(mig3.connect()).rejects.toMatchObject({ code: '53300' });
+
+    const who = await mig1.query<{ session_user: string; current_user: string }>(
+      'SELECT session_user, current_user'
+    );
+    expect(who.rows[0]).toEqual({ session_user: roleName, current_user: 'kilocode_app' });
+
+    // Drizzle-style migration: ALTER existing table, add child partition, ALTER web_* table,
+    // create new table + function, and append Drizzle ledger.
+    await mig1.query('ALTER TABLE public.existing_serial ADD COLUMN extra text');
+    await mig1.query(`
+      CREATE TABLE public.existing_partitioned_2027
+        PARTITION OF public.existing_partitioned
+        FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')
+    `);
+    await mig1.query('ALTER TABLE web_uts_import.uts_account_import_outbox ADD COLUMN note text');
+    await mig1.query(
+      'CREATE TABLE public.sample_app_migration (id serial PRIMARY KEY, note text NOT NULL)'
+    );
+    await mig1.query(
+      'CREATE FUNCTION public.lease_created_fn() RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT 99 $$'
+    );
+    await mig1.query(
+      "INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('mig2_hash', 2)"
+    );
+
+    // Ephemeral login cannot create persistent roles even after RESET ROLE.
+    await mig1.query('RESET ROLE');
+    await expect(mig1.query('CREATE ROLE should_fail LOGIN')).rejects.toMatchObject({
+      code: '42501',
+    });
+
+    // Runtime (`kilocode_web`, effective role `kilocode_app`) reads & writes the NEW table and
+    // new partition immediately.
+    await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
+      await web.query("INSERT INTO public.sample_app_migration (note) VALUES ('from_web')");
+      await web.query("INSERT INTO public.existing_partitioned (id, ts) VALUES (2, '2027-06-01')");
+      const rows = await web.query<{ note: string }>(
+        'SELECT note FROM public.sample_app_migration'
+      );
+      expect(rows.rows).toEqual([{ note: 'from_web' }]);
+      const fnRes = await web.query<{ v: number }>('SELECT public.lease_created_fn() AS v');
+      expect(fnRes.rows[0]?.v).toBe(99);
+    });
+
+    // Drop lease while active connections remain open -> sessions terminated, role removed.
+    mig1.on('error', () => undefined);
+    mig2.on('error', () => undefined);
+    expect(await pgClient.dropLease(issuerConn(dbName), roleName)).toEqual({
+      status: 'dropped',
+    });
+    expect(await pgClient.dropLease(issuerConn(dbName), roleName)).toEqual({
+      status: 'gone',
+    });
+  } finally {
+    await mig1.end().catch(() => undefined);
+    await mig2.end().catch(() => undefined);
+    await mig3.end().catch(() => undefined);
+  }
+
+  const afterDrop = new pg.Client({ connectionString: leaseUrl });
+  await expect(afterDrop.connect()).rejects.toBeDefined();
+  await afterDrop.end().catch(() => undefined);
+
+  // Verify ephemeral role gone, all objects kept & owned by `kilocode_app`, fresh role denied
+  // EXECUTE on lease-created function, and `kilocode_web` keeps reading/writing the new table.
+  await withClient(appPgUrl, async admin => {
+    const roleCheck = await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [roleName]);
+    expect(roleCheck.rowCount).toBe(0);
+
+    const owners = await admin.query<{ name: string; owner: string }>(`
+      SELECT n.nspname || '.' || c.relname AS name, c.relowner::regrole::text AS owner
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE (n.nspname = 'drizzle' AND c.relname IN ('__drizzle_migrations', '__drizzle_migrations_id_seq'))
+         OR (n.nspname = 'public' AND c.relname IN (
+              'existing_serial', 'existing_partitioned', 'existing_partitioned_2026',
+              'existing_partitioned_2027', 'existing_view', 'sample_app_migration'
+            ))
+         OR (n.nspname = 'web_uts_import' AND c.relname = 'uts_account_import_outbox')
+      ORDER BY name
+    `);
+    expect(owners.rows).toHaveLength(9);
+    expect(owners.rows.every(r => r.owner === 'kilocode_app')).toBe(true);
+
+    const freshExec = await admin.query<{ can_exec: boolean }>(
+      "SELECT has_function_privilege($1, 'public.lease_created_fn()', 'EXECUTE') AS can_exec",
+      [freshRole]
+    );
+    expect(freshExec.rows[0]?.can_exec).toBe(false);
+
+    const migRows = await admin.query<{ hash: string }>(
+      'SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id'
+    );
+    expect(migRows.rows).toEqual([{ hash: 'baseline_hash' }, { hash: 'mig2_hash' }]);
+  });
+
+  await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
+    await web.query("INSERT INTO public.sample_app_migration (note) VALUES ('after_drop')");
+    const rows = await web.query<{ note: string }>(
+      'SELECT note FROM public.sample_app_migration ORDER BY id'
+    );
+    expect(rows.rows).toEqual([{ note: 'from_web' }, { note: 'after_drop' }]);
+  });
+
+  await withClient(superHref, async superAdmin => {
+    await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await superAdmin.query(`DROP ROLE IF EXISTS ${freshRole}`);
+    await superAdmin.query(`DROP ROLE IF EXISTS ${otherNologin}`);
+  });
+}
+
+describe.skipIf(!PG15_SUPER_URL)(
+  'PostgreSQL 15.14 production-shaped integration: app DB migration leases',
+  () => {
+    it('app target on PG 15: existing kilocode_app owner, NOCREATEROLE issuer isolation, Drizzle migration, kilocode_web runtime access, clean drop', async () => {
+      await runProductionShapedAppFixture(PG15_SUPER_URL!, 15);
+    });
+  }
+);
+
+describe.skipIf(!PG17_SUPER_URL)(
+  'PostgreSQL 17 Supabase-shaped integration: app & UTS DB migration leases',
+  () => {
+    const pgClient = new PgDbMigrationClient();
+
+    function pg17Parts() {
+      const u = new URL(PG17_SUPER_URL!);
+      return { host: u.hostname, port: Number(u.port || '5432') };
+    }
+
+    function nonSuperPostgresUrl(dbName: string): string {
+      const { host, port } = pg17Parts();
+      return `postgresql://postgres:${encodeURIComponent(NONSUPER_POSTGRES_PASSWORD)}@${host}:${port}/${dbName}`;
+    }
+
+    function nonSuperPsqlConn(dbName: string) {
+      const { host, port } = pg17Parts();
+      return {
+        host,
+        port,
+        database: dbName,
+        user: 'postgres',
+        password: NONSUPER_POSTGRES_PASSWORD,
+      };
+    }
+
+    function issuerConnection(dbName: string): DbMigrationIssuerConnection {
+      const { host, port } = pg17Parts();
+      return {
+        mode: 'direct',
+        host,
+        port,
+        database: dbName,
+        user: 'kilo_lease_issuer',
+        password: ISSUER_PASSWORD,
+      };
+    }
+
+    function directTarget(dbName: string): DbMigrationTargetConfig {
+      const { host, port } = pg17Parts();
+      return {
+        mode: 'direct',
+        host,
+        port,
+        database: dbName,
+        user: 'kilo_lease_issuer',
+        passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+        sslMode: 'disable',
+      };
+    }
+
+    it('app target on PG 17: existing kilocode_app owner, NOCREATEROLE issuer isolation, Drizzle migration, kilocode_web runtime access, clean drop', async () => {
+      await runProductionShapedAppFixture(PG17_SUPER_URL!, 17);
+    });
+
+    it('uts target (non-superuser postgres + 0000_roles.sql INHERIT FALSE): idempotent setup, SET LOCAL ROLE uts_owner + RESET ROLE ledger write, refuses CREATE ROLE, expiry & drop preserve INHERIT FALSE on postgres', async () => {
+      await ensureNonSuperPostgres(PG17_SUPER_URL!);
+      const dbName = 'mig_lease_uts_supa_test';
+      await withClient(PG17_SUPER_URL!, async superAdmin => {
+        await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+        await superAdmin.query(`CREATE DATABASE ${dbName} OWNER postgres`);
+      });
+      const utsPgUrl = nonSuperPostgresUrl(dbName);
+
+      // Apply the real UTS 0000_roles.sql as non-superuser `postgres` (sets INHERIT FALSE, SET TRUE
+      // on uts_owner for postgres), then create schema `uts` owned by `uts_owner`.
+      const rolesSql = join(repoRoot, 'services', 'uts', 'migrations', '0000_roles.sql');
+      runPsqlFile(nonSuperPsqlConn(dbName), rolesSql);
+      await withClient(utsPgUrl, async admin => {
+        await admin.query('CREATE SCHEMA IF NOT EXISTS uts AUTHORIZATION uts_owner');
+      });
+
+      // Run setup-lease-issuer-uts.sql TWICE to prove idempotence.
+      const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-uts.sql');
+      runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+      runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+
+      // Confirm postgres holds uts_owner with INHERIT FALSE (has_usage = false) before lease.
+      await withClient(utsPgUrl, async admin => {
+        const check = await admin.query<{ has_usage: boolean; has_set: boolean }>(
+          "SELECT pg_has_role('postgres', 'uts_owner', 'USAGE') AS has_usage, pg_has_role('postgres', 'uts_owner', 'SET') AS has_set"
+        );
+        expect(check.rows[0]).toEqual({ has_usage: false, has_set: true });
+      });
+
+      const roleName = newMigrationRoleName('420002');
+      const password = newMigrationPassword();
+      const verifier = await scramVerifier(password);
+      const created = await pgClient.createLease(issuerConnection(dbName), {
+        roleName,
+        passwordVerifier: verifier,
+        validUntil: new Date(Date.now() + 3_000),
+      });
+      expect(created).toEqual({ status: 'ok' });
+
+      const leaseUrl = buildMigrationConnectionUrl(directTarget(dbName), roleName, password);
+      const utsMig = new pg.Client({ connectionString: leaseUrl });
+      await utsMig.connect();
+      try {
+        // NOINHERIT: cannot create in `uts` before SET LOCAL ROLE uts_owner.
+        await expect(utsMig.query('CREATE TABLE uts.should_fail (id int)')).rejects.toMatchObject({
+          code: '42501',
+        });
+
+        // Exact UTS migrator.ts flow.
+        await utsMig.query('BEGIN');
+        await utsMig.query('SET LOCAL ROLE uts_owner');
+        await utsMig.query('CREATE TABLE uts.sample_uts_migration (id int PRIMARY KEY)');
+        await utsMig.query('RESET ROLE');
+        await utsMig.query(
+          "INSERT INTO uts_migrations.applied (name, checksum) VALUES ('drizzle/9999_test.sql', 'deadbeef')"
+        );
+        await utsMig.query('COMMIT');
+
+        // Ephemeral login is NOCREATEROLE.
+        await expect(utsMig.query('CREATE ROLE backdoor_login LOGIN')).rejects.toMatchObject({
+          code: '42501',
+        });
+      } finally {
+        await utsMig.end().catch(() => undefined);
+      }
+
+      // Wait past PostgreSQL's own wall-clock VALID UNTIL (server-side expiry cannot be faked).
+      await sleep(3_500);
+      const expiredClient = new pg.Client({ connectionString: leaseUrl });
+      await expect(expiredClient.connect()).rejects.toMatchObject({ code: '28P01' });
+      await expiredClient.end().catch(() => undefined);
+
+      expect(await pgClient.dropLease(issuerConnection(dbName), roleName)).toEqual({
+        status: 'dropped',
+      });
+
+      // Verify role dropped, migrated table & ledger preserved, AND postgres still has INHERIT FALSE on uts_owner.
+      await withClient(utsPgUrl, async admin => {
+        const roleCheck = await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [
+          roleName,
+        ]);
+        expect(roleCheck.rowCount).toBe(0);
+
+        const usageAfter = await admin.query<{ has_usage: boolean; has_set: boolean }>(
+          "SELECT pg_has_role('postgres', 'uts_owner', 'USAGE') AS has_usage, pg_has_role('postgres', 'uts_owner', 'SET') AS has_set"
+        );
+        expect(usageAfter.rows[0]).toEqual({ has_usage: false, has_set: true });
+
+        const ledger = await admin.query<{ name: string; checksum: string }>(
+          'SELECT name, checksum FROM uts_migrations.applied'
+        );
+        expect(ledger.rows).toEqual([{ name: 'drizzle/9999_test.sql', checksum: 'deadbeef' }]);
+
+        const owner = await admin.query<{ tableowner: string }>(
+          "SELECT tableowner FROM pg_tables WHERE schemaname = 'uts' AND tablename = 'sample_uts_migration'"
+        );
+        expect(owner.rows[0]?.tableowner).toBe('uts_owner');
+      });
+
+      await withClient(PG17_SUPER_URL!, async superAdmin => {
+        await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      });
+    });
+  }
+);

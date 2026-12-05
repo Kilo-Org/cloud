@@ -15,6 +15,7 @@ import {
 } from '../audit/denials';
 import {
   bundleDeniedEvent,
+  dbMigrationLeaseDeniedEvent,
   deployTokenDeniedEvent,
   githubAppTokenDeniedEvent,
   leaseDeniedEvent,
@@ -70,6 +71,8 @@ function deniedEvent(
       return deployTokenDeniedEvent({ ...window, denial });
     case 'github_app_token':
       return githubAppTokenDeniedEvent({ ...window, denial });
+    case 'db_migration_lease':
+      return dbMigrationLeaseDeniedEvent({ ...window, denial });
     default:
       return bundleDeniedEvent({ ...window, denial });
   }

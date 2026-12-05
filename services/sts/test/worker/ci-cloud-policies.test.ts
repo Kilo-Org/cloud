@@ -272,6 +272,15 @@ const EXPECTED: Expected[] = [
     workflow: 'uts-production-migrations.yml',
     events: ['push', 'workflow_dispatch'],
     secrets: ['UTS_MIGRATION_DB_PASSWORD'],
+    dynamic: [
+      {
+        grant: 'db-migration-lease',
+        target: 'uts',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+    ],
     carveOut: false,
   },
 ];

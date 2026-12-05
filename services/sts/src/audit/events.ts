@@ -3,6 +3,7 @@ import {
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
+  type DbMigrationLeaseTarget,
   type LeaseGrant,
   type SecretName,
   type StsEnvironment,
@@ -13,6 +14,7 @@ import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type {
   BundleDenial,
+  DbMigrationLeaseDenial,
   DeployTokenDenial,
   GithubAppTokenDenial,
   LeaseDenial,
@@ -1186,6 +1188,189 @@ export function deployTokenDeniedEvent(input: {
         workload: denial.actor,
         provider: 'cloudflare',
         ...(denial.tokenId === undefined ? {} : { tokenId: denial.tokenId }),
+        count: input.count,
+        windowStart: input.windowStart,
+        overflow: input.overflow,
+        claims,
+      },
+    },
+  });
+}
+
+/** Who asked for a CI DB migration lease: a verified GitHub job of a policy workload. */
+export type DbMigrationLeaseAuditCaller = LeaseAuditCaller & { run: GithubRun };
+
+/** Why STS drops a CI DB migration login. */
+export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';
+
+/** Outcome of dropping a CI DB migration login. */
+export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';
+
+/**
+ * One CI DB migration login STS handed to its caller: target, lease id, role name, lifetime and
+ * expiry. Never the password, SCRAM verifier, or connection URL.
+ */
+export function dbMigrationLeaseIssuedEvent(input: {
+  environment: StsEnvironment;
+  caller: DbMigrationLeaseAuditCaller;
+  target: DbMigrationLeaseTarget;
+  leaseId: string;
+  roleName: string;
+  ttlSeconds: number;
+  expiresAt: number;
+}): AuditEvent {
+  const { caller } = input;
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.db_migration_lease.issued',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.create,
+      outcome: 'success',
+      actor: { kind: 'workload', id: caller.workload },
+      attributes: {
+        workload: caller.workload,
+        environment: input.environment,
+        identity: caller.identity,
+        channel: caller.channel,
+        provider: 'postgres',
+        target: input.target,
+        leaseId: input.leaseId,
+        roleName: input.roleName,
+        ttlSeconds: input.ttlSeconds,
+        expiresAt: new Date(input.expiresAt).toISOString(),
+        ...runAttributes(caller.run),
+      },
+    },
+  });
+}
+
+/** A CI DB migration lease creation that handed nothing over. Never logs passwords or URLs. */
+export function dbMigrationLeaseIssueFailedEvent(input: {
+  environment: StsEnvironment;
+  caller: DbMigrationLeaseAuditCaller;
+  target: DbMigrationLeaseTarget;
+  leaseId: string;
+  roleName: string;
+  outcome: 'auth_failed' | 'refused' | 'unavailable' | 'late';
+  detail: string;
+}): AuditEvent {
+  const { caller } = input;
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.db_migration_lease.issue_failed',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.create,
+      outcome: 'failure',
+      outcomeDetail: input.outcome,
+      actor: { kind: 'workload', id: caller.workload },
+      attributes: {
+        workload: caller.workload,
+        environment: input.environment,
+        identity: caller.identity,
+        channel: caller.channel,
+        provider: 'postgres',
+        target: input.target,
+        leaseId: input.leaseId,
+        roleName: input.roleName,
+        outcome: input.outcome,
+        detail: input.detail.slice(0, 256),
+        ...runAttributes(caller.run),
+      },
+    },
+  });
+}
+
+/**
+ * Drop of a CI DB migration login (caller revoke, expiry alarm, or aborted hand-over).
+ */
+export function dbMigrationLeaseDroppedEvent(input: {
+  environment: StsEnvironment;
+  caller: DbMigrationLeaseAuditCaller;
+  target: DbMigrationLeaseTarget;
+  leaseId: string;
+  roleName: string;
+  cause: DbMigrationLeaseDropCause;
+  result: DbMigrationLeaseDropResult;
+}): AuditEvent {
+  const { caller } = input;
+  const failed = input.result === 'drop_failed' || input.result === 'unconfirmed';
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.db_migration_lease.dropped',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.delete,
+      outcome: failed ? 'failure' : 'success',
+      outcomeDetail: failed ? input.result : input.cause,
+      actor:
+        input.cause === 'caller'
+          ? { kind: 'workload', id: caller.workload }
+          : { kind: 'system', id: `sts:${input.environment}` },
+      attributes: {
+        workload: caller.workload,
+        environment: input.environment,
+        identity: caller.identity,
+        channel: caller.channel,
+        provider: 'postgres',
+        target: input.target,
+        leaseId: input.leaseId,
+        roleName: input.roleName,
+        cause: input.cause,
+        result: input.result,
+        ...runAttributes(caller.run),
+      },
+    },
+  });
+}
+
+/** `count` identical refused DB migration lease or revoke requests in the minute window. */
+export function dbMigrationLeaseDeniedEvent(input: {
+  environment: StsEnvironment;
+  denial: DbMigrationLeaseDenial;
+  count: number;
+  windowStart: string;
+  overflow: boolean;
+}): AuditEvent {
+  const { denial } = input;
+  const claims = Object.keys(denial.claims)
+    .sort()
+    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: 'ai.kilo.sts.db_migration_lease.denied',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId:
+        denial.leaseId === undefined ? OCSF_API_ACTIVITY.create : OCSF_API_ACTIVITY.delete,
+      outcome: 'denied',
+      outcomeDetail: denial.reason,
+      actor: { kind: 'service', id: denial.actor },
+      attributes: {
+        environment: input.environment,
+        channel: denial.channel,
+        reason: denial.reason,
+        workload: denial.actor,
+        provider: 'postgres',
+        ...(denial.target === undefined ? {} : { target: denial.target }),
+        ...(denial.leaseId === undefined ? {} : { leaseId: denial.leaseId }),
         count: input.count,
         windowStart: input.windowStart,
         overflow: input.overflow,

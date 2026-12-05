@@ -509,6 +509,10 @@ export const WEB_INTERNAL_SENDER_AUTH = productionPinnedSenderAuth(
  * not depend on PostHog.
  */
 export function isAdminStepUpEnabled(): boolean {
+  // A confirmed Vercel production deployment always enforces step-up, so a
+  // missing, false or misspelled value cannot weaken production. Staging,
+  // previews and local development keep the opt-in switch.
+  if (isConfirmedProductionRuntime()) return true;
   // Exact match: no trimming or casing variants, so a typo stays off.
   return getEnvVariable('ADMIN_STEP_UP_ENABLED') === 'true';
 }

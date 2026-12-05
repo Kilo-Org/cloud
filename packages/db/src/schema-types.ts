@@ -1174,7 +1174,17 @@ export const AdminActionAuditAction = z.enum([
   'security_advisor.content.upsert',
   'security_advisor.content.delete',
   'organization.bitbucket.code_review.trigger',
+  'code_index.delete',
   'code_index.delete_before_date',
+  'organization.elevated_write',
+  'github_app.pending_installation.cancel',
+  'kiloclaw.cli_run.output.view',
+  'kiloclaw.file_tree.view',
+  'kiloclaw.file.view',
+  'user.stytch_fingerprints.view',
+  'user.invoices.view',
+  'code_review.export_data.view',
+  'user_deletion.substack_credential.view',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;

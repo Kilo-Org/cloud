@@ -39,6 +39,7 @@ import {
   SUPPORT_WRITE_ALLOWLIST,
 } from '@kilocode/web-shared/lib/admin/support-access';
 import {
+  carriesStaffElevationAudit,
   organizationAdminMutationProcedure,
   organizationAdminProcedure,
   organizationBillingMemberMutationProcedure,
@@ -1003,11 +1004,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
     // match it: the shell batches org owners' calls, so an edge match would
     // refuse whole batches for non-admins. Admin procedures mounted there rely
     // on the in-app network check alone.
-    const appShellAdminExceptions: Record<string, string> = {
-      'organizations.sso.generateAdminPortalLink':
-        'the app-shell mount is outside the edge rule; adminGuardFn still refuses ' +
-        'off-network admins in the app',
-    };
+    const appShellAdminExceptions: Record<string, string> = {};
     const appShellProcedures = appShellProceduresRouter._def.procedures as Record<
       string,
       ProcedureDef
@@ -1024,6 +1021,67 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         isAdminEdgePath(`/app-shell/api/trpc/${procedurePath}`)
       )
     ).toEqual([]);
+  });
+
+  test('every organization mutation builder carries the staff-elevation audit', () => {
+    const builders = [
+      organizationMemberMutationProcedure,
+      organizationAdminMutationProcedure,
+      organizationBillingMutationProcedure,
+    ];
+
+    expect(
+      builders.map(builder => carriesStaffElevationAudit(builder._def.middlewares.at(-1)))
+    ).toEqual([true, true, true]);
+
+    // A procedure built on a builder keeps the builder's chain as a prefix, so
+    // no mutation can add or drop the audit per procedure.
+    const derived = discoveredProcedures.filter(procedure => {
+      if (procedure.type !== 'mutation') return false;
+      const middlewares = procedure.def?._def?.middlewares ?? [];
+      return builders.some(builder => {
+        const prefix = builder._def.middlewares;
+        return (
+          prefix.length > 0 &&
+          prefix.every((middleware, index) => middlewares[index] === middleware)
+        );
+      });
+    });
+    const uncovered = derived
+      .filter(
+        procedure =>
+          !(procedure.def?._def?.middlewares ?? []).some(carriesStaffElevationAudit)
+      )
+      .map(procedure => procedure.path);
+
+    expect(derived.length).toBeGreaterThan(0);
+    expect(uncovered).toEqual([]);
+  });
+
+  test('the sensitive staff writes outside the organization builders record their own rows', () => {
+    const routes = [
+      'githubApps.cancelPendingInstallation',
+      'codeIndexing.delete',
+      'codeIndexing.deleteBeforeDate',
+    ];
+    expect(routes.filter(route => !(route in procedures))).toEqual([]);
+
+    const sources = [
+      [
+        'apps/web/src/routers/github-apps-router.ts',
+        ["'github_app.pending_installation.cancel'"],
+      ],
+      [
+        'apps/web/src/routers/code-indexing/code-indexing-router.ts',
+        ["'code_index.delete'", "'code_index.delete_before_date'"],
+      ],
+    ] as const;
+    const missing = sources.flatMap(([file, markers]) => {
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+      return markers.filter(marker => !source.includes(marker)).map(marker => `${file}: ${marker}`);
+    });
+
+    expect(missing).toEqual([]);
   });
 
   test('every admin edge namespace and exact name still names mounted procedures', () => {

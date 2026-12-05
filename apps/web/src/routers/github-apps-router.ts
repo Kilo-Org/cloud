@@ -40,6 +40,7 @@ import {
   requireOrganizationStaffAuthority,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { runElevatedOrganizationWrite } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   getGitHubAppCredentials,
@@ -692,7 +693,23 @@ export const githubAppsRouter = createTRPCRouter({
         // Staff cancelling another requester's install needs a verified grant.
         await requireOrganizationStaffAuthority(ctx, input.organizationId);
       }
-      const result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+      // Only the staff branch above bypasses the ordinary owner, admin and
+      // requester rule, so only it writes an admin audit row. Every ordinary
+      // caller runs the unchanged service call.
+      const result =
+        ordinaryCanCancel || !input.organizationId
+          ? await githubAppsService.cancelPendingInstallation(owner, input.integrationId)
+          : await runElevatedOrganizationWrite(
+              ctx,
+              {
+                organizationId: input.organizationId,
+                requiredRoles: ORGANIZATION_MANAGE_ROLES,
+                action: 'github_app.pending_installation.cancel',
+                message: "Cancelled another requester's pending GitHub App installation",
+                metadata: { integrationId: input.integrationId },
+              },
+              () => githubAppsService.cancelPendingInstallation(owner, input.integrationId)
+            );
 
       if (input.organizationId) {
         await createAuditLog({

@@ -1214,9 +1214,16 @@ export const adminRouter = createTRPCRouter({
 
     getStytchFingerprints: adminProcedure
       .input(GetStytchFingerprintsSchema)
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const userId = input.kilo_user_id;
         const fingerprintType = input.fingerprint_type;
+
+        await recordAdminAction(ctx, {
+          action: 'user.stytch_fingerprints.view',
+          target: userActionTarget(userId),
+          message: 'Viewed user Stytch fingerprints',
+          metadata: { fingerprintType },
+        });
 
         const fingerprintsQuery = db
           .select({
@@ -2004,8 +2011,16 @@ export const adminRouter = createTRPCRouter({
         return successResult();
       }),
 
-    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input }) => {
+    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input, ctx }) => {
       const invoices = await getStripeInvoices(input.stripe_customer_id);
+      // The invoices are Stripe's view of the customer; the row names only how
+      // many were returned, never a customer id or invoice detail.
+      await recordAdminAction(ctx, {
+        action: 'user.invoices.view',
+        target: null,
+        message: 'Viewed user Stripe invoices',
+        metadata: { invoiceCount: invoices.length },
+      });
       return { invoices };
     }),
 

@@ -19,6 +19,7 @@ import {
   recordAdminActions,
   redactEmailAddressesInAuditText,
   runElevatedOrganizationWrite,
+  runOrganizationMutationAudit,
   setAdminActionSinkForTest,
   setAdminAuditActor,
   setAdminAuditOutcome,
@@ -710,5 +711,108 @@ describe('auditedAdminRoute', () => {
     expect(isAuditedAdminRoute(POST)).toBe(true);
     expect(Object.keys(POST)).toEqual([]);
     expect(isAuditedAdminRoute(async (_request: Request) => new Response())).toBe(false);
+  });
+});
+
+describe('runOrganizationMutationAudit', () => {
+  beforeEach(() => setAdminActionSinkForTest(() => {}));
+  afterEach(async () => {
+    setAdminActionSinkForTest(null);
+    await cleanupDbForTest();
+  });
+
+  const organizationId = crypto.randomUUID();
+  const access = { kind: 'legacy_admin', role: 'owner' } as const;
+
+  function run<TResult extends { readonly ok: boolean }>(
+    user: Awaited<ReturnType<typeof insertTestUser>>,
+    mutation: () => Promise<TResult>
+  ) {
+    return runOrganizationMutationAudit(
+      { ...ctxFor(), user },
+      { organizationId, path: 'organizations.settings.update', access },
+      mutation
+    );
+  }
+
+  test('records one success row for a staff-elevated mutation', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+
+    await expect(run(admin, async () => ({ ok: true as const }))).resolves.toEqual({ ok: true });
+
+    const rows = await db.select().from(admin_action_audit_logs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: 'organization.elevated_write',
+      outcome: 'success',
+      target_type: 'organization',
+      target_id: organizationId,
+      message: 'organizations.settings.update (staff-elevated organization write)',
+      metadata: { path: 'organizations.settings.update', accessKind: 'legacy_admin' },
+    });
+  });
+
+  test('records a failure row with the code tRPC named', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const result = { ok: false as const, error: { code: 'FORBIDDEN' } };
+
+    await expect(run(admin, async () => result)).resolves.toBe(result);
+
+    const rows = await db.select().from(admin_action_audit_logs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      outcome: 'failure',
+      metadata: {
+        path: 'organizations.settings.update',
+        accessKind: 'legacy_admin',
+        errorCode: 'FORBIDDEN',
+      },
+    });
+  });
+
+  test('records a thrown error as a failure and rethrows it', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const error = new TRPCError({ code: 'NOT_FOUND' });
+
+    await expect(
+      run(admin, async () => {
+        throw error;
+      })
+    ).rejects.toBe(error);
+
+    const rows = await db.select().from(admin_action_audit_logs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      outcome: 'failure',
+      metadata: {
+        path: 'organizations.settings.update',
+        accessKind: 'legacy_admin',
+        errorCode: 'NOT_FOUND',
+      },
+    });
+  });
+
+  test('an inner elevated write is the only row recorded', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+
+    await expect(
+      run(admin, async () => {
+        await runElevatedOrganizationWrite(
+          { ...ctxFor(), user: admin },
+          {
+            organizationId,
+            requiredRoles: ['owner'],
+            action: 'organization.gitlab_webhook_secret.rotate',
+            message: 'Rotated a webhook secret',
+          },
+          async () => 'done'
+        );
+        return { ok: true as const };
+      })
+    ).resolves.toEqual({ ok: true });
+
+    const rows = await db.select().from(admin_action_audit_logs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.action).toBe('organization.gitlab_webhook_secret.rotate');
   });
 });

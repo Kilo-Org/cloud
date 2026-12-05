@@ -6,6 +6,7 @@ import {
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
+  recordAdminAction,
   recordAdminActions,
   setAdminAuditTarget,
   userActionTarget,
@@ -1710,7 +1711,7 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
 
   getCliRunOutput: adminProcedure
     .input(z.object({ userId: z.string().min(1), runId: z.uuid() }))
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const [row] = await db
         .select({ output: kiloclaw_cli_runs.output })
         .from(kiloclaw_cli_runs)
@@ -1718,6 +1719,15 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
           and(eq(kiloclaw_cli_runs.id, input.runId), eq(kiloclaw_cli_runs.user_id, input.userId))
         )
         .limit(1);
+
+      // The run's output is customer content; each fetch is recorded against
+      // the run's owner.
+      await recordAdminAction(ctx, {
+        action: 'kiloclaw.cli_run.output.view',
+        target: userActionTarget(input.userId),
+        message: 'Viewed KiloClaw CLI run output',
+        metadata: { runId: input.runId },
+      });
 
       return { output: row?.output ?? null };
     }),
@@ -1751,10 +1761,18 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
         path: kiloclawFilePathSchema.optional(),
       })
     )
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       try {
         const instance = await resolveInstance(input.userId, input.instanceId);
         const client = new KiloClawInternalClient();
+        // The tree names the customer's own files, so only the instance id is
+        // recorded; the paths are never stored.
+        await recordAdminAction(ctx, {
+          action: 'kiloclaw.file_tree.view',
+          target: userActionTarget(input.userId),
+          message: 'Viewed KiloClaw file tree',
+          metadata: { instanceId: input.instanceId ?? null },
+        });
         const result = await client.getFileTree(input.userId, {
           instanceId: workerInstanceId(instance),
           path: input.path,
@@ -1773,10 +1791,18 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
         path: kiloclawFilePathSchema,
       })
     )
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       try {
         const instance = await resolveInstance(input.userId, input.instanceId);
         const client = new KiloClawInternalClient();
+        // The file is customer content, so only the instance id is recorded;
+        // the path is never stored.
+        await recordAdminAction(ctx, {
+          action: 'kiloclaw.file.view',
+          target: userActionTarget(input.userId),
+          message: 'Viewed KiloClaw file',
+          metadata: { instanceId: input.instanceId ?? null },
+        });
         return await client.readFile(input.userId, input.path, workerInstanceId(instance));
       } catch (err) {
         throwKiloclawAdminError(err, 'Failed to read file');

@@ -17,6 +17,7 @@ import {
 } from '@/lib/integrations/platforms/github/listing-budget';
 import { DEMO_SOURCE_OWNER, DEMO_SOURCE_REPO_NAME } from '@/components/cloud-agent/demo-config';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { listGitHubReviewRepositoryAssignmentsForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import {
   isPlatformIntegrationHealthy,
   isPlatformIntegrationSuspended,
@@ -220,7 +221,7 @@ export async function getGitHubInstallationIdForUser(userId: string): Promise<st
 export async function fetchAllGitHubRepositoriesForOrganization(
   organizationId: string,
   forceRefresh: boolean = false,
-  purpose: 'workflow' | 'agent' = 'workflow'
+  purpose: 'workflow' | 'agent' | 'code_review' = 'workflow'
 ): Promise<GitHubRepositoriesResult> {
   // Every stored installation is passed through: an unhealthy one explains why
   // the list is short, and dropping it before aggregation made a suspended
@@ -230,7 +231,38 @@ export async function fetchAllGitHubRepositoriesForOrganization(
     PLATFORM.GITHUB,
     purpose
   );
-  return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  if (purpose !== 'code_review') {
+    return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  }
+
+  // An installation holder keeps the full repository list of its workflow
+  // installations: an unassigned repository is still reviewed on its behalf.
+  // Its allowlisted agent-only links on other installations serve other
+  // automations and never contribute Code Review repositories.
+  const workflowIntegrations = integrations.filter(
+    integration => integration.github_connection_role === 'workflow'
+  );
+  if (workflowIntegrations.length > 0) {
+    return fetchRepositoriesForIntegrations(workflowIntegrations, forceRefresh, purpose);
+  }
+
+  // A delegated organization reviews only the repositories assigned to it, and
+  // only when it has its own link to the installation.
+  if (integrations.length === 0) {
+    return fetchRepositoriesForIntegrations([], forceRefresh, purpose);
+  }
+  const assignments = await listGitHubReviewRepositoryAssignmentsForOrganization(organizationId);
+  if (assignments.length === 0) {
+    return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  }
+  const assignedRepositoryIds = new Set(assignments.map(assignment => assignment.repository_id));
+  const result = await fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  return {
+    ...result,
+    repositories: result.repositories.filter(repository =>
+      assignedRepositoryIds.has(repository.id)
+    ),
+  };
 }
 
 type IntegrationRepositoriesOutcome =
@@ -245,7 +277,7 @@ type IntegrationRepositoriesOutcome =
 async function readIntegrationRepositories(
   integration: PlatformIntegration,
   forceRefresh: boolean,
-  purpose: 'workflow' | 'agent'
+  purpose: 'workflow' | 'agent' | 'code_review'
 ): Promise<IntegrationRepositoriesOutcome> {
   if (!integration.platform_installation_id) {
     return { status: 'unavailable', reason: 'not_configured' };
@@ -262,7 +294,7 @@ async function readIntegrationRepositories(
       integration.platform_installation_id,
       integration.github_app_type || 'standard',
       integration.id,
-      purpose
+      purpose === 'code_review' ? 'agent' : purpose
     );
     await updateRepositoriesForIntegration(integration.id, repositories);
     return {
@@ -281,7 +313,7 @@ async function readIntegrationRepositories(
 async function fetchRepositoriesForIntegrations(
   integrations: PlatformIntegration[],
   forceRefresh: boolean,
-  purpose: 'workflow' | 'agent'
+  purpose: 'workflow' | 'agent' | 'code_review'
 ): Promise<GitHubRepositoriesResult> {
   if (integrations.length === 0) {
     return missingIntegrationResponse('No GitHub integration found for this organization');

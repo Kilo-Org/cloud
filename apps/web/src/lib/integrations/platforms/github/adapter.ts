@@ -22,6 +22,7 @@ import {
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
+  type GitHubRuntimePurpose,
 } from '../../github/runtime-authorization';
 import { assertGitHubInstallationDeletable } from './protected-installation';
 
@@ -118,15 +119,17 @@ export async function generateGitHubInstallationToken(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow',
-  signal?: AbortSignal
+  purpose: GitHubRuntimePurpose = 'workflow',
+  signal?: AbortSignal,
+  repositoryId?: number
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
   await assertGitHubInstallationRuntimeAuthorized(
     installationId,
     appType,
     expectedIntegrationId,
-    purpose
+    purpose,
+    repositoryId
   );
   signal?.throwIfAborted();
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, signal);
@@ -358,13 +361,16 @@ export async function fetchGitHubRepositories(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
 ): Promise<GitHubRepository[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,
     appType,
     expectedIntegrationId,
-    purpose
+    purpose,
+    undefined,
+    repositoryId
   );
   return listInstallationRepositories(new Octokit({ auth: tokenData.token }));
 }
@@ -382,7 +388,7 @@ export async function fetchGitHubBranches(
   repositoryFullName: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<GitHubBranch[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,

@@ -27,6 +27,7 @@ import {
 import {
   agent_briefing_context_preferences,
   cloud_agent_environments,
+  github_review_repository_assignments,
   cli_sessions_v2,
   kilocode_users,
   organization_invitations,
@@ -1564,6 +1565,9 @@ export async function markOrganizationAsDeleted(
     await tx
       .delete(cloud_agent_environments)
       .where(eq(cloud_agent_environments.owned_by_organization_id, organizationId));
+    await tx
+      .delete(github_review_repository_assignments)
+      .where(eq(github_review_repository_assignments.organization_id, organizationId));
     await tx
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })

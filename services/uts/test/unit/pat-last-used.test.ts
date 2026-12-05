@@ -7,9 +7,12 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WaitUntil } from '../../src/db/client';
 import {
+  MAX_IN_FLIGHT_TOUCHES,
   PAT_TOUCH_INTERVAL_MS,
+  PAT_TOUCH_LEASE_MS,
   PAT_TOUCH_MEMORY,
   patLastUsedTouch,
+  patRecordIsLive,
   patTouchScheduler,
   patTouches,
 } from '../../src/pat/last-used';
@@ -20,6 +23,12 @@ const HASH = 'ab'.repeat(32);
 function waitUntilCollector(): { context: WaitUntil; promises: Promise<unknown>[] } {
   const promises: Promise<unknown>[] = [];
   return { context: { waitUntil: promise => void promises.push(promise) }, promises };
+}
+
+function after(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
 }
 
 function found(patId: string): UtsPatLookupResult {
@@ -127,7 +136,7 @@ describe('the PAT last-used touch', () => {
   it('keeps one entry per PAT up to a bounded memory and evicts the oldest id', () => {
     const { context } = waitUntilCollector();
     const touches = patTouches();
-    const now = 1_800_000_000_000;
+    let now = 1_800_000_000_000;
     const schedule = patTouchScheduler(
       context,
       async () => undefined,
@@ -135,12 +144,83 @@ describe('the PAT last-used touch', () => {
       () => now
     );
 
-    for (let index = 0; index <= PAT_TOUCH_MEMORY; index++) schedule(`pat-${index}`);
+    // Each step lapses the previous touch's lease, so the in-flight cap never drops an admission.
+    for (let index = 0; index <= PAT_TOUCH_MEMORY; index++) {
+      schedule(`pat-${index}`);
+      now += PAT_TOUCH_LEASE_MS;
+    }
 
     expect(touches.lastTouched.size).toBe(PAT_TOUCH_MEMORY);
     expect(touches.lastTouched.has('pat-0')).toBe(false);
     expect(touches.lastTouched.has(`pat-${PAT_TOUCH_MEMORY}`)).toBe(true);
   });
+
+  it('drops touches above the in-flight cap and frees a slot when one settles', async () => {
+    const { context, promises } = waitUntilCollector();
+    const touches = patTouches();
+    const resolvers: Array<() => void> = [];
+    const touch = vi.fn<(patId: string) => Promise<void>>(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      resolvers.push(resolve);
+      return promise;
+    });
+    const schedule = patTouchScheduler(context, touch, touches, () => 0);
+
+    for (let index = 0; index < MAX_IN_FLIGHT_TOUCHES; index++) schedule(`pat-${index}`);
+    schedule('pat-over');
+    expect(touch).toHaveBeenCalledTimes(MAX_IN_FLIGHT_TOUCHES);
+    expect(promises).toHaveLength(MAX_IN_FLIGHT_TOUCHES);
+
+    resolvers[0]?.();
+    await promises[0];
+    schedule('pat-after');
+    expect(touch).toHaveBeenCalledTimes(MAX_IN_FLIGHT_TOUCHES + 1);
+  });
+
+  it('frees an in-flight slot whose touch never settles after its lease', () => {
+    const { context } = waitUntilCollector();
+    const touches = patTouches();
+    let now = 0;
+    const touch = vi.fn<(patId: string) => Promise<void>>(
+      () => Promise.withResolvers<void>().promise
+    );
+    const schedule = patTouchScheduler(context, touch, touches, () => now);
+
+    for (let index = 0; index < MAX_IN_FLIGHT_TOUCHES; index++) schedule(`pat-${index}`);
+    schedule('pat-over');
+    expect(touch).toHaveBeenCalledTimes(MAX_IN_FLIGHT_TOUCHES);
+
+    now += PAT_TOUCH_LEASE_MS;
+    schedule('pat-after');
+    expect(touch).toHaveBeenCalledTimes(MAX_IN_FLIGHT_TOUCHES + 1);
+  });
+
+  it('treats a record as live only while its whole-second expiry is ahead', () => {
+    expect(patRecordIsLive({ expiresAt: 100 }, 99_999)).toBe(true);
+    expect(patRecordIsLive({ expiresAt: 100 }, 100_000)).toBe(false);
+    expect(patRecordIsLive({ expiresAt: 100 }, 100_999)).toBe(false);
+    expect(patRecordIsLive({ expiresAt: 101 }, 100_999)).toBe(true);
+  });
+
+  it('does not touch a PAT whose lookup outlives the request deadline', async () => {
+    const touch = vi.fn();
+    const { promise: lookupFinished, resolve: finishLookup } = Promise.withResolvers<void>();
+    const response = await handlePatLookup(lookupRequest(), {
+      environment: 'production',
+      callers: async () => ({ status: 'verified', workload: 'ai-gateway' }),
+      lookup: async () => {
+        // The handler answers 503 at its real 4.5-second deadline; this test needs that clock.
+        await after(4600);
+        finishLookup();
+        return found(crypto.randomUUID());
+      },
+      touch,
+    });
+    expect(response.status).toBe(503);
+    await lookupFinished;
+    await after(0);
+    expect(touch).not.toHaveBeenCalled();
+  }, 7000);
 
   it('swallows a failed background touch instead of rejecting waitUntil', async () => {
     const logs = vi.spyOn(console, 'error').mockImplementation(() => undefined);

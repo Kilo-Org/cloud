@@ -9,8 +9,9 @@ GRANT UPDATE (last_used_at) ON uts.personal_access_tokens TO uts_app;
 
 -- last_used_at is display metadata, written by the PAT lookup's background touch after the
 -- Gateway's answer. The lifecycle trigger accepted only credential transitions, so a display-only
--- update of that one column failed. Allow exactly that update: every other changed column still
--- needs the evidence the trigger checks.
+-- update of that one column failed. Allow exactly that update: active rows only, a finite value
+-- between the row's creation and now that only moves forward, and every other column unchanged.
+-- Every other changed column still needs the evidence the trigger checks.
 CREATE OR REPLACE FUNCTION uts.check_credential_lifecycle_evidence() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -23,6 +24,8 @@ BEGIN
     AND TG_TABLE_NAME IN ('personal_access_tokens', 'org_bot_keys')
     AND OLD.status = 'active' AND NEW.status = 'active'
     AND NEW.last_used_at IS NOT NULL
+    AND isfinite(NEW.last_used_at)
+    AND NEW.last_used_at >= OLD.created_at
     AND (OLD.last_used_at IS NULL OR NEW.last_used_at > OLD.last_used_at)
     AND NEW.last_used_at <= now()
     AND (to_jsonb(NEW) - 'last_used_at') = (to_jsonb(OLD) - 'last_used_at') THEN

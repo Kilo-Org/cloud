@@ -14,13 +14,33 @@ export const PAT_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 /** The most PAT ids one isolate remembers; the oldest leaves first, so memory stays bounded. */
 export const PAT_TOUCH_MEMORY = 4_096;
 
-export type PatTouches = { lastTouched: Map<string, number> };
+/** The most background touches one isolate runs at once; a burst drops excess best-effort work. */
+export const MAX_IN_FLIGHT_TOUCHES = 4;
+
+/**
+ * How long a started touch holds its in-flight slot at most. Workers can cancel the work of a
+ * request whose client went away, and a cancelled touch's promises never settle, so its `finally`
+ * never runs; the slot then lapses here instead of staying taken for the life of the isolate.
+ */
+export const PAT_TOUCH_LEASE_MS = 30_000;
+
+export type PatTouches = {
+  lastTouched: Map<string, number>;
+  /** Started touches, keyed by lease, valued at their start; leases past the timeout no longer count. */
+  inFlight: Map<number, number>;
+  nextLease: number;
+};
 
 export function patTouches(): PatTouches {
-  return { lastTouched: new Map() };
+  return { lastTouched: new Map(), inFlight: new Map(), nextLease: 0 };
 }
 
 const ISOLATE_TOUCHES = patTouches();
+
+/** Whether a found record is still live at `now`: the wire record rounds expiry down to seconds. */
+export function patRecordIsLive(record: { expiresAt: number }, now: number): boolean {
+  return record.expiresAt > Math.floor(now / 1000);
+}
 
 /** The scheduler never throws and never returns a rejection to the lookup. */
 export function patTouchFailure(error: unknown): void {
@@ -81,8 +101,23 @@ export function patTouchScheduler(
 ): (patId: string) => void {
   return patId => {
     try {
-      if (!admit(touches, patId, now())) return;
-      context.waitUntil(touch(patId).catch(patTouchFailure));
+      const startedAt = now();
+      for (const [lease, since] of touches.inFlight) {
+        if (startedAt - since >= PAT_TOUCH_LEASE_MS) touches.inFlight.delete(lease);
+      }
+      if (touches.inFlight.size >= MAX_IN_FLIGHT_TOUCHES) return;
+      const lease = touches.nextLease;
+      touches.nextLease += 1;
+      touches.inFlight.set(lease, startedAt);
+      if (!admit(touches, patId, startedAt)) {
+        touches.inFlight.delete(lease);
+        return;
+      }
+      context.waitUntil(
+        touch(patId)
+          .catch(patTouchFailure)
+          .finally(() => touches.inFlight.delete(lease))
+      );
     } catch (error) {
       patTouchFailure(error);
     }

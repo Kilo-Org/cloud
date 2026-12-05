@@ -43,7 +43,7 @@ type ChangeState =
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const LAST_USED_TITLE = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
-  timeStyle: 'short',
+  timeStyle: 'medium',
   timeZone: 'UTC',
 });
 const DAY_MS = 86_400_000;
@@ -103,9 +103,11 @@ export function AccountCredentialsCard({
   const [revoke, setRevoke] = useState<CredentialRow>();
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
   const [days, setDays] = useState('90');
+  const [name, setName] = useState('');
   const lifetime = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
+  const headerCreate = useRef<HTMLButtonElement | null>(null);
   const focusCreate = useCallback((field: HTMLInputElement | null) => {
     if (field && restoreCreateFocus.current) {
       restoreCreateFocus.current = false;
@@ -194,7 +196,9 @@ export function AccountCredentialsCard({
   }, [retire]);
 
   async function changeKey(
-    change: { action: 'create'; input: FormData } | { action: 'revoke' | 'keep'; id: string }
+    change:
+      | { action: 'create'; name: string; days: number | undefined }
+      | { action: 'revoke' | 'keep'; id: string }
   ) {
     const signal = lifetime.current?.signal;
     if (sessionRef === null || !signal || signal.aborted || busy.current) return;
@@ -205,10 +209,9 @@ export function AccountCredentialsCard({
     try {
       let body: string | undefined;
       if (change.action === 'create') {
-        const rawDays = change.input.get('days');
         const result = CreateCredentialSchema.safeParse({
-          name: change.input.get('name'),
-          ...(rawDays === '' ? {} : { expires_in_days: Number(rawDays) }),
+          name: change.name,
+          ...(change.days === undefined ? {} : { expires_in_days: change.days }),
         });
         if (!result.success) {
           setChangeState({
@@ -250,6 +253,7 @@ export function AccountCredentialsCard({
       } else if (change.action === 'create') {
         const created = CredentialSecretSchema.parse(await response.json());
         signal.throwIfAborted();
+        setName('');
         setSecret(created.token);
       }
       await keys.refetch();
@@ -267,7 +271,11 @@ export function AccountCredentialsCard({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void changeKey({ action: 'create', input: new FormData(event.currentTarget) });
+    void changeKey({
+      action: 'create',
+      name,
+      days: days === '' ? undefined : Number(days),
+    });
   }
 
   function startSignIn(reauth: boolean) {
@@ -292,6 +300,7 @@ export function AccountCredentialsCard({
         </div>
         {createAvailable && load.status === 'ready' && (
           <Button
+            ref={headerCreate}
             type="button"
             variant="outline"
             size="sm"
@@ -345,73 +354,76 @@ export function AccountCredentialsCard({
             Refresh list
           </Button>
         )}
+        {load.status !== 'stale' && secret !== undefined && (
+          <div className="ph-no-capture border-status-success-border bg-status-success-surface space-y-2 rounded-lg border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-status-success flex items-center gap-1.5 text-sm font-medium">
+                <Check className="size-4" aria-hidden />
+                {organization ? 'Bot key' : 'Token'} created — copy it now
+              </p>
+              <Button
+                className="min-h-11"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const formReopens =
+                    load.status === 'ready' && (createOpen ?? load.keys.length === 0);
+                  restoreCreateFocus.current = formReopens;
+                  setSecret(undefined);
+                  setCopied(false);
+                  if (!formReopens) headerCreate.current?.focus();
+                }}
+              >
+                Done
+              </Button>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              This is the only time this secret will be shown. Store it in your password manager or
+              environment.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id={`${fieldId}-secret`}
+                aria-label={`New ${credential}`}
+                autoComplete="off"
+                data-1p-ignore
+                data-lpignore="true"
+                readOnly
+                value={secret}
+                className="min-h-11 min-w-0 flex-1 font-mono"
+              />
+              <Button
+                ref={focusCopy}
+                className="min-h-11"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(secret);
+                    setCopied(true);
+                  } catch {
+                    setChangeState({
+                      status: 'failed',
+                      message: 'Couldn’t copy. Select and copy the value instead.',
+                    });
+                  }
+                }}
+              >
+                {copied ? (
+                  <>
+                    <Check className="size-4" aria-hidden />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-4" aria-hidden />
+                    Copy {credential}
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        )}
         {load.status === 'ready' && (
           <>
-            {secret !== undefined && (
-              <div className="ph-no-capture border-status-success-border bg-status-success-surface space-y-2 rounded-lg border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-status-success flex items-center gap-1.5 text-sm font-medium">
-                    <Check className="size-4" aria-hidden />
-                    {organization ? 'Bot key' : 'Token'} created — copy it now
-                  </p>
-                  <Button
-                    className="min-h-11"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      restoreCreateFocus.current = true;
-                      setSecret(undefined);
-                      setCopied(false);
-                    }}
-                  >
-                    Done
-                  </Button>
-                </div>
-                <p className="text-muted-foreground text-xs">
-                  This is the only time this secret will be shown. Store it in your password manager
-                  or environment.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Input
-                    id={`${fieldId}-secret`}
-                    aria-label={`New ${credential}`}
-                    autoComplete="off"
-                    data-1p-ignore
-                    data-lpignore="true"
-                    readOnly
-                    value={secret}
-                    className="min-h-11 min-w-0 flex-1 font-mono"
-                  />
-                  <Button
-                    ref={focusCopy}
-                    className="min-h-11"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(secret);
-                        setCopied(true);
-                      } catch {
-                        setChangeState({
-                          status: 'failed',
-                          message: 'Couldn’t copy. Select and copy the value instead.',
-                        });
-                      }
-                    }}
-                  >
-                    {copied ? (
-                      <>
-                        <Check className="size-4" aria-hidden />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="size-4" aria-hidden />
-                        Copy {credential}
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            )}
             {showCreate && (
               <form
                 id={`${fieldId}-create`}
@@ -429,6 +441,8 @@ export function AccountCredentialsCard({
                       required
                       maxLength={100}
                       placeholder="e.g. MacBook CLI, GitHub Actions"
+                      value={name}
+                      onChange={event => setName(event.target.value)}
                       className="min-h-11"
                     />
                   </div>
@@ -440,6 +454,7 @@ export function AccountCredentialsCard({
                           key={preset}
                           type="button"
                           size="sm"
+                          className="min-h-11"
                           variant={Number(days) === preset ? 'secondary' : 'outline'}
                           aria-pressed={Number(days) === preset}
                           onClick={() => setDays(String(preset))}
@@ -455,7 +470,7 @@ export function AccountCredentialsCard({
                         max={365}
                         value={days}
                         onChange={event => setDays(event.target.value)}
-                        className="h-8 w-16 min-h-8 px-2 text-center"
+                        className="h-11 w-20 min-h-11 px-2 text-center"
                       />
                     </div>
                     <p className="text-muted-foreground text-xs">
@@ -470,7 +485,10 @@ export function AccountCredentialsCard({
                     variant="outline"
                     className="min-h-11"
                     disabled={pending}
-                    onClick={() => setCreateOpen(false)}
+                    onClick={() => {
+                      setCreateOpen(false);
+                      headerCreate.current?.focus();
+                    }}
                   >
                     Cancel
                   </Button>
@@ -496,9 +514,12 @@ export function AccountCredentialsCard({
               <ul className="space-y-2">
                 {load.keys.map(key => {
                   // Whole days until expiry: 0 today, negative once it has passed.
-                  const daysLeft = Math.ceil(
-                    (new Date(key.expires_at).getTime() - Date.now()) / DAY_MS
-                  );
+                  const now = Date.now();
+                  const expiresAt = new Date(key.expires_at).getTime();
+                  const daysLeft = Math.ceil((expiresAt - now) / DAY_MS);
+                  const sameUtcDay =
+                    new Date(key.expires_at).toISOString().slice(0, 10) ===
+                    new Date(now).toISOString().slice(0, 10);
                   return (
                     <li
                       key={key.id}
@@ -506,7 +527,9 @@ export function AccountCredentialsCard({
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold">{key.name}</span>
+                          <span className="text-sm font-semibold break-words min-w-0">
+                            {key.name}
+                          </span>
                           <span className="border-border bg-card text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-xs">
                             {organization ? 'kilo_bot_' : 'kilo_pat_'}…{key.last_four}
                           </span>
@@ -517,12 +540,14 @@ export function AccountCredentialsCard({
                           >
                             {key.scope === KILO_GATEWAY_INFERENCE_SCOPE ? 'Inference' : key.scope}
                           </Badge>
-                          {daysLeft <= EXPIRY_SOON_DAYS && (
-                            <Badge variant="warning">
+                          {(expiresAt <= now || daysLeft <= EXPIRY_SOON_DAYS) && (
+                            <Badge variant={expiresAt <= now ? 'destructive' : 'warning'}>
                               <AlertTriangle aria-hidden />
-                              {daysLeft <= 0
-                                ? 'Expires today'
-                                : `Expires in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`}
+                              {expiresAt <= now
+                                ? 'Expired'
+                                : sameUtcDay
+                                  ? 'Expires today'
+                                  : `Expires in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`}
                             </Badge>
                           )}
                         </div>

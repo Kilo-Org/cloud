@@ -8,7 +8,7 @@ import {
   lookupPatHash,
   patStoreBinding,
 } from './lookup';
-import { patLastUsedTouch } from './last-used';
+import { patLastUsedTouch, patRecordIsLive } from './last-used';
 
 /**
  * The Workers that may call the PAT lookup (`UTS_PAT_LOOKUP_ENTRYPOINT`), by the deployed name
@@ -48,7 +48,9 @@ export class PatLookup extends WorkerEntrypoint<Env> {
       identityStorePatLookup(binding.connectionString, this.ctx),
       patLookupsInFlight(this.env)
     );
-    if (result.status === 'found') patLastUsedTouch(this.env, this.ctx)(result.record.patId);
+    if (result.status === 'found' && patRecordIsLive(result.record, Date.now())) {
+      patLastUsedTouch(this.env, this.ctx)(result.record.patId);
+    }
     return result;
   }
 }

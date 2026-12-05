@@ -137,6 +137,23 @@ describe('the PAT last-used touch', () => {
     ).toBe('23514');
   });
 
+  it('refuses a non-finite or pre-creation display value', async () => {
+    const patId = await insertPat();
+    for (const value of [
+      `'-infinity'::timestamptz`,
+      `'infinity'::timestamptz`,
+      `created_at - interval '1 second'`,
+    ]) {
+      expect(
+        await sqlStateOf(() =>
+          app.query(`UPDATE uts.personal_access_tokens SET last_used_at = ${value} WHERE id = $1`, [
+            patId,
+          ])
+        )
+      ).toBe('23514');
+    }
+  });
+
   it('writes through the drizzle statement the scheduler runs', async () => {
     const patId = await insertPat();
     const waits: Promise<unknown>[] = [];

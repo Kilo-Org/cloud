@@ -10,7 +10,7 @@ import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
-import { patTouchFailure } from './last-used';
+import { patRecordIsLive, patTouchFailure } from './last-used';
 
 const INFERENCE_TARGET = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
 
@@ -64,13 +64,16 @@ async function serve(
 
   const result = await deps.lookup(body.data.hash, INFERENCE_TARGET);
   if (result.status === 'found') {
-    if (result.record.expiresAt <= Math.floor(Date.now() / 1000)) {
+    if (!patRecordIsLive(result.record, Date.now())) {
       return lookupResponse({ status: 'not_found' });
     }
-    try {
-      deps.touch?.(result.record.patId);
-    } catch (error) {
-      patTouchFailure(error);
+    // A request past its deadline answers 503 from the race above; it must not record a use.
+    if (!signal.aborted) {
+      try {
+        deps.touch?.(result.record.patId);
+      } catch (error) {
+        patTouchFailure(error);
+      }
     }
   }
   return lookupResponse(result);

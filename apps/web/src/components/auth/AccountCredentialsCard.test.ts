@@ -8,8 +8,9 @@ import type * as CardModule from './AccountCredentialsCard';
 // @swc/jest compiles the card's JSX for the classic runtime, which reads React from scope.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockRemoveQueries = jest.fn();
+const mockQueryClient = { removeQueries: jest.fn() };
 const mockRefetch = jest.fn<() => Promise<unknown>>(async () => ({}));
+const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryResult: {
   data: { status: 'ready'; keys: unknown[] } | undefined;
   isError: boolean;
@@ -24,7 +25,7 @@ const mockQueryResult: {
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => mockQueryResult,
-  useQueryClient: () => ({ removeQueries: mockRemoveQueries }),
+  useQueryClient: () => mockQueryClient,
 }));
 
 jest.mock('@/components/ui/alert-dialog', () => {
@@ -70,6 +71,8 @@ beforeEach(() => {
   mockQueryResult.data = { status: 'ready', keys: [] };
   mockQueryResult.isError = false;
   mockQueryResult.error = null;
+  mockFetch.mockReset();
+  (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
 
 afterEach(() => {
@@ -189,6 +192,29 @@ function button(container: ParentNode, text: string): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
+type ReactHandlers = {
+  onChange?: (event: { target: { value: string } }) => void;
+  onSubmit?: (event: { preventDefault: () => void }) => void;
+};
+
+/** The props React attached, for events linkedom cannot raise itself. */
+function reactProps(element: Element): ReactHandlers {
+  const key = Object.keys(element).find(name => name.startsWith('__reactProps$'));
+  if (!key) throw new Error('not a React element');
+  const props = (element as unknown as Record<string, unknown>)[key];
+  if (typeof props !== 'object' || props === null) throw new Error('not a React element');
+  // React's private props bag; the two handlers are the only reads.
+  return props as ReactHandlers;
+}
+
+async function flush() {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    await promise;
+  });
+}
+
 describe('credentialSignInPath', () => {
   test('a fresh setup uses the server-provided path, reauth keeps its own start', () => {
     expect(credentialSignInPath(false, null, '/profile')).toBe(
@@ -232,6 +258,7 @@ describe('AccountCredentialsCard last used', () => {
     expect(markup).toContain('Never used');
     expect(markup).toContain(ROW.last_used_at);
     expect(markup).toMatch(/<time[^>]+>/);
+    expect(markup).toMatch(/\d{1,2}:\d{2}:\d{2}/);
     expect(markup).not.toContain('kilo_bot_');
   });
 
@@ -264,21 +291,28 @@ describe('AccountCredentialsCard last used', () => {
     expect(markup).not.toContain('kilo_pat_');
   });
 
-  it('warns only for tokens expiring within 14 days, including today', () => {
-    mockQueryResult.data = {
-      status: 'ready',
-      keys: [
-        { ...ROW, id: 'soon', name: 'Soon', expires_at: inDays(7) },
-        { ...ROW, id: 'today', name: 'Today', expires_at: new Date().toISOString() },
-        { ...ROW, id: 'later', name: 'Later', expires_at: inDays(30) },
-      ],
-    };
+  it('distinguishes expired, expiring today and expiring within 14 days', () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 5, 12, 0, 0));
+    try {
+      mockQueryResult.data = {
+        status: 'ready',
+        keys: [
+          { ...ROW, id: 'expired', name: 'Expired', expires_at: '2026-12-05T11:00:00.000Z' },
+          { ...ROW, id: 'today', name: 'Today', expires_at: '2026-12-05T18:00:00.000Z' },
+          { ...ROW, id: 'soon', name: 'Soon', expires_at: '2026-12-12T12:00:00.000Z' },
+          { ...ROW, id: 'later', name: 'Later', expires_at: '2027-01-20T12:00:00.000Z' },
+        ],
+      };
 
-    const markup = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+      const markup = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
 
-    expect(markup).toContain('Expires in 7 days');
-    expect(markup).toContain('Expires today');
-    expect(markup).not.toContain('Expires in 30 days');
+      expect(markup).toContain('Expired');
+      expect(markup).toContain('Expires today');
+      expect(markup).toContain('Expires in 7 days');
+      expect(markup).not.toContain('Expires in 46 days');
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('offers the header create control for an existing token list', () => {
@@ -338,5 +372,56 @@ describe('AccountCredentialsCard create panel', () => {
     expect(markup).toContain('No personal access tokens yet');
     expect(markup).toContain('New token creation is unavailable');
     expect(markup).not.toContain('aria-expanded');
+  });
+
+  it('returns focus to the header control when the create form is cancelled', () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const mounted = mountCard();
+    try {
+      const header = button(mounted.container, 'New token');
+      const focus = jest.fn();
+      header.focus = focus;
+
+      act(() => header.click());
+      act(() => button(mounted.container, 'Cancel').click());
+
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(mounted.container.querySelector('input[name="name"]')).toBeNull();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('keeps the one-time secret when the list refresh fails', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard();
+    try {
+      act(() => button(mounted.container, 'New token').click());
+      const nameInput = mounted.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() => reactProps(nameInput!).onChange?.({ target: { value: 'CI' } }));
+      const form = mounted.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+
+      expect(mounted.container.textContent).toContain('Token created — copy it now');
+
+      expect(
+        mounted.container.querySelector<HTMLInputElement>('input[aria-label="New token"]')?.value
+      ).toBe('kilo_pat_secret');
+
+      mockQueryResult.data = undefined;
+      mockQueryResult.isError = true;
+      mockQueryResult.error = new Error('Couldn’t load keys. Try again.');
+      act(() => mounted.root.render(createElement(AccountCredentialsCard, BASE)));
+
+      expect(mounted.container.textContent).toContain('Token created — copy it now');
+      expect(
+        mounted.container.querySelector<HTMLInputElement>('input[aria-label="New token"]')?.value
+      ).toBe('kilo_pat_secret');
+      expect(mounted.container.textContent).toContain('Couldn’t load keys. Try again.');
+    } finally {
+      mounted.cleanup();
+    }
   });
 });

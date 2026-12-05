@@ -4,6 +4,7 @@ import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-cre
 type ServiceTokenBinding = NonNullable<WebInternalAuthEnv['STS']>;
 import {
   createWorkerSecrets,
+  SecretUnavailableError,
   type BundleBinding,
   type Secrets,
   type SecretsExecutionContext,
@@ -12,11 +13,15 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
- * All three resolve from `/shared`; services/sts/policy/auto-routing-benchmark.yaml grants them.
- * Nothing reads the bindings below: they are the rollback copy the copier table and the
- * policy/reader name check still track.
+ * `INTERNAL_API_SECRET`, `BOT_TOKEN_MINT_SECRET` and `OPENROUTER_API_KEY` resolve from
+ * `/shared`; `BENCHMARK_CASE_CAPABILITY_SECRET` is this workload's own credential from
+ * `/workloads/auto-routing-benchmark` and has no Secrets Store binding, so STS holds its only
+ * copy. services/sts/policy/auto-routing-benchmark.yaml grants all four. Nothing reads the
+ * bindings below: they are the rollback copy the copier table and the policy/reader name check
+ * still track.
  */
 export const BINDINGS = {
+  BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
   BOT_TOKEN_MINT_SECRET: 'BOT_TOKEN_MINT_SECRET',
   OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
@@ -74,4 +79,22 @@ export async function readAutoRoutingBenchmarkSecret(
     stsClients.set(bundleBinding, client);
   }
   return client.get(name, ctx);
+}
+
+/**
+ * Reads a secret a deployment may not serve yet, as during a split's rolling cutover. A name
+ * that is missing, ungranted or served by an unavailable bundle answers `undefined`; only a
+ * missing STS binding still throws, because that is a wiring fault rather than a rollout state.
+ */
+export async function readOptionalAutoRoutingBenchmarkSecret(
+  env: AutoRoutingBenchmarkSecretsEnv,
+  name: AutoRoutingBenchmarkSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  try {
+    return await readAutoRoutingBenchmarkSecret(env, name, ctx);
+  } catch (error) {
+    if (error instanceof SecretUnavailableError) return undefined;
+    throw error;
+  }
 }

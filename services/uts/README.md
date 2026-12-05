@@ -2867,14 +2867,14 @@ nothing. It installs the committed target (`production-migration-target.json`,
 pinning the project reference and the SHA-256 of the Supabase Root 2021 CA
 file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
 the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
-`scripts/ci-migrate.sh` connects directly to `db.<projectRef>.supabase.co:5432` (dedicated IPv4
-add-on enabled) using either the STS DB migration lease URL or, on rollback, the legacy `postgres`
-password and runs `scripts/migrate.sh`; it never prints either.
+`scripts/ci-migrate.sh` connects to the direct `db.<projectRef>.supabase.co:5432` URL (dedicated
+IPv4 add-on enabled) that STS issues for the run and runs `scripts/migrate.sh`; it never prints the
+URL.
 
-The legacy fallback password comes from STS (workload `ci-uts-migrate`,
-`services/sts/policy/ci-uts-migrate.yaml`) as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin
-login's password kept only in the production secret manager folder `/ci/ci-uts-migrate`. Update that
-copy whenever the admin login's password changes. The policy admits a `push` to `main` and a manual
-dispatch on `main`; land the policy change and its STS deployment before this workflow change (merge
-it first, wait for the STS deploy, then merge this). The runner must reach
-`db.<projectRef>.supabase.co:5432`: the job checks this before it reads credentials.
+The connection comes from a short-lived migration login that the job issues through
+`.github/actions/sts-db-lease` (workload `ci-uts-migrate`,
+`services/sts/policy/ci-uts-migrate.yaml`): STS creates a dedicated role for the run and revokes it
+at job end, so CI holds no stored database password. The policy admits a `push` to `main` and a
+manual dispatch on `main`. The runner must reach `db.<projectRef>.supabase.co:5432`: the job checks
+this before it issues the lease. The cutover is complete; a rollback is a revert of this change,
+which restores the STS password arm and needs its secret again.

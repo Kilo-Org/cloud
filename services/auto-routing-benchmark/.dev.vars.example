@@ -19,6 +19,10 @@ BENCHMARK_CASE_GATEWAY_AUTH=legacy
 # scope; keep this override for a plain `wrangler dev` too.
 BENCHMARK_BOT_TOKEN_SOURCE=legacy
 
+# The case-inference capability's own signing secret has no entry here: under pnpm dev the
+# local STS serves it from dev/local/auth/workloads.json like every other runtime secret, and
+# production resolves it from /workloads/auto-routing-benchmark over the STS binding.
+
 # Gateway base URL for the kilo CLI inside the benchmark container (injected
 # as KILO_API_URL). Containers cannot use localhost (that resolves to the
 # container itself). host.docker.internal works under OrbStack; on Docker

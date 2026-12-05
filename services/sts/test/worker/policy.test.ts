@@ -18,6 +18,7 @@ import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
+import { GATEWAY_PRODUCTION_SECRET_NAMES } from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -84,7 +85,7 @@ const DATABASE_URL_SECRETS = [
   'POSTGRES_REPLICA_EU_URL_2',
 ];
 
-/** Secrets shared by the web and ai-gateway policies in staging and production. */
+/** Secrets the web policy grants everywhere and the ai-gateway policy grants in staging alone. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_CUSTOM_STAGING_SECRETS = [
   ...APP_SECRETS,
@@ -310,7 +311,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'uts:pats.lookup',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
-  ...APP_SECRETS,
+  ...DATABASE_URL_SECRETS,
   'AUTO_ROUTING_DECISION_SECRET',
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
@@ -779,6 +780,15 @@ ${options.extra ?? ''}`;
 
     describe('the production exception for kilocode v2 (M76)', () => {
       const V2_WORKFLOW = 'Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2';
+      const GRANT = `dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 12`;
       const exact = `
 workload: ci-kilocode-app-key-v2
 environments: [production]
@@ -792,7 +802,8 @@ identity:
   refs: [refs/heads/v2]
   jobWorkflowRefs: [${V2_WORKFLOW}]
   events: [push]
-secrets: [KILOCODE_MAINTAINER_APP_KEY]
+secrets: []
+${GRANT}
 `;
       const REFUSED = 'a github-oidc policy that grants production accepts only refs/heads/main';
 
@@ -836,16 +847,47 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
           `events: [push]\n  jobWorkflowEvents: {${V2_WORKFLOW}: [schedule]}`,
         ],
         [
-          'a second secret',
+          'the old secret instead of the grant',
+          `secrets: []\n${GRANT}`,
           'secrets: [KILOCODE_MAINTAINER_APP_KEY]',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY, KILOCODE_AUR_KEY]',
         ],
-        ['another secret', 'secrets: [KILOCODE_MAINTAINER_APP_KEY]', 'secrets: [KILOCODE_AUR_KEY]'],
+        ['a secret beside the grant', 'secrets: []', 'secrets: [KILOCODE_MAINTAINER_APP_KEY]'],
+        [
+          'another repository in the grant',
+          'repositories: [Kilo-Org/kilocode]',
+          'repositories: [Kilo-Org/bouncer]',
+        ],
+        [
+          'a second repository in the grant',
+          'repositories: [Kilo-Org/kilocode]',
+          'repositories: [Kilo-Org/kilocode, Kilo-Org/cloud]',
+        ],
+        [
+          'another permission level in the grant',
+          '      workflows: write',
+          '      workflows: read',
+        ],
+        [
+          'a permission missing from the grant',
+          '      pull_requests: write\n      workflows: write',
+          '      pull_requests: write',
+        ],
+        [
+          'a second grant',
+          `    maxPerHour: 12`,
+          `    maxPerHour: 12
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      metadata: read
+    maxPerHour: 1`,
+        ],
         ['staging as well', 'environments: [production]', 'environments: [production, staging]'],
         [
           'an environment grant',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY]',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY]\nenvironmentGrants:\n  production:\n    secrets: [KILOCODE_AUR_KEY]',
+          '    maxPerHour: 12',
+          '    maxPerHour: 12\nenvironmentGrants:\n  production:\n    secrets: [KILOCODE_AUR_KEY]',
         ],
       ])('refuses it with %s', (_label, from, to) => {
         expect(exact).toContain(from);
@@ -1557,6 +1599,11 @@ describe('dual-accept grants of the shipped policies', () => {
   it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyFor('production', 'web')?.secrets ?? [];
     expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+  });
+
+  it('grants exactly the production Gateway secrets the reader enrolls', () => {
+    const granted = policyFor('production', 'ai-gateway')?.secrets ?? [];
+    expect([...granted].sort()).toEqual([...GATEWAY_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

@@ -5,7 +5,12 @@ import {
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
 import { and, eq } from 'drizzle-orm';
-import { admin_action_audit_logs } from '@kilocode/db/schema';
+import {
+  admin_action_audit_logs,
+  passkey_credentials,
+  session_step_up_proofs,
+} from '@kilocode/db/schema';
+import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
@@ -136,6 +141,55 @@ describe('retireUtsOnlyAccount', () => {
   });
 });
 
+/**
+ * A live session proof satisfies `checkAccount` (platform_read), and one
+ * operation proof per `importAccount` target satisfies the sensitive_write
+ * binding: the guard consumes the proof for the exact account it names.
+ */
+async function insertUtsImportStepUpProofs(
+  operatorId: string,
+  sessionId: string,
+  importUserIds: readonly string[]
+): Promise<void> {
+  const [credential] = await db
+    .insert(passkey_credentials)
+    .values({
+      kilo_user_id: operatorId,
+      credential_id: `uts-import-${crypto.randomUUID()}`,
+      public_key: 'unused',
+    })
+    .returning({ id: passkey_credentials.id });
+  if (!credential) throw new Error('Passkey credential insert returned no row');
+  const now = new Date();
+  const proofs: (typeof session_step_up_proofs.$inferInsert)[] = [
+    {
+      kilo_user_id: operatorId,
+      session_id_hash: hashWebSessionId(sessionId),
+      method: 'webauthn_uv',
+      passkey_credential_id: credential.id,
+      purpose: 'session',
+      verified_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 15 * 60_000).toISOString(),
+    },
+    ...importUserIds.map(userId => ({
+      kilo_user_id: operatorId,
+      session_id_hash: hashWebSessionId(sessionId),
+      method: 'webauthn_uv' as const,
+      passkey_credential_id: credential.id,
+      purpose: 'operation' as const,
+      action_binding_hash: hashStepUpBinding('sensitive_write', {
+        surface: 'trpc',
+        route: 'admin.utsAccount.importAccount',
+        method: 'mutation',
+        target: { kind: 'user' as const, id: userId },
+      }),
+      verified_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
+    })),
+  ];
+  await db.insert(session_step_up_proofs).values(proofs);
+}
+
 it('enforces the pinned account, preserves the durable audit, and redacts both telemetry sinks', async () => {
   const operator = await insertTestUser({
     is_admin: true,
@@ -172,6 +226,10 @@ it('enforces the pinned account, preserves the durable audit, and redacts both t
         authViaToken: true,
         headersList: new Headers(ALLOWED_ADMIN_ADDRESS),
       });
+      await insertUtsImportStepUpProofs(operator.id, 'uts-import-fixture-session', [
+        operator.id,
+        canary.id,
+      ]);
       await expect(
         regularAdmin.admin.utsAccount.importAccount({ userId: canary.id })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });

@@ -693,7 +693,7 @@ export const githubAppsRouter = createTRPCRouter({
         (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
-        if (!organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
+        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
           throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
         }
         // Staff cancelling another requester's install needs a verified grant.
@@ -707,7 +707,7 @@ export const githubAppsRouter = createTRPCRouter({
         const entry = {
           action: 'github_app.pending_installation.cancel' as const,
           target: organizationActionTarget(organizationId),
-          message: "Cancelled another requester's pending GitHub App installation",
+          message: 'Cancelled pending GitHub App installation request via staff authority',
           metadata: { integrationId: input.integrationId },
         };
         try {

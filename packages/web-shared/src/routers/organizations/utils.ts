@@ -668,6 +668,27 @@ export async function ensureOrganizationAccess(
 }
 
 /**
+ * {@link ensureOrganizationAccess} that also returns the observed admission, so
+ * a resolver-level write can tell a real membership from a staff or support
+ * admission without a second read.
+ */
+export async function resolveOrganizationAccessWithRoles(
+  ctx: OrganizationAccessContext,
+  organizationId: Organization['id'],
+  roles: readonly OrganizationRole[]
+): Promise<OrganizationAccess> {
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles });
+  const role = organizationAccessRole(ctx, access);
+  if (!roles.includes(role)) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    });
+  }
+  return access;
+}
+
+/**
  * Membership-only gate for surfaces where a support grant can never stand in
  * (the fake `is_admin: false` contexts and credential issuers).
  */

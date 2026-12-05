@@ -168,6 +168,9 @@ async function withOwnerAuthorityAudit<T>(
  * where the legacy staff policy grants it (support access off), through the
  * staff admission for this organization. With support access on, a grant
  * never stands in over a membership, so they are refused like any admin.
+ *
+ * The returned flag says the owner authority came from a staff or support
+ * admission, so a caller that acts on it can record the elevation.
  */
 async function requireOwnerAuthority(
   ctx: OrganizationAccessContext,
@@ -181,26 +184,15 @@ async function requireOwnerAuthority(
     ORGANIZATION_MANAGE_ROLES,
     actorRoles
   );
-  if (actorRole === 'owner') {
-    // Owner authority is only involved when the target is or becomes an owner.
-    // Otherwise the organization guard that admitted the call already audited
-    // the staff admission.
-    if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return { elevated: false };
-    // The staff escape hatch synthesizes the owner role for a Kilo admin with
-    // no owner membership; only a held owner role is an ordinary owner.
-    const heldRoles =
-      actorRoles ?? (await loadEffectiveMembershipRows(ctx.user.id, organizationId));
-    return { elevated: !heldRoles.some(row => row.role === 'owner') };
-  }
   if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return { elevated: false };
-  if (
-    ctx.user.is_admin &&
-    !isSupportAccessEnabled() &&
-    (await ensureOrganizationAccess(ctx, organizationId, ['owner'], actorRoles)) === 'owner'
-  ) {
-    return { elevated: true };
+  if (actorRole !== 'owner' && (!ctx.user.is_admin || isSupportAccessEnabled())) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
   }
-  throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
+  // A real owner admission is `member`; a staff or support admission keeps its
+  // own kind. Deciding from that observed admission needs no extra membership
+  // read and cannot be flipped by a concurrent demotion.
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles: ['owner'] });
+  return { elevated: access.kind !== 'member' };
 }
 
 async function getDirectOrganizationRole(

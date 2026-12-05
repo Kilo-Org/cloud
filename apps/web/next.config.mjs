@@ -139,11 +139,6 @@ const nextConfig = {
         permanent: true,
       },
       {
-        source: '/users/sign_up',
-        destination: '/get-started',
-        permanent: true,
-      },
-      {
         source: '/welcome/landing',
         destination: '/get-started',
         permanent: true,

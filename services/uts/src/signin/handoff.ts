@@ -5,6 +5,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -292,7 +294,15 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested) return tooLongSignInRequest();
-      const choices = signInChoices(deps.methods, request, returnTo, pending.signInHint);
+      const choices = signInChoices(
+        deps.methods,
+        request,
+        returnTo,
+        pending.signInHint,
+        url.searchParams.get(UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP
+          ? 'signup'
+          : undefined
+      );
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {

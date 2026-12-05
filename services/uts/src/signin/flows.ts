@@ -6,8 +6,8 @@ import {
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
+  UTS_SIGNUP_PATH,
   UTS_SSO_CALLBACK_PATH,
-  type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -15,19 +15,21 @@ import { readBoundedText } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import type { EmailSignIn } from './email/delivery';
+import type { TurnstileCheck } from './email/turnstile';
 import { mailAddress, maskedAddress } from './email/address';
 import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
 import {
+  PROVIDER_TILES,
   type SignInChoices,
   continuePage,
   emailRecoveryPage,
   messagePage,
   unavailablePage,
 } from './pages';
-import type { SignInResolver } from './lazy-import';
+import type { SignInCreator, SignInResolver } from './lazy-import';
 import type { SignInConfig, SsoConfig } from './providers/config';
 import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
 import type { SsoConnectionCard } from './providers/flow-store';
@@ -39,6 +41,7 @@ import type {
 } from './providers/store';
 import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
 import { sessionCookie, sessionCookieValue } from './session';
+import { signUpCookie } from './signup/cookie';
 
 /**
  * The provider, SSO and email sign-in of one environment: its configuration, its statements and
@@ -50,24 +53,12 @@ export type SignInMethods = {
   store: ProviderSignInAccess;
   email: EmailSignIn;
   resolve?: SignInResolver;
+  /** The Web create a new account's card calls; absent where the Web API is unreachable. */
+  create?: SignInCreator;
+  /** The create card's Turnstile check; absent where the mail settings are off. */
+  turnstile?: TurnstileCheck;
 };
 
-/**
- * Each provider's tile name and its place on the sign-in page: the first `MAIN_TILES` places sit
- * on the page in this order, the rest under "Other sign-in options". A record, so a new provider
- * cannot be left without a place.
- */
-const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
-  anaconda: { name: 'Anaconda', place: 0 },
-  google: { name: 'Google', place: 1 },
-  github: { name: 'GitHub', place: 2 },
-  openai: { name: 'ChatGPT', place: 3 },
-  anthropic: { name: 'Claude', place: 4 },
-  apple: { name: 'Apple', place: 5 },
-  gitlab: { name: 'GitLab', place: 6 },
-  discord: { name: 'Discord', place: 7 },
-  linkedin: { name: 'LinkedIn', place: 8 },
-};
 const MAIN_TILES = 5;
 
 /**
@@ -78,7 +69,8 @@ export function signInChoices(
   methods: SignInMethods,
   request: Request,
   returnTo: string,
-  hint?: { domain: string | null }
+  hint?: { domain: string | null },
+  mode?: 'signup'
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
@@ -102,6 +94,7 @@ export function signInChoices(
     ...(hint !== undefined && ssoOn ? { ssoHint: { domain: hint.domain } } : {}),
     device: null,
     lastUsed: lastMethodOf(request),
+    ...(mode === undefined ? {} : { mode }),
   };
 }
 
@@ -420,6 +413,17 @@ export function redirectWithCookies(location: string, cookies: readonly string[]
   return new Response(null, { status: 303, headers });
 }
 
+/**
+ * The card a pending sign-up shows: its id in the page URL and the binder secret in a
+ * `__Host-` cookie the card's POST presents. The id alone names nothing.
+ */
+export function signUpRedirect(pending: { id: string; secret: string }): Response {
+  const query = new URLSearchParams({ id: pending.id }).toString();
+  return redirectWithCookies(`${UTS_SIGNUP_PATH}?${query}`, [
+    signUpCookie(pending.id, pending.secret),
+  ]);
+}
+
 /** Sign-in form posts are small; a larger body is refused unread. */
 const MAX_FORM_BYTES = 8 * 1024;
 
@@ -677,6 +681,7 @@ export async function finishFlow(
     return response;
   };
   const resolve = methods.resolve;
+  const create = methods.create;
   const binder = flowBinder(request, cookieName);
   if (binder === null) {
     logSignInOutcome('flow', provider, 'no_binder');
@@ -743,7 +748,39 @@ export async function finishFlow(
         } else {
           result = await resolve({ provider, subject: proved.subject, emailHint: email });
         }
-        if (result.outcome !== 'ready')
+        if (result.outcome !== 'ready') {
+          const profile = proved.profile;
+          // A proven identity with no account gets the create card, and only where the card's
+          // Turnstile check is configured: an OAuth create is never ungated.
+          if (
+            result.outcome === 'missing' &&
+            create !== undefined &&
+            provider !== 'workos' &&
+            proved.emailProven &&
+            email !== undefined &&
+            profile !== undefined &&
+            profile.clientId.length > 0 &&
+            methods.turnstile !== undefined
+          ) {
+            const pending = await methods.store(store =>
+              store.beginSignUp({
+                environment: methods.config.environment,
+                provider,
+                subject: proved.subject,
+                email,
+                emailProven: true,
+                method: 'oauth',
+                // The card's own POST passes Turnstile with the create action.
+                turnstilePassed: false,
+                returnTo: flow.returnTo,
+                clientId: profile.clientId,
+                hostedDomain: provider === 'google' ? (profile.hostedDomain ?? null) : null,
+                name: profile.name ?? null,
+                imageUrl: profile.imageUrl ?? null,
+              })
+            );
+            return withCleared(signUpRedirect(pending));
+          }
           return withCleared(
             lazyImportRefusal(
               methods.config,
@@ -753,6 +790,7 @@ export async function finishFlow(
               methods.email.status === 'on'
             )
           );
+        }
         expectedAccount = result.accountId;
       }
     } catch (error) {

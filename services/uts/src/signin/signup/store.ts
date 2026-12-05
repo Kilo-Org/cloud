@@ -1,0 +1,144 @@
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import type { UtsDb } from '../../db/client';
+import { signInPendingSignups } from '../../db/schema';
+import { randomCredential, sha256 } from '../../token/credentials';
+import { bytes, dbInputError, signInWithMethod } from '../identity-settlement';
+import type {
+  BeginSignUpInput,
+  CompleteSignUpInput,
+  CompleteSignUpResult,
+  PendingSignUp,
+  SignUpMethod,
+} from '../providers/store';
+
+const now = sql<string>`now()`;
+const p = signInPendingSignups;
+
+/** The three session methods a pending sign-up records; the table's check admits no other. */
+function signUpMethod(value: string): SignUpMethod {
+  if (value === 'oauth' || value === 'email_code' || value === 'email_link') return value;
+  throw new Error('a pending sign-up holds a sign-up method');
+}
+
+/**
+ * Starts a pending sign-up: one row carrying the proven identity the card will create an account
+ * for, one admission id (the Web user id the create will make), and the hash of the browser's
+ * binder secret. The row lives 10 minutes; the cookie and the row are the only proof of the
+ * identity, so a POST cannot choose whose account it creates.
+ */
+export async function beginSignUp(
+  tx: UtsDb,
+  input: BeginSignUpInput
+): Promise<{ id: string; secret: string }> {
+  const secret = randomCredential();
+  const [row] = await tx
+    .insert(p)
+    .values({
+      admissionId: crypto.randomUUID(),
+      provider: input.provider,
+      subject: input.subject,
+      email: input.email,
+      emailProven: input.emailProven,
+      method: input.method,
+      turnstilePassed: input.turnstilePassed,
+      clientId: input.clientId,
+      hostedDomain: input.hostedDomain,
+      name: input.name,
+      imageUrl: input.imageUrl,
+      returnTo: input.returnTo,
+      cookieHash: bytes(await sha256(secret)),
+      expiresAt: sql`now() + interval '10 minutes'`,
+    })
+    .returning({ id: p.id });
+  if (row === undefined) throw dbInputError('22004');
+  return { id: row.id, secret };
+}
+
+/** The pending sign-up a card request names, or null when it is gone, expired or consumed. */
+export async function readSignUp(
+  db: UtsDb,
+  id: string,
+  cookieHash: Uint8Array
+): Promise<PendingSignUp | null> {
+  const [row] = await db
+    .select({
+      id: p.id,
+      admissionId: p.admissionId,
+      provider: p.provider,
+      subject: p.subject,
+      email: p.email,
+      emailProven: p.emailProven,
+      method: p.method,
+      turnstilePassed: p.turnstilePassed,
+      clientId: p.clientId,
+      hostedDomain: p.hostedDomain,
+      name: p.name,
+      imageUrl: p.imageUrl,
+      returnTo: p.returnTo,
+    })
+    .from(p)
+    .where(
+      and(
+        eq(p.id, id),
+        eq(p.cookieHash, bytes(cookieHash)),
+        isNull(p.consumedAt),
+        gt(p.expiresAt, now)
+      )
+    );
+  return row === undefined ? null : { ...row, method: signUpMethod(row.method) };
+}
+
+/**
+ * The card's one completion: lock the pending row, sign the proven method in, and consume the row
+ * in the same transaction. The lock makes a double submit safe: the second request finds the row
+ * consumed (or expires with it) and answers `expired`. A create that already made the Web account
+ * is idempotent on the row's one admission id, so a retried POST signs in to that account.
+ */
+export async function completeSignUp(
+  tx: UtsDb,
+  input: CompleteSignUpInput
+): Promise<CompleteSignUpResult> {
+  const [row] = await tx
+    .select({
+      id: p.id,
+      provider: p.provider,
+      subject: p.subject,
+      email: p.email,
+      method: p.method,
+      returnTo: p.returnTo,
+    })
+    .from(p)
+    .where(
+      and(
+        eq(p.id, input.id),
+        eq(p.cookieHash, bytes(input.cookieHash)),
+        isNull(p.consumedAt),
+        gt(p.expiresAt, now)
+      )
+    )
+    .for('update');
+  if (row === undefined) return { outcome: 'expired' };
+  const method = signUpMethod(row.method);
+  const settled = await signInWithMethod(
+    tx,
+    {
+      environment: input.environment,
+      network: input.network,
+      sessionTokenHash: input.sessionTokenHash,
+    },
+    { provider: row.provider, subject: row.subject, email: row.email, connectionId: null },
+    method
+  );
+  if (settled.outcome !== 'signed_in') return { outcome: settled.outcome };
+  await tx
+    .update(p)
+    .set({ consumedAt: sql`now()` })
+    .where(and(eq(p.id, row.id), isNull(p.consumedAt)));
+  return {
+    outcome: 'signed_in',
+    signedIn: settled.signedIn,
+    returnTo: row.returnTo,
+    provider: row.provider,
+    method,
+  };
+}

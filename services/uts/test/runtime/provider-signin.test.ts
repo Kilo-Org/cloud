@@ -111,6 +111,9 @@ function methodsWith(
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
+    beginSignUp: record('beginSignUp', implementation.beginSignUp),
+    readSignUp: record('readSignUp', implementation.readSignUp),
+    completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };
   const methods: SignInMethods = {
     config,

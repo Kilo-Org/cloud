@@ -319,8 +319,8 @@ async function load(response: Response, browser: Browser) {
   const appended: Created[] = [];
   const { body, elements, forms: pageForms } = parse(await response.text(), appended);
   for (const item of elements) item.width = browser.width ?? 400;
-  // The script's clock: `Date.now()` moves only when a test calls `advance`.
-  let clock = 1_700_000_000_000;
+  // The script's clock: it starts at the test's time, and moves only when a test calls `advance`.
+  let clock = Date.now();
   class FakeDate extends Date {
     static now() {
       return clock;

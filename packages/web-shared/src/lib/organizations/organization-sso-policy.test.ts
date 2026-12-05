@@ -6,6 +6,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
+  resolveSsoAuthoritiesForDomains,
   resolveSsoAuthorityForDomain,
 } from './organization-sso-policy';
 
@@ -418,6 +419,56 @@ describe('organization SSO policy', () => {
     ]);
 
     selectSpy.mockRestore();
+  });
+
+  test('resolves many domains from one read, bucketed by the database lowercase', async () => {
+    const organization = await createOrganization({
+      name: 'Batch Domain Organization',
+      sso_domain: 'Example.COM',
+    });
+
+    const authorities = await resolveSsoAuthoritiesForDomains([
+      'EXAMPLE.com',
+      'example.com',
+      'unclaimed.example',
+    ]);
+    const required = {
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organization.id,
+    };
+    expect(authorities.get('EXAMPLE.com')).toEqual(required);
+    expect(authorities.get('example.com')).toEqual(required);
+    expect(authorities.get('unclaimed.example')).toEqual({
+      status: 'not_required',
+      domain: 'unclaimed.example',
+    });
+
+    // A second live claimant makes PostgreSQL's own lowercase key ambiguous for every input.
+    await createOrganization({ name: 'Second Domain Organization', sso_domain: 'example.com' });
+    const ambiguous = await resolveSsoAuthoritiesForDomains(['Example.com']);
+    expect(ambiguous.get('Example.com')).toEqual({
+      status: 'misconfigured',
+      domain: 'example.com',
+      reason: 'ambiguous_domain',
+    });
+  });
+
+  test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
+    const organization = await createOrganization({
+      name: 'Greek Case Organization',
+      sso_domain: 'Example.ΟΣ',
+    });
+
+    // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
+    // (example.ος). The claim matches the query through the database expression, so it stays
+    // authoritative; bucketing by a JavaScript fold would drop it.
+    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
+    expect(authorities.get('Example.Οσ')).toEqual({
+      status: 'required',
+      domain: 'example.οσ',
+      sourceOrganizationId: organization.id,
+    });
   });
 });
 

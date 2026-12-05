@@ -500,10 +500,27 @@ async function enqueue(
   }
 }
 
-export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
-  if (!webAuthorityEnabled()) return undefined;
-  const [version] = await tx
+/** One subject's stored authority: the row a mirror snapshot takes its version and fences from. */
+export type UserAuthorityRecord = {
+  deleted: boolean;
+  version: number;
+  lastInvalidatingVersion: number | null;
+  mailboxUnconfirmed: boolean;
+};
+
+/**
+ * The stored authority records of many subjects from one read. A subject without a row is absent
+ * from the map, exactly as the single-subject read answers `undefined` for it.
+ */
+export async function readUserAuthorityVersions(
+  tx: DrizzleTransaction,
+  subjects: readonly string[]
+): Promise<Map<string, UserAuthorityRecord>> {
+  const records = new Map<string, UserAuthorityRecord>();
+  if (!webAuthorityEnabled() || subjects.length === 0) return records;
+  const rows = await tx
     .select({
+      subject: uts_web_authority_versions.subject,
       deleted: uts_web_authority_versions.deleted,
       version: uts_web_authority_versions.source_version,
       lastInvalidatingVersion: uts_web_authority_versions.last_invalidating_version,
@@ -513,8 +530,13 @@ export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: 
     .where(
       and(
         eq(uts_web_authority_versions.stream, 'user'),
-        eq(uts_web_authority_versions.subject, subject)
+        inArray(uts_web_authority_versions.subject, [...subjects])
       )
     );
-  return version;
+  for (const { subject, ...record } of rows) records.set(subject, record);
+  return records;
+}
+
+export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
+  return (await readUserAuthorityVersions(tx, [subject])).get(subject);
 }

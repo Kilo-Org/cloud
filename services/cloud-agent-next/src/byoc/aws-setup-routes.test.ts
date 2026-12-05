@@ -57,6 +57,20 @@ describe('internal AWS setup authority boundary', () => {
         .status
     ).toBe(401);
   });
+  it('refuses mixed credentials outside production and still admits the shared key alone', async () => {
+    const prepare = { action: 'prepare', ...setupRequest, accountId: '999999999999' };
+    const mixed = await appRequest(
+      prepare,
+      {
+        [INTERNAL_API_KEY_HEADER]: internalKey,
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'Bearer unverified',
+      },
+      env
+    );
+    expect(mixed.status).toBe(400);
+    expect(await mixed.json()).toEqual({ error: 'invalid_request' });
+    expect((await request(prepare)).status).toBe(200);
+  });
   it('passes only binding fields to strict setup contracts', async () => {
     const response = await request({
       action: 'prepare',

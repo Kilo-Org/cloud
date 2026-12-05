@@ -1,8 +1,10 @@
 import type { Hono } from 'hono';
 import { awsSetupRequestSchema } from '@kilocode/worker-utils/aws-onboarding-api';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { HonoContext } from '../hono-context.js';
 import { logger } from '../logger.js';
-import { requireInternalApi } from '../internal-route-auth.js';
+import { INTERNAL_ROUTES, requireInternalApi } from '../internal-route-auth.js';
+import { INTERNAL_API_KEY_HEADER, logStsRefusal } from '../internal-service-auth.js';
 import { requestContext } from '../request-context.js';
 import { readBoundedBody } from '../utils/read-bounded-body.js';
 import {
@@ -15,6 +17,16 @@ import { AwsSetupError } from './aws-errors.js';
 /** Only the trusted web service supplies owner-bound persisted envelopes. */
 export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
   app.post('/internal/byoc/aws/setup', async c => {
+    if (
+      c.env.ENVIRONMENT !== 'production' &&
+      c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER) !== undefined &&
+      c.req.header(INTERNAL_API_KEY_HEADER) !== undefined
+    ) {
+      // A non-production `legacy-only` guard ignores the service header, so refuse both here
+      // before any body work; production's guard makes the same decision before this route.
+      logStsRefusal(INTERNAL_ROUTES.byocAwsSetup.label, 400, 'mixed_credentials');
+      return c.json({ error: 'invalid_request' }, 400);
+    }
     const unauthorized = await requireInternalApi(c, 'byocAwsSetup');
     if (unauthorized) return unauthorized;
     c.header('Cache-Control', 'no-store');

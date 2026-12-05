@@ -1797,20 +1797,19 @@ Other Workers in this repository reach Supabase Postgres in two ways:
    `kilo_lease_issuer` through a dedicated, caching-disabled Hyperdrive binding
    (`DB_MIGRATION_LEASE_APP` / `DB_MIGRATION_LEASE_UTS`). Hyperdrive handles Supabase TLS and
    IPv4/IPv6 origin reachability, and STS builds the client-facing `postgresql://` URL returned to
-   GitHub Actions from `clientHost`, `clientPort`, `clientDatabase`, optional `poolerProjectRef`,
-   and `sslMode: "verify-full"`. The `kilo_lease_issuer` password is also archived in Infisical
-   `/ci/minting` (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the
-   rotation source of truth.
+   GitHub Actions from `clientHost`, `clientPort`, `clientDatabase`, and `sslMode: "verify-full"`.
+   The `kilo_lease_issuer` password is also archived in Infisical `/ci/minting`
+   (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the rotation source
+   of truth.
    - **Do not route leased `kilo_mig_*` logins through a pooler that maintains pooled server
-     backends (such as Supabase's Supavisor session pooler `*.pooler.supabase.com` with
-     `poolerProjectRef`).** When STS revokes a lease (`ALTER ROLE ... NOLOGIN` +
-     `pg_terminate_backend` + `DROP ROLE`), Supavisor detects the terminated idle backend and
-     reconnects to Postgres using the revoked `kilo_mig_*` credentials, logging repeated `28P01`
-     auth failures that trigger Supabase's fail2ban ban against Supavisor's IP (causing subsequent
-     pooled connections to fail with `SQLSTATE 08006`). Point `clientHost` directly at the database
-     host (`db.<project-ref>.supabase.co:5432`) without `poolerProjectRef`. `poolerProjectRef`
-     remains accepted in config only for existing targets while migrating off Supavisor; do not use
-     it for new lease targets.
+     backends (such as Supabase's Supavisor session pooler `*.pooler.supabase.com`).** When STS
+     revokes a lease (`ALTER ROLE ... NOLOGIN` + `pg_terminate_backend` + `DROP ROLE`), Supavisor
+     detects the terminated idle backend and reconnects to Postgres using the revoked `kilo_mig_*`
+     credentials, logging repeated `28P01` auth failures that trigger Supabase's fail2ban ban
+     against Supavisor's IP (causing subsequent pooled connections to fail with `SQLSTATE 08006`).
+     `EnvVarsSchema` rejects `poolerProjectRef` and `*.pooler.supabase.*` hosts; point `clientHost`
+     directly at the database host (`db.<project-ref>.supabase.co:5432`) using Supabase's dedicated
+     IPv4 add-on where IPv4 runners connect.
 2. **`direct` (public-CA Postgres endpoints and local/CI container tests):** STS connects directly
    over `cloudflare:sockets` with `pg.Client`, reading the issuer password from Infisical
    `/ci/minting` as the `minting` identity. Non-loopback hosts require `rejectUnauthorized: true`
@@ -1960,12 +1959,12 @@ on argv.
      ```sh
      pgpass=$(mktemp); chmod 0600 "$pgpass"
      trap 'rm -f "$pgpass"' EXIT
-     printf '%s:5432:postgres:postgres.%s:%s\n' \
-       "aws-0-eu-central-1.pooler.supabase.com" "ngggrkxdmuyzmfcuopql" "$UTS_POSTGRES_PASSWORD" >"$pgpass"
+     printf '%s:5432:postgres:postgres:%s\n' \
+       "db.ngggrkxdmuyzmfcuopql.supabase.co" "$UTS_POSTGRES_PASSWORD" >"$pgpass"
 
      export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
-     PGHOST=aws-0-eu-central-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres \
-       PGUSER=postgres.ngggrkxdmuyzmfcuopql \
+     PGHOST=db.ngggrkxdmuyzmfcuopql.supabase.co PGPORT=5432 PGDATABASE=postgres \
+       PGUSER=postgres \
        PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
        psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql

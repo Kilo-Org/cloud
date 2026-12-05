@@ -2864,16 +2864,17 @@ The `migrate` job runs in the GitHub environment `uts-production-migrations`, wh
 deployments from `main` only and has no required reviewers. The `build` job installs the
 launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
 nothing. It installs the committed target (`production-migration-target.json`,
-pinning the project reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA
+pinning the project reference and the SHA-256 of the Supabase Root 2021 CA
 file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
 the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
-`scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
-`scripts/migrate.sh`; it never prints either.
+`scripts/ci-migrate.sh` connects directly to `db.<projectRef>.supabase.co:5432` (dedicated IPv4
+add-on enabled) using either the STS DB migration lease URL or, on rollback, the legacy `postgres`
+password and runs `scripts/migrate.sh`; it never prints either.
 
-The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
-as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
-production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
-password changes. The policy admits a `push` to `main` and a manual dispatch on `main`; land the
-policy change and its STS deployment before this workflow change (merge it first, wait for the STS
-deploy, then merge this). The runner must reach the session pooler on port 5432: the job checks
-this before it reads the password.
+The legacy fallback password comes from STS (workload `ci-uts-migrate`,
+`services/sts/policy/ci-uts-migrate.yaml`) as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin
+login's password kept only in the production secret manager folder `/ci/ci-uts-migrate`. Update that
+copy whenever the admin login's password changes. The policy admits a `push` to `main` and a manual
+dispatch on `main`; land the policy change and its STS deployment before this workflow change (merge
+it first, wait for the STS deploy, then merge this). The runner must reach
+`db.<projectRef>.supabase.co:5432`: the job checks this before it reads credentials.

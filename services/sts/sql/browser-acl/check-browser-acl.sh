@@ -49,6 +49,7 @@ check() (
 CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
+CREATE ROLE uts_reader NOLOGIN;
 CREATE ROLE browser_acl_public_probe NOLOGIN;
 SQL
 

@@ -368,7 +368,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
   }
 
   /**
-   * Two-transaction safe revocation matching `services/sts/sql/leases/setup.sql`:
+   * Two-transaction safe revocation:
    * 1. Commit `block_lease` (`NOLOGIN`, `VALID UNTIL '-infinity'`, terminate current sessions).
    * 2. Run `drop_lease` in a fresh transaction (re-terminate any in-flight login, reassign owned
    *    objects to the migration owner role, revoke direct grants, drop the role).

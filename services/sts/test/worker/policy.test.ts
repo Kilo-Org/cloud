@@ -409,7 +409,7 @@ describe('policy token grants', () => {
     });
   });
 
-  it('refuses an audience equal to the workload, duplicates, and a dynamic grant that is no lease', () => {
+  it('refuses an audience equal to the workload, duplicates, and an unknown dynamic grant', () => {
     expect(() =>
       loadPolicies(
         {
@@ -1951,7 +1951,7 @@ describe('MCP catalog token mint grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no dynamic grant', () => {
     const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
       audiences: ['uts', 'web'],
@@ -2274,117 +2274,6 @@ secrets: []
         );
       }
     }
-  });
-});
-
-describe('policy lease grants', () => {
-  const grant = (name: string, max: number, fallback: number, active: number) =>
-    `  - grant: ${name}\n    maxTtlSeconds: ${max}\n    defaultTtlSeconds: ${fallback}\n    maxActive: ${active}\n`;
-  const worker = (dynamic: string) => `${valid}dynamic:\n${dynamic}`;
-  const github = (dynamic: string) => `
-workload: ci-migrate
-environments: [staging]
-identity:
-  kind: github-oidc
-  repository: acme/repo
-  repositoryId: '123'
-  repositoryOwnerId: '456'
-  environment: migrations
-  jobWorkflowRefs: [acme/repo/.github/workflows/deploy.yml@refs/heads/main]
-  events: [push]
-secrets: []
-dynamic:
-${dynamic}`;
-
-  it('accepts replica-read on a worker binding', () => {
-    const index = loadPolicies({
-      'app-one.yaml': worker(grant('replica-read', 9000, 3600, 2)),
-    });
-    expect(index.get('production', 'app-one')?.dynamic).toEqual([
-      { grant: 'replica-read', maxTtlSeconds: 9000, defaultTtlSeconds: 3600, maxActive: 2 },
-    ]);
-    expect(index.snapshot('production').map(entry => entry.dynamic)).toEqual([
-      ['replica-read:9000:3600:2'],
-    ]);
-  });
-
-  it('knows no ci-migration grant', () => {
-    const sources: Record<string, string>[] = [
-      { 'app-one.yaml': worker(grant('ci-migration', 3600, 3600, 1)) },
-      { 'ci-migrate.yaml': github(grant('ci-migration', 3600, 3600, 1)) },
-    ];
-    for (const source of sources) {
-      expectThrow(source, 'does not match the policy schema');
-    }
-  });
-
-  it('holds replica-read to a worker binding', () => {
-    expectThrow(
-      { 'ci-migrate.yaml': github(grant('replica-read', 3600, 3600, 1)) },
-      'dynamic replica-read is only for a worker-binding policy'
-    );
-  });
-
-  it('keeps lifetimes and active leases within the grant ceilings', () => {
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 28_801, 3600, 2)) },
-      'dynamic replica-read: maxTtlSeconds is above 28800'
-    );
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 3600, 7200, 2)) },
-      'defaultTtlSeconds is above maxTtlSeconds'
-    );
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 3600, 3600, 5)) },
-      'dynamic replica-read: maxActive is above 4'
-    );
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 3600, 60, 1)) },
-      'does not match the policy schema'
-    );
-    expectThrow(
-      {
-        'app-one.yaml': worker(
-          `${grant('replica-read', 3600, 3600, 1)}${grant('replica-read', 7200, 3600, 1)}`
-        ),
-      },
-      'dynamic lists a grant twice'
-    );
-  });
-
-  it('lists added and removed lease grants, with their limits, in the policy.changed event', () => {
-    const before = loadPolicies({ 'app-one.yaml': worker(grant('replica-read', 3600, 3600, 1)) });
-    const after = loadPolicies({ 'app-one.yaml': worker(grant('replica-read', 9000, 3600, 2)) });
-    const event = policyChangedEvent({
-      environment: 'production',
-      policyHash: 'after',
-      previousPolicyHash: 'before',
-      previous: before.snapshot('production'),
-      current: after.snapshot('production'),
-      previousAliases: [],
-      currentAliases: [],
-    });
-    expect(event.data.attributes).toMatchObject({
-      addedDynamic: ['app-one:replica-read:9000:3600:2'],
-      removedDynamic: ['app-one:replica-read:3600:3600:1'],
-      dynamicTruncated: false,
-    });
-  });
-
-  it('writes no dynamic field for a policy without lease grants, so a reader from before leases parses the snapshot', () => {
-    const plain = loadPolicies({ 'app-one.yaml': valid });
-    expect(plain.snapshot('production')[0]).not.toHaveProperty('dynamic');
-    // The strict snapshot reader of the stacked base: the same schema without `dynamic`.
-    const baseReader = PolicySnapshotSchema.element.omit({ dynamic: true }).array();
-    expect(
-      baseReader.safeParse(JSON.parse(JSON.stringify(plain.snapshot('production')))).success
-    ).toBe(true);
-    const leasing = loadPolicies({ 'app-one.yaml': worker(grant('replica-read', 3600, 3600, 1)) });
-    expect(baseReader.safeParse(leasing.snapshot('production')).success).toBe(false);
-    // The reader fills the token-grant lists a policy without token grants leaves out.
-    expect(
-      PolicySnapshotSchema.parse(JSON.parse(JSON.stringify(plain.snapshot('production'))))
-    ).toEqual(plain.snapshot('production').map(entry => ({ audiences: [], scopes: [], ...entry })));
   });
 });
 

@@ -3,12 +3,7 @@ CREATE TABLE public.browser_acl_upgrade_control (marker int);
 GRANT SELECT (marker) ON TABLE public.browser_acl_upgrade_control TO PUBLIC;
 GRANT SELECT (binding_hash) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO PUBLIC;
 
-SELECT to_regrole('kilo_lease_replica_read') IS NOT NULL AS lease_exists,
-       to_regrole('uts_reader') IS NOT NULL AS uts_exists \gset
-\if :lease_exists
-GRANT SELECT ON TABLE public.browser_acl_upgrade_control TO kilo_lease_replica_read;
-GRANT SELECT ON TABLE public.web_browser_authorities, public.web_browser_continuations TO kilo_lease_replica_read;
-\endif
+SELECT to_regrole('uts_reader') IS NOT NULL AS uts_exists \gset
 \if :uts_exists
 GRANT UPDATE (marker) ON TABLE public.browser_acl_upgrade_control TO uts_reader;
 GRANT UPDATE (binding_hash) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO uts_reader;
@@ -22,7 +17,6 @@ BEGIN
   FOR probe IN
     SELECT r.oid, r.rolname, v.privilege, v.table_grant
     FROM (VALUES ('browser_acl_public_probe', 'SELECT', false),
-                 ('kilo_lease_replica_read', 'SELECT', true),
                  ('uts_reader', 'UPDATE', false)) AS v(role_name, privilege, table_grant)
     JOIN pg_roles r ON r.rolname = v.role_name
   LOOP

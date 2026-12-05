@@ -4,7 +4,6 @@ export * from './audit-relay';
 export * from './credential-issuance';
 export * from './token';
 export * from './scopes';
-export * from './lease';
 export * from './deploy-token';
 export * from './github-app-token';
 export * from './canary';

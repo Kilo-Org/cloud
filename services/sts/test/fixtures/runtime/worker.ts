@@ -23,7 +23,7 @@ import type { MintAuthority } from '../../../src/tokens/mint';
 import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
-export { BundleDO, DenialDO, DeployTokenDO, LeaseDO } from '../../../src/index';
+export { BundleDO, DenialDO, DeployTokenDO } from '../../../src/index';
 
 /** Calls into the key-set object and into the token signer shards' `getJwks`, in this runtime. */
 const keySetCalls = { keySetRead: 0, shardGetJwks: 0 };
@@ -200,13 +200,14 @@ export class RefresherDO extends StsRefresherDO {
 
 async function readBundle(env: ProbeEnv): Promise<Response> {
   const config = readConfig(env);
-  await getBundleStub(env, config, 'o11y').putBundle({
+  await getBundleStub(env, config, 'o11y').putBundleV2({
     workload: 'o11y',
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
     policyHash: await workloadPolicyHash('staging', 'o11y'),
     stale: false,
+    generation: 1,
   });
   // A caller that never disposes what it received, then keeps working past the broker's timer.
   const result = await env.BROKER.getBundle({});

@@ -1,7 +1,6 @@
 import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CLOUDFLARE_MINTING_TOKEN_SECRET, MINTING_FOLDER } from '../../src/constants';
-import { mintingLogin } from '../../src/dos/DeployTokenDO';
 import { getSignerStub } from '../../src/dos/stubs';
 import { readConfig, type Env } from '../../src/env';
 import { InfisicalClient } from '../../src/infisical/client';
@@ -123,39 +122,9 @@ describe('minting identity', () => {
     expect(payloads[1]).toMatchObject({ principal: 'minting' });
   });
 
-  it('switches the deploy-token read to the minting identity only when its mode is on', () => {
-    const enabled = readConfig(env);
-    expect(enabled.mintingIdentityMode).toBe('on');
-    expect(mintingLogin(enabled)).toEqual({ manager: enabled.minting, principal: 'minting' });
-  });
-
-  it('stages the minting login while the mode stays off, keeping the read on the refresher', () => {
-    const staged = readConfig({ ...env, MINTING_MANAGER_IDENTITY_MODE: 'off' });
-    // SignerDO prepares that login from the first deploy, before the read switches to it.
-    expect(staged.minting.login.subject).toBe('sts:staging:minting');
-    const chosen = mintingLogin(staged);
-    expect(chosen.principal).toBe('refresher');
-    expect(chosen.manager).toBe(staged.manager);
-    expect(chosen.manager.identityId).toBe('test-identity-id');
-  });
-
-  it('refuses mode on with an empty MINTING_MANAGER_IDENTITY_ID', () => {
-    expect(() =>
-      readConfig({
-        ...env,
-        MINTING_MANAGER_IDENTITY_ID: '',
-        MINTING_MANAGER_IDENTITY_MODE: 'on',
-      })
-    ).toThrow(/MINTING_MANAGER_IDENTITY_ID/);
-  });
-
-  it('falls back to the refresher login when MINTING_MANAGER_IDENTITY_ID is empty', () => {
-    const fallback = readConfig({
-      ...env,
-      MINTING_MANAGER_IDENTITY_ID: '',
-      MINTING_MANAGER_IDENTITY_MODE: 'off',
-    });
-    expect(fallback.minting).toEqual(fallback.manager);
-    expect(fallback.minting.login.subject).toBe('sts:staging:refresher');
+  it('refuses an empty MINTING_MANAGER_IDENTITY_ID', () => {
+    expect(() => readConfig({ ...env, MINTING_MANAGER_IDENTITY_ID: '' })).toThrow(
+      /MINTING_MANAGER_IDENTITY_ID/
+    );
   });
 });

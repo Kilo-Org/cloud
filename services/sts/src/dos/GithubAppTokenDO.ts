@@ -45,7 +45,6 @@ import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { GithubAppTokenGrantSchema, type GithubAppTokenGrant } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
-import { mintingLogin } from './DeployTokenDO';
 import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -147,9 +146,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:github-app-tokens`;
-    const minting = mintingLogin(config);
-    this.#manager = new InfisicalClient(minting.manager, () =>
-      signManagerAssertion(env, config, minting.principal)
+    this.#manager = new InfisicalClient(config.minting, () =>
+      signManagerAssertion(env, config, 'minting')
     );
     this.#github = new GithubAppTokens(
       config.githubAppRelayUrl ?? GITHUB_API_BASE,

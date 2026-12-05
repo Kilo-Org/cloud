@@ -739,6 +739,15 @@ export const STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP = {
 } as const;
 
 /**
+ * Runs the AWS setup actions for a BYOC AWS connection (`POST /internal/byoc/aws/setup`). Only the
+ * `web` workload may send it, from `apps/web/src/lib/cloud-agent-next/aws-setup-client.ts`.
+ */
+export const STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:byoc.aws-setup',
+} as const;
+
+/**
  * Closes a removed organization member's live Cloud Agent streams
  * (`POST /internal/streams/close`). Only the `web` workload may send it, from organization member
  * removal through `apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts`.
@@ -1086,6 +1095,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ.scope,
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
+      STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
       STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,

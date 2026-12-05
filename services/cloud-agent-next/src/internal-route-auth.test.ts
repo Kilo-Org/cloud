@@ -21,6 +21,7 @@ import {
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import type { Env } from './types.js';
 
 const SECRET = 'test-internal-secret';
 
@@ -55,6 +56,7 @@ type TestEnv = {
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  STS?: Env['STS'];
 };
 
 async function call(
@@ -90,8 +92,8 @@ describe('INTERNAL_ROUTES', () => {
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(9);
-    expect(new Set(labels).size).toBe(9);
+    expect(labels).toHaveLength(10);
+    expect(new Set(labels).size).toBe(10);
   });
 });
 
@@ -159,6 +161,28 @@ describe('requireInternalApi in production', () => {
       PRODUCTION
     );
     expect(response.status).toBe(400);
+  });
+
+  it('admits the shared secret only on the route whose Web sender still sends it', async () => {
+    const legacy = { 'x-internal-api-key': SECRET };
+    const env = {
+      ...PRODUCTION,
+      STS: {
+        getBundle: async () => ({
+          status: 'ok' as const,
+          workload: 'cloud-agent-next',
+          environment: 'production' as const,
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-12-04T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: SECRET, version: 1 } },
+          missing: [],
+        }),
+        mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
+      },
+    };
+    expect((await call('byocAwsSetup', legacy, env)).status).toBe(200);
+    expect((await call('streamsClose', legacy, env)).status).toBe(401);
   });
 
   it('advertises the route scopes without any selector', async () => {

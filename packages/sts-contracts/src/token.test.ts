@@ -14,6 +14,7 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -402,6 +403,7 @@ describe('STS scope registry', () => {
           'cloud-agent-next:byoc-runtime-identity.read',
           'cloud-agent-next:byoc-snapshot-build.start',
           'cloud-agent-next:byoc-snapshot-build.cleanup',
+          'cloud-agent-next:byoc.aws-setup',
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
           'cloud-agent-next:org-pending-interactions.forward',
@@ -677,6 +679,7 @@ describe('STS scope registry', () => {
       'cloud-agent-next',
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
     ],
+    ['cloud-agent-next:byoc.aws-setup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP],
     ['cloud-agent-next:streams.close', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE],
     [
       'cloud-agent-next:widget-approval-key.read',

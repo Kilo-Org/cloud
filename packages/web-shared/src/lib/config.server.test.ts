@@ -2,6 +2,7 @@ import { describe, it, expect, jest } from '@jest/globals';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
 import type * as ConfigServer from './config.server';
 import {
+  isAdminStepUpEnabled,
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
   resolveProductionDefaultedUrl,
@@ -302,5 +303,45 @@ describe('production-pinned sender switches', () => {
         for (const name of pinned) expect(config[name]).toBe('legacy');
       }
     );
+  });
+});
+
+describe('isAdminStepUpEnabled', () => {
+  function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ADMIN_STEP_UP_ENABLED: undefined,
+      ...overrides,
+    });
+    try {
+      use();
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('always enforces step-up in the confirmed production deployment', () => {
+    for (const value of [undefined, '', 'false', 'TRUE', 'nonsense']) {
+      withEnv({ ...production, ADMIN_STEP_UP_ENABLED: value }, () => {
+        expect(isAdminStepUpEnabled()).toBe(true);
+      });
+    }
+  });
+
+  it('keeps the opt-in switch outside the confirmed production deployment', () => {
+    withEnv({}, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ VERCEL_ENV: 'preview' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ ADMIN_STEP_UP_ENABLED: 'true' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+    withEnv({ ADMIN_STEP_UP_ENABLED: 'TRUE' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
   });
 });

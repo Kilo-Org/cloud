@@ -31,8 +31,11 @@ import { userRouter } from '@/routers/user-router';
  * - `organizations.withMembers`, `seats`,
  *   `subscription.getLatestSeatPurchaseStatus`: the SSO and data-collection
  *   cards, which load the organization row and its trial/read-only status.
- * - `organizations.sso.*` and `organizations.settings.updateDataCollection`:
- *   the SSO and data-collection cards' own reads and writes.
+ * - `organizations.sso.getConfig` and
+ *   `organizations.settings.updateDataCollection`: the SSO and
+ *   data-collection cards' own read and write. The card's
+ *   `generateAdminPortalLink` action is a web-only admin procedure and is not
+ *   mounted: the shell credential must not carry an admin action.
  * - `githubApps.*`, `gitlab.*`, `slack.*`, `linear.*`, `discord.*`: the
  *   provider detail pages' installation reads and connection actions. The
  *   organization-only GitHub procedures are absent because the shell suppresses
@@ -65,7 +68,6 @@ export const appShellProceduresRouter = createTRPCRouter({
     },
     sso: {
       getConfig: organizationsRouter.sso.getConfig,
-      generateAdminPortalLink: organizationsRouter.sso.generateAdminPortalLink,
     },
     settings: {
       updateDataCollection: organizationsRouter.settings.updateDataCollection,

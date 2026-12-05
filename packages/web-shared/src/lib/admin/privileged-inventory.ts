@@ -1085,16 +1085,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         guard: 'requireOrganizationStaffAuthority',
       },
       {
-        // Owner authority for staff below owner: the awaited owner-role check
-        // admits them only through the organization's staff admission.
-        snippet:
-          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner'],actorRoles))==='owner')",
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-        through: {
-          call: 'ensureOrganizationAccess',
-          file: 'packages/web-shared/src/routers/organizations/utils.ts',
-        },
+        // Owner authority for staff below owner: the owner-role admission keeps
+        // its own kind, so only a real membership is an ordinary owner.
+        snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
+        use: 'prefilter',
       },
     ],
   },

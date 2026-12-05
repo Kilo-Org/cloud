@@ -381,6 +381,95 @@ describe('organizations members trpc router', () => {
       });
     });
 
+    it('records owner-authority invite actions by a Kilo admin who only holds the admin role', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const organization = await createOrganizationWithSeats(
+        'Owner Invite Authority Org',
+        owner.id
+      );
+      const kiloAdmin = await insertTestUser({
+        is_admin: true,
+        google_user_email: `kilo-admin-invites-${crypto.randomUUID()}@admin.example.com`,
+      });
+      await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
+      const ownerCaller = await createSessionCallerForUser(owner.id);
+      const caller = await createSessionCallerForUser(kiloAdmin.id);
+
+      const revoked = await ownerCaller.organizations.members.invite({
+        organizationId: organization.id,
+        email: `owner-invite-${crypto.randomUUID()}@example.com`,
+        role: 'owner',
+      });
+      await caller.organizations.members.deleteInvite({
+        organizationId: organization.id,
+        inviteId: revoked.invitationId,
+      });
+
+      const resent = await ownerCaller.organizations.members.invite({
+        organizationId: organization.id,
+        email: `owner-resend-${crypto.randomUUID()}@example.com`,
+        role: 'owner',
+      });
+      await caller.organizations.members.resendInvite({
+        organizationId: organization.id,
+        inviteId: resent.invitationId,
+      });
+
+      const audits = await elevatedAudits(kiloAdmin.id, organization.id);
+      expect(audits).toHaveLength(2);
+      expect(audits.map(audit => audit.action)).toEqual([
+        'organization.owner_authority.elevate',
+        'organization.owner_authority.elevate',
+      ]);
+      expect(audits.map(audit => audit.target_id)).toEqual([organization.id, organization.id]);
+    });
+
+    it('records nothing when a real owner acts on an owner invitation', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const organization = await createOrganizationWithSeats('Real Owner Invite Org', owner.id);
+      const caller = await createSessionCallerForUser(owner.id);
+
+      const invite = await caller.organizations.members.invite({
+        organizationId: organization.id,
+        email: `owner-self-invite-${crypto.randomUUID()}@example.com`,
+        role: 'owner',
+      });
+      await caller.organizations.members.deleteInvite({
+        organizationId: organization.id,
+        inviteId: invite.invitationId,
+      });
+
+      expect(await elevatedAudits(owner.id, organization.id)).toHaveLength(0);
+    });
+
+    it('records one row for a non-member Kilo admin acting on an owner invitation', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const organization = await createOrganizationWithSeats('Nonmember Invite Org', owner.id);
+      const ownerCaller = await createSessionCallerForUser(owner.id);
+      const invite = await ownerCaller.organizations.members.invite({
+        organizationId: organization.id,
+        email: `owner-invite-nonmember-${crypto.randomUUID()}@example.com`,
+        role: 'owner',
+      });
+      const platformAdmin = await insertTestUser({
+        is_admin: true,
+        google_user_email: `kilo-admin-nonmember-${crypto.randomUUID()}@admin.example.com`,
+      });
+      const caller = await createSessionCallerForUser(platformAdmin.id);
+
+      await caller.organizations.members.deleteInvite({
+        organizationId: organization.id,
+        inviteId: invite.invitationId,
+      });
+
+      const audits = await elevatedAudits(platformAdmin.id, organization.id);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toMatchObject({
+        action: 'organization.owner_authority.elevate',
+        metadata: { procedure: 'members.deleteInvite', inviteRole: 'owner' },
+      });
+    });
+
     it('refuses owner authority to a Kilo admin holding the admin role when support access is on', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const organization = await createOrganizationWithSeats('Owner Authority On Org', owner.id);

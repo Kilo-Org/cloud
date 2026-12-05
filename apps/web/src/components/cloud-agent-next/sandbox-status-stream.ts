@@ -5,6 +5,9 @@ import {
 import { createWebSocketManager } from '@/lib/cloud-agent/websocket-manager';
 import { isTerminalStreamTicketFailure } from '@/lib/cloud-agent/stream-ticket-client';
 
+/** Why the subscription has no current evidence: a missing stream, or a refused ticket. */
+export type SandboxStatusDisconnectReason = 'transient' | 'refused';
+
 export function subscribeSandboxStatus({
   baseUrl,
   sessionId,
@@ -16,7 +19,7 @@ export function subscribeSandboxStatus({
   sessionId: string;
   getTicket: () => Promise<{ ticket: string; expiresAt: number }>;
   onSnapshot: (snapshot: SandboxStatusSnapshot) => void;
-  onDisconnected: () => void;
+  onDisconnected: (reason: SandboxStatusDisconnectReason) => void;
 }) {
   let disposed = false;
   let manager: ReturnType<typeof createWebSocketManager> | undefined;
@@ -35,10 +38,10 @@ export function subscribeSandboxStatus({
           ticketExpiresAt: ticket.expiresAt,
           onRefreshTicket: getTicket,
           onStateChange: state => {
-            if (!disposed && state.status !== 'connected') onDisconnected();
+            if (!disposed && state.status !== 'connected') onDisconnected('transient');
           },
           onError: () => {
-            if (!disposed) onDisconnected();
+            if (!disposed) onDisconnected('transient');
           },
           onEvent: event => {
             if (
@@ -49,7 +52,7 @@ export function subscribeSandboxStatus({
               return;
             const snapshot = baseGetSandboxStatusNextOutputSchema.safeParse(event.data);
             if (!snapshot.success) {
-              onDisconnected();
+              onDisconnected('transient');
               return;
             }
             onSnapshot(snapshot.data);
@@ -59,11 +62,12 @@ export function subscribeSandboxStatus({
       })
       .catch(error => {
         if (disposed) return;
-        onDisconnected();
         // A refusal (no session, no access, a rejected body) answers the same
         // request the same way, so retrying only repeats it. The next focus or
         // visibility change starts a fresh subscription with a fresh cookie.
-        if (isTerminalStreamTicketFailure(error)) return;
+        const refused = isTerminalStreamTicketFailure(error);
+        onDisconnected(refused ? 'refused' : 'transient');
+        if (refused) return;
         retryTimer = setTimeout(connect, retryDelayMs);
         retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
       });

@@ -142,11 +142,29 @@ describe('sandbox status subscription', () => {
     const dispose = subscribe();
     await Promise.resolve();
     await Promise.resolve();
-    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(onDisconnected).toHaveBeenCalledWith('refused');
     await jest.advanceTimersByTimeAsync(120_000);
     expect(getTicket).toHaveBeenCalledTimes(1);
     expect(createManager).not.toHaveBeenCalled();
     dispose();
+  });
+
+  it('connects a fresh observation after a refusal', async () => {
+    getTicket.mockRejectedValueOnce(new StreamTicketError(401, 'Unauthorized'));
+    const stopFirst = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDisconnected).toHaveBeenCalledWith('refused');
+    stopFirst();
+
+    getTicket.mockResolvedValue({ ticket: 'fresh-ticket', expiresAt: 100 });
+    const stopSecond = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(config.ticket).toBe('fresh-ticket');
+    expect(connect).toHaveBeenCalledTimes(1);
+    stopSecond();
   });
 
   it('retries failed ticket acquisition with capped backoff and connects after recovery', async () => {

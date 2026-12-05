@@ -26,9 +26,11 @@ import { subscribeSandboxStatus } from './sandbox-status-stream';
 import { cn } from '@/lib/utils';
 import {
   sandboxObservationKey,
+  sandboxObservationState,
   sandboxStatusPresentation,
   type SandboxObservation,
   type SandboxStatusPresentation,
+  type SandboxStreamState,
 } from './sandbox-status';
 import { formatSnapshotTime } from './snapshot-display';
 import { SandboxComputeRate } from './SandboxComputeRate';
@@ -165,7 +167,7 @@ export function SandboxStatusIndicator({
   // Read when a subscription starts: a chat switch in the same sandbox keeps it.
   const cloudAgentSessionIdRef = useRef(cloudAgentSessionId);
   cloudAgentSessionIdRef.current = cloudAgentSessionId;
-  const [streamHealthy, setStreamHealthy] = useState(false);
+  const [streamState, setStreamState] = useState<SandboxStreamState>('idle');
   const [observation, setObservation] = useState({
     enabled: false,
     initialized: false,
@@ -244,7 +246,7 @@ export function SandboxStatusIndicator({
   });
 
   useEffect(() => {
-    setStreamHealthy(false);
+    setStreamState('idle');
     if (!observation.enabled) return;
     const controller = new AbortController();
     const cloudAgentSessionId = cloudAgentSessionIdRef.current;
@@ -267,7 +269,7 @@ export function SandboxStatusIndicator({
       baseUrl: CLOUD_AGENT_NEXT_WS_URL,
       sessionId: cloudAgentSessionId,
       getTicket,
-      onDisconnected: () => setStreamHealthy(false),
+      onDisconnected: reason => setStreamState(reason),
       onSnapshot: snapshot => {
         const receivedAt = Date.now();
         queryClient.setQueryData(key, {
@@ -275,7 +277,7 @@ export function SandboxStatusIndicator({
           requestedAt: receivedAt,
           receivedAt,
         });
-        setStreamHealthy(true);
+        setStreamState('live');
       },
     });
     return () => {
@@ -287,16 +289,13 @@ export function SandboxStatusIndicator({
   const now = Math.max(clock, Date.now());
   const view = sandboxStatusPresentation({
     data: query.data?.snapshot,
-    observation: !observation.initialized
-      ? 'checking'
-      : !observation.enabled
-        ? 'paused'
-        : !streamHealthy
-          ? query.data
-            ? 'unavailable'
-            : 'checking'
-          : 'observing',
-    live: streamHealthy && observation.enabled,
+    observation: sandboxObservationState({
+      initialized: observation.initialized,
+      enabled: observation.enabled,
+      stream: streamState,
+      hasData: query.data !== undefined,
+    }),
+    live: streamState === 'live' && observation.enabled,
     requestedAt: query.data?.requestedAt ?? 0,
     receivedAt: query.data?.receivedAt ?? 0,
     freshAfter: observation.freshAfter,

@@ -100,9 +100,10 @@ describe('sign-in page policy', () => {
       "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com;"
     );
     const html = await response.text();
-    // `defer` alone: the page script runs first and sizes the widget before Cloudflare renders it.
+    // `defer` alone: the page script runs first, and its `onload` callback renders the widget
+    // itself, at the width of the card.
     expect(html).toContain(
-      `<script src="${SIGNIN_SCRIPT_URL}" defer></script>\n<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" defer></script>`
+      `<script src="${SIGNIN_SCRIPT_URL}" defer></script>\n<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=utsTurnstileReady" defer></script>`
     );
     expect(html).toContain(
       '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark" data-size="flexible" data-appearance="interaction-only"></div>'

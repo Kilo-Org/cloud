@@ -63,7 +63,7 @@ function storeRecording(withCode = true) {
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
-    hasSsoConnection: unexpected,
+    ssoDispatchOf: unexpected,
     readFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,
@@ -255,7 +255,7 @@ describe('email start with Turnstile and Mailgun', () => {
       fetcher,
       {
         ...store,
-        hasSsoConnection: async domain => domain === 'corp.example',
+        ssoDispatchOf: async domain => (domain === 'corp.example' ? 'sso' : 'none'),
         startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
       },
       { ...MAIL_ENV, SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }

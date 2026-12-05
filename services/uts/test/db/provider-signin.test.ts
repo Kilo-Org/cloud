@@ -478,11 +478,11 @@ describe('WorkOS SSO', () => {
     await ssoFlow();
   });
 
-  it('tells the address dispatch which domains have one active connection', async () => {
-    // The sign-in page's one address field starts SSO for these, whatever the org's policy.
-    expect(await store.hasSsoConnection(domain)).toBe(true);
-    expect(await store.hasSsoConnection(optionalDomain)).toBe(true);
-    expect(await store.hasSsoConnection('unverified.example.org')).toBe(false);
+  it('tells the address dispatch how each domain takes SSO', async () => {
+    // A required org starts SSO for its addresses; an optional org offers the choice instead.
+    expect(await store.ssoDispatchOf(domain)).toBe('sso');
+    expect(await store.ssoDispatchOf(optionalDomain)).toBe('optional');
+    expect(await store.ssoDispatchOf('unverified.example.org')).toBe('none');
     const pendingOrg = randomUUID();
     const pendingDomain = `${randomBytes(4).toString('hex')}.example.org`;
     await owner.query(
@@ -493,7 +493,7 @@ describe('WorkOS SSO', () => {
       `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash) VALUES ($1, $2, 'pending', $3)`,
       [pendingOrg, pendingDomain, randomBytes(32)]
     );
-    expect(await store.hasSsoConnection(pendingDomain)).toBe(false);
+    expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
   it('does not enroll a WorkOS method when its organization is held after flow start', async () => {

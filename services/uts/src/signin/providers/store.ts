@@ -10,7 +10,7 @@ import {
   verifyEmailCode,
 } from '../email/store';
 import type { NetworkContext } from '../store';
-import { completeFlow, readFlow, ssoConnectionOf, startFlow } from './flow-store';
+import { completeFlow, readFlow, ssoDispatchOf, startFlow } from './flow-store';
 
 /** Persistence for provider callbacks and email sign-in. */
 
@@ -177,10 +177,18 @@ export type EmailLinkResult =
  */
 export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: string } | null;
 
+/**
+ * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
+ * single active connection (the email sign-in runs), `optional` has one whose org enforces SSO
+ * only optionally (the form offers the choice, src/signin/pages.ts), and `sso` has one that starts
+ * SSO at once, as every active connection did before the choice existed.
+ */
+export type SsoDispatch = 'none' | 'optional' | 'sso';
+
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
-  /** Whether `domain` has the one active SSO connection an SSO start needs. Reads only. */
-  hasSsoConnection(domain: string): Promise<boolean>;
+  /** How `domain` takes SSO on the sign-in page's one address form. Reads only. */
+  ssoDispatchOf(domain: string): Promise<SsoDispatch>;
   readFlow(
     stateHash: Uint8Array,
     binderHash: Uint8Array,
@@ -219,8 +227,7 @@ export function providerSignInAccess(
 export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
   return {
     startFlow: input => store.transaction(tx => startFlow(tx, input)),
-    hasSsoConnection: domain =>
-      store.drizzle(async db => (await ssoConnectionOf(db, domain)) !== undefined),
+    ssoDispatchOf: domain => store.drizzle(db => ssoDispatchOf(db, domain)),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),

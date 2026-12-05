@@ -82,7 +82,7 @@ function methodsWith(
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
     // Not recorded: every email start asks it while SSO is on; a test that checks it passes one.
-    hasSsoConnection: implementation.hasSsoConnection ?? (async () => false),
+    ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
     readFlow:
       implementation.readFlow ??
       (async () => {
@@ -696,9 +696,9 @@ describe('one address field', () => {
     const looked: string[] = [];
     const { methods, calls } = methodsWith(
       {
-        hasSsoConnection: async domain => {
+        ssoDispatchOf: async domain => {
           looked.push(domain);
-          return true;
+          return 'sso';
         },
         startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
         startEmail: stored,
@@ -727,10 +727,48 @@ describe('one address field', () => {
     expect(mail).toEqual([]);
   });
 
+  it('offers the choice for an optional SSO domain, keeping the email beside the organization', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        ssoDispatchOf: async () => 'optional',
+        startFlow: async () => {
+          throw new Error('unexpected SSO start');
+        },
+        startEmail: stored,
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@corp.example', '203.0.113.6', { device_code: 'bcdf ghjk' }),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    const html = (await response?.text()) ?? '';
+    const sso =
+      /<form method="post" action="\/signin\/sso\/start" id="sso-choice-form">[\s\S]*?<\/form>/.exec(
+        html
+      )?.[0] ?? '';
+    expect(sso).toContain('<input type="hidden" name="email" value="person@corp.example">');
+    expect(sso).toContain('<input type="hidden" name="return_to" value="/signin/done">');
+    const email =
+      /<form method="post" action="\/signin\/email\/start" id="email-choice-form">[\s\S]*?<\/form>/.exec(
+        html
+      )?.[0] ?? '';
+    expect(email).toContain('<input type="hidden" name="route" value="email">');
+    expect(email).toContain('<input type="hidden" name="email" value="person@corp.example">');
+    expect(email).toContain('<input type="hidden" name="device_code" value="bcdf ghjk">');
+    // The choice starts nothing and sends nothing: its own forms post to the two routes.
+    expect(setCookies(response ?? new Response())).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(mail).toEqual([]);
+  });
+
   it('sends the email code for an address without an SSO connection', async () => {
     const mail: SignInEmail[] = [];
     const { methods, calls } = methodsWith(
-      { hasSsoConnection: async () => false, startEmail: stored },
+      { ssoDispatchOf: async () => 'none', startEmail: stored },
       mail
     );
     const response = await handleEmailRequest(
@@ -748,7 +786,7 @@ describe('one address field', () => {
     const mail: SignInEmail[] = [];
     const { methods, calls } = methodsWith(
       {
-        hasSsoConnection: async () => {
+        ssoDispatchOf: async () => {
           throw storeFailure('retryable');
         },
         startEmail: stored,
@@ -773,7 +811,7 @@ describe('one address field', () => {
     const mail: SignInEmail[] = [];
     const { methods } = methodsWith(
       {
-        hasSsoConnection: async () => false,
+        ssoDispatchOf: async () => 'none',
         startEmail: async () => ({ outcome: 'sso_required' }),
       },
       mail
@@ -790,7 +828,7 @@ describe('one address field', () => {
 
   it('asks for an address when the field is empty, before any lookup', async () => {
     const { methods, calls } = methodsWith({
-      hasSsoConnection: async () => {
+      ssoDispatchOf: async () => {
         throw new Error('unexpected lookup');
       },
     });
@@ -807,9 +845,9 @@ describe('one address field', () => {
   it('counts an SSO start once, in the SSO window, before the lookup', async () => {
     let lookups = 0;
     const { methods, calls } = methodsWith({
-      hasSsoConnection: async () => {
+      ssoDispatchOf: async () => {
         lookups += 1;
-        return true;
+        return 'sso';
       },
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
     });
@@ -838,9 +876,9 @@ describe('one address field', () => {
     let lookups = 0;
     const { methods, calls } = methodsWith(
       {
-        hasSsoConnection: async () => {
+        ssoDispatchOf: async () => {
           lookups += 1;
-          return false;
+          return 'none';
         },
         startEmail: stored,
       },
@@ -870,7 +908,7 @@ describe('one address field', () => {
       throw new Error('unexpected lookup');
     };
     const { methods, calls } = methodsWith(
-      { hasSsoConnection: unexpectedLookup, startEmail: stored },
+      { ssoDispatchOf: unexpectedLookup, startEmail: stored },
       mail
     );
     const response = await handleEmailRequest(
@@ -884,7 +922,7 @@ describe('one address field', () => {
     expect(mail.map(message => message.to)).toEqual(['person@corp.example']);
 
     const required = methodsWith({
-      hasSsoConnection: unexpectedLookup,
+      ssoDispatchOf: unexpectedLookup,
       startEmail: async () => ({ outcome: 'sso_required' }),
     });
     const refused = await handleEmailRequest(
@@ -1321,6 +1359,95 @@ describe('email routes', () => {
     );
     expect(page.headers.get('Set-Cookie')).toBe(
       `${cookiePair(continuation).split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+  });
+
+  it('keeps the tab device code through the error page’s email recovery form, into another browser', async () => {
+    // A provider callback refused with `email_in_use` shows the recovery form; on a device-page
+    // sign-in its page script fills the tab's code into the form, so the emailed link carries it.
+    const recovery = lazyImportRefusal(
+      config,
+      'email_in_use',
+      '/device',
+      'person@example.com',
+      true
+    );
+    const html = await recovery.text();
+    const form =
+      /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(
+        html
+      )?.[0] ?? '';
+    expect(form).toContain('<input type="hidden" name="return_to" value="/device">');
+    expect(form).toContain('<input type="hidden" name="route" value="email">');
+    expect(form).toContain(
+      '<input type="hidden" id="email-device-code" name="device_code" value="">'
+    );
+
+    const row: { returnTo: string | null } = { returnTo: null };
+    const mail: SignInEmail[] = [];
+    const { methods } = methodsWith(
+      {
+        startEmail: async input => {
+          row.returnTo = input.returnTo;
+          return { outcome: 'stored', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+        },
+        completeEmailLink: async input =>
+          row.returnTo === null
+            ? { outcome: 'invalid_link' }
+            : input.otherBrowser
+              ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
+              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+      },
+      mail
+    );
+    // The script filled the field from the tab; the form posts the code in the body.
+    await handleEmailRequest(
+      post(
+        '/signin/email/start',
+        new URLSearchParams({
+          return_to: '/device',
+          route: 'email',
+          email: 'person@example.com',
+          device_code: 'BCDF-GHJK',
+        }).toString(),
+        ISSUER,
+        '192.0.2.11'
+      ),
+      '/signin/email/start',
+      methods
+    );
+    expect(row.returnTo).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(row.returnTo).not.toContain('BCDFGHJK');
+
+    // Another browser opens the link and confirms the other-browser warning.
+    const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
+    const confirmed = await handleEmailRequest(
+      post(
+        '/signin/email/link',
+        new URLSearchParams({ step: 'confirm', token, other_browser: 'confirmed' }).toString()
+      ),
+      '/signin/email/link',
+      methods
+    );
+    expect(confirmed?.status).toBe(303);
+    const cookies = setCookies(confirmed ?? new Response());
+    expect(cookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    const device = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: 'a',
+        authTime: new Date(),
+        amr: ['passkey'],
+      }),
+    });
+    const page = await handleDevicePage(
+      new Request(`${ISSUER}${confirmed?.headers.get('Location') ?? ''}`, {
+        headers: { Cookie: cookies.map(cookiePair).join('; ') },
+      }),
+      deviceDeps(device.deps)
+    );
+    expect(await page.text()).toContain(
+      '<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>'
     );
   });
 

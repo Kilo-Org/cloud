@@ -160,7 +160,7 @@ describe('anonymous sign-in write limit', () => {
   it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {
     const start = 5_500_000;
     const office = '198.51.11.11';
-    // The page's passkey autofill asks for one challenge on every sign-in page view.
+    // The passkey button's challenges never use up an email or provider start.
     for (let view = 0; view < 60; view++) {
       expect(
         anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + view)
@@ -171,5 +171,24 @@ describe('anonymous sign-in write limit', () => {
       expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + write)).toBeNull();
     }
     expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + 100)).toBe(60);
+  });
+
+  it('caps the passkey autofill at 30 a minute, leaving the button its 60', () => {
+    const start = 5_600_000;
+    const office = '198.51.12.12';
+    // 60 ordinary page loads ask for a conditional challenge; only 30 pass, the rest say
+    // nothing, as a dismissed autofill does, and the anonymous writes stay bounded.
+    const views = Array.from({ length: 60 }, (_, view) =>
+      anonymousWriteRetryAfter(office, 'passkey_autofill_challenge', start + view)
+    );
+    expect(views.filter(after => after === null)).toHaveLength(30);
+    expect(anonymousWriteRetryAfter(office, 'passkey_autofill_challenge', start + 40_000)).toBe(20);
+    // Every button press after those 60 page loads still gets its challenge.
+    for (let press = 0; press < 60; press++) {
+      expect(
+        anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + press)
+      ).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
   });
 });

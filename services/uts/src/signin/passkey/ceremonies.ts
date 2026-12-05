@@ -87,9 +87,16 @@ const PasskeyNameSchema = z
   .trim()
   .regex(/^[^\p{Cc}\p{Cf}]{1,100}$/u);
 
-const OptionsRequestSchema = z.strictObject({
-  ceremony: z.enum(['sign_in', 'registration', 'step_up']),
-});
+/**
+ * The options request: `autofill` marks the passkey page's conditional request, which asks for a
+ * challenge on every sign-in page view and so counts in a smaller window than the passkey button
+ * (src/signin/limits.ts). Only the sign-in ceremony has one.
+ */
+const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
+  z.strictObject({ ceremony: z.literal('sign_in'), autofill: z.boolean().optional() }),
+  z.strictObject({ ceremony: z.literal('registration') }),
+  z.strictObject({ ceremony: z.literal('step_up') }),
+]);
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
@@ -177,7 +184,11 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
   if (ceremony === 'sign_in') {
     const address = requestNetwork(request).clientIp;
-    const limited = anonymousWriteRefusal(address, 'passkey_sign_in_challenge');
+    const autofill = 'autofill' in body && body.autofill === true;
+    const limited = anonymousWriteRefusal(
+      address,
+      autofill ? 'passkey_autofill_challenge' : 'passkey_sign_in_challenge'
+    );
     if (limited !== null) return limited;
   }
   const challenge = await newChallenge();

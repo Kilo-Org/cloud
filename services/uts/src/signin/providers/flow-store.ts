@@ -4,6 +4,7 @@ import {
   accounts,
   browserSessions,
   gatePasses,
+  orgSsoPolicies,
   signInFlows,
   signInMethods,
   ssoConnections,
@@ -23,6 +24,7 @@ import { writeSignInAudit } from '../store-effects';
 import type {
   CompleteFlowInput,
   CompleteFlowResult,
+  SsoDispatch,
   StartFlowInput,
   StartFlowResult,
 } from './store';
@@ -58,6 +60,26 @@ export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
     .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
     .limit(2);
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
+ * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): the same
+ * single active connection, with the org's enforcement. Only an org that enforces SSO optionally
+ * lets the form offer the email beside it; every other connection starts SSO at once.
+ */
+export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispatch> {
+  const matches = await db
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(ssoDomains)
+    .innerJoin(
+      ssoConnections,
+      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+    )
+    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
+    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
+    .limit(2);
+  if (matches.length !== 1) return 'none';
+  return matches[0].enforcement === 'optional' ? 'optional' : 'sso';
 }
 
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {

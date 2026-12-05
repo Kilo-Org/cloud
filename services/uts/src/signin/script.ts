@@ -144,15 +144,37 @@ const SCRIPT = `'use strict';
     },
   });
 
+  // One passkey sign-in ceremony at a time. The passkey tile and the page's autofill both start
+  // one; from the moment a credential is picked, its ceremony owns the sign-in, the tile is
+  // disabled, and no second ceremony may post a verification beside it. An autofill request that
+  // aborts before a pick never claims, so its abort cannot release a claim the tile holds.
+  let signInOwner = null;
+  const passkeyTile = document.getElementById('passkey-sign-in');
+  const claimSignIn = owner => {
+    if (signInOwner !== null) return signInOwner === owner;
+    signInOwner = owner;
+    if (passkeyTile) passkeyTile.disabled = true;
+    return true;
+  };
+  const releaseSignIn = owner => {
+    if (signInOwner !== owner) return;
+    signInOwner = null;
+    if (passkeyTile) passkeyTile.disabled = false;
+  };
+
   // \`request\` adds to the get call: the passkey autofill passes \`mediation\` and its \`signal\`.
   // An aborted signal stops the ceremony before each step, so no get starts after the abort.
-  const assertion = async (ceremony, request = {}) => {
+  // \`owner\` is the ceremony that claims the sign-in once a credential is picked (above).
+  const assertion = async (ceremony, request = {}, owner = null) => {
     const stopIfAborted = () => {
       if (request.signal && request.signal.aborted) throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
     };
     await requireSupport();
     stopIfAborted();
-    const options = await post(OPTIONS, { ceremony });
+    const options = await post(OPTIONS, {
+      ceremony,
+      ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+    });
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
     const publicKey = options.data.options;
@@ -164,6 +186,10 @@ const SCRIPT = `'use strict';
         allowCredentials: (publicKey.allowCredentials || []).map(item => ({ ...item, id: toBytes(item.id) })),
       },
     }));
+    // The user picked a passkey: claim the sign-in before its verification goes out.
+    if (ceremony === 'sign_in' && owner !== null && !claimSignIn(owner)) {
+      throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
+    }
     const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
     // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
     // the page reports.
@@ -280,7 +306,7 @@ const SCRIPT = `'use strict';
     startAutofill();
   };
   const startAutofill = async () => {
-    if (PAGE !== 'sign-in' || !autofillField || autofill !== null) return;
+    if (PAGE !== 'sign-in' || !autofillField || autofill !== null || signInOwner !== null) return;
     const controller = new AbortController();
     autofill = controller;
     armedAt = Date.now();
@@ -290,10 +316,12 @@ const SCRIPT = `'use strict';
       const offered = await PublicKeyCredential.isConditionalMediationAvailable().catch(() => false);
       if (!offered || controller.signal.aborted) return;
       if (refresher === null) refresher = setInterval(refreshAutofill, AUTOFILL_CHECK_MS);
-      await assertion('sign_in', { mediation: 'conditional', signal: controller.signal });
+      await assertion('sign_in', { mediation: 'conditional', signal: controller.signal }, controller);
       status('Signed in.');
       window.location.reload();
     } catch (error) {
+      // A pick owns the sign-in until its verification settles; a failure hands the tile back.
+      releaseSignIn(controller);
       // The request runs at page load, before the user asks for anything: an abort, a list the
       // user dismissed, a browser or authenticator that cannot serve it, or a refused challenge
       // says nothing, and the passkey tile still works. Only a passkey the user picked and the
@@ -306,18 +334,28 @@ const SCRIPT = `'use strict';
     }
   };
   onRestore(() => {
+    if (signInOwner !== null) releaseSignIn(signInOwner);
     endAutofill();
     startAutofill();
   });
   if (PAGE === 'sign-in' && autofillField) autofillField.addEventListener('focus', refreshAutofill);
   startAutofill();
 
+  const TILE = 'passkey-tile';
   on('passkey-sign-in', async () => {
-    endAutofill();
-    status('Waiting for your passkey.');
-    await assertion('sign_in');
-    status('Signed in.');
-    window.location.reload();
+    // The tile waits while a ceremony owns the sign-in (it is disabled then); this guard blocks a
+    // press that still reaches the listener from starting a second verification.
+    if (!claimSignIn(TILE)) return;
+    try {
+      endAutofill();
+      status('Waiting for your passkey.');
+      await assertion('sign_in', {}, TILE);
+      status('Signed in.');
+      window.location.reload();
+    } catch (error) {
+      releaseSignIn(TILE);
+      throw error;
+    }
   });
   on('passkey-register', async () => {
     const name = document.getElementById('passkey-name').value;
@@ -608,11 +646,48 @@ const SCRIPT = `'use strict';
       lock();
     });
   };
-  // Turnstile's \`flexible\` widget needs 300px; a narrower form gets the \`compact\` one. This
-  // script runs before Cloudflare's, which renders the widgets as it loads.
-  for (const box of document.querySelectorAll('.cf-turnstile')) {
-    if (box.getBoundingClientRect().width < 300) box.setAttribute('data-size', 'compact');
-  }
+  // Turnstile's \`flexible\` widget needs 300px; a narrower card gets the \`compact\` one. The page
+  // loads Cloudflare's API with \`?render=explicit&onload=utsTurnstileReady\`, so this script
+  // renders the widgets itself: it runs before the API, it sets the size of the card it is in, and
+  // it follows the card's width. A window or phone crossing 300px removes the widget and renders
+  // it again at the new size, so it never overflows the card; a submit that waits for a token
+  // polls the form, so a replaced widget cannot strand it.
+  const TURNSTILE_MIN_FLEXIBLE = 300;
+  const turnstileSize = box =>
+    box.getBoundingClientRect().width < TURNSTILE_MIN_FLEXIBLE ? 'compact' : 'flexible';
+  const turnstileWidgets = new Map();
+  const renderTurnstile = box => {
+    const size = turnstileSize(box);
+    box.setAttribute('data-size', size);
+    const id = window.turnstile.render('#' + box.id, {
+      sitekey: box.dataset.sitekey,
+      action: box.dataset.action,
+      'response-field-name': box.dataset.responseFieldName,
+      theme: box.dataset.theme,
+      size,
+      ...(box.dataset.appearance === undefined ? {} : { appearance: box.dataset.appearance }),
+    });
+    turnstileWidgets.set(box, { id, size });
+  };
+  const followTurnstile = box => {
+    const check = () => {
+      const held = turnstileWidgets.get(box);
+      if (held === undefined || turnstileSize(box) === held.size) return;
+      window.turnstile.remove(held.id);
+      renderTurnstile(box);
+    };
+    if (typeof ResizeObserver === 'function') new ResizeObserver(check).observe(box);
+    else window.addEventListener('resize', check);
+  };
+  window.utsTurnstileReady = () => {
+    let index = 0;
+    for (const box of document.querySelectorAll('.cf-turnstile')) {
+      index += 1;
+      if (!box.id) box.id = 'uts-turnstile-' + index;
+      renderTurnstile(box);
+      followTurnstile(box);
+    }
+  };
   const consentForm = document.getElementById('consent-form');
   for (const form of document.querySelectorAll('form')) {
     if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;

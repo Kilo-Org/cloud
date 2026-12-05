@@ -10,15 +10,23 @@ import { anonymousWriter } from './network';
  * minute, counted before the statement or fetch runs: 10 shared by the device authorization and
  * the provider and email starts; 60 SSO starts in their own window, because the staff of an org
  * that requires SSO often share one egress address (the email start's SSO-domain lookup counts
- * here too, src/signin/email/routes.ts); 60 passkey sign-in challenges in their own window,
- * because the page's passkey autofill asks for one on every sign-in page view, which must never
- * use up an email or provider start; and 10 metadata fetches in their own window, so client
- * lookups never use up a sign-in. The count is plain data in the isolate, like the PAT miss limit:
+ * here too, src/signin/email/routes.ts); 60 passkey sign-in challenges for the passkey button in
+ * their own window, because nothing else may use them up; 30 of the page's passkey autofill
+ * challenges in a smaller window of their own, because the autofill asks for one on every sign-in
+ * page view and ordinary page loads from a shared egress must leave the button's 60 free; and 10
+ * metadata fetches in their own window, so client lookups never use up a sign-in. The count is
+ * plain data in the isolate, like the PAT miss limit:
  * a caller spread over many isolates gets more, which the rows' short lives, the store's
  * per-writer cap on pending device codes and the pruning of unconsented clients
  * (`uts.maintain_third_party_client_rows`) bound.
  */
-const ALLOWANCES = { shared: 10, sso: 60, passkey: 60, client_metadata: 10 } as const;
+const ALLOWANCES = {
+  shared: 10,
+  sso: 60,
+  passkey: 60,
+  passkey_autofill: 30,
+  client_metadata: 10,
+} as const;
 const WINDOW_MS = 60_000;
 /** The map holds at most this many windows; past it, the oldest window is dropped first. */
 const MAX_WRITERS = 10_000;
@@ -28,6 +36,7 @@ const windows = new Map<string, Window>();
 
 export type AnonymousWrite =
   | 'passkey_sign_in_challenge'
+  | 'passkey_autofill_challenge'
   | 'device_authorization'
   | 'provider_sign_in_start'
   | 'sso_sign_in_start'
@@ -36,6 +45,7 @@ export type AnonymousWrite =
 
 const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_sign_in_challenge: 'passkey',
+  passkey_autofill_challenge: 'passkey_autofill',
   device_authorization: 'shared',
   provider_sign_in_start: 'shared',
   sso_sign_in_start: 'sso',

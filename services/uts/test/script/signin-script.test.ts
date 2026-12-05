@@ -9,6 +9,7 @@ import {
   deviceCodeEntryPage,
   emailCheckPage,
   emailLinkLandingPage,
+  emailRecoveryPage,
   messagePage,
   passkeysPage,
   signInPage,
@@ -267,7 +268,12 @@ type Browser = {
   /** The width every element's `getBoundingClientRect()` gives; 400 when absent. */
   width?: number;
   create?: () => Promise<unknown>;
-  replies?: Record<string, Reply[]>;
+  replies?: Record<string, (Reply | Promise<Reply>)[]>;
+  /** What Turnstile's API does: records each render and answers a widget id. */
+  turnstile?: {
+    render: (selector: string, params: Record<string, string>) => string;
+    remove: (id: string) => void;
+  };
 };
 
 const bytes = () => new Uint8Array([1, 2, 3]).buffer;
@@ -381,6 +387,8 @@ async function load(response: Response, browser: Browser) {
       };
     },
   });
+  if (browser.turnstile !== undefined) window.turnstile = browser.turnstile;
+  const resizeCallbacks: (() => void)[] = [];
   const context: Record<string, unknown> = {
     document: {
       body,
@@ -418,13 +426,19 @@ async function load(response: Response, browser: Browser) {
           },
     fetch: async (path: string, init: { body: string }) => {
       requests.push({ path, body: JSON.parse(init.body) });
-      const reply = queues.get(path)?.shift() ?? { status: 200, data: {} };
+      const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
     },
     atob,
     btoa,
     URLSearchParams,
     AbortController,
+    ResizeObserver: class {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+    },
     Date: FakeDate,
     setInterval: (callback: () => void) => {
       const id = nextInterval;
@@ -524,6 +538,17 @@ async function load(response: Response, browser: Browser) {
     tick,
     fire,
     advance,
+    /** Runs the callback Cloudflare's API calls once it is ready, as its `onload` does. */
+    turnstileReady: () => {
+      const ready = window.utsTurnstileReady;
+      if (typeof ready !== 'function') throw new Error('the script defined no Turnstile callback');
+      ready();
+    },
+    /** The card's width changed: every ResizeObserver callback the script registered runs. */
+    resize: async () => {
+      for (const callback of resizeCallbacks) callback();
+      await settle();
+    },
     hide: (hidden: boolean) => {
       visibility = hidden ? 'hidden' : 'visible';
     },
@@ -1163,6 +1188,19 @@ describe('device code kept per tab', () => {
     expect(entry.element('linked-code').value).toBe('BCDF-GHJK');
   });
 
+  it('gives the recovery form the tab code too, so its emailed link lands on a filled page', async () => {
+    const tab = new Map<string, string>();
+    const signIn = await inTab(deviceSignIn(), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(signIn.element('email-device-code').value).toBe('BCDF-GHJK');
+    // The callback's `email_in_use` recovery form runs in the same tab, with the same field.
+    const recovery = await load(emailRecoveryPage('You already have an account.', '/device'), {
+      capabilities: { relatedOrigins: true },
+      pathname: '/signin/oauth/google/callback',
+      storage: tab,
+    });
+    expect(recovery.element('email-device-code').value).toBe('BCDF-GHJK');
+  });
+
   it("keeps a continuation's code in the tab and drops its id from the address bar", async () => {
     const tab = new Map<string, string>();
     const signIn = await inTab(deviceSignIn('BCDF-GHJK'), tab, { search: '?flow=0123' });
@@ -1392,15 +1430,63 @@ describe('address form with Turnstile', () => {
     expect((await page.submitForm('email-check-form')).defaultPrevented).toBe(false);
   });
 
-  it('gives a form narrower than 300px the compact widget', async () => {
+  it('renders the widget at the width of its card, compact under 300px', async () => {
     for (const [width, size] of [
       [280, 'compact'],
       [300, 'flexible'],
     ] as const) {
-      const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true }, width });
+      const sizes: string[] = [];
+      const page = await load(withTurnstile(), {
+        capabilities: { relatedOrigins: true },
+        width,
+        turnstile: {
+          render: (_selector, params) => {
+            sizes.push(params.size);
+            return 'w1';
+          },
+          remove: () => undefined,
+        },
+      });
+      page.turnstileReady();
       const widget = page.element('email-form').querySelector('.cf-turnstile');
+      expect(sizes).toEqual([size]);
       expect(widget?.getAttribute('data-size')).toBe(size);
     }
+  });
+
+  it('re-renders the widget when a live card crosses 300px, so it never overflows', async () => {
+    const sizes: string[] = [];
+    const removed: string[] = [];
+    const page = await load(withTurnstile(), {
+      capabilities: { relatedOrigins: true },
+      width: 390,
+      turnstile: {
+        render: (_selector, params) => {
+          sizes.push(params.size);
+          return `w${sizes.length}`;
+        },
+        remove: id => removed.push(id),
+      },
+    });
+    page.turnstileReady();
+    const widget = page.element('email-form').querySelector('.cf-turnstile');
+    if (widget === null) throw new Error('no widget');
+    expect(widget.id).toBe('uts-turnstile-1');
+    expect(sizes).toEqual(['flexible']);
+    widget.width = 254;
+    await page.resize();
+    expect(removed).toEqual(['w1']);
+    expect(sizes).toEqual(['flexible', 'compact']);
+    expect(widget.getAttribute('data-size')).toBe('compact');
+    widget.width = 340;
+    await page.resize();
+    expect(removed).toEqual(['w1', 'w2']);
+    expect(sizes).toEqual(['flexible', 'compact', 'flexible']);
+    expect(widget.getAttribute('data-size')).toBe('flexible');
+    // A width that stays on the same side renders nothing more.
+    widget.width = 320;
+    await page.resize();
+    expect(sizes).toHaveLength(3);
   });
 });
 
@@ -1427,6 +1513,8 @@ describe('passkey autofill', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+    // The page load's conditional request says so, and counts in the autofill window.
+    expect(page.requests[0].body).toEqual({ ceremony: 'sign_in', autofill: true });
     expect(page.reloads()).toBe(1);
   });
 
@@ -1461,6 +1549,8 @@ describe('passkey autofill', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+    // The tile asks without the autofill flag: it keeps the button's own challenge window.
+    expect(page.requests[1].body).toEqual({ ceremony: 'sign_in' });
     expect(page.element('status').textContent).toBe('Signed in.');
     expect(page.reloads()).toBe(1);
   });
@@ -1520,6 +1610,34 @@ describe('passkey autofill', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+  });
+
+  it('keeps the passkey tile out while a picked autofill passkey verifies', async () => {
+    const verifying = Promise.withResolvers<Reply>();
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY],
+        '/signin/passkey/verify': [verifying.promise],
+      },
+    });
+    // The autofill picked a passkey and its verification is in flight: the tile is out.
+    expect(page.element('passkey-sign-in').disabled).toBe(true);
+    await page.click('passkey-sign-in');
+    expect(page.gets).toHaveLength(1);
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // A failure settles the claim and hands the tile back.
+    verifying.resolve({ status: 400, data: { error: 'passkey_refused' } });
+    await page.tick();
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.element('status').textContent).toBe('That did not work: passkey_refused');
+    await page.click('passkey-sign-in');
+    expect(page.gets.map(get => get.mediation)).toEqual(['conditional', undefined]);
+    expect(page.reloads()).toBe(1);
   });
 
   it('replaces a request older than four minutes while the page is visible, and on focus', async () => {

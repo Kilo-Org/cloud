@@ -8,6 +8,7 @@ import {
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
+import { plainReturnPath } from './device/continuation';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
@@ -24,7 +25,9 @@ import { SIGNIN_STYLE_URL } from './style';
 
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
-const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js`;
+// Explicit rendering: the page's script renders the widgets, so it can follow the card's width
+// (src/signin/script.ts). `onload` names the global it defines, called once the API is ready.
+const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js?render=explicit&onload=utsTurnstileReady`;
 
 // The static mark from apps/web/src/components/KiloLogo.tsx.
 const KILO_BRAND = `<div class="brand">
@@ -181,8 +184,8 @@ export type SignInChoices = {
   email: { turnstileSiteKey: string | null } | null;
   /**
    * Whether the environment offers SSO. With the email sign-in, its one address field starts SSO
-   * for an address of an SSO domain (src/signin/email/routes.ts); without it, the page has the
-   * SSO form alone.
+   * for an address of an SSO domain (and offers the choice where the org's SSO is optional,
+   * src/signin/email/routes.ts); without it, the page has the SSO form alone.
    */
   sso: boolean;
   /** The Web sign-in's validated routing hint: show the address form first. */
@@ -234,11 +237,12 @@ function providerTiles(
 
 /**
  * The page's one address form. With the email sign-in it posts to the email start, which starts
- * SSO for an address whose domain has an SSO connection and sends the email otherwise; without
- * it, the form is the SSO start's. A validated Web SSO hint names the domain above the field and
- * in its placeholder. The field's `webauthn` autocomplete token lets the browser offer the
- * account's passkeys in its autofill (src/signin/script.ts), and its button carries the "Last
- * used" badge of an email or SSO sign-in.
+ * SSO for an address whose domain has an SSO connection and offers the choice for one whose org
+ * enforces SSO only optionally (src/signin/email/routes.ts); without it, the form is the SSO
+ * start's. A validated Web SSO hint names the domain above the field and in its placeholder. The
+ * field's `webauthn` autocomplete token lets the browser offer the account's passkeys in its
+ * autofill (src/signin/script.ts), and its button carries the "Last used" badge of an email or SSO
+ * sign-in.
  */
 function addressForm(choices: SignInChoices, returnTo: string): string {
   const domain = choices.ssoHint?.domain ?? null;
@@ -427,6 +431,46 @@ ${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${m
 }
 
 /**
+ * The choice the address form shows for a domain whose org enforces SSO only optionally
+ * (src/signin/email/routes.ts): the org's identity provider, or the email. A required org never
+ * gets here, and would refuse the email with `sso_required` anyway. Both forms carry the address
+ * and the return path, the email form the tab's device code too; the email route keeps every check
+ * of the email branch (Turnstile, the recipient rule, a required org), because a choice is not an
+ * override.
+ */
+export function ssoChoicePage(view: {
+  email: string;
+  returnTo: string;
+  deviceCode: string | null;
+}): Response {
+  const back = escapeHtml(view.returnTo);
+  const address = escapeHtml(view.email);
+  const domain = escapeHtml(view.email.slice(view.email.lastIndexOf('@') + 1));
+  const deviceCode =
+    view.deviceCode === null
+      ? ''
+      : `<input type="hidden" name="device_code" value="${escapeHtml(view.deviceCode)}">\n`;
+  return page(
+    'Sign in to Kilo',
+    'sso-choice',
+    `<p>Your address is at <strong>${domain}</strong>, which signs in with single sign-on. Continue with your organization, or get a sign-in email instead.</p>
+<form method="post" action="${UTS_SSO_START_PATH}" id="sso-choice-form">
+<input type="hidden" name="return_to" value="${back}">
+<input type="hidden" name="email" value="${address}">
+<button type="submit">${marked(SSO_MARK, 'Continue with single sign-on')}</button>
+</form>
+<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-choice-form">
+<input type="hidden" name="return_to" value="${back}">
+<input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
+<input type="hidden" name="email" value="${address}">
+${deviceCode}<button type="submit" class="button button-outline">${marked(EMAIL_MARK, 'Continue with email')}</button>
+</form>
+<p><a href="${back}" class="back-link">Back</a></p>`,
+    200
+  );
+}
+
+/**
  * A refused sign-in whose account already exists under the same address, such as an SSO sign-in
  * of an org whose SSO is optional for an account that has only its email method. With the email
  * sign-in offered, the page has its own email form: it posts with the email route, so the address
@@ -435,6 +479,13 @@ ${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${m
  */
 export function emailRecoveryPage(message: string, returnTo: string): Response {
   const back = escapeHtml(returnTo);
+  // A device-page sign-in keeps the tab's code through the email: the page script fills this
+  // field from the tab's storage, and the email start seals it, so a link opened in another
+  // browser still lands on a filled device page (src/signin/device/continuation.ts).
+  const deviceCode =
+    plainReturnPath(returnTo) === UTS_DEVICE_VERIFICATION_PATH
+      ? '<input type="hidden" id="email-device-code" name="device_code" value="">\n'
+      : '';
   return page(
     'Sign in to Kilo',
     'email-recovery',
@@ -442,7 +493,7 @@ export function emailRecoveryPage(message: string, returnTo: string): Response {
 <form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
 <input type="hidden" name="return_to" value="${back}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
-<div class="field">
+${deviceCode}<div class="field">
 <label for="recovery-email">Email address</label>
 <input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required>
 </div>

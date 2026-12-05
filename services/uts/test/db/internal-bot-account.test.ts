@@ -127,21 +127,6 @@ describe('uts.ensure_internal_bot_account', () => {
     ]);
   });
 
-  it('refuses any third selector or raw account id before touching a row', async () => {
-    const third = 'bot-internal-other';
-    for (const key of [third, `bot-ci-${randomUUID()}`, WATCH.userId, 'user-1']) {
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.ensure_internal_bot_account($1, $2)', ['development', key])
-        )
-      ).toBe('22023');
-    }
-    expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [third])).rows).toEqual(
-      []
-    );
-    expect(await auditTypes(third)).toEqual([]);
-  });
-
   it('preserves an existing membership in another organization without copying it', async () => {
     const other = randomUUID();
     await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [

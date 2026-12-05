@@ -1,8 +1,9 @@
 import { AUDIT_BATCH_MAX_EVENTS } from '@kilocode/sts-contracts';
 import type pg from 'pg';
+import { IdentityStore } from '../../src/db/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { UNRELAYED_AGE } from '../../src/audit/outbox';
+import { UNRELAYED_AGE, maintainRows } from '../../src/audit/outbox';
 import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
 
 /**
@@ -250,12 +251,12 @@ describe('expired DPoP proofs at volume', () => {
     expect(indexScans).toHaveLength(1);
     expect(indexScans[0]['Actual Rows']).toBe(expired);
     expect(nodes.filter(node => node['Node Type'] === 'Seq Scan')).toEqual([]);
+    const app = await db.connect('uts_app_a');
+    const store = new IdentityStore(app);
     const started = performance.now();
-    const deleted = await owner.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-    );
+    const deleted = await maintainRows(store, 'oauth_rows');
     const callMs = performance.now() - started;
-    expect(deleted.rows.find(row => row.kind === 'dpop_proofs')?.deleted).toBe(expired);
+    expect(deleted.find(row => row.kind === 'dpop_proofs')?.deleted).toBe(expired);
     console.info(
       `expired-proof read over ${live} live and ${expired} expired proofs: ${executionMs} ms; maintenance call ${callMs.toFixed(1)} ms`
     );
@@ -264,8 +265,8 @@ describe('expired DPoP proofs at volume', () => {
 
 describe('watermark guard at volume', () => {
   /**
-   * The row count `uts.advance_audit_watermark` checks (0002_audit_outbox.sql), with the
-   * function's variables as parameters: `$1` the shard, `$2`/`$3` the old position, `$4`/`$5` the
+   * The row count the watermark guard trigger checks (0001_drizzle_feed_acl.sql), with the
+   * trigger's variables as parameters: `$1` the shard, `$2`/`$3` the old position, `$4`/`$5` the
    * new one. PL/pgSQL plans it once per session and may keep a generic plan, so the generic plan
    * is the one that must stay on the index.
    */
@@ -280,18 +281,6 @@ describe('watermark guard at volume', () => {
     ) AS window_rows`;
   const LOWER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(\$2, \$3\)/;
   const UPPER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) <= ROW\(\$4, \$5\)/;
-
-  it('pin the count query to the function body', async () => {
-    const body = await owner.query<{ prosrc: string }>(
-      `SELECT prosrc FROM pg_proc
-       WHERE oid = 'uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint)'::regprocedure`
-    );
-    const squash = (text: string) => text.replaceAll(/\s+/g, ' ');
-    expect(squash(body.rows[0].prosrc)).toContain(
-      squash(`ORDER BY passed.txid, passed.id
-    LIMIT 501`)
-    );
-  });
 
   it('count a 500-row move with both row comparisons as the index condition of every partition', async () => {
     const watermark = await owner.query<{ last_txid: string; last_id: string }>(

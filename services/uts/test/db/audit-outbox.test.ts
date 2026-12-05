@@ -11,8 +11,8 @@ import {
 } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { withIdentityStore } from '../../src/db/client';
-import { RelayReadRowSchema } from '../../src/audit/outbox';
+import { IdentityStore, IdentityStoreError, withIdentityStore } from '../../src/db/client';
+import { RelayReadRowSchema, identityStoreOutbox } from '../../src/audit/outbox';
 import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
 
 const CHECK_VIOLATION = '23514';
@@ -571,9 +571,9 @@ describe('relay batches', () => {
   });
 });
 
-describe('uts.advance_audit_watermark', () => {
+describe('the relay watermark advance', () => {
   const INVALID_PARAMETER = '22023';
-  const ADVANCE = `SELECT uts.advance_audit_watermark($1, $2, $3::text::xid8, $4, $5) AS advanced`;
+  const outbox = identityStoreOutbox(new IdentityStore(app));
 
   async function insertIntoShard(shard: number, count: number) {
     let inserted = 0;
@@ -612,13 +612,29 @@ describe('uts.advance_audit_watermark', () => {
     to: { txid: bigint; id: bigint },
     toSeq: number
   ) {
-    return await app.query<{ advanced: boolean }>(ADVANCE, [
-      shard,
-      fromSeq,
-      to.txid.toString(),
-      to.id,
-      toSeq,
-    ]);
+    const advanced = await outbox.advance(shard, BigInt(fromSeq), {
+      txid: to.txid,
+      id: to.id,
+      seq: BigInt(toSeq),
+    });
+    return { rows: [{ advanced }] };
+  }
+
+  async function advanceState(
+    shard: number,
+    fromSeq: number,
+    to: { txid: bigint; id: bigint },
+    toSeq: number
+  ): Promise<string> {
+    try {
+      await advance(shard, fromSeq, to, toSeq);
+    } catch (error) {
+      if (error instanceof IdentityStoreError && error.sqlState !== undefined) {
+        return error.sqlState;
+      }
+      throw error;
+    }
+    throw new Error('expected the advance to fail');
   }
 
   it('refuse a move that skips a row, goes back, targets no final row or moves too far', async () => {
@@ -627,17 +643,17 @@ describe('uts.advance_audit_watermark', () => {
     const [first, second, third] = await finalRows(shard);
 
     // Past two rows numbered as one: the skipped row would never be sent.
-    expect(await sqlStateOf(() => advance(shard, 0, second, 1))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, second, 1)).toBe(INVALID_PARAMETER);
     // A row that does not exist in the shard.
     expect(
-      await sqlStateOf(() => advance(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3))
+      await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)
     ).toBe(INVALID_PARAMETER);
     // More than one batch.
-    expect(await sqlStateOf(() => advance(shard, 0, third, 501))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, third, 501)).toBe(INVALID_PARAMETER);
 
     expect((await advance(shard, 0, first, 1)).rows).toEqual([{ advanced: true }]);
     // Back to the old position, and a stale starting sequence.
-    expect(await sqlStateOf(() => advance(shard, 1, first, 2))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 1, first, 2)).toBe(INVALID_PARAMETER);
     expect((await advance(shard, 0, second, 2)).rows).toEqual([{ advanced: false }]);
     expect((await advance(shard, 1, second, 2)).rows).toEqual([{ advanced: true }]);
 
@@ -655,7 +671,7 @@ describe('uts.advance_audit_watermark', () => {
     try {
       let row = await insertAudit(open);
       while (row.shard !== shard) row = await insertAudit(open);
-      expect(await sqlStateOf(() => advance(shard, 0, row, 1))).toBe(INVALID_PARAMETER);
+      expect(await advanceState(shard, 0, row, 1)).toBe(INVALID_PARAMETER);
     } finally {
       await open.query('ROLLBACK');
     }

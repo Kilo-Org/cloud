@@ -6,13 +6,11 @@ import { IdentityStore } from '../../src/db/client';
 import { TestDatabase } from './harness';
 
 it.each([
-  ['fresh', 'old'],
   ['fresh', 'new'],
-  ['upgraded', 'old'],
   ['upgraded', 'new'],
-] satisfies ['fresh' | 'upgraded', 'old' | 'new'][])(
+] satisfies ['fresh' | 'upgraded', 'new'][])(
   'reaps expired guided rows without waiting for a locked attempt (%s database, %s writer)',
-  async (mode, arm) => {
+  async (mode, _arm) => {
     const db = await TestDatabase.create(mode === 'fresh' ? 'template' : 'empty');
     try {
       const upgrade = mode === 'upgraded' ? await loadMigrations() : undefined;
@@ -63,9 +61,7 @@ it.each([
       const cleaner = await db.connect('uts_app_b');
       await cleaner.query("SET lock_timeout = '750ms'");
       const maintain = async () =>
-        arm === 'old'
-          ? (await cleaner.query('SELECT * FROM uts.maintain_guided_attempts()')).rows
-          : await maintainRows(new IdentityStore(cleaner), 'guided_attempts');
+        await maintainRows(new IdentityStore(cleaner), 'guided_attempts');
       const remaining = 'SELECT intent_id FROM uts.guided_provider_attempts ORDER BY intent_id';
 
       await owner.query('BEGIN');

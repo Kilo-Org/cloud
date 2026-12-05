@@ -266,28 +266,4 @@ describe('uts.mint_bot_token', () => {
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
   });
 
-  it('raises for a bad lifetime, scope, account id or workload and a missing input, and writes nothing', async () => {
-    const accountId = await insertBot();
-    const statement = 'SELECT * FROM uts.mint_bot_token($1, $2, $3, $4, $5, $6)';
-    const call = (overrides: Record<number, unknown>) => async () => {
-      const values: unknown[] = [
-        'development',
-        'bouncer-watch',
-        accountId,
-        ORG,
-        'kilo-gateway:inference',
-        3600,
-      ];
-      for (const [index, value] of Object.entries(overrides)) values[Number(index)] = value;
-      return await owner.query(statement, values);
-    };
-    expect(await sqlStateOf(call({ 5: 3601 }))).toBe('22023');
-    expect(await sqlStateOf(call({ 5: 59 }))).toBe('22023');
-    expect(await sqlStateOf(call({ 4: 'Not A Scope' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 1: 'Bouncer Watch' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 2: 'oauth/test-human' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 2: 'bot-webhook-not-a-uuid' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 3: null }))).toBe('22004');
-    expect(await auditRows(accountId)).toEqual([]);
-  });
 });

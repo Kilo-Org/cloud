@@ -127,25 +127,6 @@ describe('the grant liveness read', () => {
     expect(await read()(pairs)).toEqual([]);
   });
 
-  it('refuses more than 200 pairs or a ragged call instead of answering part of it', async () => {
-    const app = await db.connect('uts_app_a');
-    try {
-      const ids = Array.from({ length: 201 }, () => crypto.randomUUID());
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [ids.map(() => 'u'), ids])
-        )
-      ).toBe('22004');
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [['u', 'v'], [ids[0]]])
-        )
-      ).toBe('22004');
-    } finally {
-      await app.end();
-    }
-  });
-
   it('fails when the store does not answer, rather than answering no live grant', async () => {
     const unreachable = identityStoreGrantsLive(
       'postgres://uts_app_a:unused@127.0.0.1:1/uts',

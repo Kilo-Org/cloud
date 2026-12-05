@@ -6,6 +6,7 @@ import type { StoredEvent, StreamFilters } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
 import type { EventQueries, EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
+import { logger } from '../logger.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -384,6 +385,40 @@ describe('worktree changes ready streaming', () => {
       );
     }
   );
+});
+
+describe('broadcastEvent closed sockets', () => {
+  it('skips a closed socket without throwing and still delivers to open clients', () => {
+    const closed = {
+      readyState: WebSocket.CLOSED,
+      send: vi.fn(() => {
+        throw new Error("Can't call WebSocket send() after close().");
+      }),
+      deserializeAttachment: vi.fn(() => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 })),
+    } as unknown as WebSocket;
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([closed, open]);
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+      expect(() => handler.broadcastEvent(makeEvent(7))).not.toThrow();
+
+      expect(closed.send).not.toHaveBeenCalled();
+      expect(closed.deserializeAttachment).not.toHaveBeenCalled();
+      expect(parseSentMessages(open)).toEqual([formatStreamEvent(makeEvent(7), SESSION_ID)]);
+      const loggedFields = fields.mock.calls.map(([record]) => record as Record<string, unknown>);
+      expect(loggedFields.filter(record => 'error' in record)).toEqual([]);
+      expect(loggedFields).toEqual(
+        expect.arrayContaining([expect.objectContaining({ readyState: WebSocket.CLOSED })])
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
 });
 
 describe('stream handler handleStreamRequest', () => {

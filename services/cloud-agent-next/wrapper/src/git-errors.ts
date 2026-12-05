@@ -1,7 +1,13 @@
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { stripAnsi } from './event-parser.js';
 import { redactSecrets } from './redact-output.js';
-import { createSafeProcessDiagnostic, isTimeoutTermination, type ExecResult } from './utils.js';
+import {
+  createSafeProcessDiagnostic,
+  isTimeoutTermination,
+  processTerminationClass,
+  type ExecResult,
+  type ProcessTerminationClass,
+} from './utils.js';
 import { workspaceBootstrapError, type WrapperBootstrapError } from './bootstrap-error.js';
 
 const GIT_ERROR_OUTPUT_MAX_BYTES = 4_096;
@@ -52,6 +58,8 @@ export type GitFailureProvenance = {
   matcher: GitFailureMatcher;
   operation: 'clone' | 'checkout';
   route: GitRouteClass;
+  /** Closed class of how the git process ended, so the timeout kind is readable on the log line. */
+  termination: ProcessTerminationClass;
   /** Present only when an actual HTTP status token of 429 was in the output. */
   httpStatus?: 429;
 };
@@ -64,7 +72,8 @@ export function formatGitFailureProvenance(provenance: GitFailureProvenance): st
     `matcher=${provenance.matcher}` +
     ` http=${provenance.httpStatus ?? 'none'}` +
     ` operation=${provenance.operation}` +
-    ` route=${provenance.route}`;
+    ` route=${provenance.route}` +
+    ` termination=${provenance.termination}`;
   return summary.slice(0, GIT_FAILURE_PROVENANCE_MAX_LENGTH);
 }
 
@@ -157,6 +166,7 @@ export function gitOperationError(
     matcher: classification.matcher,
     operation,
     route,
+    termination: processTerminationClass(result),
     ...(classification.httpStatus === undefined ? {} : { httpStatus: classification.httpStatus }),
   };
   return workspaceBootstrapError(

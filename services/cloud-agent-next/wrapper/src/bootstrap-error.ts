@@ -11,7 +11,7 @@ export class WrapperBootstrapError extends Error {
   readonly detail?: string;
   /**
    * Bounded, allowlisted key=value provenance for a classified git failure
-   * (`matcher`/`http`/`operation`/`route`). Never carries raw output, URLs,
+   * (`matcher`/`http`/`operation`/`route`/`termination`). Never carries raw output, URLs,
    * paths or credentials. Wrapper-local; not part of any wire frame.
    */
   readonly gitFailure?: string;

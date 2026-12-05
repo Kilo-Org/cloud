@@ -90,7 +90,8 @@ describe('git review refs', () => {
 
     expect(failure).toMatchObject({
       subtype: 'git_rate_limited',
-      gitFailure: 'matcher=git_rate_limited http=429 operation=checkout route=managed',
+      gitFailure:
+        'matcher=git_rate_limited http=429 operation=checkout route=managed termination=nonzero_exit',
     });
   });
 

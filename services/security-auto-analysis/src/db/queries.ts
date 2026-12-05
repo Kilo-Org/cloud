@@ -502,7 +502,9 @@ export async function prepareActiveAnalysisRestart(
     const storedToken = queue.claimToken;
     const ownClaim =
       storedToken !== null && (storedToken === jobId || queue.claimedByJobId === jobId);
-    const claimToken = ownClaim ? storedToken : crypto.randomUUID();
+    // Older rows kept the deterministic command-derived claim. Upgrade it to a random attempt
+    // proof so its callback target uses the binding path and the deterministic value never travels.
+    const claimToken = ownClaim && storedToken !== jobId ? storedToken : crypto.randomUUID();
     if (ownClaim) {
       if (queue.status === 'running' || finding.analysisStatus === 'running') {
         return { status: 'launch-started' };

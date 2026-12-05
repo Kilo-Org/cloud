@@ -364,6 +364,23 @@ describe('security analysis callback ingress', () => {
     expect(get).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, 'legacy-only', 'legacy-and-binding'] as const)(
+    'pins production to binding-only when the switch is %j',
+    async mode => {
+      const get = vi.fn(async () => CALLBACK_SECRET);
+      const response = await worker.fetch(
+        callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
+        {
+          ENVIRONMENT: 'production',
+          ...(mode === undefined ? {} : { SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode }),
+          CALLBACK_TOKEN_SECRET: { get },
+        } as unknown as CloudflareEnv
+      );
+      expect(response.status).toBe(401);
+      expect(get).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {
       ENVIRONMENT: 'development',

@@ -65,7 +65,6 @@ jest.mock('@kilocode/sts-contracts', () => {
           'web:usage.classifier.record',
           'web:usage.benchmark-grader.record',
           'web:usage.region-handoff.record',
-          'web:claude-billing.payer-state.read',
           'web:byoc-credentials.read',
           'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
@@ -438,6 +437,56 @@ describe('an edge that retains its receiver switch', () => {
     await expectRefused(outcome, 503, { error: 'Service unavailable' });
     expect(outcome.legacyCalls).toBe(0);
   });
+});
+
+describe('callback edges pinned to production STS', () => {
+  const EDGES = [
+    [
+      'bot_session_callback',
+      'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+      'x-bot-callback-token',
+      'web:bot-session.callback',
+    ],
+    [
+      'security_analysis_callback',
+      'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+      'x-callback-token',
+      'web:security-analysis.callback',
+    ],
+    [
+      'code_review_status',
+      'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+      'x-callback-token',
+      'web:code-review.agent-callback',
+    ],
+  ] as const;
+
+  it.each(EDGES)(
+    '%s requires STS in production whatever %s says',
+    async (edge, selector, legacyHeader, scope) => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      mockStsConfig.STS_URL = STS_ISSUERS.production;
+      for (const mode of [undefined, 'legacy']) {
+        if (mode === undefined) delete process.env[selector];
+        else process.env[selector] = mode;
+        const refused = await authorize(edge, { [legacyHeader]: 'legacy-fixture' });
+        await expectRefused(refused, 401);
+        expect(refused.legacyCalls).toBe(0);
+      }
+
+      const headers = await bearer({
+        workload: 'cloud-agent-next',
+        scope,
+        env: 'production',
+        issuer: STS_ISSUERS.production,
+      });
+      expect(await authorize(edge, headers)).toEqual({
+        result: { credential: 'sts', scope },
+        legacyCalls: 0,
+      });
+    }
+  );
 });
 
 describe('code review callbacks', () => {
@@ -1114,7 +1163,6 @@ describe('the /api/internal protected-resource metadata', () => {
       resource: `${APP_URL}/api/internal`,
       authorization_servers: [STS_ISSUERS.production],
       scopes_supported: expect.arrayContaining([
-        'web:claude-billing.payer-state.read',
         'web:byoc-credentials.read',
         'web:scim.sync',
         'web:security-notifications.dispatch',
@@ -1140,7 +1188,6 @@ describe('the /api/internal protected-resource metadata', () => {
 
     expect(document.scopes_supported).not.toContain('web:bot-token.watch.mint');
     expect(document.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
-    expect(document.scopes_supported).toContain('web:claude-billing.payer-state.read');
   });
 
   it('keeps the bot mint scopes off production until the issuer switch retires them', async () => {

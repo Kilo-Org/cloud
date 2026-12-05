@@ -2570,39 +2570,33 @@ export function syncPaidRequestCaseDisplayStatements(
 }
 
 /**
- * Close an active request whose own deterministic run is terminal, as one atomic decision.
- *
- * `finishPaidBenchmarkRequest` first syncs display rows and counts them, then reads the run
- * status. Those reads race the final settle: a case can finish and the run complete between
- * them, so a count-based close could fail a request whose work actually completed (and skip
- * its pins). The decision therefore commits inside one batch that re-proves every condition
- * against the state it writes:
- *
- * - `syncPaidRequestCaseDisplayStatements` runs first in the same transaction, so every
- *   canonical result that just became terminal promotes its display row before the guard.
- * - the request fails only while (a) its own run is `failed`/`completed`, (b) live display
- *   rows still remain after that sync, (c) no live canonical or successor work owns any of
- *   those rows, and (d) no ungraded recoverable pending output waits for a slot.
- *
- * Condition (c) defers while a successor run is finalizing a shared slot: paid finalization
- * releases its incomplete profiles before marking the run completed, so a successor can claim
- * them and execute the same canonical case keys. Cancelling those rows would strip work that
- * is still running and could still make the slot usable. Condition (d) defers while a
- * terminal run still has a pending output the recovery dispatcher can grade; cancelling its
- * `running` canonical row would block the owned-generation check from settling it.
- *
- * Every statement after the guarded request update is conditioned on that exact close having
- * committed (`closedHere`), so none can fire for a request the guard deferred. `done`,
- * `reused` and `paused` rows, other payers' `benchmark_case_runs`, and receipts stay untouched,
- * and a deferred request simply waits for the next pass.
+ * The payload condition under which recovery can ever grade a pending decider output. A
+ * result naming an exact unavailable model is skipped without being deleted (only a
+ * catalog-load failure stays recoverable), so counting it as live work would defer a paid
+ * close forever. One definition, shared by the recovery scan and the terminal paid close.
  */
-export function closeTerminalIncompletePaidRequestStatements(
+export function recoverablePendingOutputPayloadSql(alias: string): string {
+  return `(
+    json_extract(${alias}.payload, '$.result.unavailableModelId') IS NULL
+    OR lower(json_extract(${alias}.payload, '$.result.stderrTail'))
+      LIKE '%failed to load%model catalog%'
+  )`;
+}
+
+/**
+ * The five statements that fail one paid request and release only the work it alone paid for.
+ * The request update carries `input.guardSql`; every later statement is conditioned on that
+ * exact close having committed, so a guard that deferred can never leave a partial effect.
+ */
+function guardedPaidRequestFailStatements(
   db: D1Database,
   input: {
     requestId: string;
-    router: string;
-    runId: string;
     reason: string;
+    guardSql: string;
+    guardParams: readonly (string | number | null)[];
+    /** Whether the owner may confirm the same plan again. Defaults to retryable. */
+    retryable?: boolean;
     now?: number;
   }
 ): D1PreparedStatement[] {
@@ -2610,114 +2604,20 @@ export function closeTerminalIncompletePaidRequestStatements(
   const at = iso(nowMs);
   const closeId = `close:${input.requestId}`;
   const reason = input.reason;
-  // A live canonical or successor executor still owns one of the request's remaining slots:
-  // it is `running` under a live executor run, a profile of the exact pair is `running` under
-  // a live run, or a live scheduler chunk of the exact pair is queued/active.
-  const noLiveCanonicalWork = `NOT EXISTS (
-    SELECT 1 FROM paid_benchmark_request_cases AS pending_row
-    JOIN benchmark_case_runs AS pending_run
-      ON pending_run.engine_identity = pending_row.engine_identity
-      AND pending_run.model = pending_row.model
-      AND pending_run.variant = pending_row.variant
-      AND pending_run.rep = pending_row.rep
-      AND pending_run.case_id = pending_row.case_id
-    WHERE pending_row.request_id = ? AND pending_row.status IN ('queued', 'running')
-      AND (
-        (
-          pending_run.status = 'running'
-          AND pending_run.executor_run_id IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM benchmark_runs AS executor_run
-            WHERE executor_run.id = pending_run.executor_run_id
-              AND executor_run.status = 'running'
-          )
-        )
-        OR (
-          pending_run.status IN ('queued', 'running')
-          AND EXISTS (
-            SELECT 1 FROM benchmark_profiles AS owning_profile
-            JOIN benchmark_runs AS owner_run ON owner_run.id = owning_profile.run_id
-            WHERE owning_profile.router = ?
-              AND owning_profile.engine_identity = pending_run.engine_identity
-              AND owning_profile.model = pending_run.model
-              AND owning_profile.variant = pending_run.variant
-              AND owning_profile.status = 'running'
-              AND owner_run.status = 'running'
-          )
-        )
-        OR (
-          pending_run.status IN ('queued', 'running')
-          AND EXISTS (
-            SELECT 1 FROM scheduler_chunks AS live_chunk
-            JOIN benchmark_runs AS chunk_run ON chunk_run.id = live_chunk.run_id
-            WHERE chunk_run.status = 'running'
-              AND chunk_run.router = ?
-              AND chunk_run.engine_identity = pending_run.engine_identity
-              AND live_chunk.model = pending_run.model
-              AND live_chunk.variant = pending_run.variant
-              AND live_chunk.status IN ('queued', 'active')
-          )
-        )
-      )
-  )`;
-  // A pending output the recovery dispatcher can still grade for a remaining slot. Once its
-  // `case_results` row exists it is no longer pending work, so only the missing-result form
-  // defers the close.
-  const noRecoverablePendingOutput = `NOT EXISTS (
-    SELECT 1 FROM paid_benchmark_request_cases AS output_row
-    JOIN pending_decider_outputs AS pending_output
-      ON pending_output.model = output_row.model
-      AND pending_output.variant = output_row.variant
-      AND pending_output.case_id = output_row.case_id
-      AND pending_output.rep = output_row.rep
-    JOIN benchmark_runs AS output_run ON output_run.id = pending_output.run_id
-    WHERE output_row.request_id = ? AND output_row.status IN ('queued', 'running')
-      AND output_run.router = ?
-      AND output_run.engine_identity = output_row.engine_identity
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results AS settled_result
-        WHERE settled_result.run_id = pending_output.run_id
-          AND settled_result.model = pending_output.model
-          AND settled_result.variant = pending_output.variant
-          AND settled_result.case_id = pending_output.case_id
-          AND settled_result.rep = pending_output.rep
-      )
-  )`;
+  const retryable = input.retryable ?? true;
   const closedHere = `EXISTS (
     SELECT 1 FROM paid_benchmark_requests AS closed
     WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
   )`;
   return [
-    ...syncPaidRequestCaseDisplayStatements(db, { requestId: input.requestId, now: input.now }),
     db
       .prepare(
         `UPDATE paid_benchmark_requests
-        SET status = 'failed', failure_reason = ?, failure_retryable = 1, pause_reason = NULL,
+        SET status = 'failed', failure_reason = ?, failure_retryable = ?, pause_reason = NULL,
           updated_at = ?
-        WHERE id = ? AND status IN ('preparing', 'active')
-          AND EXISTS (
-            SELECT 1 FROM benchmark_runs AS terminal_run
-            WHERE terminal_run.id = ? AND terminal_run.status IN ('failed', 'completed')
-          )
-          AND EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS live_row
-            WHERE live_row.request_id = ? AND live_row.status IN ('queued', 'running')
-          )
-          AND ${noLiveCanonicalWork}
-          AND ${noRecoverablePendingOutput}`
+        WHERE id = ? AND status IN ('preparing', 'active') AND (${input.guardSql})`
       )
-      .bind(
-        reason,
-        at,
-        input.requestId,
-        input.runId,
-        input.requestId,
-        input.requestId,
-        input.router,
-        input.router,
-        input.requestId,
-        input.router
-      ),
+      .bind(reason, retryable ? 1 : 0, at, input.requestId, ...input.guardParams),
     db
       .prepare(
         `UPDATE benchmark_case_payers SET status = 'detached', reason = ?, updated_at = ?
@@ -2797,6 +2697,199 @@ export function closeTerminalIncompletePaidRequestStatements(
       )
       .bind(reason, at, input.requestId, input.requestId, reason),
   ];
+}
+
+/**
+ * Close an active request whose own deterministic run is terminal, as one atomic decision.
+ *
+ * `finishPaidBenchmarkRequest` first syncs display rows and counts them, then reads the run
+ * status. Those reads race the final settle: a case can finish and the run complete between
+ * them, so a count-based close could fail a request whose work actually completed (and skip
+ * its pins). The decision therefore commits inside one batch that re-proves every condition
+ * against the state it writes:
+ *
+ * - `syncPaidRequestCaseDisplayStatements` runs first in the same transaction, so every
+ *   canonical result that just became terminal promotes its display row before the guard.
+ * - the request fails only while (a) its own run is `failed`/`completed`, (b) live display
+ *   rows still remain after that sync, (c) no live canonical or successor work owns any of
+ *   those rows, and (d) no gradable pending output waits for a slot.
+ *
+ * Condition (c) defers while a successor run is finalizing a shared slot: paid finalization
+ * releases its incomplete profiles before marking the run completed, so a successor can claim
+ * them and execute the same canonical case keys — including while it retries initialization
+ * with a `failed` profile row of its own. Cancelling those rows would strip work that is still
+ * running and could still make the slot usable. Condition (d) defers while a terminal or
+ * successor run still has a pending output recovery can grade; cancelling its `running`
+ * canonical row would block the owned-generation check from settling it. Outputs recovery will
+ * never grade (an exact unavailable model) are excluded so they cannot defer the close forever.
+ *
+ * Every statement after the guarded request update is conditioned on that exact close having
+ * committed (`closedHere`), so none can fire for a request the guard deferred. `done`,
+ * `reused` and `paused` rows, other payers' `benchmark_case_runs`, and receipts stay untouched,
+ * and a deferred request simply waits for the next pass.
+ */
+export function closeTerminalIncompletePaidRequestStatements(
+  db: D1Database,
+  input: {
+    requestId: string;
+    router: string;
+    runId: string;
+    reason: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const reason = input.reason;
+  // A live canonical or successor executor still owns one of the request's remaining slots:
+  // it is `running` under a live executor run, a profile of the exact pair is `running` or
+  // `failed` under a live run (initialization retries keep a failed row), or a live scheduler
+  // chunk of the exact pair is queued/active.
+  const noLiveCanonicalWork = `NOT EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS pending_row
+    JOIN benchmark_case_runs AS pending_run
+      ON pending_run.engine_identity = pending_row.engine_identity
+      AND pending_run.model = pending_row.model
+      AND pending_run.variant = pending_row.variant
+      AND pending_run.rep = pending_row.rep
+      AND pending_run.case_id = pending_row.case_id
+    WHERE pending_row.request_id = ? AND pending_row.status IN ('queued', 'running')
+      AND (
+        (
+          pending_run.status = 'running'
+          AND pending_run.executor_run_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM benchmark_runs AS executor_run
+            WHERE executor_run.id = pending_run.executor_run_id
+              AND executor_run.status = 'running'
+          )
+        )
+        OR (
+          pending_run.status IN ('queued', 'running')
+          AND EXISTS (
+            SELECT 1 FROM benchmark_profiles AS owning_profile
+            JOIN benchmark_runs AS owner_run ON owner_run.id = owning_profile.run_id
+            WHERE owning_profile.router = ?
+              AND owning_profile.engine_identity = pending_run.engine_identity
+              AND owning_profile.model = pending_run.model
+              AND owning_profile.variant = pending_run.variant
+              AND owning_profile.status IN ('running', 'failed')
+              AND owner_run.status = 'running'
+          )
+        )
+        OR (
+          pending_run.status IN ('queued', 'running')
+          AND EXISTS (
+            SELECT 1 FROM scheduler_chunks AS live_chunk
+            JOIN benchmark_runs AS chunk_run ON chunk_run.id = live_chunk.run_id
+            WHERE chunk_run.status = 'running'
+              AND chunk_run.router = ?
+              AND chunk_run.engine_identity = pending_run.engine_identity
+              AND live_chunk.model = pending_run.model
+              AND live_chunk.variant = pending_run.variant
+              AND live_chunk.status IN ('queued', 'active')
+          )
+        )
+      )
+  )`;
+  // A pending output recovery can still grade for a remaining slot. Once its `case_results`
+  // row exists it is no longer pending work, and a permanently unrecoverable payload is never
+  // gradable, so neither defers the close.
+  const noRecoverablePendingOutput = `NOT EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS output_row
+    JOIN pending_decider_outputs AS pending_output
+      ON pending_output.model = output_row.model
+      AND pending_output.variant = output_row.variant
+      AND pending_output.case_id = output_row.case_id
+      AND pending_output.rep = output_row.rep
+    JOIN benchmark_runs AS output_run ON output_run.id = pending_output.run_id
+    WHERE output_row.request_id = ? AND output_row.status IN ('queued', 'running')
+      AND output_run.router = ?
+      AND output_run.engine_identity = output_row.engine_identity
+      AND NOT EXISTS (
+        SELECT 1 FROM case_results AS settled_result
+        WHERE settled_result.run_id = pending_output.run_id
+          AND settled_result.model = pending_output.model
+          AND settled_result.variant = pending_output.variant
+          AND settled_result.case_id = pending_output.case_id
+          AND settled_result.rep = pending_output.rep
+      )
+      AND ${recoverablePendingOutputPayloadSql('pending_output')}
+  )`;
+  return [
+    ...syncPaidRequestCaseDisplayStatements(db, { requestId: input.requestId, now: input.now }),
+    ...guardedPaidRequestFailStatements(db, {
+      requestId: input.requestId,
+      reason,
+      guardSql: `EXISTS (
+          SELECT 1 FROM benchmark_runs AS terminal_run
+          WHERE terminal_run.id = ? AND terminal_run.status IN ('failed', 'completed')
+        )
+        AND EXISTS (
+          SELECT 1 FROM paid_benchmark_request_cases AS live_row
+          WHERE live_row.request_id = ? AND live_row.status IN ('queued', 'running')
+        )
+        AND ${noLiveCanonicalWork}
+        AND ${noRecoverablePendingOutput}`,
+      guardParams: [
+        input.runId,
+        input.requestId,
+        input.requestId,
+        input.router,
+        input.router,
+        input.requestId,
+        input.router,
+      ],
+      now: input.now,
+    }),
+  ];
+}
+
+/**
+ * Durably refuse a confirmed plan that names a permanently unavailable pair, in the same
+ * guarded shape as the terminal close. The write commits only while no launcher has committed
+ * this run and at least one refused pair is still unavailable; otherwise the refusal is stale,
+ * so the caller re-reads the state instead of failing a request whose work was re-admitted or
+ * already started. Only this request's rows move, and its charged amount is preserved.
+ */
+export function failUnavailablePaidRequestStatements(
+  db: D1Database,
+  input: {
+    requestId: string;
+    runId: string;
+    router: string;
+    engineIdentity: string;
+    repetitions: number;
+    /** Refused pairs, storage variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+    reason: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  return guardedPaidRequestFailStatements(db, {
+    requestId: input.requestId,
+    reason: input.reason,
+    // Re-admitting the same pair fixes a retry; the plan itself is what cannot complete, so
+    // the owner needs a fresh estimate.
+    retryable: false,
+    guardSql: `NOT EXISTS (
+        SELECT 1 FROM benchmark_runs AS committed_run WHERE committed_run.id = ?
+      )
+      AND EXISTS (
+        SELECT 1 FROM benchmark_profiles AS unavailable_pair
+        WHERE unavailable_pair.router = ? AND unavailable_pair.engine_identity = ?
+          AND unavailable_pair.repetitions = ?
+          AND unavailable_pair.status = 'unavailable'
+          AND (unavailable_pair.model || char(31) || unavailable_pair.variant)
+            IN (SELECT value FROM json_each(?))
+      )`,
+    guardParams: [
+      input.runId,
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+      JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+    ],
+    now: input.now,
+  });
 }
 
 const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;

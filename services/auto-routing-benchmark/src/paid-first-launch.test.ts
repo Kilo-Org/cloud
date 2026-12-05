@@ -2,7 +2,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
-import { BenchmarkPaidPlanError, computeEngineIdentity, startPaidRequestRun } from './run';
+import {
+  BenchmarkPaidPlanError,
+  PAID_PLAN_UNAVAILABLE_REASON,
+  computeEngineIdentity,
+  startPaidRequestRun,
+} from './run';
 import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
 import { SERVING_RECONCILE_INCOMPLETE_REASON, SERVING_REUSE_CASE_MARKER } from './paid-case-store';
 import { insertRun, markProfilesRunningForRun, releaseUncommittedRunClaimsStatement } from './db';
@@ -1092,10 +1097,11 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       )
       .run(engineIdentity);
 
-    await expect(startPaidRequestRun(env, requestId)).rejects.toThrow(BenchmarkPaidPlanError);
-    await expect(startPaidRequestRun(env, requestId)).rejects.toThrow(/permanently unavailable/);
+    const result = await startPaidRequestRun(env, requestId);
 
-    // The sibling claim of each attempt was handed back; nothing is run or dispatched.
+    // The refusal is one guarded write: the request is durably failed with a non-retryable
+    // fresh-estimate reason, and its claim on the sibling is handed back. No run is created.
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['plan_unavailable'] });
     expect(profileRow('vendor/alpha')).toEqual({
       status: 'pending',
       run_id: null,
@@ -1105,26 +1111,106 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     expect(profileRow('vendor/beta')?.status).toBe('unavailable');
     expect(runCount()).toBe(0);
     expect(sent).toEqual([]);
-
-    // The reconcile classifies the typed refusal as permanent: the request fails with a
-    // retryable fresh-estimate reason and frees the pool's live-request slot.
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_PLAN_UNAVAILABLE_REASON,
+      failure_retryable: 0,
+    });
+    // The close marks this request's remaining display rows failed; nothing stays live.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+    // A second activation cannot launch a failed request.
+    expect(await startPaidRequestRun(env, requestId)).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['request_not_active'],
+    });
+    // The reconcile has nothing left to do and leaves the durable close in place.
     const summary = await reconcilePaidBenchmarkRequests({
       ...env,
       KILO_WEB_API_BASE_URL: 'https://web.test',
     });
-    expect(summary.failed).toEqual([requestId]);
-    const failed = sqlite
-      .prepare(
-        'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
-      )
-      .get(requestId);
-    expect(failed).toEqual({
-      status: 'failed',
-      failure_reason: 'One or more models in this benchmark plan are permanently unavailable.',
-      failure_retryable: 0,
-    });
+    expect(summary.failed).toEqual([]);
     expect(sent).toEqual([]);
     expect(providerCalls).toBe(0);
+  });
+
+  it('does not fail the request when a re-admitted pair wins before the refusal write', async () => {
+    // The launch observed beta unavailable and releases alpha. Before the guarded refusal
+    // executes, an operator re-admits beta and a concurrent launcher commits the run. The
+    // refusal must write nothing and the running request must stay active.
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 3, 'unavailable', NULL,
+          'catalog_absent', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+    const runId = `user-paid-${requestId}`;
+    const baseDb = sqliteD1(sqlite);
+    let raced = false;
+    const db = {
+      prepare(sqlText: string) {
+        if (
+          !raced &&
+          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
+        ) {
+          raced = true;
+          sqlite
+            .prepare(
+              `UPDATE benchmark_profiles SET status = 'pending', failure_reason = NULL
+              WHERE router = 'efficient' AND model = 'vendor/beta' AND variant = ''
+                AND engine_identity = ? AND repetitions = 3`
+            )
+            .run(engineIdentity);
+          sqlite
+            .prepare(
+              `INSERT INTO benchmark_runs
+                (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+                  max_concurrency, repetitions, engine_identity, benchmark_user_id,
+                  benchmark_org_id, measurement_revision, admission_marker)
+              VALUES (?, 'efficient', 'decider', 'user', 'running', ?, 0.7, 3, 0, 3, ?,
+                'bot-internal-1', 'bench-org', 3, 'admitted:test')`
+            )
+            .run(runId, '2026-11-20T01:00:00.000Z', engineIdentity);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+
+    expect(raced).toBe(true);
+    expect(result).toEqual({ runId, claimed: 0, skipped: ['run_exists'] });
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(countRows('SELECT COUNT(*) AS n FROM benchmark_runs WHERE id = ?', runId)).toBe(1);
   });
 
   it('releases a partial claim instead of creating a doomed run', async () => {
@@ -1264,6 +1350,17 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     // owns, which initialization fails forever. Admission re-proves the claims itself.
     const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
     const runId = `user-paid-${requestId}`;
+    // `seedActiveRequest` stages plan slots only, so seed the pending registry row a launch
+    // enrolls before its claim. Without it the claim below returns nothing and the fence is
+    // never reached.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 0, 0)`
+      )
+      .run(engineIdentity, '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z');
     const current = { router: 'efficient' as const, engineIdentity, repetitions: REPETITIONS };
     const entries = [{ model: 'vendor/alpha', variant: null as string | null }];
     expect(await markProfilesRunningForRun(env.BENCH_DB, runId, entries, current)).toEqual(entries);

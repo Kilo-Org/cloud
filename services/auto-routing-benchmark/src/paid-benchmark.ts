@@ -598,6 +598,8 @@ async function launchPaidRun(
     return 'retryable';
   }
   if (outcome.runId !== null) return 'started';
+  // The unavailable-plan close already failed the request durably, inside its own guard.
+  if (outcome.skipped.includes('plan_unavailable')) return 'failed';
   if (outcome.skipped.includes('pairs_claimed')) return 'attached';
   // Every other skip is benign for this request: it is already settled (`nothing_left`,
   // `already_ready`), not live (`request_not_active` — including a request a reconcile guard

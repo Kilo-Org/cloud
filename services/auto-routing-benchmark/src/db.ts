@@ -60,7 +60,7 @@ import {
 } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
-import { platformCoverageStatements } from './paid-case-store';
+import { platformCoverageStatements, recoverablePendingOutputPayloadSql } from './paid-case-store';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -2236,10 +2236,7 @@ export async function listPendingOutputRecoveries(
         SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
           AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
       )
-      AND (
-        json_extract(p.payload, '$.result.unavailableModelId') IS NULL
-        OR lower(json_extract(p.payload, '$.result.stderrTail')) LIKE '%failed to load%model catalog%'
-      )
+      AND ${recoverablePendingOutputPayloadSql('p')}
     ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
     LIMIT ?4
   `)

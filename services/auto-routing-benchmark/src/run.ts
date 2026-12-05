@@ -116,6 +116,7 @@ import {
   pausePaidUnfundedCaseStatements,
   completePaidBenchmarkRequestStatements,
   enqueuePaidPoolPinsStatement,
+  failUnavailablePaidRequestStatements,
   markServingPairReusedStatements,
   readLiveRequestPairStatement,
   readReusedRequestPairStatement,
@@ -5007,6 +5008,13 @@ export function paidRunIdForRequest(router: AutoRouter, requestId: string): stri
 }
 
 /**
+ * User-facing refusal for a confirmed plan that names a pair the registry marked permanently
+ * unavailable. Written only by the fenced close, so a re-admitted pair never sees it.
+ */
+export const PAID_PLAN_UNAVAILABLE_REASON =
+  'One or more models in this benchmark plan are permanently unavailable.';
+
+/**
  * Hand a `ready` registry row with no measuring run (`run_id` missing or empty) back to the
  * queue for one exact pair.
  *
@@ -5436,13 +5444,36 @@ export async function startPaidRequestRun(
     // run instead of failing a request whose work is already measuring.
     if ((committed?.results.length ?? 0) > 0) return { runId, claimed: 0, skipped: ['run_exists'] };
     // A permanently unavailable pair can never be measured by anyone, so this plan can never
-    // complete. Refusing it is the typed, non-retryable outcome that frees the pool slot and
-    // asks the owner for a fresh estimate; reporting attachment instead would strand the
-    // request on work that does not exist.
+    // complete. The refusal commits only while the diagnosis still holds: no launcher has
+    // committed this run and a refused pair is still unavailable. Re-adding the pair (or a
+    // concurrent launch) therefore wins the race, and the stale refusal must never fail a
+    // request whose work is live.
     if ((unavailable?.results.length ?? 0) > 0) {
-      throw new BenchmarkPaidPlanError(
-        'One or more models in this benchmark plan are permanently unavailable.'
+      const closed = await env.BENCH_DB.batch(
+        failUnavailablePaidRequestStatements(env.BENCH_DB, {
+          requestId: request.id,
+          runId,
+          router,
+          engineIdentity,
+          repetitions: policy.deciderRepetitions,
+          pairs: unclaimed.map(entry => ({
+            model: entry.model,
+            variant: variantToStorage(entry.variant),
+          })),
+          reason: PAID_PLAN_UNAVAILABLE_REASON,
+        })
+      ).then(
+        result => Number(result[0]?.meta.changes ?? 0) > 0,
+        () => false
       );
+      if (closed) return { runId: null, claimed: 0, skipped: ['plan_unavailable'] };
+      // The refusal is stale. Report the run that exists, else attachment; never a failure.
+      const winner = await env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?')
+        .bind(runId)
+        .first();
+      return winner !== null
+        ? { runId, claimed: 0, skipped: ['run_exists'] }
+        : { runId: null, claimed: 0, skipped: ['pairs_claimed'] };
     }
     // Every unclaimed pair is live under another owner (or became ready, or is being enrolled
     // by a concurrent pass): the cases are being measured, so this request keeps its place and

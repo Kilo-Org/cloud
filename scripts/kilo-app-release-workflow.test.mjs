@@ -103,6 +103,7 @@ function validate(workflow) {
   assert.deepEqual(workflow.on.push?.branches, ['main'], 'push must remain main-only');
   assert.equal(workflow.on.schedule?.length, 1, 'exactly one scheduled run must resume a hold');
   assert.match(workflow.on.schedule[0].cron, /^\S+ \S+ \S+ \S+ \S+$/, 'schedule must carry a cron');
+  assert.deepEqual(workflow.permissions, {}, 'top-level permissions must grant no write default');
 
   const checkChanges = workflow.jobs['check-changes'];
   const check = step(workflow, 'check-changes', 'check');
@@ -356,6 +357,11 @@ function validate(workflow) {
     workflow.jobs.validate.uses,
     './.github/workflows/kilo-app-ci.yml',
     'the schedule and manual paths must keep the in-workflow suite'
+  );
+  assert.deepEqual(
+    workflow.jobs.validate.permissions,
+    { contents: 'read' },
+    'validate must receive only contents: read'
   );
   assert.deepEqual(
     [...(workflow.jobs.validate.needs ?? [])].sort(),
@@ -634,12 +640,13 @@ function validate(workflow) {
     /--land "origin:\$BRANCH"/,
     'the section must land on the version-bump branch'
   );
-  assert.match(write.run, /--version "\$\{\{ needs\.check-changes\.outputs\.version \}\}"/);
-  assert.match(write.run, /--ios-build "\$\{\{ needs\.build-and-submit\.outputs\.ios_build \}\}"/);
-  assert.match(
-    write.run,
-    /--android-build "\$\{\{ needs\.build-and-submit\.outputs\.android_build \}\}"/
-  );
+  assert.equal(write.env?.VERSION, '${{ needs.check-changes.outputs.version }}');
+  assert.equal(write.env?.IOS_BUILD, '${{ needs.build-and-submit.outputs.ios_build }}');
+  assert.equal(write.env?.ANDROID_BUILD, '${{ needs.build-and-submit.outputs.android_build }}');
+  assert.match(write.run, /--version "\$VERSION"/);
+  assert.match(write.run, /--ios-build "\$IOS_BUILD"/);
+  assert.match(write.run, /--android-build "\$ANDROID_BUILD"/);
+  assert.ok(!write.run.includes('${{'), 'changelog shell must read values from env, never ${{');
   // A branch that was merged during the build must not lose the section: it is
   // carried to the pending branch, and the land step publishes whether it
   // landed so the PR step is skipped.
@@ -950,12 +957,18 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const areaSource = new URL('../apps/mobile/src/components/changelog-areas.json', import.meta.url);
   const areaPath = 'apps/mobile/src/components/changelog-areas.json';
   const outputs = {
-    'check-changes': { version: '1.0.13' },
+    'check-changes': { version: '1.0.13', notes: '- a shipped change (#91)' },
+    'bump-version': { branch },
     'build-and-submit': { ios_build: '43', android_build: '43' },
   };
-  const body = land.run.replaceAll(
-    /\$\{\{\s*needs\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
-    (_, job, key) => outputs[job][key]
+  const stepEnv = Object.fromEntries(
+    Object.entries(land.env ?? {}).map(([name, value]) => [
+      name,
+      String(value).replaceAll(
+        /\$\{\{\s*needs\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
+        (_, job, key) => outputs[job][key]
+      ),
+    ])
   );
   const git = (cwd, args) =>
     execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -1001,15 +1014,13 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const runLand = repo => {
     writeFileSync(output, '');
     try {
-      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', body], {
+      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', land.run], {
         cwd: repo,
         env: {
           ...process.env,
+          ...stepEnv,
           GITHUB_OUTPUT: output,
           RUNNER_TEMP: runnerTemp,
-          BRANCH: branch,
-          NOTES: '- a shipped change (#91)',
-          PENDING: 'kilo-app-changelog-pending',
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
@@ -1919,6 +1930,12 @@ const mutations = {
   },
   'push widens beyond main': workflow => {
     workflow.on.push.branches = ['main', 'release'];
+  },
+  'top-level workflow grants contents write': workflow => {
+    workflow.permissions = { contents: 'write' };
+  },
+  'validate receives write permission': workflow => {
+    workflow.jobs.validate.permissions = { contents: 'write' };
   },
 };
 

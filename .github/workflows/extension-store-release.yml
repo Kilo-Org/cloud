@@ -124,8 +124,9 @@ jobs:
         run: pnpm --filter kilo-extension zip:firefox
 
       - name: Confirm expected zips exist
+        env:
+          V: ${{ steps.version.outputs.version }}
         run: |
-          V="${{ steps.version.outputs.version }}"
           ls -l "apps/extension/.output/kilo-extension-$V-chrome.zip" \
                 "apps/extension/.output/kilo-extension-$V-firefox.zip" \
                 "apps/extension/.output/kilo-extension-$V-sources.zip"
@@ -137,9 +138,10 @@ jobs:
       # SOURCE_BUILD.md describes and diff the result against the package being
       # uploaded. The key comes from the job env and is never echoed.
       - name: Verify the sources zip rebuilds the Firefox package
+        env:
+          V: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          V="${{ steps.version.outputs.version }}"
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           mkdir -p "$WORK/sources" "$WORK/package"

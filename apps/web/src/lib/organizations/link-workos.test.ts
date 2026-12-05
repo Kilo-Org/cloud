@@ -362,12 +362,43 @@ describe('linkWorkos', () => {
     ]);
   });
 
-  it('refuses while an SSO sync for the organization is still unsettled', async () => {
+  it('links a target that already has a pending SSO sync', async () => {
+    // The target can require SSO before WorkOS is linked, so its own queued sync is not a blocker:
+    // it retries until this move records the binding.
     const target = await seedOrganization(`Link pending ${crypto.randomUUID()}`, 'target.test');
     await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, target.id, { actor: ACTOR, domain: 'target.test', released: false })
     );
     mockGetOrganization.mockResolvedValue({ id: 'org_workos_pending', externalId: null });
+
+    await expect(linkWorkos(target.id, 'org_workos_pending')).resolves.toEqual({
+      id: 'org_workos_pending',
+      previousExternalId: null,
+    });
+    expect(mockUpdateOrganization).toHaveBeenCalledWith({
+      organization: 'org_workos_pending',
+      externalId: target.id,
+    });
+    expect((await ssoEvents(target.id)).map(row => row.body)).toContainEqual({
+      actor: ACTOR,
+      domain: 'target.test',
+      released: false,
+      workosOrganizationId: 'org_workos_pending',
+    });
+  });
+
+  it('refuses while a predecessor has an unsettled SSO sync', async () => {
+    const target = await seedOrganization(`Link pending ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link pending ${crypto.randomUUID()}`);
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, previous.id, {
+        actor: ACTOR,
+        domain: null,
+        released: true,
+        workosOrganizationId: 'org_workos_pending',
+      })
+    );
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_pending', externalId: previous.id });
 
     await expect(linkWorkos(target.id, 'org_workos_pending')).rejects.toMatchObject({
       name: 'LinkWorkosRefused',

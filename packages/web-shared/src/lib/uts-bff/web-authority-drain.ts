@@ -226,6 +226,8 @@ async function materializeSso(
   ) {
     return { state: 'retry' };
   }
+  // The recorded binding survives the freeze: a deletion that supersedes this unacknowledged
+  // release must still name the connection UTS holds, so only the acknowledged settlement clears it.
   const frozen = await db.transaction(async tx => {
     const [version] = await tx
       .select({ id: uts_web_authority_versions.subject })
@@ -242,18 +244,56 @@ async function materializeSso(
           eq(uts_web_authority_outbox.lease_id, leaseId)
         )
       );
-    if (updated.rowCount !== 1) return false;
-    await tx
-      .update(uts_web_authority_versions)
-      .set({
-        // Only a live binding stays recorded, so a later move never releases a detached organization.
-        workos_organization_id:
-          body.data.enforcement === 'off' ? null : body.data.workos_organization_id,
-      })
-      .where(versionWhere);
-    return true;
+    return updated.rowCount === 1;
   });
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
+}
+
+/** The WorkOS organization a frozen release detaches, or undefined for any other operation. */
+function releasedWorkosBinding(row: ClaimedRow): string | undefined {
+  if (row.kind !== 'sso-organization') return undefined;
+  const body = ssoBody.safeParse(row.body).data;
+  // A release is the only frozen payload that enforces nothing.
+  if (!body || body.enforcement !== 'off') return undefined;
+  return body.workos_organization_id;
+}
+
+/** Deletes an acknowledged operation; an acknowledged release also forgets its binding. */
+async function settleAcknowledgement(row: ClaimedRow, leaseId: string) {
+  const where = and(
+    eq(uts_web_authority_outbox.operation_id, row.operation_id),
+    eq(uts_web_authority_outbox.lease_id, leaseId)
+  );
+  const released = releasedWorkosBinding(row);
+  if (released === undefined) return db.delete(uts_web_authority_outbox).where(where);
+  return db.transaction(async tx => {
+    // Use the same version → outbox lock order as source enqueue and SSO materialization.
+    const versionWhere = and(
+      eq(uts_web_authority_versions.stream, 'organization'),
+      eq(uts_web_authority_versions.subject, row.subject)
+    );
+    const [version] = await tx
+      .select({
+        sourceVersion: uts_web_authority_versions.source_version,
+        workosId: uts_web_authority_versions.workos_organization_id,
+      })
+      .from(uts_web_authority_versions)
+      .where(versionWhere)
+      .for('update');
+    const deleted = await tx.delete(uts_web_authority_outbox).where(where);
+    // Only the binding this release delivered, and only while no newer event owns the version.
+    if (
+      deleted.rowCount === 1 &&
+      version &&
+      version.sourceVersion === row.source_version &&
+      version.workosId === released
+    )
+      await tx
+        .update(uts_web_authority_versions)
+        .set({ workos_organization_id: null })
+        .where(versionWhere);
+    return deleted;
+  });
 }
 
 /** Records the receiver's no-write conflict proof so a newer event can replace this operation. */
@@ -516,7 +556,7 @@ async function deliverAuthorityBatch(
       );
       const settled =
         result.state === 'done'
-          ? await db.delete(uts_web_authority_outbox).where(where)
+          ? await settleAcknowledgement(row, leaseId)
           : await db
               .update(uts_web_authority_outbox)
               .set(

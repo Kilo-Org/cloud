@@ -135,6 +135,7 @@ async function pendingOrganizationSync(
   connection: DrizzleConnection,
   subjects: readonly string[]
 ): Promise<{ subject: string } | undefined> {
+  if (subjects.length === 0) return undefined;
   const [pending] = await connection
     .select({ subject: uts_web_authority_outbox.subject })
     .from(uts_web_authority_outbox)
@@ -249,8 +250,10 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
     refuseHeld(await heldOrganization(tx, ids));
     refuseOutboxDisabled(await trackedOrganization(tx, ids));
     // Every predecessor must be settled before the move: one still in flight cannot be recovered
-    // from the recorded binding, and its late delivery would collide with the target.
-    refusePendingSync(await pendingOrganizationSync(tx, ids));
+    // from the recorded binding, and its late delivery would collide with the target. The target's
+    // own pending sync is not a blocker: it retries until this move records the WorkOS binding, and
+    // refusing on it would deadlock an organization that already requires SSO before linking.
+    refusePendingSync(await pendingOrganizationSync(tx, [...predecessorIds]));
 
     // Exact equality: an uppercase externalId is repaired to the canonical id.
     if (observed !== targetId)

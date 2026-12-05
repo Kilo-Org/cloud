@@ -490,6 +490,50 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
+  it('keeps a released binding until UTS acknowledges, then clears it', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const binding = db
+      .select({ workos: uts_web_authority_versions.workos_organization_id })
+      .from(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, org.id));
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: org.id,
+      source_version: 1,
+      workos_organization_id: 'org_released',
+    });
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, {
+        actor,
+        domain: null,
+        released: true,
+        workosOrganizationId: 'org_released',
+      })
+    );
+    let during: { workos: string | null }[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          expect(row.body).toMatchObject({
+            enforcement: 'off',
+            workos_organization_id: 'org_released',
+          });
+          // The payload is frozen but UTS has not acknowledged it, so a deletion that supersedes
+          // this release still finds the binding it has to name.
+          during = await binding;
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ done: 1 });
+    expect(during).toEqual([{ workos: 'org_released' }]);
+    // Only the acknowledgement forgets the binding.
+    expect(await binding).toEqual([{ workos: null }]);
+  });
+
   it('never freezes a superseded SSO intent during organization deletion', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();

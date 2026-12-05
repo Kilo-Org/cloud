@@ -609,7 +609,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), `uts:grants.live.read` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
-| `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging and production only |
+| `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging only |
 | `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | custom staging and production only |
@@ -679,11 +679,12 @@ workload check, so a grant alone opens no route to another caller.
 for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
 `bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
 
-`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle
-(`packages/web-shared/src/lib/sts-secret-reader.ts`), from
-`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The runtime
-reader enrolls it on each project's exact production target only; the custom staging target keeps
-its environment values.
+`web` reads `INTERNAL_API_SECRET` from its bundle
+(`packages/web-shared/src/lib/sts-secret-reader.ts`), from `/workloads/web` if the name is there,
+else from `/shared`. The runtime reader enrolls it on the project's exact production target only;
+the custom staging target keeps its environment values. `ai-gateway` grants it to the custom
+staging target alone, because production no longer enrolls it; a rollback that re-admits the
+shared key there must restore this grant first.
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,

@@ -18,6 +18,7 @@ import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
+import { GATEWAY_PRODUCTION_SECRET_NAMES } from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -84,7 +85,7 @@ const DATABASE_URL_SECRETS = [
   'POSTGRES_REPLICA_EU_URL_2',
 ];
 
-/** Secrets shared by the web and ai-gateway policies in staging and production. */
+/** Secrets the web policy grants everywhere and the ai-gateway policy grants in staging alone. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_CUSTOM_STAGING_SECRETS = [
   ...APP_SECRETS,
@@ -310,7 +311,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'uts:pats.lookup',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
-  ...APP_SECRETS,
+  ...DATABASE_URL_SECRETS,
   'AUTO_ROUTING_DECISION_SECRET',
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
@@ -1557,6 +1558,11 @@ describe('dual-accept grants of the shipped policies', () => {
   it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyFor('production', 'web')?.secrets ?? [];
     expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+  });
+
+  it('grants exactly the production Gateway secrets the reader enrolls', () => {
+    const granted = policyFor('production', 'ai-gateway')?.secrets ?? [];
+    expect([...granted].sort()).toEqual([...GATEWAY_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

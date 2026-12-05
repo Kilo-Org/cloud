@@ -7,7 +7,7 @@ import {
   CreatorExecutionAuthorizationError,
   getTokenMintingService,
 } from './services/token-minting-service.js';
-import { classifyInitiateResponse } from './initiate-response';
+import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
@@ -780,6 +780,7 @@ async function processWebhookMessage(
       namespace: webhook.namespace,
       triggerId: webhook.triggerId,
       error: errorMessage,
+      ...(error instanceof InitiateSuccessBodyReadError && { errorCode: error.code }),
       ...(isUnexpectedChatError && {
         errorType: error instanceof Error ? error.name : typeof error,
       }),

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
+import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
@@ -380,7 +381,11 @@ async function verifySignIn(
   if (signedIn.outcome !== 'signed_in') {
     return refused(signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome);
   }
-  return jsonResponse({ outcome: 'signed_in' }, 200, { 'Set-Cookie': sessionCookie(sessionToken) });
+  const response = jsonResponse({ outcome: 'signed_in' }, 200, {
+    'Set-Cookie': sessionCookie(sessionToken),
+  });
+  response.headers.append('Set-Cookie', lastMethodCookie('passkey'));
+  return response;
 }
 
 async function verifyRegistration(

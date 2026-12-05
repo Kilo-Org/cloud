@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { type SignInMethods, signInChoices } from '../../src/signin/flows';
+import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
 import {
   confirmAppPage,
+  consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailLinkLandingPage,
   messagePage,
   passkeysPage,
   signInPage,
   type SignInChoices,
+  unavailablePage,
 } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { PendingDevice } from '../../src/signin/store';
@@ -44,6 +48,7 @@ function choices(
     email: methods.email,
     sso: false,
     device: null,
+    lastUsed: null,
   };
 }
 
@@ -232,8 +237,11 @@ const EVERY_PROVIDER: FlatSettings = {
   SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'claude-key',
 };
 
-/** The page `signInChoices` builds from `vars`, with the email sign-in on and SSO as `vars` set it. */
-async function configuredPage(vars: FlatSettings): Promise<string> {
+/**
+ * The page `signInChoices` builds from `vars` for a request with `cookie`, with the email sign-in
+ * on and SSO as `vars` set it.
+ */
+async function configuredPage(vars: FlatSettings, cookie?: string): Promise<string> {
   const methods: SignInMethods = {
     config,
     settings: readSignInConfig(signInInput(vars), config),
@@ -246,14 +254,20 @@ async function configuredPage(vars: FlatSettings): Promise<string> {
       delivery: { kind: 'recording', mailer: async () => 'sent' },
     },
   };
-  return await signInPage(signInChoices(methods, '/signin/done')).text();
+  const request = new Request(`${config.endpoints.issuer}/signin/done`, {
+    headers: cookie === undefined ? {} : { Cookie: cookie },
+  });
+  return await signInPage(signInChoices(methods, request, '/signin/done')).text();
 }
 
 /** The labels of the provider tiles, in page order. */
 const tileLabels = (html: string) =>
-  [...html.matchAll(/href="\/signin\/oauth\/[^"]+">.*?<span>([^<]+)<\/span><\/a>/g)].map(
+  [...html.matchAll(/href="\/signin\/oauth\/[^"]+">.*?<span>([^<]+)<\/span>/g)].map(
     match => match[1]
   );
+
+const BADGE = ' <span class="badge">Last used</span>';
+const SSO_ON: FlatSettings = { SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' };
 
 describe('sign-in page tiles', () => {
   it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
@@ -351,5 +365,134 @@ describe('sign-in page tiles', () => {
     }
     expect(html).toContain('<span>Sign in with a passkey</span>');
     expect(html).toContain('<span>Continue with email</span>');
+  });
+});
+
+describe('last used badge', () => {
+  it('reads one known method from the cookie, and nothing else', () => {
+    const request = (cookie: string) => new Request('https://uts.test/', { headers: { Cookie: cookie } });
+    expect(lastMethodOf(request(`a=1; ${LAST_METHOD_COOKIE}=linkedin`))).toBe('linkedin');
+    expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=workos`))).toBe('workos');
+    expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=evil`))).toBeNull();
+    expect(
+      lastMethodOf(request(`${LAST_METHOD_COOKIE}=google; ${LAST_METHOD_COOKIE}=github`))
+    ).toBeNull();
+    expect(lastMethodOf(new Request('https://uts.test/'))).toBeNull();
+    expect(lastMethodCookie('passkey')).toBe(
+      `${LAST_METHOD_COOKIE}=passkey; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax`
+    );
+  });
+
+  it('badges the last provider and opens Other when the provider sits in it', async () => {
+    const html = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=linkedin`);
+    expect(html.match(/class="badge"/g)).toHaveLength(1);
+    expect(html).toContain(`<span>Continue with LinkedIn</span>${BADGE}</a>`);
+    expect(html).toContain('<details class="more-providers" open>');
+    const google = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=google`);
+    expect(google).toContain(`<span>Continue with Google</span>${BADGE}</a>`);
+    expect(google).toContain('<details class="more-providers">');
+  });
+
+  it('badges the address button for email and SSO, and the passkey tile for a passkey', async () => {
+    for (const method of ['email', 'workos']) {
+      const html = await configuredPage(SSO_ON, `${LAST_METHOD_COOKIE}=${method}`);
+      expect(html).toContain(`<span>Continue with email</span>${BADGE}</button>`);
+    }
+    const passkey = await configuredPage({}, `${LAST_METHOD_COOKIE}=passkey`);
+    expect(passkey).toContain(`<span>Sign in with a passkey</span>${BADGE}</button>`);
+    expect(passkey.match(/class="badge"/g)).toHaveLength(1);
+    const ssoOnly = await signInPage({
+      ...choices({ email: null }),
+      sso: true,
+      lastUsed: 'workos',
+    }).text();
+    expect(ssoOnly).toContain(`<span>Continue with SSO</span>${BADGE}</button>`);
+  });
+
+  it('shows no badge for a method the page does not offer', async () => {
+    const html = await configuredPage(
+      { SIGNIN_GOOGLE_CLIENT_ID: 'google-client', SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret' },
+      `${LAST_METHOD_COOKIE}=linkedin`
+    );
+    expect(html).not.toContain('class="badge"');
+    expect(html).not.toContain('<details');
+  });
+});
+
+describe('passkey autofill markup', () => {
+  it('marks the address field for the browser passkey autofill', async () => {
+    expect(await configuredPage(SSO_ON)).toContain(
+      '<input id="email-address" name="email" type="email" autocomplete="email webauthn"'
+    );
+    expect(await signInPage({ ...choices({ email: null }), sso: true }).text()).toContain(
+      '<input id="sso-email" name="email" type="email" autocomplete="email webauthn"'
+    );
+  });
+});
+
+describe('noscript notices', () => {
+  const noscript = (html: string) => /<noscript><p class="notice">([^<]*)<\/p><\/noscript>/.exec(html)?.[1] ?? null;
+
+  it('names what needs JavaScript on each page, and says nothing where nothing does', async () => {
+    expect(noscript(await signInPage(choices({ email: { turnstileSiteKey: 'key' } })).text())).toBe(
+      'The passkey and the email code need JavaScript. The other sign-in methods work without it.'
+    );
+    expect(noscript(await signInPage(choices({ email: RECORDING_EMAIL })).text())).toBe(
+      'The passkey sign-in needs JavaScript. The other sign-in methods work without it.'
+    );
+    expect(noscript(await signInPage(choices({ email: null })).text())).toBe(
+      'The passkey sign-in needs JavaScript.'
+    );
+    expect(noscript(await emailLinkLandingPage().text())).toBe(
+      'Opening the link needs JavaScript. Enter the code from the email on the sign-in page instead.'
+    );
+    expect(noscript(await passkeysPage(RP_ID).text())).toBe('Adding a passkey needs JavaScript.');
+    expect(
+      noscript(
+        await deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION).text()
+      )
+    ).toBe('Approving or denying a device needs JavaScript.');
+    const consent = (state: 'ask' | 'gate') =>
+      consentPage({
+        clientName: 'Example App',
+        clientId: 'https://app.example/client',
+        lines: [{ scope: 'profile', text: 'Read your profile' }],
+        orgId: null,
+        redirectUri: 'https://app.example/callback',
+        rpId: RP_ID,
+        state,
+      }).text();
+    expect(noscript(await consent('gate'))).toBe(
+      'Allowing this app needs a passkey check, which needs JavaScript.'
+    );
+    for (const html of [
+      await consent('ask'),
+      await messagePage('Signed in', 'You are signed in.', 200, null).text(),
+      await deviceCodeEntryPage(null, null).text(),
+    ]) {
+      expect(html).not.toContain('<noscript>');
+    }
+  });
+});
+
+describe('unavailable page', () => {
+  it('links back to where the step started, and keeps Retry-After', async () => {
+    const page = unavailablePage(true, '/authorize?client_id=kilo-cli&state=a"b');
+    expect(page.status).toBe(503);
+    expect(page.headers.get('Retry-After')).toBe('2');
+    expect(await page.text()).toContain(
+      '<p><a href="/authorize?client_id=kilo-cli&amp;state=a&quot;b" class="back-link">Back</a></p>'
+    );
+    expect(await unavailablePage(false).text()).not.toContain('back-link');
+  });
+});
+
+describe('terms line', () => {
+  it("closes the sign-in page with Web's terms wording and the terms and privacy links", async () => {
+    const html = await configuredPage({});
+    expect(html).toContain(
+      '<p class="legal">By continuing, you are agreeing to the <a href="https://kilo.ai/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and the <a href="https://kilo.ai/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</p>'
+    );
+    expect(html.indexOf('class="legal"')).toBeGreaterThan(html.indexOf('id="passkey-sign-in"'));
   });
 });

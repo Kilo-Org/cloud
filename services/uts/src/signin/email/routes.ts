@@ -254,7 +254,7 @@ export async function handleEmailRequest(
       try {
         connected = await methods.store(store => store.hasSsoConnection(email.split('@')[1]));
       } catch (error) {
-        return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable');
+        return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }
       if (connected) return await startSso(request, methods, sso, form, email, returnTo);
     }
@@ -298,7 +298,7 @@ export async function handleEmailRequest(
         })
       );
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_start') === 'retryable');
+      return unavailablePage(classifyFailure(error, 'email_start') === 'retryable', returnTo);
     }
     if (stored.outcome !== 'stored') {
       logSignInOutcome('email', null, stored.outcome);
@@ -363,7 +363,7 @@ export async function handleEmailRequest(
     }
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
-      return signedInRedirect(sessionToken, back.returnTo, back.cookies);
+      return signedInRedirect(sessionToken, back.returnTo, 'email', back.cookies);
     }
     if (result.outcome === 'account_missing')
       return refusalPage('link_required', plainReturnPath(result.returnTo));
@@ -447,7 +447,7 @@ export async function handleEmailRequest(
   }
   if (result.outcome === 'signed_in') {
     const back = await openReturnPath(hashKey, result.returnTo);
-    return signedInRedirect(sessionToken, back.returnTo, [
+    return signedInRedirect(sessionToken, back.returnTo, 'email', [
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
       ...back.cookies,
     ]);

@@ -98,6 +98,21 @@ strong { color: var(--foreground); font-weight: 600; }
 .more-providers > .providers { margin-block-start: 0.5rem; }
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
 .hint .icon { inline-size: 1rem; block-size: 1rem; }
+[data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
+.badge {
+  flex: none;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+button:not(.button-outline) .badge { background: #1f1f1f1f; color: var(--primary-foreground); }
+.legal { font-size: 0.75rem; line-height: 1.5; }
+.legal a { color: var(--muted-foreground); text-decoration: underline; }
+.legal a:hover { color: var(--foreground); }
 
 input:not([type='checkbox'], [type='hidden']) {
   inline-size: 100%;
@@ -219,8 +234,12 @@ a:hover { color: var(--link-hover); }
   .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']) { font-size: 1rem; }
 }
+/* Mouse screens get 40px sign-in tiles; any touch pointer keeps the 44px touch target. */
+@media (pointer: fine) {
+  [data-page='sign-in'] .card { --control-height: 2.5rem; }
+}
 @media (any-pointer: coarse) {
-  :root { --control-height: var(--control-size-touch); }
+  :root, [data-page='sign-in'] .card { --control-height: var(--control-size-touch); }
 }
 `;
 

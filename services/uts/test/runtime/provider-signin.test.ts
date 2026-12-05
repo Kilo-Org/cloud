@@ -495,6 +495,12 @@ describe('provider routes', () => {
         new URL(location, ISSUER).searchParams.get('flow')
       );
       expect(cookies.some(cookie => cookie.startsWith(`${flowCookie}=;`))).toBe(true);
+      // Only a sign-in names its method for the page's "Last used" badge; a link does not.
+      expect(cookies.filter(cookie => cookie.startsWith('__Host-uts_last_method='))).toEqual(
+        result.outcome === 'signed_in'
+          ? ['__Host-uts_last_method=google; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax']
+          : []
+      );
     }
     // A malformed stored code returns to the bare page; a refusal's way back holds no code.
     const malformed = await finish({
@@ -654,7 +660,9 @@ describe('one address field', () => {
     );
     expect(response?.status).toBe(503);
     expect(response?.headers.get('Retry-After')).toBe('2');
-    expect(await response?.text()).toContain('Try again in a moment.');
+    expect(await response?.text()).toContain(
+      'Try again in a moment.</p>\n<p><a href="/signin/done" class="back-link">Back</a></p>'
+    );
     expect(calls).toEqual([]);
     expect(mail).toEqual([]);
   });
@@ -1139,7 +1147,7 @@ describe('email routes', () => {
     expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
     const codeCookies = setCookies(signedInByCode ?? new Response());
     expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
-    expect(codeCookies[1]).toMatch(CONTINUATION_COOKIE);
+    expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
 
     // A refusal's way back is the bare device page.
     const locked = methodsWith({
@@ -1167,7 +1175,7 @@ describe('email routes', () => {
         other.methods
       );
       expect(response?.headers.get('Location')).toBe('/device');
-      expect(setCookies(response ?? new Response())).toHaveLength(1);
+      expect(setCookies(response ?? new Response())).toHaveLength(2);
     }
 
     // An email row stored with a query-form return path opens into a continuation too.
@@ -1184,7 +1192,9 @@ describe('email routes', () => {
       queryForm.methods
     );
     expect(fromQuery?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
-    expect(setCookies(fromQuery ?? new Response())[1]).toMatch(CONTINUATION_COOKIE);
+    expect(setCookies(fromQuery ?? new Response()).some(c => CONTINUATION_COOKIE.test(c))).toBe(
+      true
+    );
   });
 
   it('stores no device code for another return path or a malformed code, nor a requested query', async () => {
@@ -1241,7 +1251,11 @@ describe('email routes', () => {
     );
     expect(response?.status).toBe(303);
     expect(response?.headers.get('Location')).toBe('/authorize?client_id=kilo-cli');
-    expect(setCookies(response ?? new Response())[0]).toMatch(/^__Host-uts_session=/);
+    const cookies = setCookies(response ?? new Response());
+    expect(cookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(cookies[1]).toBe(
+      '__Host-uts_last_method=email; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax'
+    );
   });
 
   it('tells the user how many tries are left, and refuses a code posted from another site', async () => {
@@ -1360,6 +1374,7 @@ describe('sign-in page', () => {
       email: { turnstileSiteKey: null },
       sso: true,
       device: null,
+      lastUsed: null,
     });
     const html = await response.text();
     expect(html).toContain(

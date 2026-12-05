@@ -541,12 +541,13 @@ describe('switching the email sign-in on', () => {
   it('offers it, with the widget, only when every mail setting is set', () => {
     const { fetcher } = standIns();
     const { store } = storeRecording();
-    expect(signInChoices(methods(fetcher, store), '/signin/done').email).toEqual({
+    const page = new Request(`${ISSUER}/signin/done`);
+    expect(signInChoices(methods(fetcher, store), page, '/signin/done').email).toEqual({
       turnstileSiteKey: '1x00000000000000000000AA',
     });
     for (const name of required) {
       const { [name]: _dropped, ...vars } = MAIL_ENV;
-      expect(signInChoices(methods(fetcher, store, vars), '/signin/done').email).toBeNull();
+      expect(signInChoices(methods(fetcher, store, vars), page, '/signin/done').email).toBeNull();
     }
   });
 

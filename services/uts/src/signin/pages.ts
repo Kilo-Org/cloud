@@ -9,6 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
+import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_STYLE_URL } from './style';
@@ -104,7 +105,9 @@ function render(
   passkey: PasskeyUse | null,
   turnstile = false,
   /** The client origin of `clientReturnOrigin`, which `form-action` names beside `'self'`. */
-  clientOrigin: string | null = null
+  clientOrigin: string | null = null,
+  /** What needs JavaScript on this page, for a browser without it; null when nothing does. */
+  noscript: string | null = null
 ): Response {
   const rpId = passkey === null ? '' : ` data-rp-id="${escapeHtml(passkey.rpId)}"`;
   const notice =
@@ -128,8 +131,7 @@ ${KILO_BRAND}
 <h1 id="page-title">${escapeHtml(title)}</h1>
 ${notice}${body}
 <p id="status" role="status" aria-live="polite"></p>
-<noscript><p>Sign-in needs JavaScript and a browser with passkey support.</p></noscript>
-</section>
+${noscript === null ? '' : `<noscript><p class="notice">${escapeHtml(noscript)}</p></noscript>\n`}</section>
 </main>
 </body>
 </html>
@@ -191,7 +193,12 @@ export type SignInChoices = {
    * (src/signin/device/continuation.ts).
    */
   device: { handoff: string | null } | null;
+  /** The method the browser last signed in with (src/signin/last-method.ts): its "Last used" badge. */
+  lastUsed: LastMethod | null;
 };
+
+/** The terms line under the sign-in methods, in the wording and with the links of Web's sign-in. */
+const LEGAL_LINE = `<p class="legal">By continuing, you are agreeing to the <a href="https://kilo.ai/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and the <a href="https://kilo.ai/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</p>`;
 
 /**
  * The element that gives a continuation's code to the page script, which keeps it in the tab's
@@ -203,16 +210,24 @@ function deviceCodeHandoff(code: string | null): string {
     : `\n<div id="device-code-handoff" data-code="${escapeHtml(code)}" hidden></div>`;
 }
 
-/** A tile's label beside its mark; the mark is hidden from screen readers. */
-function marked(mark: string, label: string): string {
-  return `${mark}<span>${escapeHtml(label)}</span>`;
+/**
+ * A tile's label beside its mark; the mark is hidden from screen readers. The "Last used" badge
+ * follows a space, so a screen reader reads it as its own words.
+ */
+function marked(mark: string, label: string, lastUsed = false): string {
+  const badge = lastUsed ? ' <span class="badge">Last used</span>' : '';
+  return `${mark}<span>${escapeHtml(label)}</span>${badge}`;
 }
 
-function providerTiles(tiles: readonly ProviderTile[], returnQuery: string): string {
+function providerTiles(
+  tiles: readonly ProviderTile[],
+  returnQuery: string,
+  lastUsed: LastMethod | null
+): string {
   return tiles
     .map(
       ({ provider, name }) =>
-        `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">${marked(PROVIDER_MARKS[provider], `Continue with ${name}`)}</a></li>`
+        `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">${marked(PROVIDER_MARKS[provider], `Continue with ${name}`, provider === lastUsed)}</a></li>`
     )
     .join('');
 }
@@ -221,7 +236,9 @@ function providerTiles(tiles: readonly ProviderTile[], returnQuery: string): str
  * The page's one address form. With the email sign-in it posts to the email start, which starts
  * SSO for an address whose domain has an SSO connection and sends the email otherwise; without
  * it, the form is the SSO start's. A validated Web SSO hint names the domain above the field and
- * in its placeholder.
+ * in its placeholder. The field's `webauthn` autocomplete token lets the browser offer the
+ * account's passkeys in its autofill (src/signin/script.ts), and its button carries the "Last
+ * used" badge of an email or SSO sign-in.
  */
 function addressForm(choices: SignInChoices, returnTo: string): string {
   const domain = choices.ssoHint?.domain ?? null;
@@ -235,9 +252,9 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 <input type="hidden" name="return_to" value="${returnTo}">
 <div class="field">
 <label for="sso-email">Work email address</label>
-<input id="sso-email" name="email" type="email" autocomplete="email" maxlength="320"${placeholder} required>
+<input id="sso-email" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder} required>
 </div>
-<button type="submit">${marked(SSO_MARK, 'Continue with SSO')}</button>
+<button type="submit">${marked(SSO_MARK, 'Continue with SSO', choices.lastUsed === 'workos')}</button>
 </form>`;
   }
   const siteKey = choices.email.turnstileSiteKey;
@@ -258,47 +275,59 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 <input type="hidden" name="return_to" value="${returnTo}">
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
-<input id="email-address" name="email" type="email" autocomplete="email" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+<input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
 </div>
-${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email')}</button>
+${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || choices.lastUsed === 'workos')}</button>
 </form>`;
 }
 
 /**
  * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
- * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script), the one
- * address form, and the passkey. After a passkey sign-in the script reloads the same URL; a
- * provider, SSO or email sign-in returns to `returnTo`. A browser that cannot use the relying
- * party's passkeys here sees the other methods only (design 5.14). A validated Web SSO hint puts
- * the address form first.
+ * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script and opens
+ * when the browser's last method sits in it), the one address form, the passkey, and the terms
+ * line. After a passkey sign-in the script reloads the same URL; a provider, SSO or email sign-in
+ * returns to `returnTo`. A browser that cannot use the relying party's passkeys here sees the
+ * other methods only (design 5.14). A validated Web SSO hint puts the address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
   const returnQuery = escapeHtml(new URLSearchParams({ return_to: choices.returnTo }).toString());
+  const { lastUsed } = choices;
   const form = choices.email !== null || choices.sso ? addressForm(choices, returnTo) : null;
   const parts: string[] = [];
   if (form !== null && choices.ssoHint !== undefined) parts.push(form);
+  const opened = choices.otherProviders.some(({ provider }) => provider === lastUsed)
+    ? ' open'
+    : '';
   const other =
     choices.otherProviders.length === 0
       ? ''
-      : `<li><details class="more-providers">
+      : `<li><details class="more-providers"${opened}>
 <summary class="button button-outline"><span>Other sign-in options</span>${CHEVRON_MARK}</summary>
-<ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery)}</ul>
+<ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery, lastUsed)}</ul>
 </details></li>`;
   if (choices.providers.length > 0 || other !== '') {
     parts.push(
-      `<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery)}${other}</ul>`
+      `<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}${other}</ul>`
     );
   }
   if (form !== null && choices.ssoHint === undefined) parts.push(form);
   parts.push(`<div class="stack" data-passkey>
-<button type="button" id="passkey-sign-in"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey')}</button>
+<button type="button" id="passkey-sign-in"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
 </div>`);
   const otherMethods = parts.length > 1;
+  const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;
+  // Without JavaScript the tiles and the SSO start still work; the passkey never does, and the
+  // email code does not where Turnstile guards it.
+  const noscript = !otherMethods
+    ? 'The passkey sign-in needs JavaScript.'
+    : turnstile
+      ? 'The passkey and the email code need JavaScript. The other sign-in methods work without it.'
+      : 'The passkey sign-in needs JavaScript. The other sign-in methods work without it.';
   return render(
     'Sign in to Kilo',
     'sign-in',
-    parts.join('\n') + deviceCodeHandoff(choices.device?.handoff ?? null),
+    [...parts, LEGAL_LINE].join('\n') + deviceCodeHandoff(choices.device?.handoff ?? null),
     200,
     {
       rpId: choices.rpId,
@@ -306,8 +335,9 @@ export function signInPage(choices: SignInChoices): Response {
         ? 'This browser cannot use a Kilo passkey on this page. Sign in another way below.'
         : 'This browser cannot use a Kilo passkey on this page. Update the browser or use another one.',
     },
-    choices.email !== null && choices.email.turnstileSiteKey !== null,
-    choices.clientOrigin
+    turnstile,
+    choices.clientOrigin,
+    noscript
   );
 }
 
@@ -348,11 +378,16 @@ export function messagePage(
  * the page keeps the `same-origin` referrer policy, which the script's form post needs.
  */
 export function emailLinkLandingPage(): Response {
-  return page(
+  return render(
     'Sign in to Kilo',
     'email-link-landing',
     `<p id="email-link-opening">Opening your sign-in link.</p>
-<p id="email-link-missing" class="notice notice-error" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`
+<p id="email-link-missing" class="notice notice-error" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`,
+    200,
+    null,
+    false,
+    null,
+    'Opening the link needs JavaScript. Enter the code from the email on the sign-in page instead.'
   );
 }
 
@@ -378,7 +413,10 @@ export function passkeysPage(rpId: string): Response {
       rpId,
       unavailable:
         'This browser cannot add a passkey for your Kilo account on this page. Update the browser or use another one to add a passkey. Your other sign-in methods keep working.',
-    }
+    },
+    false,
+    null,
+    'Adding a passkey needs JavaScript.'
   );
 }
 
@@ -463,7 +501,10 @@ ${approve}
         source === 'link'
           ? 'This browser cannot use your passkey on this page, so it cannot approve a code that came in a link. Type the code from your device instead.'
           : 'This browser cannot use your passkey on this page, and a typed code needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then type the code from your device.',
-    }
+    },
+    false,
+    null,
+    'Approving or denying a device needs JavaScript.'
   );
 }
 
@@ -522,12 +563,17 @@ ${confirmationField(selected?.binding)}
   return response;
 }
 
-/** A page whose store call failed: 503 with `Retry-After` when a retry can succeed, else 500. */
-export function unavailablePage(retryable: boolean): Response {
+/**
+ * A page whose store call failed: 503 with `Retry-After` when a retry can succeed, else 500. `back`
+ * is where the user tries again: the page that started the step, when the route knows it.
+ */
+export function unavailablePage(retryable: boolean, back: string | null = null): Response {
+  const link =
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const response = page(
     'Kilo sign-in',
     'unavailable',
-    '<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>',
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${link}`,
     retryable ? 503 : 500
   );
   if (retryable) response.headers.set('Retry-After', '2');
@@ -609,7 +655,10 @@ ${confirmationField(view.confirmation)}${boxes}
       rpId: view.rpId,
       unavailable:
         'This browser cannot use your passkey on this page, and allowing an app needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then allow the app.',
-    }
+    },
+    false,
+    null,
+    view.state === 'gate' ? 'Allowing this app needs a passkey check, which needs JavaScript.' : null
   );
   response.headers.set(
     'Content-Security-Policy',

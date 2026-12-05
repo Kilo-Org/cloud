@@ -1157,6 +1157,25 @@ provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, 
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
 
+The page also:
+
+- shows a "Last used" badge on the method this browser last signed in with. Every finished
+  sign-in sets `__Host-uts_last_method` (the method name only, no account data; `HttpOnly`,
+  `SameSite=Lax`, one year), and the page renders the badge server-side. The "Other sign-in
+  options" disclosure opens when the badged provider sits in it.
+- offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
+  browser supports conditional mediation and can use the relying party's passkeys on this host,
+  the script keeps one conditional WebAuthn request pending from page load. That request asks
+  `POST /signin/passkey/options` once per page load, an anonymous write. The passkey tile aborts
+  it and stays for other browsers.
+- holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
+  then posts it. Without JavaScript the form posts at once.
+- ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and
+  `https://kilo.ai/privacy`.
+
+A page that needs JavaScript for a step says which one in its `<noscript>` notice. The
+"not available" page (503) links back to the page that started the step when the route knows it.
+
 `UTS_BROWSER_SESSIONS=on` serves the `kilo-web` authorization. Web remains responsible for account
 creation and method enrollment during account copy. A provider subject not yet present in UTS can
 sign in as its existing Web account only if the exact subject is already linked there. If a new

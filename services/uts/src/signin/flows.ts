@@ -24,6 +24,7 @@ import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
 import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
+import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
 import { sessionCookie, sessionCookieValue } from './session';
 
 /**
@@ -56,9 +57,13 @@ const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: n
 };
 const MAIN_TILES = 5;
 
-/** What the sign-in page offers: every configured method, returning to `returnTo`. */
+/**
+ * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
+ * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
+ */
 export function signInChoices(
   methods: SignInMethods,
+  request: Request,
   returnTo: string,
   hint?: { domain: string | null }
 ): SignInChoices {
@@ -83,6 +88,7 @@ export function signInChoices(
     sso: ssoOn,
     ...(hint !== undefined && ssoOn ? { ssoHint: { domain: hint.domain } } : {}),
     device: null,
+    lastUsed: lastMethodOf(request),
   };
 }
 
@@ -315,7 +321,7 @@ export function lazyImportRefusal(
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
-  if (outcome === 'retry') return unavailablePage(true);
+  if (outcome === 'retry') return unavailablePage(true, back);
   if (outcome === 'email_in_use') {
     return messagePage(
       'Sign in to Kilo',
@@ -364,14 +370,19 @@ export function upstreamFailurePage(retryable: boolean, returnTo: string | null)
   return response;
 }
 
-/** A finished sign-in: the session cookie, and back to where the sign-in started. */
+/**
+ * A finished sign-in: the session cookie, the cookie that names `method` for the page's "Last
+ * used" badge, and back to where the sign-in started.
+ */
 export function signedInRedirect(
   sessionToken: string,
   returnTo: string,
+  method: LastMethod,
   extraCookies: readonly string[] = []
 ): Response {
   const headers = new Headers({ Location: returnTo, 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', sessionCookie(sessionToken));
+  headers.append('Set-Cookie', lastMethodCookie(method));
   for (const cookie of extraCookies) headers.append('Set-Cookie', cookie);
   return new Response(null, { status: 303, headers });
 }
@@ -457,7 +468,7 @@ export async function beginFlow(
       })
     );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signin_start') === 'retryable');
+    return unavailablePage(classifyFailure(error, 'signin_start') === 'retryable', params.returnTo);
   }
   if (started.outcome !== 'started') {
     logSignInOutcome('flow_start', provider, started.outcome);
@@ -588,7 +599,12 @@ export async function finishFlow(
         expectedAccount = result.accountId;
       }
     } catch (error) {
-      return withCleared(unavailablePage(classifyFailure(error, 'signin_resolve') === 'retryable'));
+      return withCleared(
+        unavailablePage(
+          classifyFailure(error, 'signin_resolve') === 'retryable',
+          plainReturnPath(flow.returnTo)
+        )
+      );
     }
   }
   const sessionToken = randomCredential();
@@ -607,13 +623,18 @@ export async function finishFlow(
       })
     );
   } catch (error) {
-    return withCleared(unavailablePage(classifyFailure(error, 'signin_callback') === 'retryable'));
+    return withCleared(
+      unavailablePage(
+        classifyFailure(error, 'signin_callback') === 'retryable',
+        plainReturnPath(flow.returnTo)
+      )
+    );
   }
   // A return path to the device page leaves with no code in it (src/signin/device/continuation.ts).
   switch (result.outcome) {
     case 'signed_in': {
       const back = continuedReturnPath(result.returnTo);
-      return signedInRedirect(sessionToken, back.returnTo, [cleared, ...back.cookies]);
+      return signedInRedirect(sessionToken, back.returnTo, provider, [cleared, ...back.cookies]);
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);

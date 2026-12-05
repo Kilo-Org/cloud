@@ -144,12 +144,14 @@ const SCRIPT = `'use strict';
     },
   });
 
-  const assertion = async ceremony => {
+  // \`request\` adds to the get call: the passkey autofill passes \`mediation\` and its \`signal\`.
+  const assertion = async (ceremony, request = {}) => {
     await requireSupport();
     const options = await post(OPTIONS, { ceremony });
     if (!options.ok) throw failure(options.data);
     const publicKey = options.data.options;
     const credential = await webauthn(() => navigator.credentials.get({
+      ...request,
       publicKey: {
         ...publicKey,
         challenge: toBytes(publicKey.challenge),
@@ -240,7 +242,48 @@ const SCRIPT = `'use strict';
     });
   };
 
+  // Passkey autofill (WebAuthn conditional mediation): where the browser offers it and can use
+  // this relying party's passkeys here, one pending request lets the address field's autofill
+  // (\`autocomplete="email webauthn"\`) list the account's passkeys; picking one signs in as the
+  // passkey tile does. The tile stays for browsers without conditional UI. The tile, or a page
+  // restored from the history cache, aborts the pending request first: a browser runs one WebAuthn
+  // request at a time. Aborting, or the user dismissing the list, changes nothing on the page.
+  let autofill = null;
+  const endAutofill = () => {
+    if (autofill !== null) autofill.abort();
+    autofill = null;
+  };
+  onRestore(() => {
+    endAutofill();
+    startAutofill();
+  });
+  const startAutofill = async () => {
+    if (PAGE !== 'sign-in' || autofill !== null) return;
+    if (!document.getElementById('email-address') && !document.getElementById('sso-email')) return;
+    if ((await support) !== 'available') return;
+    if (typeof PublicKeyCredential.isConditionalMediationAvailable !== 'function') return;
+    if (!(await PublicKeyCredential.isConditionalMediationAvailable().catch(() => false))) return;
+    const controller = new AbortController();
+    autofill = controller;
+    try {
+      await assertion('sign_in', { mediation: 'conditional', signal: controller.signal });
+      status('Signed in.');
+      window.location.reload();
+    } catch (error) {
+      // An abort, or a list the user dismissed, says nothing; a refused sign-in says why.
+      const quiet =
+        controller.signal.aborted ||
+        (error && (error.name === 'AbortError' || error.name === 'NotAllowedError'));
+      if (error instanceof Error && error.message === UNAVAILABLE) showUnavailable();
+      else if (!quiet) status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+    } finally {
+      if (autofill === controller) autofill = null;
+    }
+  };
+  startAutofill();
+
   on('passkey-sign-in', async () => {
+    endAutofill();
     status('Waiting for your passkey.');
     await assertion('sign_in');
     status('Signed in.');
@@ -462,11 +505,29 @@ const SCRIPT = `'use strict';
   const dropChoice = choice => {
     if (choice !== null && typeof choice.remove === 'function') choice.remove();
   };
+  // A form with Turnstile's widget (the sign-in page's address form) also waits for the widget's
+  // token. The widget shows only when Cloudflare needs the visitor, so a submit before the check
+  // finished would post no token and be refused. The form locks, says it is checking, and posts
+  // itself once the token is there; without this script the form posts at once, as before.
+  const TURNSTILE_POLL_MS = 250;
   const lockForm = form => {
     let locked = false;
     let choice = null;
+    let waiting = null;
+    const widget = form.querySelector('.cf-turnstile');
+    const token = () => {
+      const field = form.querySelector('input[name="cf-turnstile-response"]');
+      return field ? field.value : '';
+    };
+    const lock = () => {
+      locked = true;
+      for (const button of form.querySelectorAll('button')) button.disabled = true;
+      form.setAttribute('aria-busy', 'true');
+    };
     const release = () => {
       locked = false;
+      clearInterval(waiting);
+      waiting = null;
       dropChoice(choice);
       choice = null;
       form.removeAttribute('aria-busy');
@@ -478,10 +539,21 @@ const SCRIPT = `'use strict';
         event.preventDefault();
         return;
       }
-      locked = true;
+      if (widget && token() === '') {
+        event.preventDefault();
+        const submitter = event.submitter;
+        lock();
+        status('Checking your browser…');
+        waiting = setInterval(() => {
+          if (token() === '') return;
+          release();
+          status('');
+          form.requestSubmit(submitter);
+        }, TURNSTILE_POLL_MS);
+        return;
+      }
       choice = keepChoice(form, event.submitter);
-      for (const button of form.querySelectorAll('button')) button.disabled = true;
-      form.setAttribute('aria-busy', 'true');
+      lock();
     });
   };
   const consentForm = document.getElementById('consent-form');

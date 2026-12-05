@@ -92,6 +92,9 @@ it('accepts the lease Web sends from its one-minute cron and refuses one past th
     ).rows[0]?.value
   );
   // Web asks for the window minus its two clock margins; the receiver keeps one margin.
+  expect(UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS).toBeGreaterThan(
+    60_000
+  );
   const requested = await cutoff(
     UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS
   );

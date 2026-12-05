@@ -8,6 +8,7 @@
     // Not production: this fixture binds no STS bundle. Only `development` changes a runtime
     // token's env claim, so `test` keeps production semantics while reading the plain secret below.
     "ENVIRONMENT": "test",
+    "CLOUD_WAKEUP_ORG_IDS": "",
     "CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED": "true",
     "WORKER_URL": "https://worker.example.com",
     "NEXTAUTH_SECRET": "cloud-agent-integration-test-secret",

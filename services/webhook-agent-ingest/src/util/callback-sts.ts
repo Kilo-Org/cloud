@@ -47,9 +47,7 @@ export function callbackCredentialAcceptance(mode: string | undefined): Callback
  * always pins `sts-only`: a stale or missing switch can never re-admit the request-bound callback
  * token there. The switch governs the development environment only.
  */
-export function executionCallbackAcceptance(
-  env: CallbackCredentialEnv
-): CallbackAcceptance | null {
+export function executionCallbackAcceptance(env: CallbackCredentialEnv): CallbackAcceptance | null {
   const acceptance = callbackCredentialAcceptance(env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
   return env.ENVIRONMENT === 'production' && acceptance?.legacy
     ? ACCEPTANCE['sts-only']

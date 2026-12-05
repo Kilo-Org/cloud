@@ -306,8 +306,12 @@ describe('webhook execution callback secrets source', () => {
     const { env, getBundle, storeGet, updateRequest } = sourceHarness('production');
 
     expect((await requestCallback(env, {})).status).toBe(401);
-    expect((await requestCallback(env, { callbackToken: await tokenFor(STORE_CALLBACK_SECRET) })).status).toBe(401);
-    expect((await requestCallback(env, { callbackToken: await tokenFor(BUNDLE_CALLBACK_SECRET) })).status).toBe(401);
+    expect(
+      (await requestCallback(env, { callbackToken: await tokenFor(STORE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(
+      (await requestCallback(env, { callbackToken: await tokenFor(BUNDLE_CALLBACK_SECRET) })).status
+    ).toBe(401);
     expect(updateRequest).not.toHaveBeenCalled();
     expect(getBundle).not.toHaveBeenCalled();
     expect(storeGet).not.toHaveBeenCalled();

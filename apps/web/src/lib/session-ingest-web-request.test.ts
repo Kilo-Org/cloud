@@ -161,9 +161,7 @@ it.each([undefined, 'legacy', 'sts'] as const)(
     for (const call of [list, rename]) {
       const headers = new Headers(call?.[1]?.headers);
       expect(headers.has('x-internal-secret')).toBe(false);
-      expect(headers.get('x-kilo-service-authorization')).toBe(
-        `Bearer ${fixtureServiceToken}`
-      );
+      expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
       expect(call?.[1]?.redirect).toBe('error');
     }
     expect(mockCreateTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);

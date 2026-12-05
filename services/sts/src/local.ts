@@ -110,7 +110,7 @@ export default {
     const parsed = BundleRequestSchema.safeParse(body);
     if (!parsed.success) return new Response(null, { status: 400 });
     return bundleResponse(
-      await serveWorkerCall(env, config, caller, parsed.data, waitUntil, policies)
+      await serveWorkerCall(env, config, caller, parsed.data, waitUntil, 'http', policies)
     );
   },
 } satisfies ExportedHandler<LocalEnv>;

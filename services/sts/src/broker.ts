@@ -27,6 +27,9 @@ export type SecretsBrokerProps = { caller: string };
 /** Runs work after the response, as `ExecutionContext.waitUntil` does. */
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
+/** How a bundle call reached STS: the HTTP route, or an in-account Worker binding. */
+export type BundleChannel = 'http' | 'worker_rpc';
+
 type DeniedReason = BundleDenial['reason'];
 
 const CallerPropsSchema = z.strictObject({ caller: WorkloadNameSchema });
@@ -58,6 +61,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       props.data.caller,
       request,
       promise => this.ctx.waitUntil(promise),
+      'worker_rpc',
       (this.constructor as typeof SecretsBroker).mintAuthority.policies
     );
   }
@@ -192,13 +196,17 @@ function workerRefusal(
   return policy.identity.kind === 'worker-binding' ? null : 'identity_rejected';
 }
 
-/** Refuses a caller without a worker-binding policy here, and audits the refusal. */
+/**
+ * Refuses a caller without a worker-binding policy here, and audits the refusal. `channel` is how
+ * the call reached STS: a Worker binding, or the local probe's HTTP route through this helper.
+ */
 export async function serveWorkerCall(
   env: Env,
   config: StsConfig,
   caller: string,
   request: BundleRequest,
   waitUntil: WaitUntil,
+  channel: BundleChannel,
   policies = policyIndex
 ): Promise<BundleResult> {
   const reason = workerRefusal(policies, config, caller);
@@ -212,7 +220,7 @@ export async function serveWorkerCall(
     if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
-  return await serveBundle(env, config, caller, request);
+  return await serveBundle(env, config, caller, request, { channel });
 }
 
 /**
@@ -231,9 +239,15 @@ export async function serveBundle(
   config: StsConfig,
   workload: string,
   request: BundleRequest,
-  options: { deadlineMs?: number; run?: GithubRun | null; vercelTarget?: string } = {}
+  options: {
+    channel: BundleChannel;
+    deadlineMs?: number;
+    run?: GithubRun | null;
+    vercelTarget?: string;
+  }
 ): Promise<BundleResult> {
   const parsed = BundleRequestSchema.parse(request);
+  const started = performance.now();
   const outcome = await callWithDeadline(
     async () =>
       await getBundleStub(env, config, workload).getBundle(
@@ -246,13 +260,25 @@ export async function serveBundle(
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );
   if (outcome.status === 'answered') return outcome.value;
+  const elapsedMs = Math.round(performance.now() - started);
   if (outcome.status === 'failed') {
     console.error('sts: bundle object call failed', {
       workload,
+      channel: options.channel,
       reason: outcome.error instanceof Error ? outcome.error.name : 'unknown',
+      // One bounded line: an RPC failure must not print a token or a whole stack.
+      detail:
+        outcome.error instanceof Error
+          ? outcome.error.message.replace(/\s+/g, ' ').slice(0, 200)
+          : 'non-error',
+      elapsedMs,
     });
   } else {
-    console.error('sts: bundle object did not answer before the deadline', { workload });
+    console.error('sts: bundle object did not answer before the deadline', {
+      workload,
+      channel: options.channel,
+      elapsedMs,
+    });
   }
   return {
     status: 'unavailable',

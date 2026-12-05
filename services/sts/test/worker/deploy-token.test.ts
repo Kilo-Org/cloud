@@ -208,6 +208,8 @@ type FakeCloudflare = {
   holdDeletes: () => () => void;
   setListStatus: (status: number) => void;
   setScriptsStatus: (status: number) => void;
+  /** Answers every route list with this status. */
+  setRoutesStatus: (status: number) => void;
   /** Adds this permission group (named) to every token the fake makes. */
   addGroup: (group: { id: string; name: string } | null) => void;
   /** Changes the policies of every token the fake makes, as Cloudflare would return them. */
@@ -234,6 +236,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   let deleteStatus = 200;
   let listStatus = 200;
   let scriptsStatus = 200;
+  let routesStatus = 200;
   let extraGroup: { id: string; name: string } | null = null;
   let editPolicies: ((policies: FakePolicy[]) => void) | null = null;
   let expirySkewMs = 0;
@@ -375,6 +378,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
     }
     const routesPath = /^\/zones\/([0-9a-f]{32})\/workers\/routes$/.exec(path);
     if (method === 'GET' && routesPath !== null) {
+      if (routesStatus !== 200) return new Response('refused', { status: routesStatus });
       return Response.json({
         success: true,
         errors: [],
@@ -414,6 +418,9 @@ function installFakes(github: TestProvider): FakeCloudflare {
     },
     setScriptsStatus: status => {
       scriptsStatus = status;
+    },
+    setRoutesStatus: status => {
+      routesStatus = status;
     },
     addGroup: group => {
       extraGroup = group;
@@ -1949,6 +1956,7 @@ describe('window check', () => {
         environment: 'staging',
         provider: 'cloudflare',
         script: 'evil-worker',
+        scriptEnvironment: 'production',
         modifiedAt: expect.any(String),
         tokenIds: [token.tokenId],
         workloads: ['ci-deploy-bouncer'],
@@ -2251,6 +2259,49 @@ describe('window check', () => {
     advanceClock(4 * DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS);
     await alarmNow();
     expect(cloudflare.scriptLists()).toHaveLength(3);
+  });
+
+  it('names the refused zone in a failed route list', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect((await revoke(token.tokenId)).status).toBe(200);
+    cloudflare.setRoutesStatus(403);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    advanceClock(2 * DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    const failed = await deployTokenEvents('script_check_failed');
+    expect(failed.map(event => event.data.attributes.reason)).toEqual([
+      `cloudflare route list for zone ${ZONE_ID} failed with status 403`,
+    ]);
+  });
+
+  it('audits a staging Worker and labels its rows', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect((await revoke(token.tokenId)).status).toBe(200);
+    const modifiedAt = Date.now();
+    cloudflare.scripts.push(
+      { id: 'notifications-staging', modified_on: cloudflareIso(modifiedAt) },
+      { id: 'notifications', modified_on: cloudflareIso(modifiedAt) }
+    );
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    // A staging Worker shares the account, so it is still audited: only its label separates it.
+    const flagged = (await deployTokenEvents('unexpected_script'))
+      .map(event => ({
+        script: String(event.data.attributes.script),
+        scriptEnvironment: String(event.data.attributes.scriptEnvironment),
+      }))
+      .sort((left, right) => left.script.localeCompare(right.script));
+    expect(flagged).toEqual([
+      { script: 'notifications', scriptEnvironment: 'production' },
+      { script: 'notifications-staging', scriptEnvironment: 'staging' },
+    ]);
   });
 });
 

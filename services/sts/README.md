@@ -26,6 +26,10 @@ Worker.
   `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
   directly (see [Vercel callers](#vercel-callers)). Each isolate caches completed key sets and, for
   Fly and GitHub, discovery results. Concurrent cold requests never share a pending provider fetch.
+  A failed bundle object call logs its workload, channel (`http` or `worker_rpc`), elapsed
+  milliseconds and one bounded error line. Every OIDC route (the deploy-token, GitHub App token and
+  DB migration lease routes) logs a refusal with no bearer token, and a provider lookup it cannot
+  complete, with stage, outcome and issuer, so a 401 or 503 there always leaves a trace.
 - STS waits at most 20 seconds for the bundle object (a fill attempt takes at most 16), then answers
   `unavailable` with `Retry-After: 30`: a caller cannot cancel an RPC, and a Durable Object waiting
   on one stays in memory until it completes. A fill still running at the deadline finishes inside
@@ -1904,6 +1908,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   attempts per run attempt and 30 per workload per hour, refused with `429 failure_limit`) before
   recording a pending row or calling Infisical or Postgres. Failed issue attempts do not count
   toward `maxPerRun` or `maxPerHour` — only issued leases (and unexpired in-flight creations) count.
+  A Postgres call that fails on a transient connection error (`SQLSTATE 08006`) retries twice in the
+  object, 100 ms and then 250 ms later, before the request answers `503` or the drop is scheduled.
   It never stores passwords, SCRAM verifiers, or connection URLs.
 - On `POST /v1/ci/db-migration-lease/revoke` (same workload and same GitHub `run_id` required;
   other callers receive `404 not_found` + audited denial) or when the Durable Object alarm fires
@@ -2421,7 +2427,10 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 - **Scripts.** Every script whose `modified_on` falls inside a closed window, and not inside a
   window checked before (that check already compared it), is compared with the `intendedScripts`
   of every token live at that moment. A script none of them names gets one
-  `deploy_token.unexpected_script` row.
+  `deploy_token.unexpected_script` row, labelled `scriptEnvironment` (`staging` when its name ends
+  in `-staging`, otherwise `production`). The label groups rows only: staging deploys share the
+  account (above) and a minted token holds account-wide `Workers Scripts Write`, so a production
+  reviewer keeps every staging row unless an authorized staging deploy explains it.
 - **Routes.** A route list carries no modification time, so STS keeps each zone's list from its
   previous check and compares: a route added or changed since then (its pattern or its Worker)
   gets one `deploy_token.unexpected_route` row (with the previous Worker) unless a token with that
@@ -2462,8 +2471,10 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   script upload from other actions. It is recorded as the stronger option in design Q65, with the
   staging check that would settle it.
 
-The minting token's `Workers Scripts Write` covers the script list and its zone `Workers Routes
-Write` the route list.
+The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes Write`
+must be on **every** zone `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists for the environment, so a
+route list of any zone a grant may name can be read: `kiloapps.io` for staging, and the five
+production zones for production.
 
 **Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
 `minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience
@@ -2490,10 +2501,10 @@ channel, `provider: cloudflare`, `permissionSet`, `tokenId`, `tokenName`, `ttlSe
 `grant_mismatch` or `audit_failed`; `result`: `deleted`, `gone` or `delete_failed`, with outcome
 `failure`); `ai.kilo.sts.deploy_token.reaped` (`source: ledger` with the workload and run, or
 `source: sweep` with the token's name; `result` as above); and
-`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `modifiedAt`, and the `tokenIds`,
-`workloads`, `runIds` and `intendedScripts` of the tokens live then, `unexpectedInCheck`; outcome
-`failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`, `routeId`, `pattern`, `script`,
-`previousScript`, `firstListOfZone`, and the tokens as above); and
+`ai.kilo.sts.deploy_token.unexpected_script` (`script`, `scriptEnvironment`, `modifiedAt`, and the
+`tokenIds`, `workloads`, `runIds` and `intendedScripts` of the tokens live then,
+`unexpectedInCheck`; outcome `failure`); `ai.kilo.sts.deploy_token.unexpected_route` (`zone`,
+`routeId`, `pattern`, `script`, `previousScript`, `firstListOfZone`, and the tokens as above); and
 `ai.kilo.sts.deploy_token.script_check_failed` (the token, its workload and run, `attempts`, the
 last `reason`). Refusals go through the denial object as `ai.kilo.sts.deploy_token.denied` with
 their reason, the token id for a revoke, and the caller's stable claims.
@@ -2518,8 +2529,10 @@ first; the production deploy policy (step 5) follows the staging proof.
 2. **Minting token.** In **Manage account > Account API tokens > Create Token**, create
    `sts-minting-<env>` (`sts-minting-staging`, `sts-minting-production`) with exactly these
    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
-   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on the zone `kiloapps.io` `Workers
-   Routes` Edit. No other permission, zone or account; no IP filter (Workers have no fixed egress
+   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on every zone the environment's
+   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit: `kiloapps.io` for staging;
+   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai` and `kilousercontent.com` for
+   production. No other permission, zone or account; no IP filter (Workers have no fixed egress
    address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
@@ -2530,12 +2543,13 @@ first; the production deploy policy (step 5) follows the staging proof.
    Write`, `Workers Containers Write` (the dashboard's "Containers"), `Workers Routes Write`) into
    the policy. Fill `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`): `allowedGroups` with those three
    ids and their scopes (account, account, zone); `allowedZones` with the `kiloapps.io` zone id for
-   staging and production; and `forbiddenGroupIds` with the ids of every group that reads or writes
-   API tokens, members, roles or account settings (`Account API Tokens Read` and `Write`, `Account
-   Settings Read` and `Write`, and from `GET /user/tokens/permission_groups` the user-level `API
-   Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy. Ids are resolved here,
-   once, never by name at runtime. While `CF_DEPLOY_ACCOUNT_ID` is set and the pins are empty, STS
-   refuses every mint (`not_configured`); here both land in one change.
+   staging and the five production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
+   `kilosessions.ai`, `kilousercontent.com`); and `forbiddenGroupIds` with the ids of every group
+   that reads or writes API tokens, members, roles or account settings (`Account API Tokens Read`
+   and `Write`, `Account Settings Read` and `Write`, and from `GET /user/tokens/permission_groups`
+   the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy.
+   Ids are resolved here, once, never by name at runtime. While `CF_DEPLOY_ACCOUNT_ID` is set and
+   the pins are empty, STS refuses every mint (`not_configured`); here both land in one change.
 4. **Infisical.** Store the minting token as `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of the
    environment. The `minting` identity's `readValue` on `/ci/minting` covers it
    ([Infisical setup](#infisical-setup-per-environment)); the refresher identity keeps the `/ci/**`

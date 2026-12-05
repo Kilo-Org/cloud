@@ -198,7 +198,14 @@ describe('worker-binding entry', () => {
     });
 
     const pending: Promise<unknown>[] = [];
-    const result = await serveWorkerCall(env, config, 'o11y', {}, promise => pending.push(promise));
+    const result = await serveWorkerCall(
+      env,
+      config,
+      'o11y',
+      {},
+      promise => pending.push(promise),
+      'worker_rpc'
+    );
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.workload).toBe('o11y');
     expect(result.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'ae-token', version: 7 });
@@ -208,7 +215,14 @@ describe('worker-binding entry', () => {
   it('denies a caller with no policy and records the denial for the audit stream', async () => {
     const pending: Promise<unknown>[] = [];
     expect(
-      await serveWorkerCall(env, config, 'unknown-worker', {}, promise => pending.push(promise))
+      await serveWorkerCall(
+        env,
+        config,
+        'unknown-worker',
+        {},
+        promise => pending.push(promise),
+        'worker_rpc'
+      )
     ).toEqual({ status: 'denied', reason: 'unknown_workload' });
     await Promise.all(pending);
     expect(await pendingDenials()).toEqual([
@@ -217,19 +231,36 @@ describe('worker-binding entry', () => {
 
     // Repeats in the same minute are counted in the isolate and cost no denial-object hop.
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      await serveWorkerCall(env, config, 'unknown-worker', {}, promise => pending.push(promise));
+      await serveWorkerCall(
+        env,
+        config,
+        'unknown-worker',
+        {},
+        promise => pending.push(promise),
+        'worker_rpc'
+      );
     }
     expect(pending).toHaveLength(1);
   });
 
   it('answers unavailable with a retry when the bundle object call fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     // An invalid workload name makes the bundle object's own input check throw.
-    expect(await serveBundle(env, config, 'Not A Workload', {})).toEqual({
+    expect(await serveBundle(env, config, 'Not A Workload', {}, { channel: 'http' })).toEqual({
       status: 'unavailable',
       reason: 'internal',
       retryAfterSeconds: 30,
     });
+    expect(errors).toHaveBeenCalledWith(
+      'sts: bundle object call failed',
+      expect.objectContaining({
+        workload: 'Not A Workload',
+        channel: 'http',
+        reason: expect.any(String),
+        detail: expect.any(String),
+        elapsedMs: expect.any(Number),
+      })
+    );
   });
 });
 
@@ -245,6 +276,43 @@ describe('HTTP denials', () => {
     expect(await pendingDenials()).toEqual([]);
     const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).toContain('token not verified');
+    expect(logged).not.toContain(token);
+  });
+
+  it('logs an empty bearer on a CI route with its stage, outcome and issuer', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+    });
+    expect(response.status).toBe(401);
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: no bearer token',
+      { stage: 'authorization', outcome: 'missing', issuer: config.issuer }
+    );
+  });
+
+  it('logs a provider lookup failure on a CI route before answering 503', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = unsignedToken({
+      iss: 'https://token.actions.githubusercontent.com',
+      aud: config.issuer,
+    });
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(503);
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: provider lookup failed',
+      {
+        stage: 'discovery',
+        outcome: 'unavailable',
+        issuer: config.issuer,
+        elapsedMs: expect.any(Number),
+        retryAfterSeconds: 30,
+      }
+    );
+    const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).not.toContain(token);
   });
 });

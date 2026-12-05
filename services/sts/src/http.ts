@@ -526,6 +526,7 @@ async function bundleRequest(
   if (body.status === 'invalid') return jsonResponse({ error: 'invalid_request' }, 400, 'no-store');
   return bundleResponse(
     await serveBundle(env, config, outcome.workload, body.value, {
+      channel: 'http',
       run: outcome.run,
       vercelTarget: outcome.vercelTarget,
     })
@@ -610,10 +611,26 @@ async function oidcRoute<Result>(
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
   const token = bearerToken(request);
-  if (token.length === 0) return respond({ status: 'denied', reason: 'identity_rejected' });
+  if (token.length === 0) {
+    // A CI job with no token would otherwise get a 401 with no trace of it anywhere.
+    console.warn(`sts: ${route.route} request refused: no bearer token`, {
+      stage: 'authorization',
+      outcome: 'missing',
+      issuer: config.issuer,
+    });
+    return respond({ status: 'denied', reason: 'identity_rejected' });
+  }
 
+  const started = performance.now();
   const outcome = await identityVerifier(config, policies).verify(token);
   if (outcome.status === 'unavailable') {
+    console.warn(`sts: ${route.route} request refused: provider lookup failed`, {
+      stage: outcome.stage,
+      outcome: outcome.outcome,
+      issuer: config.issuer,
+      elapsedMs: Math.round(performance.now() - started),
+      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
+    });
     return respond({ status: 'unavailable', retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS });
   }
   if (outcome.status === 'denied') {

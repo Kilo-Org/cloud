@@ -1532,7 +1532,7 @@ describe('idle workspace disk checkpoint', () => {
     }
   });
 
-  it('fences a busy workspace once and stops the fence until the episode ends', async () => {
+  it('fences a busy workspace once per episode after the terminal fences', async () => {
     const test = await setup({ heartbeatAck: true });
     const wrapper = await test.start();
     const fields = vi.spyOn(logger, 'withFields');
@@ -1541,6 +1541,26 @@ describe('idle workspace disk checkpoint', () => {
     const busy = () =>
       wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
     const idle = () => wrapper.send({ type: 'heartbeat', active: false, degraded: false });
+    const terminal = async () => {
+      const request = test.sandbox.terminal({
+        session: {
+          sessionId: test.sessionId,
+          kiloSessionId: KILO,
+          directory: test.registration.spec.directory,
+        },
+        operation: 'create',
+        payload: { operationId: crypto.randomUUID() },
+      });
+      const frame = await wrapper.nextSkipping([
+        'worktree.snapshot',
+        'worktree.summary',
+        'session.prompt',
+      ]);
+      expect(frame?.type).toBe('terminal.create');
+      if (frame?.type !== 'terminal.create') throw new Error('Missing terminal frame');
+      wrapper.send({ type: 'terminal.result', requestId: frame.requestId, ok: true, result: {} });
+      await request;
+    };
     const busyFences = () =>
       fields.mock.calls
         .map(([value]) => value)
@@ -1552,21 +1572,28 @@ describe('idle workspace disk checkpoint', () => {
 
     await test.idle(wrapper);
     await nextHeartbeatAck(wrapper);
-    const before = await disk();
-    expect(before?.idleConnectionId).toBeTruthy();
-    const generation = before?.invalidationGeneration ?? 0;
+    const generation = (await disk())?.invalidationGeneration ?? 0;
+
+    // A terminal request fences and clears the idle candidate before the
+    // wrapper reports the terminal as busy.
+    await terminal();
+    const fencedByTerminal = await disk();
+    expect(fencedByTerminal?.invalidationGeneration).toBe(generation + 1);
+    expect(fencedByTerminal?.idleConnectionId).toBeUndefined();
+    expect(fencedByTerminal?.busyFenced).toBeUndefined();
 
     for (let heartbeat = 0; heartbeat < 3; heartbeat += 1) {
       busy();
       await nextHeartbeatAck(wrapper);
     }
     const fenced = await disk();
-    expect(fenced?.invalidationGeneration).toBe(generation + 1);
+    expect(fenced?.invalidationGeneration).toBe(generation + 2);
     expect(fenced?.idleConnectionId).toBeUndefined();
+    expect(fenced?.busyFenced).toBe(true);
     expect(busyFences()).toEqual([
       expect.objectContaining({
-        previousGeneration: generation,
-        generation: generation + 1,
+        previousGeneration: generation + 1,
+        generation: generation + 2,
       }),
     ]);
     await test.alarm();
@@ -1575,11 +1602,21 @@ describe('idle workspace disk checkpoint', () => {
 
     idle();
     await nextHeartbeatAck(wrapper);
-    expect((await disk())?.idleConnectionId).toBeTruthy();
-    busy();
-    await nextHeartbeatAck(wrapper);
-    expect((await disk())?.invalidationGeneration).toBe(generation + 2);
-    expect(busyFences().map(fence => fence.generation)).toEqual([generation + 1, generation + 2]);
+    const afterEpisode = await disk();
+    expect(afterEpisode?.busyFenced).toBeUndefined();
+    expect(afterEpisode?.idleConnectionId).toBeTruthy();
+
+    await terminal();
+    const fencedBySecondTerminal = (await disk())?.invalidationGeneration ?? 0;
+    for (let heartbeat = 0; heartbeat < 3; heartbeat += 1) {
+      busy();
+      await nextHeartbeatAck(wrapper);
+    }
+    expect((await disk())?.invalidationGeneration).toBe(fencedBySecondTerminal + 1);
+    expect(busyFences().map(fence => fence.generation)).toEqual([
+      generation + 2,
+      fencedBySecondTerminal + 1,
+    ]);
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 

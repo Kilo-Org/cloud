@@ -1,6 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { BodyTooLargeError } from './sts-github-app';
 import type { RelayRequest } from './relay';
 
 /** Caddy sends the whole request head at once; a GET has no body to wait for. */
@@ -28,8 +29,24 @@ export function createRelayServer(handle: (request: RelayRequest) => Promise<Res
     const length = req.headers['content-length'];
     const hasBody =
       req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0');
-    // A body is refused unread; drain it so the socket stays usable.
-    req.resume();
+    let bodyConsumed = false;
+    const readBody = async (maxBytes: number): Promise<Uint8Array> => {
+      bodyConsumed = true;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of req) {
+        if (controller.signal.aborted) throw new Error('request_aborted');
+        const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Uint8Array);
+        total += bytes.byteLength;
+        if (total > maxBytes) {
+          req.resume();
+          throw new BodyTooLargeError();
+        }
+        chunks.push(bytes);
+      }
+      return Buffer.concat(chunks, total);
+    };
+    if (!hasBody) req.resume();
 
     void (async () => {
       let response: Response;
@@ -39,10 +56,13 @@ export function createRelayServer(handle: (request: RelayRequest) => Promise<Res
           target: req.url ?? '/',
           headers: webHeaders(req.headers),
           hasBody,
+          readBody,
           signal: controller.signal,
         });
       } catch {
         response = Response.json({ error: 'internal_error' }, { status: 500 });
+      } finally {
+        if (!bodyConsumed) req.resume();
       }
       res.writeHead(response.status, Object.fromEntries(response.headers));
       if (response.body === null) {

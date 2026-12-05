@@ -39,6 +39,16 @@ const MigrationProxyAudienceSchema = z.union([
 ]);
 
 /**
+ * Base URL of `services/github-app-relay` for GitHub App installation calls (e.g.
+ * `https://github-app-relay.kiloapps.io/sts-github-app`), whose fixed address is on the Kilo-Org IP
+ * allow list. Empty calls `https://api.github.com` directly (local dev and tests only).
+ */
+const GithubAppRelayUrlSchema = z.union([
+  z.literal(''),
+  z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
+]);
+
+/**
  * The Hyperdrive bindings of the replicas the lease object sweeps (README "Replica sessions"): a
  * comma list of binding names, each `LEASE_SWEEP_` and capitals, digits or `_`; empty sweeps none.
  * Each named binding must exist in the same block of `wrangler.jsonc` (repo check).
@@ -93,6 +103,7 @@ export const EnvVarsSchema = z.object({
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
   MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
+  GITHUB_APP_RELAY_URL: GithubAppRelayUrlSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
   JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
@@ -147,6 +158,8 @@ export type StsConfig = {
   revokedTokenKids: readonly string[];
   /** The audience `attestGithubRun` verifies with, or null when this environment attests none. */
   migrationProxyAudience: string | null;
+  /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
+  githubAppRelayUrl: string | null;
   /**
    * The Cloudflare account STS mints CI deploy tokens in, or null when this environment mints
    * none (every deploy-token request answers `unavailable`).
@@ -176,6 +189,7 @@ export type Env = {
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
   MIGRATION_PROXY_AUDIENCE: string;
+  GITHUB_APP_RELAY_URL: string;
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
@@ -244,6 +258,7 @@ export function readConfig(env: Env): StsConfig {
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     migrationProxyAudience:
       vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
+    githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
     replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
     jwksSnapshotKeyVersion:

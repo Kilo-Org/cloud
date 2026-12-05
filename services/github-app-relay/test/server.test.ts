@@ -2,6 +2,7 @@ import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RelayRequest } from '../src/relay';
+import { BodyTooLargeError } from '../src/sts-github-app';
 import { createRelayServer } from '../src/server';
 
 type Answer = {
@@ -106,6 +107,44 @@ describe('the relay server', () => {
     });
     expect(answer.status).toBe(400);
     expect(seen[0].hasBody).toBe(true);
+  });
+
+  it('reads a bounded request body via readBody and throws BodyTooLargeError past the limit', async () => {
+    const { port } = await start(async request => {
+      try {
+        const bytes = await request.readBody!(4);
+        return new Response(new TextDecoder().decode(bytes), { status: 200 });
+      } catch (error) {
+        if (error instanceof BodyTooLargeError) {
+          return Response.json({ error: 'payload_too_large' }, { status: 413 });
+        }
+        throw error;
+      }
+    });
+    expect(
+      await send(port, {
+        method: 'POST',
+        path: '/sts-github-app/app/installations/109297838/access_tokens',
+        headers: { 'content-length': '4' },
+        body: 'okay',
+      })
+    ).toMatchObject({ status: 200, body: 'okay' });
+    expect(
+      await send(port, {
+        method: 'POST',
+        path: '/sts-github-app/app/installations/109297838/access_tokens',
+        headers: { 'content-length': '5' },
+        body: '12345',
+      })
+    ).toMatchObject({ status: 413 });
+    expect(
+      await send(port, {
+        method: 'POST',
+        path: '/sts-github-app/app/installations/109297838/access_tokens',
+        headers: { 'content-length': '2' },
+        body: 'hi',
+      })
+    ).toMatchObject({ status: 200, body: 'hi' });
   });
 
   it('answers 500 without detail when the relay throws, and keeps serving', async () => {

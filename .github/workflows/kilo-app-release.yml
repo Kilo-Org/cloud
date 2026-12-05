@@ -487,12 +487,10 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Before the installed closure reaches the runner: every step ahead of the
-      # read is trusted. The bundle is read only when the family is switched to
-      # STS; the default legacy path reads the GitHub secret and needs no OIDC
-      # token. The action fails the job on any error, so there is no fallback.
+      # read is trusted. The action fails the job on any error, so there is no
+      # fallback.
       - name: Read EXPO_TOKEN from STS
         id: sts
-        if: vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/sts-bundle
         with:
           workload: ci-kilo-app-release-preflight
@@ -514,7 +512,7 @@ jobs:
       - name: Verify EAS production environment
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ -z "$EXPO_TOKEN" ]; then
@@ -540,7 +538,7 @@ jobs:
       - name: Assert production config contract
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         # EAS_BUILD_PROFILE belongs inside the quoted command: eas-cli evaluates
         # app.config.ts itself to resolve the project, and the production profile
         # makes that evaluation throw on env the CLI never injects. SENTRY_AUTH_TOKEN
@@ -582,12 +580,10 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Before the installed closure reaches the runner: every step ahead of the
-      # read is trusted. The bundle is read only when the family is switched to
-      # STS; the default legacy path reads the GitHub secret and needs no OIDC
-      # token. The action fails the job on any error, so there is no fallback.
+      # read is trusted. The action fails the job on any error, so there is no
+      # fallback.
       - name: Read mobile release credentials from STS
         id: sts
-        if: vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/sts-bundle
         with:
           workload: ci-kilo-app-release
@@ -608,7 +604,7 @@ jobs:
       - name: Build iOS and Android
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         # eas-cli evaluates app.config.ts itself before it submits, and it syncs
         # the App ID capabilities from what that evaluation returns. A release
         # must be evaluated as the production profile: an unset EAS_BUILD_PROFILE
@@ -634,7 +630,7 @@ jobs:
       - name: Download artifacts
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: |
           download() {
             url="$1"
@@ -768,13 +764,13 @@ jobs:
       - name: Submit iOS
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL ./node_modules/.bin/eas submit --profile production --platform ios --non-interactive --path artifacts/app.ipa
 
       - name: Submit Android
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL ./node_modules/.bin/eas submit --profile production --platform android --non-interactive --path artifacts/app.aab
 
       - name: Mint the release tag token

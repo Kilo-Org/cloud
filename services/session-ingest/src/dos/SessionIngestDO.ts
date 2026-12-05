@@ -31,6 +31,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
 import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import { persistWorkspaceActivity } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -434,15 +435,20 @@ export async function persistLiveSessionColumns(
       );
   if (expectedOrganizationId === undefined) {
     await update(db);
-    return true;
+  } else {
+    const updated = await db.transaction(async tx => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return false;
+      }
+      await update(tx);
+      return true;
+    });
+    if (!updated) return false;
   }
-  return db.transaction(async tx => {
-    if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
-      return false;
-    }
-    await update(tx);
-    return true;
-  });
+  if (columns.lastActivityAtIso) {
+    await persistWorkspaceActivity(db, kiloUserId, sessionId, columns.lastActivityAtIso);
+  }
+  return true;
 }
 
 const INGEST_META_EXTRACTORS: Array<{

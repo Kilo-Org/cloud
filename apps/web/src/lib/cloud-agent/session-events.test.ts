@@ -2,7 +2,12 @@ import {
   generateBoundedInternalServiceToken,
   generatePurposeLabelledInternalServiceToken,
 } from '@/lib/auth/kilo-token-signing';
-import { notifyCliSessionRenamed } from './session-events';
+import { captureException } from '@sentry/nextjs';
+import { notifyCliSessionRenamed, queueWorkspaceUpdates } from './session-events';
+
+const mockAfter = jest.fn();
+jest.mock('next/server', () => ({ after: (callback: () => Promise<void>) => mockAfter(callback) }));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://ingest.test.example.com',
@@ -18,6 +23,42 @@ global.fetch = mockFetch;
 
 const mockGenerateBoundedInternalServiceToken = jest.mocked(generateBoundedInternalServiceToken);
 const mockGeneratePurposeLabelledToken = jest.mocked(generatePurposeLabelledInternalServiceToken);
+
+it('queues unique workspace events in bounded authenticated batches after the response', async () => {
+  mockAfter.mockClear();
+  mockFetch.mockReset().mockResolvedValue({ ok: true });
+  const worktreeIds = Array.from({ length: 401 }, (_, index) => `worktree_${index}`);
+  queueWorkspaceUpdates({ userId: 'oauth/synthetic-owner', organizationId: null }, [
+    ...worktreeIds,
+    ...worktreeIds,
+  ]);
+  expect(mockFetch).not.toHaveBeenCalled();
+  const callback = mockAfter.mock.calls[0][0];
+  await callback();
+  const bodies = mockFetch.mock.calls.map(([url, options]) => {
+    expect(url).toBe('https://ingest.test.example.com/api/workspaces/notify');
+    expect(options.headers.Authorization).toBe('Bearer mock-jwt-token');
+    return JSON.parse(options.body) as { organizationId: null; worktreeIds: string[] };
+  });
+  expect(bodies.map(body => body.worktreeIds.length)).toEqual([200, 200, 1]);
+  expect(bodies.flatMap(body => body.worktreeIds)).toEqual(worktreeIds);
+});
+
+it('records a refused workspace notification by status without logging workspace IDs', async () => {
+  mockAfter.mockClear();
+  mockFetch.mockReset().mockResolvedValue({ ok: false, status: 404 });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    queueWorkspaceUpdates({ userId: 'user-1', organizationId: null }, ['worktree-example']);
+    await mockAfter.mock.calls[0][0]();
+    expect(warn.mock.calls).toEqual([[{ event: 'workspace_update_notify_failed', status: 404 }]]);
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { source: 'workspace-update-notification' },
+    });
+  } finally {
+    warn.mockRestore();
+  }
+});
 
 describe('notifyCliSessionRenamed', () => {
   beforeEach(() => {

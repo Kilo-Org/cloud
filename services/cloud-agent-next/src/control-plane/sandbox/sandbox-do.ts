@@ -210,6 +210,7 @@ import {
   logControlDiagnostic,
   type ControlDiagnosticFields,
 } from '../../sandbox-control/diagnostics.js';
+import { commandFailureDiagnostic } from '../../sandbox-control/command-failure-diagnostic.js';
 import {
   getWorktreeCredentialContainment,
   type CredentialContainmentRequirements,
@@ -4372,6 +4373,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         exitCode: failure.exitCode,
         terminationReason: failure.terminationReason,
         elapsedMs: failure.elapsedMs,
+        ...commandFailureDiagnostic(failure),
       });
     }
   }

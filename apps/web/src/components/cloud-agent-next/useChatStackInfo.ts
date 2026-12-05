@@ -13,6 +13,7 @@ import { sidebarWorkspaceListInput, worktreeDetailsBatches } from './hooks/sideb
 import { repositoryKey, shortBranchRef } from './worktree-meta';
 import { stackedWorkspacePushReason } from './stacked-workspace-preparation';
 import { useSavedWorktreeChanges } from './useSavedWorktreeChanges';
+import { isControlPlaneSessionId } from './worktree-changes';
 import type { WorktreeBranchOperationTarget } from './useWorktreeBranchOperations';
 import {
   MAX_STACK_ANCESTRY,
@@ -429,7 +430,7 @@ export function useChatStackInfo({
         : trpcClient.cloudAgentNext.getWorktreeChanges.query({
             cloudAgentSessionId: parentCloudSessionId ?? '',
           }),
-    enabled: Boolean(enabled && currentWorktreeId && parentCloudSessionId),
+    enabled: Boolean(enabled && currentWorktreeId && isControlPlaneSessionId(parentCloudSessionId)),
     staleTime: 5_000,
     retry: false,
   });

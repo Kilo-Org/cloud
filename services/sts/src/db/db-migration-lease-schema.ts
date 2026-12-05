@@ -15,10 +15,12 @@ export type DbMigrationLeaseState = 'pending' | 'active' | 'dropped' | 'failed' 
 
 /**
  * One row per CI database migration lease STS started: never a password, verifier, or connection
- * URL. A row counts against its workload's hourly limit and its GitHub run attempt's per-run limit
- * by `created_at` whatever its state, and against active limits while `pending` or `active` and
- * unexpired. The alarm drops active leases past `expires_at`, retries owed drops, and deletes rows
- * a day after they ended.
+ * URL. An issued lease (or an unexpired in-flight `pending` creation) counts against its
+ * workload's hourly limit and its GitHub run attempt's per-run limit by `created_at`; `failed`
+ * attempts (and expired `pending` rows) do not count toward issued limits and are instead bounded
+ * by separate per-run and hourly failure caps (`failure_limit`). Active limits count unexpired
+ * `pending` and `active` rows. The alarm drops active leases past `expires_at`, retries owed drops,
+ * and deletes rows a day after they ended.
  */
 export const dbMigrationLease = sqliteTable(
   'db_migration_lease',

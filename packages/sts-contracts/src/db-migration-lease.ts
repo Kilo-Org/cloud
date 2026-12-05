@@ -75,13 +75,14 @@ export type DbMigrationLeaseDeniedReason = (typeof DB_MIGRATION_LEASE_DENIED_REA
 
 /**
  * Retryable after `retryAfterSeconds`: the workload has hit its hourly cap (`rate_limited`), its
- * GitHub run attempt has hit its per-run cap (`run_limit`), or too many leases are active at once
- * (`active_limit`).
+ * GitHub run attempt has hit its per-run cap (`run_limit`), too many leases are active at once
+ * (`active_limit`), or the run/workload has hit its failed-attempt cap (`failure_limit`).
  */
 export const DB_MIGRATION_LEASE_LIMITED_REASONS = [
   'rate_limited',
   'run_limit',
   'active_limit',
+  'failure_limit',
 ] as const;
 export type DbMigrationLeaseLimitedReason = (typeof DB_MIGRATION_LEASE_LIMITED_REASONS)[number];
 

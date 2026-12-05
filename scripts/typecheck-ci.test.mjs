@@ -2026,6 +2026,23 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
   assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
+  const migrationGate = job.steps.find(
+    step => step.name === 'Exercise the UTS migration gate over local TLS'
+  );
+  assert.equal(
+    migrationGate.env.UTS_PG_CONTAINER,
+    '${{ job.services.postgres.id }}',
+    'migration-gate inspects the running CI service container for its pinned digest'
+  );
+  const migrationGateScript = readFileSync(
+    new URL('../services/uts/test/migration-gate.sh', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    migrationGateScript.includes('UTS_PG_CONTAINER') &&
+      migrationGateScript.includes('UTS_PG_IMAGE="$image" bash scripts/local-db.sh up'),
+    'migration-gate.sh must resolve the CI service container image and forward it to local-db.sh'
+  );
   assert.ok(
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'

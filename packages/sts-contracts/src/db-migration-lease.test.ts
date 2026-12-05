@@ -82,6 +82,12 @@ describe('db-migration-lease contracts', () => {
         retryAfterSeconds: 60,
       })
     ).toBe(429);
+    const failureLimited = DbMigrationLeaseResultSchema.parse({
+      status: 'limited',
+      reason: 'failure_limit',
+      retryAfterSeconds: 120,
+    });
+    expect(dbMigrationLeaseResultHttpStatus(failureLimited)).toBe(429);
     expect(dbMigrationLeaseResultHttpStatus({ status: 'unavailable', retryAfterSeconds: 30 })).toBe(
       503
     );

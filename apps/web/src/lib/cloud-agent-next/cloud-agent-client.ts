@@ -864,6 +864,18 @@ type CloudAgentNextTRPCClient = {
 };
 
 /**
+ * The Worker's answer when it keeps no runtime state for a session. This is a
+ * normal absence for a removed or legacy session, not a failed read.
+ */
+function isMissingWorkerSession(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
+    error.message === 'Session not found'
+  );
+}
+
+/**
  * Options for configuring the cloud agent client
  */
 export type CloudAgentNextClientOptions = {
@@ -1133,16 +1145,47 @@ export class CloudAgentNextClient {
   ): Promise<GetSessionOutput> {
     return this.request(
       'getSession',
-      () =>
-        this.client.getSession.query(
-          {
-            cloudAgentSessionId,
-            ...(organizationId === undefined ? {} : { organizationId }),
-            ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-          },
-          organizationId === undefined ? undefined : { context: { organizationId } }
-        ),
+      () => this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId),
       { cloudAgentSessionId }
+    );
+  }
+
+  /**
+   * Read session state when the caller treats a session the Worker no longer
+   * keeps as a value. The exact absence returns null without a Sentry report;
+   * every other failure stays reportable.
+   */
+  async getSessionIfPresent(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput | null> {
+    try {
+      return await this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId);
+    } catch (error) {
+      if (isMissingWorkerSession(error)) {
+        return null;
+      }
+      captureException(error, {
+        tags: { source: 'cloud-agent-next-client', endpoint: 'getSession' },
+        extra: { cloudAgentSessionId },
+      });
+      throw error;
+    }
+  }
+
+  private querySession(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput> {
+    return this.client.getSession.query(
+      {
+        cloudAgentSessionId,
+        ...(organizationId === undefined ? {} : { organizationId }),
+        ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+      },
+      organizationId === undefined ? undefined : { context: { organizationId } }
     );
   }
 

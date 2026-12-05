@@ -11,7 +11,6 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource, type Verifier } from '@kilocode/verify';
 import { waitUntil } from '@vercel/functions';
@@ -85,18 +84,16 @@ function stampBenchmarkHeaders(
 }
 
 /**
- * The credential families this route admits, from `BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT`.
- * A confirmed Vercel production deployment defaults to `legacy-and-sts`: the Benchmark Worker's
- * sender switch can move to `sts` in its own step with no Gateway environment edit, and the
- * shared secret stays available until it does. Staging, previews and local development keep the
- * `legacy-only` default, so their rollback is the configured value.
+ * The credential families this route admits. A Vercel production deployment is pinned to
+ * `sts-only` whatever `BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT` says: the Benchmark Worker
+ * has sent only its scoped token since its production sender switch, so a stale, missing or
+ * invalid value must not re-open the shared secret. Staging, previews, local development and
+ * tests keep the configured value, so they still exercise the rollback.
  */
 function credentialAcceptMode(): string | undefined {
-  const configured = process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
-  if (configured !== undefined && configured !== '') return configured;
-  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'
-    ? 'legacy-and-sts'
-    : undefined;
+  return process.env.VERCEL_ENV === 'production'
+    ? 'sts-only'
+    : process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
 }
 
 /**
@@ -259,14 +256,6 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   const benchmark: BenchmarkCaseContext = { assignment, state: { admitted: false } };
   const response = await handleLlmProxyRequest(rebuilt, { benchmark });
   return stampBenchmarkHeaders(response, assignment, benchmark.state.admitted);
-}
-
-/** Kept so the route's own auth test and any facade share one comparison. */
-export async function internalSecretMatches(presented: string | null): Promise<boolean> {
-  // A request without a credential is refused without reading the expected value; a failed read
-  // is the same refusal.
-  const expected = presented ? await readInternalApiSecret().catch(() => '') : '';
-  return Boolean(expected && presented && timingSafeEqual(presented, expected));
 }
 
 export { verifyBenchmarkAssignment };

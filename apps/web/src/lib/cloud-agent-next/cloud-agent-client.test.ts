@@ -1832,3 +1832,55 @@ describe('CloudAgentNextClient endpoint capture', () => {
     });
   });
 });
+
+describe('CloudAgentNextClient.getSessionIfPresent', () => {
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const query = jest.fn<(input: object, options?: object) => Promise<unknown>>();
+
+  function workerError(code: 'NOT_FOUND' | 'FORBIDDEN' | 'INTERNAL_SERVER_ERROR', message: string) {
+    const httpStatus = code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : 500;
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: code === 'NOT_FOUND' ? -32004 : code === 'FORBIDDEN' ? -32003 : -32603,
+          message,
+          data: { code, httpStatus },
+        },
+      },
+    });
+  }
+
+  beforeEach(() => {
+    query.mockReset();
+    mockCreateTRPCClient.mockReturnValueOnce({ getSession: { query } });
+  });
+
+  it("treats the Worker's missing-session answer as an absent session without reporting it", async () => {
+    query.mockRejectedValueOnce(workerError('NOT_FOUND', 'Session not found'));
+
+    await expect(
+      new CloudAgentNextClient('auth-token').getSessionIfPresent(cloudAgentSessionId)
+    ).resolves.toBeNull();
+
+    expect(query).toHaveBeenCalledWith({ cloudAgentSessionId }, undefined);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['NOT_FOUND', 'Session access denied'],
+    ['FORBIDDEN', 'Session not found'],
+    ['INTERNAL_SERVER_ERROR', 'Session not found'],
+  ] as const)('reports %s (%s) instead of an absent session', async (code, message) => {
+    const error = workerError(code, message);
+    query.mockRejectedValueOnce(error);
+
+    await expect(
+      new CloudAgentNextClient('auth-token').getSessionIfPresent(cloudAgentSessionId)
+    ).rejects.toBe(error);
+
+    expect(captureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'getSession' },
+      extra: { cloudAgentSessionId },
+    });
+  });
+});

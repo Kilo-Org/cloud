@@ -40,10 +40,11 @@
     "BENCHMARK_BOT_MINT_SENDER_AUTH": "sts",
     // Paid case inference presents the AI Gateway a scoped
     // `ai-gateway:benchmark-case.inference` STS token instead of the shared capability
-    // secret (services/sts/policy/auto-routing-benchmark.yaml). The Gateway admits both
-    // arms, so unsetting this switch rolls back without a Gateway change; the local
-    // renderer (dev/local/auth/worker.ts) keeps the shared secret because the local STS
-    // grant has no ai-gateway scope.
+    // secret (services/sts/policy/auto-routing-benchmark.yaml). Production's Gateway
+    // receiver is sts-only, so rolling this switch back to the shared secret needs a
+    // Gateway deployment that admits it again first; the local renderer
+    // (dev/local/auth/worker.ts) keeps the shared secret because the local STS grant has
+    // no ai-gateway scope.
     "BENCHMARK_CASE_GATEWAY_AUTH": "sts",
     // Gateway base URL injected into the benchmark container as the kilo
     // CLI's KILO_API_URL. Local dev overrides both vars via .dev.vars (see

@@ -137,6 +137,7 @@ export const UtsSignInCreateRequestSchema = z.union([
     subject: ExactSubject,
     email: z.email().max(320),
     emailVerified: z.boolean(),
+    admissionId: z.uuid(),
     name: z.string().max(256).optional(),
     imageUrl: z.string().max(2048).optional(),
     hostedDomain: z.string().min(1).max(253).optional(),
@@ -146,6 +147,7 @@ export const UtsSignInCreateRequestSchema = z.union([
   z.strictObject({
     provider: z.literal('email'),
     email: z.email().max(254),
+    admissionId: z.uuid(),
     clientIp: ClientIp,
     ja4: Ja4.optional(),
   }),

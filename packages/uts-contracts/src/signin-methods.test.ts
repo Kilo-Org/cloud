@@ -11,6 +11,7 @@ const oauth = {
   subject: 'subject-1',
   email: 'person@example.com',
   emailVerified: true,
+  admissionId: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
   clientIp: '203.0.113.9',
 };
 
@@ -38,9 +39,15 @@ describe('the sign-up contract', () => {
       UtsSignInCreateRequestSchema.parse({
         provider: 'email',
         email: 'person@example.com',
+        admissionId: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
         clientIp: '2001:db8::1',
       })
-    ).toEqual({ provider: 'email', email: 'person@example.com', clientIp: '2001:db8::1' });
+    ).toEqual({
+      provider: 'email',
+      email: 'person@example.com',
+      admissionId: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
+      clientIp: '2001:db8::1',
+    });
   });
 
   it.each([
@@ -53,6 +60,8 @@ describe('the sign-up contract', () => {
       { provider: 'email', email: 'p@e.com', clientIp: '203.0.113.9', subject: 'x' },
     ],
     ['an unknown field', { ...oauth, extra: true }],
+    ['a missing admission id', { ...oauth, admissionId: undefined }],
+    ['a non-UUID admission id', { ...oauth, admissionId: 'admission' }],
   ])('refuses %s', (_label, body) => {
     expect(UtsSignInCreateRequestSchema.safeParse(body).success).toBe(false);
   });

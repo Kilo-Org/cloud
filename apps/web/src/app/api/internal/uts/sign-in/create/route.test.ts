@@ -11,6 +11,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { signupDecide } from '@kilocode/web-shared/lib/bouncer/client';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
@@ -20,10 +21,24 @@ jest.mock('@/lib/internal-api-auth', () => ({
   webStsDeployment: () => ({ environment: 'development', origin: 'http://localhost:3000' }),
   verifyServiceToken: jest.fn(),
 }));
+const mockDeleteStripeCustomer = jest.fn();
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
+  createStripeCustomer: async () => ({ id: `cus_${randomUUID()}` }),
+  deleteStripeCustomer: (...args: unknown[]) => mockDeleteStripeCustomer(...args),
+}));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
   signupDecide: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveSsoAuthorityForDomain: jest.fn(actual.resolveSsoAuthorityForDomain),
+  };
+});
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
 const mockMirror = jest.fn<Promise<unknown>, [string]>();
@@ -38,10 +53,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
     emailExists: async () => false,
     emailReserved: mockEmailReserved,
   }),
-}));
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  createStripeCustomer: async () => ({ id: `cus_${randomUUID()}` }),
-  deleteStripeCustomer: async () => {},
 }));
 
 const users: string[] = [];
@@ -65,6 +76,17 @@ function oauthCreate(email: string, overrides: object = {}) {
     subject: randomUUID(),
     email,
     emailVerified: true,
+    admissionId: randomUUID(),
+    clientIp: '203.0.113.41',
+    ...overrides,
+  };
+}
+
+function emailCreate(email: string, overrides: object = {}) {
+  return {
+    provider: 'email' as const,
+    email,
+    admissionId: randomUUID(),
     clientIp: '203.0.113.41',
     ...overrides,
   };
@@ -73,6 +95,8 @@ function oauthCreate(email: string, overrides: object = {}) {
 function uniqueEmail(domain = 'example.com') {
   return `${randomUUID()}@${domain}`;
 }
+
+const ssoPolicy = jest.mocked(resolveSsoAuthorityForDomain);
 
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
@@ -88,6 +112,13 @@ beforeEach(() => {
     retryAfterMs: 0,
     result: { outcome: 'imported', source_version: snapshot.source_version },
   }));
+  mockDeleteStripeCustomer.mockReset().mockResolvedValue(undefined);
+  ssoPolicy
+    .mockReset()
+    .mockImplementation(
+      jest.requireActual('@kilocode/web-shared/lib/organizations/organization-sso-policy')
+        .resolveSsoAuthorityForDomain
+    );
   jest.mocked(signupDecide).mockReset().mockResolvedValue({ enforced: false, flags: [] });
 });
 
@@ -120,7 +151,7 @@ async function seedUser(provider: 'google' | 'linkedin', subject: string) {
   return { id, email };
 }
 
-it('creates an OAuth account, mirrors it, and answers ready', async () => {
+it('creates a Google account, stores its proof, and mirrors the verified identity', async () => {
   const input = oauthCreate(uniqueEmail('gmail.com'));
   const response = await callJson(input);
   expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
@@ -130,27 +161,39 @@ it('creates an OAuth account, mirrors it, and answers ready', async () => {
       app_user_id: response.accountId,
       primary_email: input.email,
       verified_identities: [
-        expect.objectContaining({ provider: 'google', provider_subject: input.subject }),
+        expect.objectContaining({
+          provider: 'google',
+          provider_subject: input.subject,
+          verified_email: input.email,
+        }),
       ],
     })
   );
   expect(
     await db.query.user_auth_provider.findFirst({
       where: eq(user_auth_provider.kilo_user_id, response.accountId),
-      columns: { provider: true, hosted_domain: true },
+      columns: { provider: true, hosted_domain: true, uts_import_proof: true },
     })
-  ).toEqual({ provider: 'google', hosted_domain: '@@personal@@' });
+  ).toMatchObject({
+    provider: 'google',
+    hosted_domain: '@@personal@@',
+    uts_import_proof: {
+      provider: 'google',
+      providerAccountId: input.subject,
+      subject: input.subject,
+      verifiedEmail: input.email,
+      googleHostedDomain: null,
+      sourceEnvironment: 'development',
+    },
+  });
 });
 
 it('creates an email account with its verified mailbox identity, and mirrors it', async () => {
   const email = uniqueEmail();
-  const response = await callJson({
-    provider: 'email',
-    email,
-    clientIp: '2001:db8::7',
-  });
+  const response = await callJson(emailCreate(email));
   expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
   users.push(response.accountId);
+  expect(response.accountId).toBeDefined();
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
       app_user_id: response.accountId,
@@ -163,6 +206,66 @@ it('creates an email account with its verified mailbox identity, and mirrors it'
       ],
     })
   );
+  expect(
+    await db.query.user_auth_provider.findFirst({
+      where: eq(user_auth_provider.kilo_user_id, response.accountId),
+      columns: { provider: true, uts_import_proof: true },
+    })
+  ).toEqual({ provider: 'email', uts_import_proof: null });
+});
+
+it('uses the admission id as the new account id', async () => {
+  const admissionId = randomUUID();
+  const response = await callJson(oauthCreate(uniqueEmail('gmail.com'), { admissionId }));
+  expect(response).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+});
+
+it.each([
+  ['github', 'ready'],
+  ['discord', 'ready'],
+  ['gitlab', 'refused'],
+  ['apple', 'refused'],
+  ['openai', 'refused'],
+  ['anthropic', 'refused'],
+  ['anaconda', 'refused'],
+  ['linkedin', 'refused'],
+] as const)(
+  'decides importability of a %s signup against the real mirror rules: %s',
+  async (provider, expected) => {
+    const email = uniqueEmail('gmail.com');
+    const response = await callJson(oauthCreate(email, { provider }));
+    expect(response.outcome).toBe(expected);
+    if (response.outcome === 'ready') {
+      users.push(response.accountId);
+      expect(mockSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          verified_identities: [
+            expect.objectContaining({
+              provider,
+              provider_subject: expect.any(String),
+              verified_email: email,
+            }),
+          ],
+        })
+      );
+    } else {
+      expect(
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.google_user_email, email),
+        })
+      ).toBeUndefined();
+    }
+  }
+);
+
+it('refuses a non-Gmail Google signup without a hosted domain before any write', async () => {
+  const email = uniqueEmail('example.com');
+  expect(await callJson(oauthCreate(email))).toEqual({ outcome: 'refused' });
+  expect(
+    await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
+  ).toBeUndefined();
+  expect(mockSend).not.toHaveBeenCalled();
 });
 
 it('never links a signup onto an existing account: the email collision is email_in_use', async () => {
@@ -186,9 +289,56 @@ it('settles the exact provider identity a raced double-click already created', a
   expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
 });
 
+it('refuses when the snapshot no longer carries the requested exact identity', async () => {
+  const subject = randomUUID();
+  const { id, email } = await seedUser('google', subject);
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'snapshot',
+    snapshot: {
+      status: 'active',
+      primary_email: email,
+      verified_identities: [{ provider: 'email', provider_subject: email }],
+      sso_authority: null,
+    },
+  });
+  expect(await callJson(oauthCreate(email, { subject }))).toEqual({ outcome: 'refused' });
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(id).toBeDefined();
+});
+
 it('answers email_in_use for an email signup whose account already exists', async () => {
   const { email } = await seedUser('google', randomUUID());
-  expect(await callJson({ provider: 'email', email, clientIp: '203.0.113.41' })).toEqual({
+  expect(await callJson(emailCreate(email))).toEqual({ outcome: 'email_in_use' });
+});
+
+it('retries the same admission id after a mirror failure and then answers ready', async () => {
+  const input = emailCreate(uniqueEmail());
+  mockSend.mockResolvedValueOnce({
+    status: 503,
+    retryAfterMs: 2_000,
+    result: { outcome: 'unavailable' },
+  });
+  expect(await callJson(input)).toEqual({ outcome: 'retry' });
+  users.push(input.admissionId);
+  expect(await callJson(input)).toEqual({
+    outcome: 'ready',
+    accountId: input.admissionId,
+  });
+});
+
+it('refuses a reused admission id for a different identity', async () => {
+  const admissionId = randomUUID();
+  const first = oauthCreate(uniqueEmail('gmail.com'), { admissionId });
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+  expect(await callJson(oauthCreate(uniqueEmail('gmail.com'), { admissionId }))).toEqual({
+    outcome: 'refused',
+  });
+});
+
+it('keeps email_in_use for an existing email under a fresh admission id', async () => {
+  const { email } = await seedUser('google', randomUUID());
+  expect(await callJson(emailCreate(email, { admissionId: randomUUID() }))).toEqual({
     outcome: 'email_in_use',
   });
 });
@@ -209,6 +359,23 @@ it('refuses a signup into a domain whose organization requires SSO', async () =>
   ).toBeUndefined();
 });
 
+it('rolls back when the domain SSO policy becomes required inside the signup transaction', async () => {
+  const email = uniqueEmail('gmail.com');
+  ssoPolicy
+    .mockResolvedValueOnce({ status: 'not_required', domain: 'gmail.com' })
+    .mockResolvedValueOnce({
+      status: 'required',
+      domain: 'gmail.com',
+      sourceOrganizationId: randomUUID(),
+    });
+  expect(await callJson(oauthCreate(email))).toEqual({ outcome: 'sso_required' });
+  expect(
+    await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
+  ).toBeUndefined();
+  expect(mockDeleteStripeCustomer).toHaveBeenCalledTimes(1);
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it.each(['blacklist', 'blocked TLD'] as const)('refuses a signup from a %s address', async gate => {
   const email = uniqueEmail(gate === 'blocked TLD' ? `${randomUUID()}.shop` : 'example.test');
   const domain = email.slice(email.lastIndexOf('@') + 1);
@@ -225,21 +392,17 @@ it.each(['blacklist', 'blocked TLD'] as const)('refuses a signup from a %s addre
 });
 
 it('refuses an email signup address carrying a plus alias', async () => {
-  expect(
-    await callJson({
-      provider: 'email',
-      email: `person+tag@${randomUUID()}.example.com`,
-      clientIp: '203.0.113.41',
-    })
-  ).toEqual({ outcome: 'invalid_email' });
+  expect(await callJson(emailCreate(`person+tag@${randomUUID()}.example.com`))).toEqual({
+    outcome: 'invalid_email',
+  });
   expect(mockSend).not.toHaveBeenCalled();
 });
 
 it('answers email_signup_disabled for a new address when email signups are off', async () => {
   process.env.EMAIL_SIGNUPS_ENABLED = 'false';
-  expect(
-    await callJson({ provider: 'email', email: uniqueEmail(), clientIp: '203.0.113.41' })
-  ).toEqual({ outcome: 'email_signup_disabled' });
+  expect(await callJson(emailCreate(uniqueEmail()))).toEqual({
+    outcome: 'email_signup_disabled',
+  });
   expect(mockSend).not.toHaveBeenCalled();
 });
 
@@ -250,14 +413,16 @@ it('maps Bouncer rate limiting and step-up without creating an account', async (
     retryAfterMs: 1_000,
     flags: [],
   });
-  expect(await callJson(oauthCreate(uniqueEmail()))).toEqual({ outcome: 'rate_limited' });
+  expect(await callJson(oauthCreate(uniqueEmail('gmail.com')))).toEqual({
+    outcome: 'rate_limited',
+  });
   jest.mocked(signupDecide).mockResolvedValueOnce({
     enforced: true,
     code: 'signup_step_up',
     methods: ['google', 'apple'],
     flags: [],
   });
-  expect(await callJson(oauthCreate(uniqueEmail()))).toEqual({
+  expect(await callJson(oauthCreate(uniqueEmail('gmail.com')))).toEqual({
     outcome: 'step_up',
     methods: ['google', 'apple'],
   });
@@ -266,12 +431,18 @@ it('maps Bouncer rate limiting and step-up without creating an account', async (
 
 it('retries when Bouncer cannot answer', async () => {
   jest.mocked(signupDecide).mockResolvedValueOnce(null);
-  expect(await callJson(oauthCreate(uniqueEmail()))).toEqual({ outcome: 'retry' });
+  expect(await callJson(oauthCreate(uniqueEmail('gmail.com')))).toEqual({ outcome: 'retry' });
   expect(mockSend).not.toHaveBeenCalled();
 });
 
 it('forwards the browser address and JA4 to Bouncer signup admission', async () => {
-  await callJson(oauthCreate(uniqueEmail(), { ja4: 't13d1516h2_8daaf6152771_02713d6af862' }));
+  const response = await callJson(
+    oauthCreate(uniqueEmail('gmail.com'), {
+      ja4: 't13d1516h2_8daaf6152771_02713d6af862',
+    })
+  );
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
   expect(signupDecide).toHaveBeenCalledWith(
     expect.objectContaining({
       ip: '203.0.113.41',
@@ -281,20 +452,43 @@ it('forwards the browser address and JA4 to Bouncer signup admission', async () 
   );
 });
 
-it('retries and leaves the created account for a later resolve when the mirror is unavailable', async () => {
+it('retries and leaves the created account for its admission retry when the mirror is unavailable', async () => {
   const email = uniqueEmail('gmail.com');
+  const admissionId = randomUUID();
   mockSend.mockResolvedValueOnce({
     status: 503,
     retryAfterMs: 2_000,
     result: { outcome: 'unavailable' },
   });
-  expect(await callJson(oauthCreate(email))).toEqual({ outcome: 'retry' });
-  const created = await db.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.google_user_email, email),
-    columns: { id: true },
-  });
-  expect(created).toBeDefined();
-  if (created) users.push(created.id);
+  expect(await callJson(oauthCreate(email, { admissionId }))).toEqual({ outcome: 'retry' });
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, admissionId),
+      columns: { id: true },
+    })
+  ).toEqual({ id: admissionId });
+  users.push(admissionId);
+});
+
+it('never writes the email or account id into signup logs', async () => {
+  const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const input = oauthCreate(uniqueEmail('gmail.com'));
+    const response = await callJson(input);
+    expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+    users.push(response.accountId);
+    const collision = await seedUser('google', randomUUID());
+    expect(await callJson(oauthCreate(collision.email))).toEqual({ outcome: 'email_in_use' });
+    const logged = [...info.mock.calls, ...warn.mock.calls].flat().map(String).join(' ');
+    expect(logged).not.toContain(input.email);
+    expect(logged).not.toContain(response.accountId);
+    expect(logged).not.toContain(collision.email);
+    expect(logged).not.toContain(collision.id);
+  } finally {
+    info.mockRestore();
+    warn.mockRestore();
+  }
 });
 
 it('requires the STS create scope and the copy switch, and rejects a malformed body', async () => {
@@ -305,13 +499,12 @@ it('requires the STS create scope and the copy switch, and rejects a malformed b
     reason: 'scope',
     response: new Response(null, { status: 403 }),
   });
-  expect((await call(oauthCreate(uniqueEmail()))).status).toBe(403);
+  expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(403);
 
   delete process.env.UTS_WEB_ACCOUNT_COPY;
   process.env.UTS_BROWSER_SESSIONS = 'off';
-  expect((await call(oauthCreate(uniqueEmail()))).status).toBe(404);
+  expect((await call(oauthCreate(uniqueEmail('gmail.com')))).status).toBe(404);
 
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
   process.env.UTS_BROWSER_SESSIONS = 'on';
   const malformed = await call({ provider: 'google' });
   expect(malformed.status).toBe(400);

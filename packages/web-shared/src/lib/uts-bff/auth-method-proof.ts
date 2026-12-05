@@ -53,6 +53,8 @@ export const utsAuthMethodProofSchema = z
       (value.provider !== 'workos' || value.verifiedEmail === null)
   );
 
+export type UtsAuthMethodProof = z.infer<typeof utsAuthMethodProofSchema>;
+
 // An accepted callback with invalid/missing facts must replace an older proof but must not
 // look like an untouched legacy row to readers. The method key is the owning row in both cases.
 export const utsAuthMethodObservationSchema = z.union([

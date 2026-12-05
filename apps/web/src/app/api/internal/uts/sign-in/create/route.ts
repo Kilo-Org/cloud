@@ -1,14 +1,17 @@
+import type { UUID } from 'node:crypto';
+import * as z from 'zod';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
-import { createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
-import {
-  exactProviderKey,
-  webAuthProviderId,
-  webProviderAccountId,
-} from '@/lib/auth/uts-signin-identity';
+import { SsoRequiredDomainError, createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
+import { exactProviderKey, webAuthProviderId } from '@/lib/auth/uts-signin-identity';
 import { deliverSnapshot, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
+import {
+  planSignupImport,
+  signupIdentity,
+  type SignupIdentity,
+} from '@/lib/auth/uts-signup-import';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
-import { kilocode_users as users } from '@kilocode/db/schema';
+import { kilocode_users as users, user_auth_provider as methods } from '@kilocode/db/schema';
 import {
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
@@ -16,7 +19,6 @@ import {
   type UtsSignInCreateResponse,
 } from '@kilocode/uts-contracts';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
@@ -28,37 +30,46 @@ import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_CREATE_SCOPE, workload: 'uts', caller: 'uts' }];
-
-/** The hosted domain legacy Web records for each provider's first-time signup. */
-function hostedDomainFor(input: UtsSignInCreateRequest, email: string): string | null {
-  if (input.provider === 'email') {
-    return getLowerDomainFromEmail(email) ?? hosted_domain_specials.email;
-  }
-  if (input.provider === 'google') {
-    return input.hostedDomain ?? hosted_domain_specials.non_workspace_google_account;
-  }
-  return (
-    {
-      anaconda: hosted_domain_specials.anaconda,
-      openai: hosted_domain_specials.openai,
-      anthropic: hosted_domain_specials.claude,
-      apple: hosted_domain_specials.apple,
-      github: hosted_domain_specials.github,
-      gitlab: hosted_domain_specials.gitlab,
-      discord: hosted_domain_specials.discord,
-      linkedin: hosted_domain_specials.linkedin,
-    } satisfies Record<Exclude<typeof input.provider, 'email' | 'google'>, string>
-  )[input.provider];
-}
 
 function refused(provider: UtsSignInCreateRequest['provider'], reason: string) {
   // The reason names no account, address or address fragment.
   console.warn(JSON.stringify({ event: 'uts.sign_in_create.refused', provider, reason }));
   return { outcome: 'refused' } as const;
+}
+
+/** The existing account an admission id already created, when it carries this request's identity. */
+async function admittedAccount(
+  admissionId: string,
+  provider: UtsSignInCreateRequest['provider'],
+  subject: string,
+  email: string
+): Promise<string | 'reused' | null> {
+  const admitted = await db.query.kilocode_users.findFirst({
+    where: eq(users.id, admissionId),
+    columns: { id: true, google_user_email: true },
+  });
+  if (!admitted) return null;
+  if (provider === 'email') {
+    if (getDeliveredEmailAddress(admitted.google_user_email) !== email) return 'reused';
+    const method = await db.query.user_auth_provider.findFirst({
+      where: and(
+        eq(methods.kilo_user_id, admitted.id),
+        eq(methods.provider, 'email'),
+        eq(methods.provider_account_id, email)
+      ),
+      columns: { kilo_user_id: true },
+    });
+    return method ? admitted.id : 'reused';
+  }
+  const method = await db.query.user_auth_provider.findFirst({
+    where: and(eq(methods.kilo_user_id, admitted.id), exactProviderKey(provider, subject)),
+    columns: { kilo_user_id: true },
+  });
+  return method ? admitted.id : 'reused';
 }
 
 /**
@@ -67,7 +78,8 @@ function refused(provider: UtsSignInCreateRequest['provider'], reason: string) {
  */
 async function settleExisting(
   provider: UtsSignInCreateRequest['provider'],
-  subject: string
+  subject: string,
+  identity: SignupIdentity
 ): Promise<UtsSignInCreateResponse> {
   const owner = await db.query.kilocode_users.findFirst({
     where: eq(users.id, subject),
@@ -87,25 +99,41 @@ async function settleExisting(
     return refused(provider, `account_${source.snapshot.status}`);
   // A signup may only land on an account outside an SSO-required domain.
   if (source.snapshot.sso_authority !== null) return { outcome: 'sso_required' };
-  const delivered = await deliverSnapshot(subject, source.snapshot);
+  const delivered = await deliverSnapshot(subject, source.snapshot, identity);
   if (delivered.outcome === 'retry') return { outcome: 'retry' };
   if (delivered.outcome === 'refused') return refused(provider, delivered.reason);
   return { outcome: 'ready', accountId: delivered.accountId };
 }
 
-async function create(input: UtsSignInCreateRequest): Promise<UtsSignInCreateResponse> {
+async function create(
+  input: UtsSignInCreateRequest,
+  environment: 'development' | 'staging' | 'production'
+): Promise<UtsSignInCreateResponse> {
   const provider = input.provider;
   const email = getDeliveredEmailAddress(input.email);
-  const subject = input.provider === 'email' ? email : input.subject;
+  const admissionId = z
+    .custom<UUID>(value => z.uuid().safeParse(value).success)
+    .parse(input.admissionId);
+  const identity = signupIdentity(
+    provider,
+    input.provider === 'email' ? email : input.subject,
+    email
+  );
+
+  // A committed signup whose mirror delivery failed retries with its own admission id: settle the
+  // account it already created instead of treating the address as taken.
+  const admitted = await admittedAccount(admissionId, provider, identity.subject, email);
+  if (admitted === 'reused') return refused(provider, 'admission_reused');
+  if (admitted !== null) return settleExisting(provider, admitted, identity);
 
   const exact = await db.query.user_auth_provider.findFirst({
-    where: exactProviderKey(provider, subject),
+    where: exactProviderKey(provider, identity.subject),
     columns: { kilo_user_id: true },
   });
   if (exact) {
     // An email that already owns an account belongs to sign-in, not sign-up.
     if (provider === 'email') return { outcome: 'email_in_use' };
-    return settleExisting(provider, exact.kilo_user_id);
+    return settleExisting(provider, exact.kilo_user_id, identity);
   }
 
   if (provider === 'email') {
@@ -131,37 +159,60 @@ async function create(input: UtsSignInCreateRequest): Promise<UtsSignInCreateRes
   if (input.provider !== 'email' && !input.emailVerified)
     return refused(provider, 'email_unverified');
 
+  // Decide importability from the same rules the mirror applies, before Bouncer, Stripe or a row
+  // write, so a provider whose copy would reject the account never creates one.
+  const plan = await planSignupImport({
+    provider,
+    subject: input.provider === 'email' ? email : input.subject,
+    email,
+    emailVerified: input.provider === 'email' ? true : input.emailVerified,
+    ...(input.provider === 'email' ? {} : { hostedDomain: input.hostedDomain }),
+    environment,
+  });
+  if (!plan.importable) return plan.retry ? { outcome: 'retry' } : refused(provider, plan.reason);
+
   const forwarded = new Headers({ 'x-forwarded-for': input.clientIp });
   if (input.ja4 !== undefined) forwarded.set('x-vercel-ja4-digest', input.ja4);
-  const result = await createOrUpdateUser(
-    {
-      google_user_email: email,
-      google_user_name:
-        input.provider === 'email' ? email.slice(0, email.lastIndexOf('@')) : (input.name ?? ''),
-      google_user_image_url: input.provider === 'email' ? '' : (input.imageUrl ?? ''),
-      hosted_domain: hostedDomainFor(input, email),
-      provider: webAuthProviderId(provider),
-      provider_account_id:
-        input.provider === 'email' ? email : webProviderAccountId(input.provider, input.subject),
-      display_name: null,
-    },
-    undefined,
-    false,
-    forwarded,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    { newAccountOnly: true }
-  );
-  if (result.success) return settleExisting(provider, result.user.id);
+  let result;
+  try {
+    result = await createOrUpdateUser(
+      {
+        google_user_email: email,
+        google_user_name:
+          input.provider === 'email' ? email.slice(0, email.lastIndexOf('@')) : (input.name ?? ''),
+        google_user_image_url: input.provider === 'email' ? '' : (input.imageUrl ?? ''),
+        hosted_domain: plan.hostedDomain,
+        provider: webAuthProviderId(provider),
+        provider_account_id: plan.providerAccountId,
+        display_name: null,
+      },
+      admissionId,
+      false,
+      forwarded,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        newAccountOnly: true,
+        ...(plan.proof === null ? {} : { utsImportProof: plan.proof }),
+        forbidSsoRequiredDomain: true,
+      }
+    );
+  } catch (error) {
+    // The domain policy became required inside the write; the transaction rolled back and its
+    // Stripe customer was removed.
+    if (error instanceof SsoRequiredDomainError) return { outcome: 'sso_required' };
+    throw error;
+  }
+  if (result.success) return settleExisting(provider, result.user.id, identity);
   if (result.error === 'EMAIL-ALREADY-USED' || result.error === 'DIFFERENT-OAUTH') {
     const raced = await db.query.user_auth_provider.findFirst({
-      where: exactProviderKey(provider, subject),
+      where: exactProviderKey(provider, identity.subject),
       columns: { kilo_user_id: true },
     });
     return raced && provider !== 'email'
-      ? settleExisting(provider, raced.kilo_user_id)
+      ? settleExisting(provider, raced.kilo_user_id, identity)
       : { outcome: 'email_in_use' };
   }
   if (result.error === 'EMAIL-SIGNUP-DISABLED') return { outcome: 'email_signup_disabled' };
@@ -185,7 +236,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
   try {
-    return Response.json(await create(parsed.data), { headers });
+    return Response.json(await create(parsed.data, deployment.environment), { headers });
   } catch {
     return Response.json({ outcome: 'retry' }, { status: 503, headers });
   }

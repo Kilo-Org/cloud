@@ -60,9 +60,18 @@ export async function ssoRequiredFor(userId: string) {
  */
 export async function deliverSnapshot(
   subject: string,
-  snapshot: WebMirrorImportRequest
+  snapshot: WebMirrorImportRequest,
+  expected?: { provider: string; subject: string }
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
+  // The snapshot must still carry the identity this request proved, not merely an account id.
+  if (
+    expected &&
+    !snapshot.verified_identities.some(
+      row => row.provider === expected.provider && row.provider_subject === expected.subject
+    )
+  )
+    return { outcome: 'refused', reason: 'method_not_in_snapshot' };
   const ready = () =>
     db.transaction(
       async tx => {

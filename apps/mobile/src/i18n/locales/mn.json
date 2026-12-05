@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Орчны бэлтгэл хугацаанаас хэтэрлээ",
       "errorWorkspaceSetupFailed": "Ажлын талбарын тохируулга амжилтгүй боллоо",
       "errorCredentialUpgradeRequired": "Энэ Session-д шаардлагатай итгэмжлэлийн шинэчлэл байхгүй байна. Үргэлжлүүлэхийн тулд шинэ Session эхлүүлнэ үү.",
+      "errorGithubInstallationTokenRejected": "GitHub репозиторид итгэмжлэл олгосонгүй. Тун удалгүй дахин оролдоно уу.",
       "errorAgentUnavailable": "Агент боломжгүй боллоо",
       "errorBillingBlocked": "Sandbox-ийн төлбөрт нэмэлт кредит шаардлагатай",
       "errorBillingUnavailable": "Sandbox-ийн төлбөр буюу хүчин чадлын шалгалт боломжгүй байна. Тун удалгүй дахин оролдоно уу.",

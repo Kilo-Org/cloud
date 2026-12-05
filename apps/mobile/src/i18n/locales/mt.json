@@ -2905,6 +2905,7 @@
       "errorPreparationTimeout": "Il-ħin tat-tħejjija tal-ambjent skada",
       "errorWorkspaceSetupFailed": "It-tħejjija tal-workspace falliet",
       "errorCredentialUpgradeRequired": "Din is-sessjoni nieqsa minn aġġornament ta' kredenzjali meħtieġ. Ibda sessjoni ġdida biex tkompli.",
+      "errorGithubInstallationTokenRejected": "GitHub ma ħariġx kredenzjali għar-repożitorju. Erġa' pprova dalwaqt.",
       "errorAgentUnavailable": "L-aġent ma baqax disponibbli",
       "errorBillingBlocked": "Il-fatturazzjoni tas-sandbox teħtieġ aktar krediti",
       "errorBillingUnavailable": "Il-verifika tal-fatturazzjoni jew tal-kapaċità tas-sandbox mhix disponibbli. Erġa' pprova dalwaqt.",

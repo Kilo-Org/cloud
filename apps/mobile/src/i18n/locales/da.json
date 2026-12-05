@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Forberedelse af miljøet fik timeout",
       "errorWorkspaceSetupFailed": "Opsætning af arbejdsområdet mislykkedes",
       "errorCredentialUpgradeRequired": "Denne session mangler en nødvendig opgradering af legitimationsoplysninger. Start en ny session for at fortsætte.",
+      "errorGithubInstallationTokenRejected": "GitHub udstedte ikke en legitimationsoplysning til repositoryet. Prøv igen om lidt.",
       "errorAgentUnavailable": "Agenten blev utilgængelig",
       "errorBillingBlocked": "Sandbox-fakturering kræver yderligere credits",
       "errorBillingUnavailable": "Sandbox-fakturering eller kapacitetsverifikation er utilgængelig. Prøv igen om lidt.",

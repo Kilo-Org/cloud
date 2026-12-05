@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Forberedelsen fikk tidsavbrudd",
       "errorWorkspaceSetupFailed": "Oppsettet av arbeidsområdet mislyktes",
       "errorCredentialUpgradeRequired": "Denne økten mangler en påkrevd legitimasjonsoppgradering. Start en ny økt for å fortsette.",
+      "errorGithubInstallationTokenRejected": "GitHub utstedte ikke en legitimasjon for repositoriet. Prøv igjen om kort tid.",
       "errorAgentUnavailable": "Agenten ble utilgjengelig",
       "errorBillingBlocked": "Sandkassefakturering krever flere kreditter",
       "errorBillingUnavailable": "Verifisering av sandkassefakturering eller kapasitet er utilgjengelig. Prøv igjen om kort tid.",

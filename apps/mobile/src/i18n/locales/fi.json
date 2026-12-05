@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Ympäristön valmistelu aikakatkesi",
       "errorWorkspaceSetupFailed": "Työtilan valmistelu epäonnistui",
       "errorCredentialUpgradeRequired": "Istunnosta puuttuu vaadittu tunnistetietojen päivitys. Aloita uusi istunto jatkaaksesi.",
+      "errorGithubInstallationTokenRejected": "GitHub ei myöntänyt tietovarastolle tunnistetietoja. Yritä pian uudelleen.",
       "errorAgentUnavailable": "Agentti ei ole enää käytettävissä",
       "errorBillingBlocked": "Hiekkalaatikon laskutus vaatii lisää krediittejä",
       "errorBillingUnavailable": "Hiekkalaatikon laskutus- tai kapasiteettitarkistus ei ole käytettävissä. Yritä pian uudelleen.",

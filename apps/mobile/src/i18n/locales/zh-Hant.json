@@ -2159,6 +2159,7 @@
       "errorPreparationTimeout": "環境準備逾時",
       "errorWorkspaceSetupFailed": "工作區設定失敗",
       "errorCredentialUpgradeRequired": "此工作階段缺少必要的憑證升級。請開始新的工作階段以繼續。",
+      "errorGithubInstallationTokenRejected": "GitHub 未簽發儲存庫憑證。請稍後再試。",
       "errorAgentUnavailable": "代理程式已無法使用",
       "errorBillingBlocked": "沙箱計費需要額外點數",
       "errorBillingUnavailable": "沙箱計費或容量驗證目前無法使用。請稍後再試。",

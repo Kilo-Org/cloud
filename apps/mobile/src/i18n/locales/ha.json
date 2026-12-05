@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Lokacin shirya muhallin aiki ya ƙare",
       "errorWorkspaceSetupFailed": "An kasa saita sararin aiki",
       "errorCredentialUpgradeRequired": "Wannan zaman aiki na buƙatar sabunta takardar shaida. Ka fara sabon zaman aiki don ci gaba.",
+      "errorGithubInstallationTokenRejected": "GitHub bai bayar da takardar shaida don ma'ajiya ba. Ka sake gwadawa nan take.",
       "errorAgentUnavailable": "Wakilin ya zama marar laƙabi",
       "errorBillingBlocked": "Biyan kuɗin sandbox na buƙatar ƙarin kiredit",
       "errorBillingUnavailable": "Tabbatarin biyan kuɗi ko ƙarfin sandbox ba ta samuwa ba. Ka sake gwadawa nan take.",

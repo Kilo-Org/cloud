@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Η προετοιμασία περιβάλλοντος ξεπέρασε το χρονικό όριο",
       "errorWorkspaceSetupFailed": "Η ρύθμιση χώρου εργασίας απέτυχε",
       "errorCredentialUpgradeRequired": "Σε αυτή τη συνεδρία λείπει μια απαιτούμενη αναβάθμιση διαπιστευτηρίων. Ξεκινήστε νέα συνεδρία για να συνεχίσετε.",
+      "errorGithubInstallationTokenRejected": "Το GitHub δεν εξέδωσε διαπιστευτήριο για το αποθετήριο. Δοκιμάστε ξανά σύντομα.",
       "errorAgentUnavailable": "Ο agent έγινε μη διαθέσιμος",
       "errorBillingBlocked": "Η χρέωση sandbox απαιτεί πρόσθετες πιστώσεις",
       "errorBillingUnavailable": "Η επαλήθευση χρέωσης ή χωρητικότητας sandbox δεν είναι διαθέσιμη. Δοκιμάστε ξανά σύντομα.",

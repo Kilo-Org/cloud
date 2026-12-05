@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "გარემოს მომზადების ვადა ამოიწურა",
       "errorWorkspaceSetupFailed": "სამუშაო სივრცის მომზადება ჩაიშალა",
       "errorCredentialUpgradeRequired": "ამ სესიას აკლია საჭირო ავტორიზაციის განახლება. გასაგრძელებლად დაიწყეთ ახალი სესია.",
+      "errorGithubInstallationTokenRejected": "GitHub-მა რეპოზიტორიისთვის ავტორიზაციის მონაცემი არ გასცა. მოგვიანებით სცადეთ.",
       "errorAgentUnavailable": "აგენტი ხელმისაწვდომი აღარ არის",
       "errorBillingBlocked": "სენდბოქსის ბილინგი დამატებით კრედიტს მოითხოვს",
       "errorBillingUnavailable": "სენდბოქსის ბილინგის ან ტევადობის შემოწმება ხელმისაწვდომი არ არის. მოგვიანებით სცადეთ.",

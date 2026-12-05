@@ -2852,6 +2852,7 @@
       "errorPreparationTimeout": "Čas za pripravo okolja je potekel",
       "errorWorkspaceSetupFailed": "Nastavitev delovnega prostora ni uspela",
       "errorCredentialUpgradeRequired": "Tej seji manjka zahtevana nadgradnja poverilnic. Za nadaljevanje začnite novo sejo.",
+      "errorGithubInstallationTokenRejected": "GitHub ni izdal poverilnice za repozitorij. Poskusite znova kmalu.",
       "errorAgentUnavailable": "Agent ni več na voljo",
       "errorBillingBlocked": "Zaračunavanje peskovnika zahteva dodatne kredite",
       "errorBillingUnavailable": "Preverjanje zaračunavanja ali zmogljivosti peskovnika ni na voljo. Poskusite znova kmalu.",

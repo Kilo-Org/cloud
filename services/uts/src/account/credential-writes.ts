@@ -381,9 +381,9 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   if (!key) return 'not_found';
   if (key.status !== 'flagged') return 'not_flagged';
   if (key.lapsed) return 'lapsed';
+  await lockOrganizationAuthorityShared(tx, orgId);
   await lockAccountSession(tx, input);
   if (!(await accountSession(tx, input).limit(1))[0]) return 'invalid_session';
-  await lockOrganizationAuthorityShared(tx, orgId);
   if (!(await lockMember(tx, accountId, orgId, true, holder))) return 'not_org_admin';
   await tx
     .update(keys)

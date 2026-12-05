@@ -293,8 +293,8 @@ describe('watermark guard at volume', () => {
     );
     const source = guard.rows[0].source;
     const measured = /SELECT count\(\*\), bool_or[\s\S]*?\) AS passed/.exec(source)?.[0];
-    expect(measured).toBeDefined();
-    const query = measured!
+    if (measured === undefined) throw new Error('guard_audit_watermark has no count query');
+    const query = measured
       .replace(/\s+INTO covered, has_target/, '')
       .replaceAll('OLD.shard', '$1')
       .replaceAll('OLD.last_txid', '$2')

@@ -89,6 +89,7 @@ import {
   pendingWorkspaceRestore,
   deleteWorkspaceSnapshot,
   fenceWorkspaceSnapshot,
+  fenceBusyWorkspaceSnapshot,
   workspaceSnapshotIdleAt,
   workspaceSnapshotOwner,
   workspaceSnapshotRestoreSkip,
@@ -5272,6 +5273,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     fenceWorkspaceSnapshot(this.db, reason, sessionId);
   }
 
+  private fenceBusyWorkspaceSnapshot(): void {
+    if (!fenceBusyWorkspaceSnapshot(this.db)) return;
+    this.workspaceSnapshotCapturePending?.abort();
+  }
+
   private forwardOutcome(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
     current: boolean
@@ -8402,37 +8408,31 @@ export class SandboxControlV2 extends DurableObject<Env> {
         active: frame.active,
       });
       const disk = readWorkspaceSnapshotAllocation(this.db);
+      const busy = frame.workspaceBusy === true;
+      const ownsDisk = disk?.allocationId === state.allocationId;
+      // Only an idle heartbeat restores the capture candidate.
+      const idleConnectionId = frame.active ? null : state.connectionId;
       /*
-       * A capture is only possible while the previous idle heartbeat left this
-       * disk's idle candidate in place. Fencing the first busy heartbeat closes
-       * that window once. Later heartbeats of the same busy episode cannot fence
-       * again, and no capture can start during the episode, because that fence
-       * clears the idle candidate.
+       * A heartbeat that is not busy ends any busy episode and, when the wrapper
+       * is idle, restores the disk's idle candidate. Both go in one write. The
+       * idle wait starts when the workspace stops being busy: a fence clears the
+       * idle candidate, so a missing candidate means the workspace changed or
+       * the allocation is new and the wait must restart. A reconnect keeps the
+       * candidate, so it refreshes the connection without restarting the wait.
+       * Repeated idle heartbeats keep both values.
        */
-      const captureOpen =
-        disk?.allocationId === state.allocationId && disk.idleConnectionId !== undefined;
-      if (frame.active) this.fenceWorkspaceSnapshot('active');
-      else if (frame.workspaceBusy === true && captureOpen)
-        this.fenceWorkspaceSnapshot('workspace_busy');
-      if (
-        !frame.active &&
-        frame.workspaceBusy !== true &&
-        disk?.allocationId === state.allocationId &&
-        state.connectionId !== null
-      ) {
-        /*
-         * The idle wait starts when the workspace stops being busy. A fence
-         * clears the idle candidate, so a missing candidate means the workspace
-         * changed or the allocation is new and the wait must restart. A
-         * reconnect keeps the candidate, so it refreshes the connection without
-         * restarting the wait. Repeated idle heartbeats keep both values.
-         */
+      if (!busy && ownsDisk && (idleConnectionId !== null || disk.busyFenced === true)) {
         writeWorkspaceSnapshotAllocation(this.db, {
           ...disk,
-          idleConnectionId: state.connectionId,
-          ...(disk.idleConnectionId === undefined ? { lastMutationAt: at } : {}),
+          ...(idleConnectionId === null ? {} : { idleConnectionId }),
+          busyFenced: undefined,
+          ...(idleConnectionId !== null && disk.idleConnectionId === undefined
+            ? { lastMutationAt: at }
+            : {}),
         });
       }
+      if (frame.active) this.fenceWorkspaceSnapshot('active');
+      else if (busy) this.fenceBusyWorkspaceSnapshot();
       await this.armAlarm(await this.readAllocation());
       if (
         !frame.active &&

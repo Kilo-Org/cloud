@@ -58,10 +58,11 @@ it('matches mobile current through the store against an active, row-locked and r
     await owner.query('select 1 from uts.refresh_grants where id = $1 for update', [grantId]);
     await expect(readCurrent(request)).rejects.toMatchObject({ sqlState: '55P03' });
     await owner.query('rollback');
-    await owner.query('delete from uts.org_memberships where org_id = $1 and account_id = $2', [
-      orgId,
-      subject,
-    ]);
+    await owner.query(
+      `update uts.org_memberships set status = 'removed', removed_at = now(), event_version = 2
+       where org_id = $1 and account_id = $2`,
+      [orgId, subject]
+    );
     expect(await readCurrent(request)).toEqual({ current: false });
   } finally {
     await Promise.all(cleanup);

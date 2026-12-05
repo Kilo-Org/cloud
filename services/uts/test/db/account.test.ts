@@ -960,6 +960,45 @@ describe('member removal', () => {
     }
   });
 
+  it('serializes an org-bound keep against membership removal while it waits for the key', async () => {
+    const { orgId, admin } = await organization();
+    const key = await createdBotKey(admin, orgId);
+    await owner.query(
+      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
+      [key.id]
+    );
+    const holder = await db.connectAsOwner();
+    const keeper = await secondConnection();
+    const remover = await secondConnection();
+    await holder.query('BEGIN');
+    try {
+      await holder.query('SELECT id FROM uts.org_bot_keys WHERE id = $1 FOR UPDATE', [key.id]);
+      const keep = keeper.account.keepBotKey({ environment, ...admin, orgId, keyId: key.id });
+      const settled = Promise.allSettled([keep]);
+      try {
+        await waitUntilBlocked(keeper.pid);
+        await remover.client.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
+          environment,
+          orgId,
+          admin.accountId,
+        ]);
+        await holder.query('COMMIT');
+      } finally {
+        await holder.query('ROLLBACK');
+        await settled;
+      }
+      expect(await keep).toBe('not_org_admin');
+      expect(
+        (await owner.query('SELECT status FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2', [orgId, admin.accountId])).rows
+      ).toEqual([{ status: 'removed' }]);
+      expect(
+        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows
+      ).toEqual([{ status: 'flagged' }]);
+    } finally {
+      await holder.query('ROLLBACK');
+    }
+  });
+
   it('revokes an org-bound PAT whose create was still open when the removal arrived', async () => {
     const { orgId, member } = await organization();
     const creator = await db.connect('uts_app_a');

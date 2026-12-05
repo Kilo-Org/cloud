@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { organizations, uts_web_authority_outbox } from '@kilocode/db/schema';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
@@ -31,12 +31,11 @@ beforeAll(async () => {
   process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
 });
 
-afterAll(async () => {
+afterAll(() => {
   if (initialScrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
   else process.env.UTS_WEB_AUTHORITY_SCRUB = initialScrub;
   if (initialOutbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
   else process.env.UTS_WEB_AUTHORITY_OUTBOX = initialOutbox;
-  await cleanupDbForTest();
 });
 
 async function seedOrganization(name: string, ssoDomain: string | null = null) {

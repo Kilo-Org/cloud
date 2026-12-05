@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { device_sessions, kilocode_users, passkey_credentials } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -58,17 +58,9 @@ const mockSession = jest.mocked(getUserFromSessionForCredentialIssuance);
 const DAY_MS = 86_400_000;
 
 let owner: User;
-const deviceSessionIds: string[] = [];
 
 beforeAll(async () => {
   owner = await insertTestUser();
-});
-
-afterAll(async () => {
-  await db.delete(passkey_credentials).where(eq(passkey_credentials.kilo_user_id, owner.id));
-  if (deviceSessionIds.length > 0)
-    await db.delete(device_sessions).where(inArray(device_sessions.id, deviceSessionIds));
-  await db.delete(kilocode_users).where(eq(kilocode_users.id, owner.id));
 });
 
 beforeEach(async () => {
@@ -107,7 +99,6 @@ async function insertNativeSession() {
     .insert(device_sessions)
     .values({ kilo_user_id: owner.id })
     .returning({ id: device_sessions.id });
-  deviceSessionIds.push(row.id);
   return row.id;
 }
 

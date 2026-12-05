@@ -62,6 +62,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // loopback, which that sender refuses, so the dropped switch falls back to the
       // shared secret.
       BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
+      // Production sends the Gateway's paid case-inference credential from STS; the local
+      // STS grant carries only the Web scopes, so the dropped switch keeps the shared
+      // capability secret.
+      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
     },
   },
   'code-review-infra': {

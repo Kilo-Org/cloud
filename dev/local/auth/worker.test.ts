@@ -22,6 +22,15 @@ void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
   );
 });
 
+void test('local Benchmark keeps the shared Gateway case-inference credential', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
+  assert.equal(
+    config.vars?.BENCHMARK_CASE_GATEWAY_AUTH,
+    undefined,
+    'the dropped legacy switch leaves paid case inference on the shared capability secret'
+  );
+});
+
 void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
   assert.equal(

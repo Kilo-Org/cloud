@@ -180,27 +180,12 @@ async function requireOwnerAuthority(
 ): Promise<OwnerAuthority> {
   const targetOwner = target.currentRole === 'owner' || target.nextRole === 'owner';
 
-  // A locked transaction already read the actor's rows; judge from them and
-  // never read the membership table again.
-  if (actorRoles !== undefined) {
-    if (actorRoles.some(row => row.role === 'owner')) return { elevated: false };
-    if (!actorRoles.some(row => row.role === 'admin')) {
-      // No manage role row: the unlocked admission admitted a staff caller. A
-      // support grant it verified keeps owner authority; one without a grant
-      // was already refused there.
-      if (!ctx.user.is_admin) throw ownerRoleDenied();
-      if (!targetOwner) return { elevated: false };
-      if (isSupportAccessEnabled()) return { elevated: true };
-      return requirePlatformAdminOwnerBypass(ctx, organizationId);
-    }
-    if (!targetOwner) return { elevated: false };
-    return requirePlatformAdminOwnerBypass(ctx, organizationId);
-  }
-
-  // One admission decides both halves: a real owner is `member`, a staff or
-  // support admission keeps its own kind, and an org admin needs the bypass.
+  // One admission decides both halves: a locked transaction passes its
+  // `actorRoles` snapshot so the membership table is never read again, while
+  // a lost manage role still passes the full staff guard.
   const access = await resolveOrganizationAccess(ctx, organizationId, {
     roles: ORGANIZATION_MANAGE_ROLES,
+    ...(actorRoles !== undefined ? { membershipRows: actorRoles } : {}),
   });
   if (access.kind === 'member') {
     if (access.role === 'owner') return { elevated: false };

@@ -1090,12 +1090,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
         use: 'prefilter',
       },
-      {
-        // A locked recheck with no member row is a staff caller: only a
-        // platform admin can have been admitted there.
-        snippet: 'if(!ctx.user.is_admin)',
-        use: 'prefilter',
-      },
     ],
   },
   {

@@ -1,9 +1,12 @@
 import {
+  GITHUB_RELAY_ERROR_HEADER,
   MIGRATION_PROXY_GITHUB_MINT,
   MIGRATION_PROXY_GITHUB_MINT_PROOF,
   MIGRATION_PROXY_WORKLOAD,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
+  STS_INTERNAL_WORKLOAD,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { failureResponse, type Verifier } from '@kilocode/verify';
@@ -15,6 +18,16 @@ import {
   mintInstallationToken,
   type MintPost,
 } from './installation-mint';
+import {
+  BodyTooLargeError,
+  MAX_STS_MINT_BODY_BYTES,
+  forwardStsGithubAppRequest,
+  isGithubInstallationAuthorization,
+  isStsAppAssertion,
+  matchStsGithubAppTarget,
+  parseStsAccessTokensBody,
+  type ParsedAccessTokensRequest,
+} from './sts-github-app';
 
 /**
  * The relay forwards authorized GitHub reads and separately serves opt-in staging mint routes.
@@ -53,6 +66,8 @@ export type RelayRequest = {
   target: string;
   headers: Headers;
   hasBody: boolean;
+  /** Reads up to `maxBytes` of the request body; only called by routes that accept a JSON body. */
+  readBody?: (maxBytes: number) => Promise<Uint8Array>;
   /** Aborts the GitHub call when the caller goes away. */
   signal: AbortSignal;
 };
@@ -114,6 +129,15 @@ function refusal(status: number, error: string, headers: Record<string, string> 
   return Response.json({ error }, { status, headers: { 'cache-control': 'no-store', ...headers } });
 }
 
+function stsRefusal(
+  status: number,
+  error: string,
+  relayError: string,
+  headers: Record<string, string> = {}
+): Response {
+  return refusal(status, error, { [GITHUB_RELAY_ERROR_HEADER]: relayError, ...headers });
+}
+
 export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise<Response> {
   if (deps.verifiers.length === 0) throw new Error('the relay needs at least one STS verifier');
   const now = deps.now ?? Date.now;
@@ -121,6 +145,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
   const maxInFlight = deps.maxInFlight ?? MAX_IN_FLIGHT;
   const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
   const stagingSts = deps.verifiers.find(sts => sts.environment === 'staging');
+  const productionSts = deps.verifiers.find(sts => sts.environment === 'production');
   const mint = {
     name: 'mint' as const,
     post: deps.migrationProxyMintPost,
@@ -238,6 +263,117 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         cancelDeadline();
       }
       return finish(refusal(502, 'upstream_unavailable'), upstreamRefusal);
+    }
+
+    const stsMatch = matchStsGithubAppTarget(request.target);
+    if (stsMatch.matched) {
+      if (!stsMatch.allowed || productionSts === undefined) {
+        return finish(stsRefusal(403, 'not_allowed', 'path_not_allowed'), 'path_not_allowed');
+      }
+      const { route } = stsMatch;
+      line.route = route.name;
+      const authorization = request.headers.get(RELAY_AUTHORIZATION_HEADER);
+      const verified = await productionSts.verifier.verify(
+        authorization,
+        { issuer: 'sts', scope: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope },
+        { waitUntil }
+      );
+      if (!verified.ok) {
+        const response = failureResponse(verified);
+        const headers = new Headers(response.headers);
+        headers.set(GITHUB_RELAY_ERROR_HEADER, verified.reason);
+        return finish(
+          new Response(response.body, { status: response.status, headers }),
+          verified.reason
+        );
+      }
+      if (
+        verified.caller.kind !== 'service' ||
+        verified.caller.workload !== STS_INTERNAL_WORKLOAD
+      ) {
+        return finish(
+          stsRefusal(403, 'caller_not_allowed', 'caller_not_allowed'),
+          'caller_not_allowed'
+        );
+      }
+      line.caller = verified.caller.workload;
+      line.environment = productionSts.environment;
+      if (request.method !== route.method) {
+        return finish(
+          stsRefusal(405, 'method_not_allowed', 'method_not_allowed', { allow: route.method }),
+          'method_not_allowed'
+        );
+      }
+      const githubAuthorization = request.headers.get('authorization');
+      const validGithubAuth =
+        route.name === 'sts-revoke'
+          ? isGithubInstallationAuthorization(githubAuthorization)
+          : isStsAppAssertion(githubAuthorization, now());
+      if (!validGithubAuth || githubAuthorization === null) {
+        return finish(
+          stsRefusal(400, 'invalid_request', 'github_authorization_invalid'),
+          'github_authorization_invalid'
+        );
+      }
+      let mintRequest: Extract<ParsedAccessTokensRequest, { ok: true }> | null = null;
+      if (route.name === 'sts-access-tokens') {
+        if (!request.hasBody || request.readBody === undefined) {
+          return finish(stsRefusal(400, 'invalid_request', 'body_required'), 'body_required');
+        }
+        const contentLength = request.headers.get('content-length');
+        if (contentLength !== null && Number(contentLength) > MAX_STS_MINT_BODY_BYTES) {
+          return finish(stsRefusal(413, 'payload_too_large', 'body_too_large'), 'body_too_large');
+        }
+        let rawBody: Uint8Array;
+        try {
+          rawBody = await request.readBody(MAX_STS_MINT_BODY_BYTES);
+        } catch (error) {
+          if (error instanceof BodyTooLargeError) {
+            return finish(stsRefusal(413, 'payload_too_large', 'body_too_large'), 'body_too_large');
+          }
+          return finish(stsRefusal(400, 'invalid_request', 'body_read_failed'), 'body_read_failed');
+        }
+        const parsedBody = parseStsAccessTokensBody(rawBody);
+        if (!parsedBody.ok) {
+          return finish(stsRefusal(400, 'invalid_request', 'invalid_body'), 'invalid_body');
+        }
+        mintRequest = parsedBody;
+      } else if (request.hasBody) {
+        return finish(stsRefusal(400, 'invalid_request', 'body_not_allowed'), 'body_not_allowed');
+      }
+      if (inFlight >= maxInFlight) {
+        return finish(
+          stsRefusal(503, 'busy', 'busy', { 'retry-after': String(BUSY_RETRY_AFTER_SECONDS) }),
+          'busy'
+        );
+      }
+      inFlight += 1;
+      const stop = new AbortController();
+      const abortUpstream = (reason: unknown): void => {
+        if (!stop.signal.aborted) stop.abort(reason);
+      };
+      const forwardRequestAbort = (): void => abortUpstream(request.signal.reason);
+      if (request.signal.aborted) forwardRequestAbort();
+      else request.signal.addEventListener('abort', forwardRequestAbort, { once: true });
+      const cancelDeadline = armDeadline(timeoutMs, () =>
+        abortUpstream(new Error('upstream_deadline'))
+      );
+      try {
+        const { response, reason } = await forwardStsGithubAppRequest({
+          route,
+          githubOrigin: GITHUB_ORIGIN,
+          githubAuthorization,
+          mintRequest,
+          fetch: deps.fetch,
+          signal: stop.signal,
+          now,
+        });
+        return finish(response, reason);
+      } finally {
+        cancelDeadline();
+        request.signal.removeEventListener('abort', forwardRequestAbort);
+        inFlight -= 1;
+      }
     }
 
     const [rawPath] = request.target.split('?', 1);

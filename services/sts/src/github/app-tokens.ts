@@ -1,15 +1,26 @@
-import { GITHUB_APP_TOKEN_MAX_TTL_SECONDS } from '@kilocode/sts-contracts';
+import {
+  GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS, GITHUB_FETCH_TIMEOUT_MS } from '../constants';
 
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';
 
+/** Carries the STS service token to `services/github-relay`; `Authorization` stays GitHub's. */
+export const RELAY_AUTHORIZATION_HEADER = 'Kilo-Relay-Authorization';
+
 /** GitHub's API version header; the installation-token endpoints are stable under it. */
 const GITHUB_API_VERSION = '2022-11-28';
 
 /** GitHub's REST API refuses a request without a User-Agent; Workers add no default one. */
 const GITHUB_USER_AGENT = 'kilo-sts';
+
+/** Bounded error-body read used only to classify 403/429 causes; the raw body is discarded. */
+const ERROR_BODY_MAX_BYTES = 4 * 1024;
 
 const InstallationSchema = z.object({
   id: z.number().int().positive(),
@@ -29,12 +40,58 @@ const AccessTokenSchema = z.object({
 
 export type GithubInstallation = { installationId: number };
 
+/**
+ * Closed set of causes for a failed GitHub App request. A 403 or 429 is checked for a
+ * secondary-limit message first. Any other 403 is reported as `forbidden` unless the response
+ * identifies a narrower cause, and any other 429 is `rate_limit`. The response message is
+ * classified and discarded.
+ */
+export type GithubAppTokenFailureCause =
+  | 'rate_limit'
+  | 'secondary_rate_limit'
+  | 'installation_suspended'
+  | 'ip_allow_list'
+  | 'forbidden'
+  | 'relay_refused'
+  | 'transport'
+  | 'invalid_response'
+  | 'other';
+
+export function classifyGithubFailure(
+  status: number | undefined,
+  message: string | undefined
+): GithubAppTokenFailureCause {
+  if (status !== 403 && status !== 429) return 'other';
+  const text = message?.toLowerCase() ?? '';
+  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+    return 'secondary_rate_limit';
+  }
+  if (status === 429) return 'rate_limit';
+  if (text.includes('installation has been suspended')) return 'installation_suspended';
+  if (text.includes('ip allow list')) return 'ip_allow_list';
+  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  return 'forbidden';
+}
+
 export type GithubInstallationLookup =
   /** The App is installed on the org, under this installation. */
   | { status: 'ok'; installation: GithubInstallation }
-  /** No installation of this App on the org, or the key is for another App: an STS setup fault. */
-  | { status: 'not_configured'; problem: string }
-  | { status: 'unavailable'; retryAfterMs: number | null };
+  /**
+   * No installation of this App on the org, the key is for another App, or GitHub refused the
+   * installation or egress IP: a non-transient setup fault.
+   */
+  | {
+      status: 'not_configured';
+      problem: string;
+      httpStatus: number | null;
+      cause: GithubAppTokenFailureCause;
+    }
+  | {
+      status: 'unavailable';
+      retryAfterMs: number | null;
+      httpStatus: number | null;
+      cause: GithubAppTokenFailureCause;
+    };
 
 export type GithubInstallationToken = {
   token: string;
@@ -46,22 +103,69 @@ export type GithubInstallationToken = {
 export type GithubTokenCreation =
   | { status: 'created'; token: GithubInstallationToken }
   /**
-   * GitHub answered 4xx and made no token. `not_configured`: the key or installation is wrong
-   * (401, or 404 for the installation); `request_refused`: the installation does not cover a
-   * repository or permission the policy names (422).
+   * GitHub answered 4xx and made no token. `not_configured`: the key, installation, or egress
+   * is wrong (401, non-rate-limit 403, or 404); `request_refused`: the installation does not cover
+   * a repository or permission the policy names (422).
    */
-  | { status: 'refused'; reason: 'not_configured' | 'request_refused'; httpStatus: number }
+  | {
+      status: 'refused';
+      reason: 'not_configured' | 'request_refused';
+      httpStatus: number;
+      cause: GithubAppTokenFailureCause;
+    }
   /** `revoked`: whether GitHub took back the token the answer named (a token it cannot verify). */
   | { status: 'invalid_response'; problem: string; revoked: boolean }
-  | { status: 'unavailable'; retryAfterMs: number | null };
+  | {
+      status: 'unavailable';
+      retryAfterMs: number | null;
+      httpStatus: number | null;
+      cause: GithubAppTokenFailureCause;
+    };
+
+export type GithubRelayAuth = {
+  token: () => Promise<string | null>;
+  invalidate: (token: string) => void;
+};
 
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
 function retryAfterMs(response: Response): number | null {
-  if (response.status !== 429) return null;
+  if (response.status !== 429 && response.status !== 403 && response.status !== 503) return null;
   const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+  if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  return response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null;
+}
+
+async function readErrorMessage(response: Response): Promise<string | undefined> {
+  const body = response.body;
+  if (body === null) return undefined;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  let complete = false;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        complete = true;
+        const parsed: unknown = JSON.parse(text + decoder.decode());
+        if (typeof parsed !== 'object' || parsed === null) return undefined;
+        const message: unknown = Reflect.get(parsed, 'message');
+        return typeof message === 'string' ? message : undefined;
+      }
+      if (!(chunk.value instanceof Uint8Array)) return undefined;
+      bytes += chunk.value.byteLength;
+      if (bytes > ERROR_BODY_MAX_BYTES) return undefined;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } catch {
+    return undefined;
+  } finally {
+    if (!complete) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 /** A transport failure or a timeout; the detail never holds a request or response body. */
@@ -72,14 +176,34 @@ class GithubTransportError extends Error {
   }
 }
 
+/** STS could not mint a service token for the GitHub relay before making the outbound call. */
+class GithubRelayAuthError extends Error {
+  constructor() {
+    super('github relay auth unavailable');
+    this.name = 'GithubRelayAuthError';
+  }
+}
+
 /** The API answers this environment talks to; a test passes its own. */
 export class GithubAppTokens {
   readonly #baseUrl: string;
   readonly #fetch: typeof fetch;
+  readonly #relayAuth: GithubRelayAuth | undefined;
 
-  constructor(baseUrl: string = GITHUB_API_BASE, fetchImpl: typeof fetch = fetch) {
+  constructor(
+    baseUrl: string = GITHUB_API_BASE,
+    fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+    relayAuth?: GithubRelayAuth
+  ) {
     this.#baseUrl = baseUrl;
     this.#fetch = fetchImpl;
+    this.#relayAuth = relayAuth;
+  }
+
+  #isRelayRefusal(response: Response): boolean {
+    if (this.#relayAuth === undefined) return false;
+    if (response.headers.has(GITHUB_RELAY_ERROR_HEADER)) return true;
+    return response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER) !== GITHUB_RELAY_UPSTREAM_VALUE;
   }
 
   async #request(jwt: string, path: string, init?: { method: 'POST'; body?: unknown }) {
@@ -89,12 +213,20 @@ export class GithubAppTokens {
       'x-github-api-version': GITHUB_API_VERSION,
       'user-agent': GITHUB_USER_AGENT,
     });
+    let relayToken: string | null = null;
+    if (this.#relayAuth !== undefined) {
+      relayToken = await this.#relayAuth.token();
+      if (relayToken === null) throw new GithubRelayAuthError();
+      headers.set(RELAY_AUTHORIZATION_HEADER, `Bearer ${relayToken}`);
+    }
     if (init?.body !== undefined) headers.set('content-type', 'application/json');
+    let response: Response;
     try {
-      return await this.#fetch(`${this.#baseUrl}${path}`, {
+      response = await this.#fetch(`${this.#baseUrl}${path}`, {
         method: init?.method ?? 'GET',
         headers,
         body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+        redirect: 'manual',
         signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       });
     } catch (error) {
@@ -103,6 +235,10 @@ export class GithubAppTokens {
         timedOut ? 'github request timed out' : 'github request failed'
       );
     }
+    if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
+      this.#relayAuth?.invalidate(relayToken);
+    }
+    return response;
   }
 
   /**
@@ -119,33 +255,100 @@ export class GithubAppTokens {
     try {
       response = await this.#request(jwt, `/orgs/${encodeURIComponent(owner)}/installation`);
     } catch (error) {
+      if (error instanceof GithubRelayAuthError) {
+        return {
+          status: 'unavailable',
+          retryAfterMs: null,
+          httpStatus: null,
+          cause: 'relay_refused',
+        };
+      }
       if (error instanceof GithubTransportError) {
-        return { status: 'unavailable', retryAfterMs: null };
+        return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'transport' };
       }
       throw error;
     }
+    if (this.#isRelayRefusal(response)) {
+      await response.body?.cancel();
+      return {
+        status: 'unavailable',
+        retryAfterMs: retryAfterMs(response),
+        httpStatus: response.status,
+        cause: 'relay_refused',
+      };
+    }
     if (response.status === 404) {
       await response.body?.cancel();
-      return { status: 'not_configured', problem: 'the app is not installed on the owner' };
+      return {
+        status: 'not_configured',
+        problem: 'the app is not installed on the owner',
+        httpStatus: 404,
+        cause: 'other',
+      };
+    }
+    if (response.status === 401) {
+      await response.body?.cancel();
+      return {
+        status: 'not_configured',
+        problem: 'github refused the app key',
+        httpStatus: 401,
+        cause: 'other',
+      };
+    }
+    if (response.status === 403 || response.status === 429) {
+      const message = await readErrorMessage(response);
+      const cause = classifyGithubFailure(response.status, message);
+      if (response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit') {
+        return {
+          status: 'unavailable',
+          retryAfterMs: retryAfterMs(response),
+          httpStatus: response.status,
+          cause,
+        };
+      }
+      return {
+        status: 'not_configured',
+        problem: cause,
+        httpStatus: 403,
+        cause,
+      };
     }
     if (response.status !== 200) {
       await response.body?.cancel();
-      return response.status === 401
-        ? { status: 'not_configured', problem: 'github refused the app key' }
-        : { status: 'unavailable', retryAfterMs: retryAfterMs(response) };
+      return {
+        status: 'unavailable',
+        retryAfterMs: retryAfterMs(response),
+        httpStatus: response.status,
+        cause: 'other',
+      };
     }
     let body: unknown;
     try {
       body = await response.json();
     } catch {
-      return { status: 'unavailable', retryAfterMs: null };
+      return {
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 200,
+        cause: 'invalid_response',
+      };
     }
     const parsed = InstallationSchema.safeParse(body);
     if (!parsed.success) {
-      return { status: 'unavailable', retryAfterMs: null };
+      return {
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 200,
+        cause: 'invalid_response',
+      };
     }
     if (parsed.data.app_slug !== appSlug || parsed.data.account.login !== owner) {
-      return { status: 'not_configured', problem: 'the installation belongs to another app' };
+      return {
+        status: 'not_configured',
+        problem: 'the installation belongs to another app',
+        httpStatus: 200,
+        cause: 'other',
+      };
     }
     return { status: 'ok', installation: { installationId: parsed.data.id } };
   }
@@ -173,18 +376,49 @@ export class GithubAppTokens {
         },
       });
     } catch (error) {
+      if (error instanceof GithubRelayAuthError) {
+        return {
+          status: 'unavailable',
+          retryAfterMs: null,
+          httpStatus: null,
+          cause: 'relay_refused',
+        };
+      }
       if (error instanceof GithubTransportError) {
-        return { status: 'unavailable', retryAfterMs: null };
+        return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'transport' };
       }
       throw error;
     }
-    if (response.status === 429) {
+    if (this.#isRelayRefusal(response)) {
       await response.body?.cancel();
-      return { status: 'unavailable', retryAfterMs: retryAfterMs(response) };
+      return {
+        status: 'unavailable',
+        retryAfterMs: retryAfterMs(response),
+        httpStatus: response.status,
+        cause: 'relay_refused',
+      };
+    }
+    if (response.status === 403 || response.status === 429) {
+      const message = await readErrorMessage(response);
+      const cause = classifyGithubFailure(response.status, message);
+      if (response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit') {
+        return {
+          status: 'unavailable',
+          retryAfterMs: retryAfterMs(response),
+          httpStatus: response.status,
+          cause,
+        };
+      }
+      return { status: 'refused', reason: 'not_configured', httpStatus: 403, cause };
     }
     if (response.status === 401 || response.status === 404) {
       await response.body?.cancel();
-      return { status: 'refused', reason: 'not_configured', httpStatus: response.status };
+      return {
+        status: 'refused',
+        reason: 'not_configured',
+        httpStatus: response.status,
+        cause: 'other',
+      };
     }
     if (response.status >= 400 && response.status < 500) {
       await response.body?.cancel();
@@ -192,11 +426,17 @@ export class GithubAppTokens {
         status: 'refused',
         reason: response.status === 422 ? 'request_refused' : 'not_configured',
         httpStatus: response.status,
+        cause: 'other',
       };
     }
     if (response.status !== 200 && response.status !== 201) {
       await response.body?.cancel();
-      return { status: 'unavailable', retryAfterMs: retryAfterMs(response) };
+      return {
+        status: 'unavailable',
+        retryAfterMs: retryAfterMs(response),
+        httpStatus: response.status,
+        cause: 'other',
+      };
     }
     let body: unknown;
     try {
@@ -275,18 +515,29 @@ export class GithubAppTokens {
    * the hour anyway), but the answer says whether GitHub took it, so the caller's log is truthful.
    */
   async revokeInstallationToken(token: string): Promise<boolean> {
+    const headers = new Headers({
+      authorization: `token ${token}`,
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': GITHUB_API_VERSION,
+      'user-agent': GITHUB_USER_AGENT,
+    });
+    let relayToken: string | null = null;
+    if (this.#relayAuth !== undefined) {
+      relayToken = await this.#relayAuth.token();
+      if (relayToken === null) return false;
+      headers.set(RELAY_AUTHORIZATION_HEADER, `Bearer ${relayToken}`);
+    }
     try {
       const response = await this.#fetch(`${this.#baseUrl}/installation/token`, {
         method: 'DELETE',
-        headers: {
-          authorization: `token ${token}`,
-          accept: 'application/vnd.github+json',
-          'x-github-api-version': GITHUB_API_VERSION,
-          'user-agent': GITHUB_USER_AGENT,
-        },
+        headers,
+        redirect: 'manual',
         signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       });
-      const revoked = response.status === 204;
+      if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
+        this.#relayAuth?.invalidate(relayToken);
+      }
+      const revoked = !this.#isRelayRefusal(response) && response.status === 204;
       await response.body?.cancel();
       return revoked;
     } catch {

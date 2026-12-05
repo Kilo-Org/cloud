@@ -1,8 +1,14 @@
 import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
   MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  STS_GITHUB_APP_RELAY,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
+  STS_INTERNAL_WORKLOAD,
 } from '@kilocode/sts-contracts';
 import { createVerifier, type JwksSource } from '@kilocode/verify';
 import {
@@ -17,6 +23,8 @@ import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createGithubClient } from '../../migration-proxy/src/github';
+import { signAppJwt } from '../../sts/src/github/app-jwt';
+import { GithubAppTokens } from '../../sts/src/github/app-tokens';
 import type { MintPost } from '../src/installation-mint';
 import {
   RELAY_AUTHORIZATION_HEADER,
@@ -27,6 +35,7 @@ import {
   type RelayRequest,
   type StsVerifier,
 } from '../src/relay';
+import { BodyTooLargeError, MAX_STS_MINT_BODY_BYTES } from '../src/sts-github-app';
 import { createRelayServer } from '../src/server';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
@@ -774,6 +783,549 @@ describe('the staging migration installation mint', () => {
     expect(await response.json()).toEqual({ error: 'upstream_unavailable' });
     expect(logs[0]).toMatchObject({ route: 'mint', reason: 'mint_upstream_refused' });
     expect(JSON.stringify(logs).includes(PROOF_TOKEN)).toBe(false);
+  });
+});
+
+describe('the STS Kilo Maintainer GitHub App routes', () => {
+  const STS_SCOPE = STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope;
+  const STS_INSTALL_PATH = `${STS_GITHUB_APP_RELAY.prefix}/orgs/${STS_GITHUB_APP_RELAY.owner}/installation`;
+  const STS_MINT_PATH = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`;
+  const STS_REVOKE_PATH = `${STS_GITHUB_APP_RELAY.prefix}/installation/token`;
+  const STS_NOW = Date.now();
+  const STS_EXPIRY = new Date(STS_NOW + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+  function stsAppAssertion(claims: Record<string, unknown> = {}, alg = 'RS256'): string {
+    const nowSeconds = Math.floor(STS_NOW / 1000);
+    const header = Buffer.from(JSON.stringify({ alg, typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        iss: STS_GITHUB_APP_RELAY.clientId,
+        iat: nowSeconds - 60,
+        exp: nowSeconds + 540,
+        ...claims,
+      })
+    ).toString('base64url');
+    return `Bearer ${header}.${payload}.signature`;
+  }
+
+  async function stsMintToken(
+    from: Issuer,
+    overrides: Record<string, unknown> = {}
+  ): Promise<string> {
+    return await stsToken(from, {
+      sub: `service:${STS_INTERNAL_WORKLOAD}`,
+      client_id: STS_INTERNAL_WORKLOAD,
+      req: STS_INTERNAL_WORKLOAD,
+      scope: STS_SCOPE,
+      ...overrides,
+    });
+  }
+
+  function jsonBody(value: unknown): {
+    hasBody: boolean;
+    readBody: (maxBytes: number) => Promise<Uint8Array>;
+  } {
+    const encoded = new TextEncoder().encode(JSON.stringify(value));
+    return {
+      hasBody: true,
+      readBody: async maxBytes => {
+        if (encoded.byteLength > maxBytes) throw new BodyTooLargeError();
+        return encoded;
+      },
+    };
+  }
+
+  it('relays production STS installation lookup, mint and revoke end to end over HTTP without logging secrets', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
+    const appJwt = await signAppJwt(privateKey, STS_GITHUB_APP_RELAY.clientId, STS_NOW);
+    const prodStsJwt = await stsMintToken(production);
+    const issuedToken = 'ghs_syntheticStsMaintainerToken123';
+    const githubCalls: { method: string; url: string; body: string }[] = [];
+
+    await using github = createServer((req, res) => {
+      const { method = 'GET', url = '/', headers } = req;
+      if (headers[RELAY_AUTHORIZATION_HEADER] !== undefined) {
+        res.writeHead(400).end('relay auth must never reach github');
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        githubCalls.push({ method, url, body });
+        if (method === 'GET' && url === '/orgs/Kilo-Org/installation') {
+          const auth = headers.authorization ?? '';
+          void jwtVerify(auth.slice(7), publicKey, {
+            issuer: STS_GITHUB_APP_RELAY.clientId,
+            currentDate: new Date(STS_NOW),
+          }).then(
+            () =>
+              res.writeHead(200, { 'content-type': 'application/json' }).end(
+                JSON.stringify({
+                  id: STS_GITHUB_APP_RELAY.installationId,
+                  app_slug: STS_GITHUB_APP_RELAY.appSlug,
+                  account: { login: STS_GITHUB_APP_RELAY.owner },
+                  extra_secret_field: 'must-be-stripped',
+                })
+              ),
+            () => res.writeHead(401).end()
+          );
+          return;
+        }
+        if (
+          method === 'POST' &&
+          url === `/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`
+        ) {
+          const auth = headers.authorization ?? '';
+          void jwtVerify(auth.slice(7), publicKey, {
+            issuer: STS_GITHUB_APP_RELAY.clientId,
+            currentDate: new Date(STS_NOW),
+          }).then(
+            () =>
+              res.writeHead(201, { 'content-type': 'application/json' }).end(
+                JSON.stringify({
+                  token: issuedToken,
+                  expires_at: STS_EXPIRY,
+                  repository_selection: 'selected',
+                  repositories: [{ id: 1, full_name: 'Kilo-Org/kilocode', private: false }],
+                  permissions: { contents: 'write', metadata: 'read' },
+                })
+              ),
+            () => res.writeHead(401).end()
+          );
+          return;
+        }
+        if (
+          method === 'DELETE' &&
+          url === '/installation/token' &&
+          headers.authorization === `token ${issuedToken}`
+        ) {
+          res.writeHead(204).end();
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+    const githubUrl = await listenLoopback(github);
+    const { relay, logs } = setup(
+      (url, init) => {
+        const parsed = new URL(url);
+        return fetch(`${githubUrl}${parsed.pathname}${parsed.search}`, {
+          ...init,
+          redirect: 'manual',
+        });
+      },
+      { now: () => STS_NOW }
+    );
+    await using server = createRelayServer(relay);
+    const relayUrl = await listenLoopback(server);
+
+    const tokens = new GithubAppTokens(
+      `${relayUrl}${STS_GITHUB_APP_RELAY.prefix}`,
+      (input, init) => fetch(input, init),
+      { token: async () => prodStsJwt, invalidate: () => undefined }
+    );
+    const lookup = await tokens.installation(
+      appJwt,
+      STS_GITHUB_APP_RELAY.owner,
+      STS_GITHUB_APP_RELAY.appSlug
+    );
+    expect(lookup).toEqual({
+      status: 'ok',
+      installation: { installationId: STS_GITHUB_APP_RELAY.installationId },
+    });
+    const created = await tokens.createInstallationToken(
+      appJwt,
+      STS_GITHUB_APP_RELAY.installationId,
+      ['Kilo-Org/kilocode'],
+      { contents: 'write' },
+      STS_NOW
+    );
+    expect(created).toEqual({
+      status: 'created',
+      token: {
+        token: issuedToken,
+        expiresAt: Date.parse(STS_EXPIRY),
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write', metadata: 'read' },
+      },
+    });
+    expect(await tokens.revokeInstallationToken(issuedToken)).toBe(true);
+
+    expect(githubCalls).toEqual([
+      { method: 'GET', url: '/orgs/Kilo-Org/installation', body: '' },
+      {
+        method: 'POST',
+        url: `/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`,
+        body: JSON.stringify({ repositories: ['kilocode'], permissions: { contents: 'write' } }),
+      },
+      { method: 'DELETE', url: '/installation/token', body: '' },
+    ]);
+    expect(
+      logs.map(({ method, route, caller, environment, status, reason }) => [
+        method,
+        route,
+        caller,
+        environment,
+        status,
+        reason,
+      ])
+    ).toEqual([
+      ['GET', 'sts-installation', 'sts', 'production', 200, null],
+      ['POST', 'sts-access-tokens', 'sts', 'production', 201, null],
+      ['DELETE', 'sts-revoke', 'sts', 'production', 204, null],
+    ]);
+    const logged = JSON.stringify(logs);
+    for (const secret of [prodStsJwt, appJwt, issuedToken, 'kilocode', 'must-be-stripped']) {
+      expect(logged).not.toContain(secret);
+    }
+  });
+
+  it.each([
+    ['GET installation', 'GET', STS_INSTALL_PATH, { authorization: stsAppAssertion() }, {}],
+    [
+      'POST access_tokens',
+      'POST',
+      STS_MINT_PATH,
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+    ],
+    [
+      'DELETE revoke',
+      'DELETE',
+      STS_REVOKE_PATH,
+      { authorization: `token ${INSTALLATION_TOKEN}` },
+      {},
+    ],
+  ])(
+    'refuses a staging-signed STS token on %s even when staging verifier is configured',
+    async (_label, method, target, extraHeaders, overrides) => {
+      const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+        now: () => STS_NOW,
+        verifiers: [verifierOf(staging), verifierOf(production)],
+      });
+      const response = await relay(
+        request(
+          target,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(staging)}`,
+            ...extraHeaders,
+          },
+          { method, ...overrides }
+        )
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).not.toBeNull();
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['GET installation', 'GET', STS_INSTALL_PATH, { authorization: stsAppAssertion() }, {}],
+    [
+      'POST access_tokens',
+      'POST',
+      STS_MINT_PATH,
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+    ],
+    [
+      'DELETE revoke',
+      'DELETE',
+      STS_REVOKE_PATH,
+      { authorization: `token ${INSTALLATION_TOKEN}` },
+      {},
+    ],
+  ])(
+    'fails closed with 403 path_not_allowed on %s when no production verifier is configured',
+    async (_label, method, target, extraHeaders, overrides) => {
+      const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+        now: () => STS_NOW,
+        verifiers: [verifierOf(staging)],
+      });
+      const response = await relay(
+        request(
+          target,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            ...extraHeaders,
+          },
+          { method, ...overrides }
+        )
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('path_not_allowed');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['missing STS token', async () => null, 401],
+    ['wrong audience', async () => await stsMintToken(production, { aud: 'web' }), 403],
+    [
+      'migration-proxy read scope',
+      async () =>
+        await stsMintToken(production, { scope: STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope }),
+      403,
+    ],
+    [
+      'migration-proxy mint scope',
+      async () =>
+        await stsMintToken(production, { scope: STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope }),
+      403,
+    ],
+    [
+      'wrong workload migration-proxy',
+      async () =>
+        await stsMintToken(production, {
+          sub: 'service:migration-proxy',
+          client_id: 'migration-proxy',
+          req: 'migration-proxy',
+        }),
+      403,
+    ],
+    [
+      'wrong workload web',
+      async () =>
+        await stsMintToken(production, { sub: 'service:web', client_id: 'web', req: 'web' }),
+      403,
+    ],
+  ])('refuses %s without contacting GitHub', async (_label, makeToken, expectedStatus) => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+      verifiers: [verifierOf(production), verifierOf(staging)],
+    });
+    const token = await makeToken();
+    const headers: Record<string, string> = { authorization: stsAppAssertion() };
+    if (token !== null) headers[RELAY_AUTHORIZATION_HEADER] = `Bearer ${token}`;
+    const response = await relay(request(STS_INSTALL_PATH, headers));
+    expect(response.status).toBe(expectedStatus);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).not.toBeNull();
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+    expect(upstream).toEqual([]);
+  });
+
+  it.each([
+    ['another org installation', '/sts-github-app/orgs/Other-Org/installation'],
+    ['another installation id', '/sts-github-app/app/installations/999/access_tokens'],
+    ['arbitrary repo path', '/sts-github-app/repos/Kilo-Org/cloud'],
+    ['query string on installation', `${STS_INSTALL_PATH}?foo=bar`],
+    ['query string on access_tokens', `${STS_MINT_PATH}?installation_id=1`],
+    ['query string on revoke', `${STS_REVOKE_PATH}?all=1`],
+    ['dot segment', '/sts-github-app/orgs/Kilo-Org/../Other-Org/installation'],
+    ['encoded slash', '/sts-github-app/orgs/Kilo-Org%2Finstallation'],
+    ['trailing slash', `${STS_REVOKE_PATH}/`],
+  ])('refuses unlisted path %s with 403 without contacting GitHub', async (_label, target) => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const response = await relay(
+      request(target, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion(),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('path_not_allowed');
+    expect(upstream).toEqual([]);
+  });
+
+  it.each([
+    ['POST on installation', 'POST', STS_INSTALL_PATH, 'GET'],
+    ['GET on access_tokens', 'GET', STS_MINT_PATH, 'POST'],
+    ['DELETE on access_tokens', 'DELETE', STS_MINT_PATH, 'POST'],
+    ['POST on revoke', 'POST', STS_REVOKE_PATH, 'DELETE'],
+  ] as const)('refuses %s with 405 and Allow %s', async (_label, method, target, allow) => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const response = await relay(
+      request(
+        target,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        { method }
+      )
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe(allow);
+    expect(upstream).toEqual([]);
+  });
+
+  it.each([
+    [
+      'wrong GitHub App issuer',
+      { authorization: stsAppAssertion({ iss: 'other-client' }) },
+      {},
+      400,
+    ],
+    ['missing GitHub Authorization', {}, {}, 400],
+    [
+      'extra body key',
+      { authorization: stsAppAssertion() },
+      jsonBody({
+        repositories: ['kilocode'],
+        permissions: { contents: 'read' },
+        repository_ids: [1],
+      }),
+      400,
+    ],
+    [
+      'owner-prefixed repository',
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['Kilo-Org/kilocode'], permissions: { contents: 'read' } }),
+      400,
+    ],
+    [
+      'empty repositories',
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: [], permissions: { contents: 'read' } }),
+      400,
+    ],
+    [
+      'unknown permission',
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { everything: 'write' } }),
+      400,
+    ],
+    [
+      'metadata write permission',
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { metadata: 'write' } }),
+      400,
+    ],
+    [
+      'oversized body',
+      { authorization: stsAppAssertion() },
+      {
+        hasBody: true,
+        readBody: async () => {
+          throw new BodyTooLargeError();
+        },
+      },
+      413,
+    ],
+  ])(
+    'validates access_tokens request shape: refuses %s with %s',
+    async (_label, extraHeaders, overrides, expectedStatus) => {
+      const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+        now: () => STS_NOW,
+      });
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            ...extraHeaders,
+          },
+          { method: 'POST', ...overrides }
+        )
+      );
+      expect(response.status).toBe(expectedStatus);
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it('refuses an upstream 201 access token with unexpected scope, revokes it, and never logs the token', async () => {
+    const leakedToken = 'ghs_unexpectedScopeToken999';
+    const { relay, upstream, logs } = setup(
+      async (url, init) => {
+        if (init.method === 'DELETE' && url === 'https://api.github.com/installation/token') {
+          return new Response(null, { status: 204 });
+        }
+        return Response.json(
+          {
+            token: leakedToken,
+            expires_at: STS_EXPIRY,
+            repository_selection: 'selected',
+            repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+            permissions: { contents: 'read', actions: 'write', metadata: 'read' },
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    expect(response.status).toBe(502);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+    expect(upstream.map(call => `${call.init.method} ${call.url}`)).toEqual([
+      `POST https://api.github.com/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`,
+      'DELETE https://api.github.com/installation/token',
+    ]);
+    expect(new Headers(upstream[1].init.headers).get('authorization')).toBe(`token ${leakedToken}`);
+    expect(JSON.stringify(logs)).not.toContain(leakedToken);
+  });
+
+  it('passes through GitHub 403 IP allow list with only message and no relay-error header', async () => {
+    const { relay } = setup(
+      async () =>
+        Response.json(
+          {
+            message: 'The Kilo-Org organization has an IP allow list enabled.',
+            documentation_url: 'https://docs.github.com/rest',
+          },
+          { status: 403 }
+        ),
+      { now: () => STS_NOW }
+    );
+    const response = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion(),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBeNull();
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBe(GITHUB_RELAY_UPSTREAM_VALUE);
+    expect(await response.json()).toEqual({
+      message: 'The Kilo-Org organization has an IP allow list enabled.',
+    });
+  });
+
+  it('refuses oversized Content-Length before reading the body', async () => {
+    let readCalled = false;
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+          'content-length': String(MAX_STS_MINT_BODY_BYTES + 1),
+        },
+        {
+          method: 'POST',
+          hasBody: true,
+          readBody: async () => {
+            readCalled = true;
+            return new Uint8Array();
+          },
+        }
+      )
+    );
+    expect(response.status).toBe(413);
+    expect(readCalled).toBe(false);
+    expect(upstream).toEqual([]);
   });
 });
 

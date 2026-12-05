@@ -31,6 +31,7 @@
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
     "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.sts-test.invalid",
+    "GITHUB_APP_RELAY_URL": "",
     "CF_DEPLOY_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
     // The sweep tests build the lease object with their own replica bindings.
     "LEASE_REPLICA_SWEEP_BINDINGS": "",

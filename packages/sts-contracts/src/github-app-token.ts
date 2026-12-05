@@ -12,6 +12,33 @@ export const STS_GITHUB_APP_TOKEN_HTTP_PATH = '/v1/ci/github-app-token';
 /** GitHub caps every installation token at one hour; STS hands back GitHub's own expiry. */
 export const GITHUB_APP_TOKEN_MAX_TTL_SECONDS = 60 * 60;
 
+/** Workload name STS uses when signing its own service token for `services/github-relay`. */
+export const STS_INTERNAL_WORKLOAD = 'sts';
+
+/** Response header set by `services/github-relay` on relay-originated refusals on `/sts-github-app`. */
+export const GITHUB_RELAY_ERROR_HEADER = 'x-kilo-relay-error';
+
+/**
+ * Response header stamped by `services/github-relay` on responses forwarded from GitHub on
+ * `/sts-github-app/*`. Any relayed response without this header (such as an older relay build's
+ * 403 `not_allowed` or a proxy error) fails closed to retryable 503 `relay_refused`.
+ */
+export const GITHUB_RELAY_UPSTREAM_HEADER = 'x-kilo-relay-upstream';
+export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
+
+/**
+ * Pinned Kilo Maintainer App identity and relay path prefix used when STS calls GitHub through
+ * `services/github-relay`.
+ */
+export const STS_GITHUB_APP_RELAY = {
+  prefix: '/sts-github-app',
+  owner: 'Kilo-Org',
+  appSlug: 'kilo-maintainer',
+  clientId: 'Iv23liaoCOSZgYYc58tR',
+  installationId: 109297838,
+  assertionLifetimeSeconds: 600,
+} as const;
+
 /** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */
 export const GithubRepositoryNameSchema = z
   .string()

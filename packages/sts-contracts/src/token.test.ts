@@ -34,6 +34,7 @@ import {
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -319,6 +320,7 @@ describe('STS scope registry', () => {
           'github-relay:migration-proxy.read',
           'github-relay:migration-proxy.mint',
           'github-relay:migration-proxy.mint-proof',
+          'github-relay:sts.github-app-mint',
         ],
       },
       bouncer: {
@@ -475,6 +477,7 @@ describe('STS scope registry', () => {
       'github-relay',
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
     ],
+    ['github-relay:sts.github-app-mint', 'github-relay', STS_GITHUB_RELAY_STS_GITHUB_APP_MINT],
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],

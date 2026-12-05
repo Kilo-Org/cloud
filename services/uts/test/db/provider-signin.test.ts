@@ -4,7 +4,10 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
+import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import {
   type FlowIntent,
   type FlowProvider,
@@ -57,7 +60,6 @@ const network: NetworkContext = {
   city: 'Berlin',
 };
 const address = () => `${randomBytes(5).toString('hex')}@example.com`;
-const LEGACY_SIGNUP_ID = `uts_${'a'.repeat(26)}`;
 
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 
@@ -382,7 +384,7 @@ describe('linking inside a session', () => {
       [session.id]
     );
     const app = await db.connect('uts_app_a');
-    await app.query('SELECT * FROM uts.maintain_sign_in_rows()');
+    await maintainRows(new IdentityStore(app), 'sign_in_rows');
     const kept = await owner.query(
       'SELECT cleanup_kept_at IS NOT NULL AS stamped FROM uts.browser_sessions WHERE id = $1',
       [session.id]
@@ -1050,14 +1052,17 @@ describe('WorkOS SSO', () => {
       sso_organization_id: workosOrg,
       selected_sso_activation: activation,
     });
-    const old = await browserSession(await insertAccount(owner));
+    const {
+      rows: [{ id }],
+    } = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+      [sha256(signedIn.sessionToken)]
+    );
     await expect(
-      app.query(
-        `UPDATE uts.browser_sessions
-       SET sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4
-       WHERE id = $1`,
-        [old.id, workosConnection, workosOrg, activation]
-      )
+      app.query('UPDATE uts.browser_sessions SET sso_connection_id = $2 WHERE id = $1', [
+        id,
+        `conn_${randomUUID()}`,
+      ])
     ).rejects.toMatchObject({ code: '23514', constraint: 'browser_selected_sso_proof' });
   });
 
@@ -1300,21 +1305,6 @@ describe('email sign-in', () => {
     const email = address();
     await accountWithEmailMethod(email);
     await sendEmail(email);
-    expect(
-      await sqlStateOf(() =>
-        app.query('SELECT * FROM uts.verify_email_code($1, $2, NULL, $3, $4, $5, $6, $7, $8, $9)', [
-          environment,
-          keyed('kilo-uts-email', email),
-          sha256(token()),
-          network.userAgent,
-          network.clientIp,
-          network.asn,
-          network.country,
-          network.city,
-          LEGACY_SIGNUP_ID,
-        ])
-      )
-    ).toBe('22004');
     const { result } = await enter(email, '123456');
     expect(result.outcome).toBe('signed_in');
   });
@@ -1656,10 +1646,8 @@ describe('privileges and maintenance', () => {
          expires_at = now() - interval '110 minutes' WHERE state_hash = $1`,
       [sha256(flow.state)]
     );
-    const result = await app.query<{ kind: string; deleted: number }>(
-      'SELECT * FROM uts.maintain_provider_sign_in_rows()'
-    );
-    const deleted = Object.fromEntries(result.rows.map(row => [row.kind, row.deleted]));
+    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const deleted = Object.fromEntries(rows.map(row => [row.kind, row.deleted]));
     expect(deleted.sign_in_flows).toBeGreaterThanOrEqual(1);
     const left = await owner.query('SELECT 1 FROM uts.sign_in_flows WHERE state_hash = $1', [
       sha256(flow.state),
@@ -1673,10 +1661,8 @@ describe('privileges and maintenance', () => {
        VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
               ('203.0.113.0/24', 3, now() - interval '10 minutes')`
     );
-    const result = await app.query<{ kind: string; deleted: number }>(
-      'SELECT * FROM uts.maintain_provider_sign_in_rows()'
-    );
-    expect(result.rows.map(row => row.kind)).toEqual([
+    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
       'sign_in_emails',
       'email_code_limits',
@@ -1690,89 +1676,8 @@ describe('privileges and maintenance', () => {
   });
 });
 
-describe('required inputs (migration 0020)', () => {
-  it('refuse a callback without the binder instead of skipping the binder check', async () => {
-    const { flow } = await startFlow('github');
-    const email = address();
-    const values = [
-      environment,
-      sha256(flow.state),
-      null,
-      'github',
-      randomUUID(),
-      email,
-      true,
-      null,
-      sha256(token()),
-      network.userAgent,
-      network.clientIp,
-      network.asn,
-      network.country,
-      network.city,
-      LEGACY_SIGNUP_ID,
-    ];
-    // Migration 0013 takes this signature away from the app login and calls it from the browser
-    // session wrapper, so the owner calls it here.
-    expect(
-      await sqlStateOf(() =>
-        owner.query(
-          `SELECT * FROM uts.complete_provider_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-             $12, $13, $14, $15)`,
-          values
-        )
-      )
-    ).toBe('22004');
-    const stored = await owner.query('SELECT status FROM uts.sign_in_flows WHERE state_hash = $1', [
-      sha256(flow.state),
-    ]);
-    expect(stored.rows).toEqual([{ status: 'issued' }]);
-    expect(
-      await owner.query('SELECT 1 FROM uts.accounts WHERE primary_email = $1', [email])
-    ).toMatchObject({ rowCount: 0 });
-  });
-
-  it('refuse a link opened in another browser without the confirmation answer instead of signing in', async () => {
-    const email = address();
-    const link = token();
-    const started = await store.startEmail({
-      environment,
-      email,
-      emailHash: keyed('kilo-uts-email', email),
-      linkHash: sha256(link),
-      codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
-      binderHash: sha256(token()),
-      returnTo: '/signin/done',
-    });
-    expect(started.outcome).toBe('stored');
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          'SELECT * FROM uts.complete_email_link($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-          [
-            environment,
-            sha256(link),
-            null,
-            null,
-            sha256(token()),
-            network.userAgent,
-            network.clientIp,
-            network.asn,
-            network.country,
-            network.city,
-            LEGACY_SIGNUP_ID,
-          ]
-        )
-      )
-    ).toBe('22004');
-    expect(await store.readEmailLink(sha256(link))).toMatchObject({
-      email,
-      returnTo: '/signin/done',
-    });
-  });
-});
-
 describe('linking with a tier A pass the session opened (migration 0020)', () => {
-  it('adds the method with a pass from uts.open_browser_tier_a_gate_pass and consumes it', async () => {
+  it('adds the method with a pass the session opened and consumes it', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     const [email, code] = [randomBytes(32), randomBytes(32)];
@@ -1781,12 +1686,19 @@ describe('linking with a tier A pass the session opened (migration 0020)', () =>
        VALUES ('tier_a', $1, $2, $3, now() + interval '10 minutes', 'current')`,
       [email, accountId, code]
     );
-    const opened = await app.query<{ outcome: string; gate_pass_id: string }>(
-      'SELECT outcome, gate_pass_id FROM uts.open_browser_tier_a_gate_pass($1, $2, $3, $4, $5, NULL, NULL)',
-      [environment, sha256(session.token), 'method_add', email, code]
+    const opened = await new IdentityStore(app).transaction(tx =>
+      openBrowserTierAGatePass(tx, {
+        environment,
+        sessionTokenHash: sha256(session.token),
+        action: 'method_add',
+        emailHash: email,
+        codeHash: code,
+        newEmailHash: null,
+        newCodeHash: null,
+      })
     );
-    expect(opened.rows[0].outcome).toBe('opened');
-    const gatePassId = opened.rows[0].gate_pass_id;
+    if (opened.outcome !== 'opened') throw new Error(`expected a pass, got ${opened.outcome}`);
+    const gatePassId = opened.gatePassId;
     const { flow, result } = await startFlow('gitlab', {
       intent: { kind: 'link', sessionTokenHash: sha256(session.token), gatePassId },
       returnTo: '/signin/done',

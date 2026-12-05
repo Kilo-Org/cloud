@@ -40,7 +40,6 @@ export type GatewayBearer =
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-cimd'; subject: string; organizationId: string | null }
-  | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
   | ({ kind: 'uts-bot' } & GatewayBotLink)
@@ -132,8 +131,7 @@ export function resolveGatewayBearer(
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowBotRuntime: process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
-      // The per-job CI bot grant serves every inference route (chat, messages, responses);
-      // the direct OIDC CI grant above stays on chat only, as do the other bot grants.
+      // The per-job CI bot grant serves every inference route (chat, messages, responses).
       allowCiBot: true,
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
@@ -237,7 +235,6 @@ async function authorizePresentedBearer(
   headers: Headers
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
-  if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
   if (bearer.kind === 'uts-watch') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
   }

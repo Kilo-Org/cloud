@@ -26,24 +26,58 @@ export class StsSecretReadConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'StsSecretReadConfigError';
+    // Classified by the mark, not by the class: a separate bundle layer holds its own copy.
+    markStsSecretReadFailure(this, 'config');
   }
 }
 
-const loadFailures = new WeakSet<object>();
+/** The marks one process shares across every module instance of this file. */
+type StsSecretReadFailureMarks = {
+  loadFailures: WeakSet<object>;
+  carriedReasons: WeakMap<object, StsSecretReadFailureReason>;
+};
+
+declare global {
+  // Next.js loads the instrumentation and a route as separate module instances, so a mark a
+  // failure carries must live on the process, exactly as the installed read does.
+  var __kilocodeStsSecretReadFailureMarks: StsSecretReadFailureMarks | undefined;
+}
+
+function failureMarks(): StsSecretReadFailureMarks {
+  globalThis.__kilocodeStsSecretReadFailureMarks ??= {
+    loadFailures: new WeakSet<object>(),
+    carriedReasons: new WeakMap<object, StsSecretReadFailureReason>(),
+  };
+  return globalThis.__kilocodeStsSecretReadFailureMarks;
+}
 
 /** Marks an error as a failed transport load; the error itself is rethrown unchanged. */
 export function markStsTransportLoadFailure(error: unknown): void {
-  if (typeof error === 'object' && error !== null) loadFailures.add(error);
+  if (typeof error === 'object' && error !== null) failureMarks().loadFailures.add(error);
 }
 
 /**
- * The emitted reason of a failed STS read. The client's reason is matched by value, without
- * importing the client, so the light reader keeps its no-transport import graph; anything that
- * is not one of those values is `transport`. Nothing of the error is copied out.
+ * Records `reason` on `error`, which the caller rethrows unchanged. It copies no error text, so a
+ * replacement error keeps its own message and this classification only.
+ */
+export function markStsSecretReadFailure(error: unknown, reason: StsSecretReadFailureReason): void {
+  if (typeof error === 'object' && error !== null) failureMarks().carriedReasons.set(error, reason);
+}
+
+/**
+ * The emitted reason of a failed STS read. The reason the error carries answers first, so a
+ * config error and a replacement error are classified the same way in every bundle layer; the
+ * client's reason is matched by value, without importing the client, so the light reader keeps
+ * its no-transport import graph; anything that is not one of those values is `transport`. Nothing
+ * of the error is copied out.
  */
 export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailureReason {
-  if (typeof error === 'object' && error !== null && loadFailures.has(error)) return 'load';
-  if (error instanceof StsSecretReadConfigError) return 'config';
+  if (typeof error === 'object' && error !== null) {
+    const marks = failureMarks();
+    const carried = marks.carriedReasons.get(error);
+    if (carried !== undefined) return carried;
+    if (marks.loadFailures.has(error)) return 'load';
+  }
   if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {
     return error.reason;
   }

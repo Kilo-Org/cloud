@@ -257,12 +257,17 @@ existing checks. Restore the preceding selector value (or unset it if previously
 back receiver admission. Enable receiver admission before switching any sender; deterministic
 restart targets must still deliver over legacy HMAC.
 
-Keep the switches unset until the compatible restart reader is serving as the rollback floor,
-the random restart writer is serving, and older deterministic or potentially logged proofs have
-settled over HTTP. Then enable `legacy-and-binding`, set
-`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
-`SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
-proof is never in their URL, and previously prepared targets still carry their original HMAC.
+Production sets `legacy-and-binding` here and `SECURITY_CALLBACK_TARGET_AUTH=binding`, and Cloud
+Agent Next sets `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding`. Both deploy orders are
+safe: the receiver admits binding callers before any typed target exists, Cloud Agent Next already
+delivers typed targets, and targets prepared before the switch keep their HMAC, which this value
+still accepts. On a deployment that has not started the rollout, keep the switches unset until
+the compatible restart reader is serving as the rollback floor, the random restart writer is
+serving, and older deterministic or potentially logged proofs have settled over HTTP. Then enable
+`legacy-and-binding`, set `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent
+Next, and finally set `SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates
+typed targets; the proof is never in their URL, and previously prepared targets still carry their
+original HMAC.
 A deterministic restart claim is never a binding proof. With the binding writer set, the
 restart uses the existing HMAC path only if the receiver accepts legacy credentials; otherwise
 the replacement launch fails before session preparation. Exclude public compatibility ingress

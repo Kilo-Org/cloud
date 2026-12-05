@@ -24,8 +24,8 @@ export const UTS_TOKEN_ALG = 'EdDSA';
 export const UTS_TOKEN_TYPE = 'at+jwt';
 
 /**
- * The longest lifetime any UTS-signed token has: the CI token, the bot token and the sandbox
- * fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
+ * The longest lifetime any UTS-signed token has: the bench CI bot token, the bot token and the
+ * sandbox fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
  * minutes after it stopped signing, so the signer refuses any claim set that would outlive it.
  */
 export const UTS_MAX_TOKEN_LIFETIME_SECONDS = 60 * 60;

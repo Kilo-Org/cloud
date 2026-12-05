@@ -13,6 +13,10 @@ import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  markStsSecretReadFailure,
+  stsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
 /**
  * @deprecated Use `KILO_TOKEN_VERSION`. One test file outside this change holds
@@ -37,10 +41,14 @@ export async function readNextAuthSecret(): Promise<string> {
   const secret = await readServerSecret('NEXTAUTH_SECRET').catch(async error => {
     // Keep the STS client out of the environment-only import graph, as in readServerSecret.
     const { SecretUnavailableError } = await import('@kilocode/secrets-client');
-    if (error instanceof SecretUnavailableError) {
-      throw new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' });
-    }
-    throw new Error('The Web token signer is not configured');
+    const failure =
+      error instanceof SecretUnavailableError
+        ? new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' })
+        : new Error('The Web token signer is not configured');
+    // This error replaces the read's own, so record the reason it failed with: a caller that
+    // answers the failure reads it back, and the message above still names no secret.
+    markStsSecretReadFailure(failure, stsSecretReadFailureReason(error));
+    throw failure;
   });
   if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
   return secret;

@@ -1,8 +1,9 @@
 import { AUDIT_BATCH_MAX_EVENTS } from '@kilocode/sts-contracts';
 import type pg from 'pg';
+import { IdentityStore } from '../../src/db/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { UNRELAYED_AGE } from '../../src/audit/outbox';
+import { UNRELAYED_AGE, maintainRows } from '../../src/audit/outbox';
 import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
 
 /**
@@ -250,12 +251,12 @@ describe('expired DPoP proofs at volume', () => {
     expect(indexScans).toHaveLength(1);
     expect(indexScans[0]['Actual Rows']).toBe(expired);
     expect(nodes.filter(node => node['Node Type'] === 'Seq Scan')).toEqual([]);
+    const app = await db.connect('uts_app_a');
+    const store = new IdentityStore(app);
     const started = performance.now();
-    const deleted = await owner.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-    );
+    const deleted = await maintainRows(store, 'oauth_rows');
     const callMs = performance.now() - started;
-    expect(deleted.rows.find(row => row.kind === 'dpop_proofs')?.deleted).toBe(expired);
+    expect(deleted.find(row => row.kind === 'dpop_proofs')?.deleted).toBe(expired);
     console.info(
       `expired-proof read over ${live} live and ${expired} expired proofs: ${executionMs} ms; maintenance call ${callMs.toFixed(1)} ms`
     );
@@ -264,34 +265,13 @@ describe('expired DPoP proofs at volume', () => {
 
 describe('watermark guard at volume', () => {
   /**
-   * The row count `uts.advance_audit_watermark` checks (0002_audit_outbox.sql), with the
-   * function's variables as parameters: `$1` the shard, `$2`/`$3` the old position, `$4`/`$5` the
-   * new one. PL/pgSQL plans it once per session and may keep a generic plan, so the generic plan
-   * is the one that must stay on the index.
+   * The count query is read from the retained guard itself, so this test measures the deployed
+   * `ORDER BY` and `LIMIT`. The trigger's variables become parameters: `$1` the shard,
+   * `$2`/`$3` the old position, `$4`/`$5` the new one. PL/pgSQL plans it once per session and
+   * may keep a generic plan, so the generic plan is the one that must stay on the index.
    */
-  const WATERMARK_COUNT = `SELECT count(*) FROM (
-      SELECT 1
-      FROM uts.audit_events AS passed
-      WHERE passed.shard = $1
-        AND (passed.txid, passed.id) > ($2, $3)
-        AND (passed.txid, passed.id) <= ($4, $5)
-      ORDER BY passed.txid, passed.id
-      LIMIT 501
-    ) AS window_rows`;
   const LOWER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(\$2, \$3\)/;
   const UPPER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) <= ROW\(\$4, \$5\)/;
-
-  it('pin the count query to the function body', async () => {
-    const body = await owner.query<{ prosrc: string }>(
-      `SELECT prosrc FROM pg_proc
-       WHERE oid = 'uts.advance_audit_watermark(smallint, bigint, xid8, bigint, bigint)'::regprocedure`
-    );
-    const squash = (text: string) => text.replaceAll(/\s+/g, ' ');
-    expect(squash(body.rows[0].prosrc)).toContain(
-      squash(`ORDER BY passed.txid, passed.id
-    LIMIT 501`)
-    );
-  });
 
   it('count a 500-row move with both row comparisons as the index condition of every partition', async () => {
     const watermark = await owner.query<{ last_txid: string; last_id: string }>(
@@ -307,10 +287,24 @@ describe('watermark guard at volume', () => {
     );
     const [from] = watermark.rows;
     const [to] = target.rows;
-    await owner.query('SET plan_cache_mode = force_generic_plan');
-    await owner.query(
-      `PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${WATERMARK_COUNT}`
+    const guard = await owner.query<{ source: string }>(
+      `SELECT prosrc AS source FROM pg_proc
+       WHERE oid = 'uts.guard_audit_watermark()'::regprocedure`
     );
+    const source = guard.rows[0].source;
+    const measured = /SELECT count\(\*\), bool_or[\s\S]*?\) AS passed/.exec(source)?.[0];
+    if (measured === undefined) throw new Error('guard_audit_watermark has no count query');
+    const query = measured
+      .replace(/\s+INTO covered, has_target/, '')
+      .replaceAll('OLD.shard', '$1')
+      .replaceAll('OLD.last_txid', '$2')
+      .replaceAll('OLD.last_id', '$3')
+      .replaceAll('NEW.last_txid', '$4')
+      .replaceAll('NEW.last_id', '$5');
+    expect(query).toContain('ORDER BY event.txid, event.id');
+    expect(query).toContain(`LIMIT ${AUDIT_BATCH_MAX_EVENTS + 1}`);
+    await owner.query('SET plan_cache_mode = force_generic_plan');
+    await owner.query(`PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${query}`);
     try {
       const { nodes, executionMs } = await explain(
         owner,

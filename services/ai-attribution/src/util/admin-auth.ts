@@ -87,8 +87,9 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
     return;
   }
 
-  // `/admin/*` routes outside the two the web app calls have no STS contract: they keep the
-  // legacy check, and an STS mode that no longer admits the legacy secret refuses them.
+  // Every `/admin/*` route the Worker serves has an STS contract, so this branch sees only a
+  // method/path pair the receiver does not register; it keeps the legacy check, and a mode that
+  // no longer admits the legacy secret refuses it.
   const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
   if (acceptance === null) {
     return c.json({ success: false, error: 'server_misconfigured' }, 500);

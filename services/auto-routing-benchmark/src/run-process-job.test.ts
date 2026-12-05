@@ -728,7 +728,7 @@ afterEach(() => {
 });
 
 describe('processJob — scheduler-owned execution', () => {
-  it('mints the CLI token as the run bot user and org with the dedicated mint secret', async () => {
+  it('mints the CLI tokens as the run bot user and org with the dedicated mint secret', async () => {
     mockClaim();
 
     await processJob(env, deciderMessage());
@@ -736,15 +736,16 @@ describe('processJob — scheduler-owned execution', () => {
     const mintCalls = vi
       .mocked(fetch)
       .mock.calls.filter(([url]) => (url as URL).href.includes('/api/internal/bot-token'));
-    expect(mintCalls).toHaveLength(1);
-    const [url, init] = mintCalls[0]!;
-    expect((url as URL).href).toBe(`${env.KILO_WEB_API_BASE_URL}/api/internal/bot-token`);
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer mint-secret');
-    expect(JSON.parse(init?.body as string)).toEqual({
-      userId: 'benchmark-user',
-      organizationId: 'benchmark-org',
-      audience: KILO_GATEWAY_AUDIENCE,
-    });
+    expect(mintCalls).toHaveLength(2);
+    const identity = { userId: 'benchmark-user', organizationId: 'benchmark-org' };
+    expect(mintCalls.map(([, init]) => JSON.parse(init?.body as string))).toEqual([
+      { ...identity, audience: KILO_GATEWAY_AUDIENCE },
+      { ...identity, audience: KILO_API_AUDIENCE },
+    ]);
+    for (const [url, init] of mintCalls) {
+      expect((url as URL).href).toBe(`${env.KILO_WEB_API_BASE_URL}/api/internal/bot-token`);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer mint-secret');
+    }
   });
 
   it.each([true, false])(
@@ -856,8 +857,19 @@ describe('processJob — scheduler-owned execution', () => {
       mockClaim();
       await processJob(queueEnv, deciderMessage());
 
-      expect(observed).toEqual([{ ...frozen, audience: KILO_GATEWAY_AUDIENCE }]);
+      // A refused identity stops the launch at the first mint; an approved pair mints the
+      // gateway token and then the organization catalog token, both from the frozen pair.
+      expect(observed).toEqual(
+        frozenApproved
+          ? [
+              { ...frozen, audience: KILO_GATEWAY_AUDIENCE },
+              { ...frozen, audience: KILO_API_AUDIENCE },
+            ]
+          : [{ ...frozen, audience: KILO_GATEWAY_AUDIENCE }]
+      );
       expect(legacyGet).not.toHaveBeenCalled();
+      // The STS service token is held after its first mint, so both launch mints share one
+      // broker call.
       expect(mintTokens).toHaveBeenCalledTimes(1);
       if (frozenApproved) {
         expect(warmUpCliContainer).toHaveBeenCalledWith(
@@ -874,18 +886,16 @@ describe('processJob — scheduler-owned execution', () => {
     }
   );
 
-  it('gives the CLI container only the kilo-gateway token', async () => {
+  it('gives the CLI container the gateway token and its proxy the organization catalog token', async () => {
     mockClaim();
     stubAudienceMints();
 
     await processJob(env, deciderMessage());
 
+    const identity = { userId: 'benchmark-user', organizationId: 'benchmark-org' };
     expect(mintRequestBodies()).toEqual([
-      {
-        userId: 'benchmark-user',
-        organizationId: 'benchmark-org',
-        audience: KILO_GATEWAY_AUDIENCE,
-      },
+      { ...identity, audience: KILO_GATEWAY_AUDIENCE },
+      { ...identity, audience: KILO_API_AUDIENCE },
     ]);
     expect(warmUpCliContainer).toHaveBeenCalledWith(
       env,
@@ -898,7 +908,9 @@ describe('processJob — scheduler-owned execution', () => {
         inferenceProxy: expect.objectContaining({
           catalog: {
             url: env.KILO_CLI_API_URL,
-            authorization: `Bearer ${'token-for-kilo-gateway'}`,
+            authorization: 'Bearer token-for-kilo-gateway',
+            organizationId: 'benchmark-org',
+            organizationAuthorization: 'Bearer token-for-kilo-api',
           },
         }),
       })
@@ -1182,13 +1194,15 @@ describe('processJob — scheduler-owned execution', () => {
             catalog: {
               url: env.KILO_CLI_API_URL,
               authorization: `Bearer ${'token-for-kilo-gateway'}`,
+              organizationId: 'benchmark-org',
+              organizationAuthorization: `Bearer ${'token-for-kilo-api'}`,
             },
           }),
         })
       );
-      expect(JSON.stringify(vi.mocked(runDeciderCaseViaCli).mock.calls)).not.toContain(
-        'token-for-kilo-api'
-      );
+      // The container's own CLI credential is the gateway token; the organization token
+      // exists only inside the case proxy's catalog envelope, and a probe never gets one.
+      expect(probe.inference).not.toHaveProperty('catalog');
     });
 
     it('records a billed provider error as a failed case instead of deferring it for a paid retry', async () => {
@@ -2300,6 +2314,51 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', 'catalog_load');
   });
 
+  it('classifies a CLI organization catalog 404 in the scheduler wait', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail:
+        `Model not found: kilo/${model}. Failed to load the Kilo model catalog (HTTP 404). ` +
+        'Check your connection and credentials.',
+    });
+
+    await processJob(env, deciderMessage());
+
+    expect(deferCatalogChunk).toHaveBeenCalled();
+    expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
+      reason: 'catalog_load',
+      errorCategory: 'catalog_cli_http_404',
+    });
+  });
+
+  it('classifies a CLI catalog 503 as a catalog wait rather than a provider throttle', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail:
+        `Model not found: kilo/${model}. Failed to load the Kilo model catalog (HTTP 503). ` +
+        'Check your connection and credentials.',
+    });
+
+    await processJob(env, deciderMessage());
+
+    // A 5xx diagnostic matches both the catalog and the transient-provider matcher; the
+    // catalog failure owns the wait and keeps its safe detail code.
+    expect(deferCatalogChunk).toHaveBeenCalled();
+    expect(deferThrottledChunk).not.toHaveBeenCalled();
+    expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
+      reason: 'catalog_load',
+      errorCategory: 'catalog_cli_http_503',
+    });
+  });
+
   it('defers an unbilled gateway model rejection instead of scoring it', async () => {
     const claim = mockClaim({ variant: 'high', rep: 0 });
     mockRunSnapshot([{ model, variant: 'high' }]);
@@ -3009,6 +3068,20 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       'UPDATE benchmark_case_runs SET started_at =',
     ]);
     const [firstInvocation, retryInvocation] = vi.mocked(runDeciderCaseViaCli).mock.calls;
+    // Both the initial call and the retry carry the organization catalog token in the case
+    // proxy envelope, and each carries the gateway token as its own CLI credential.
+    for (const invocation of [firstInvocation, retryInvocation]) {
+      expect(invocation?.[1].kiloToken).toBe('kilo-user-token');
+      expect(invocation?.[1].inferenceProxy).toEqual(
+        expect.objectContaining({
+          catalog: expect.objectContaining({
+            authorization: 'Bearer kilo-user-token',
+            organizationId: 'benchmark-org',
+            organizationAuthorization: 'Bearer kilo-user-token',
+          }),
+        })
+      );
+    }
     const firstExecution = firstInvocation?.[1].resultCallback?.execution;
     const retryExecution = retryInvocation?.[1].resultCallback?.execution;
     expect(firstExecution?.attemptStartedAt).toEqual(expect.any(Number));

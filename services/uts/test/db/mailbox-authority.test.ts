@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { AccountImportRequest } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
+import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-settlement';
+import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
 
@@ -44,13 +46,19 @@ const receive = (request: AccountImportRequest) =>
   importer.importAccount({ ...caller, request, rpId: 'localhost' });
 
 async function signIn(email: string, provider: 'google' | 'email', methodSubject: string) {
-  const result = await owner.query<{ outcome: string; session_account: string | null }>(
-    `SELECT outcome, session_account FROM uts.sign_in_with_method('development', $1, $2, $3, true, NULL,
-      CASE WHEN $1::uts.sign_in_provider = 'email' THEN 'email_code' ELSE 'oauth' END::uts.auth_method,
-      $4, NULL, NULL, NULL, NULL, NULL, $5)`,
-    [provider, methodSubject, email, randomBytes(32), `uts_${'y'.repeat(26)}`]
+  const result = await signInWithMethod(
+    createUtsDb(owner),
+    {
+      environment: 'development',
+      network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+      sessionTokenHash: randomBytes(32),
+    },
+    { provider, subject: methodSubject, email, connectionId: null },
+    provider === 'email' ? 'email_code' : 'oauth'
   );
-  return result.rows[0];
+  return result.outcome === 'signed_in'
+    ? { outcome: result.outcome, session_account: result.signedIn.accountId }
+    : { outcome: result.outcome, session_account: null };
 }
 
 it('does not apply a fresh unconfirmed move while disabled or adopt a legacy receipt', async () => {
@@ -91,7 +99,7 @@ it('does not apply a fresh unconfirmed move while disabled or adopt a legacy rec
     mailboxAction: 'confirm_with_existing_method',
   });
   expect(await signIn(sameAddress.primaryEmail, 'email', sameAddress.primaryEmail)).toEqual({
-    outcome: 'link_required',
+    outcome: 'account_missing',
     session_account: null,
   });
   expect(await subjects.syncPrimaryEmail(sameAddress)).toMatchObject({
@@ -222,11 +230,11 @@ it('reserves an unconfirmed moved address for the same account without enrolling
       .rowCount
   ).toBe(0);
   expect(await signIn(email, 'email', email)).toEqual({
-    outcome: 'link_required',
+    outcome: 'account_missing',
     session_account: null,
   });
   expect(await signIn(email, 'google', randomUUID())).toEqual({
-    outcome: 'link_required',
+    outcome: 'account_missing',
     session_account: null,
   });
   expect(await signIn(email, 'google', original.verified_identities[0].provider_subject)).toEqual({
@@ -301,11 +309,18 @@ it.each([true, false])(
     );
     const openSession = async (method: 'email_code' | 'oauth') =>
       (
-        await owner.query<{ id: string }>(
-          `SELECT uts.open_browser_session('development', $1, $2, $3, '{}', NULL, NULL, NULL, NULL, NULL) AS id`,
-          [subject, randomBytes(32), method]
+        await openBrowserSession(
+          createUtsDb(owner),
+          {
+            environment: 'development',
+            network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+            sessionTokenHash: randomBytes(32),
+          },
+          subject,
+          method,
+          {}
         )
-      ).rows[0].id;
+      ).id;
     const emailSession = await openSession('email_code');
     const oauthSession = hasOAuth ? await openSession('oauth') : null;
 
@@ -349,7 +364,7 @@ it.each([true, false])(
       ).rows
     ).toEqual([{ status: 'revoked', revoke_reason: 'scim_mailbox_move' }]);
     expect(await signIn(primaryEmail, 'email', primaryEmail)).toEqual({
-      outcome: 'link_required',
+      outcome: 'account_missing',
       session_account: null,
     });
     if (hasOAuth) {
@@ -400,7 +415,7 @@ it('fences a pending mailbox before import without permitting a duplicate or an 
       primaryEmail: original.primary_email,
     })
   ).toMatchObject({ outcome: 'already_applied', mailboxMove: 'unconfirmed' });
-  expect(await signIn(email, 'email', email)).toMatchObject({ outcome: 'link_required' });
+  expect(await signIn(email, 'email', email)).toMatchObject({ outcome: 'account_missing' });
   expect(await receive({ ...snapshot(), primary_email: email, source_version: 8 })).toEqual({
     outcome: 'refused',
     error: 'email_taken',
@@ -577,7 +592,7 @@ it.each([false, true])(
       `UPDATE uts.subject_operations SET created_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE operation_id = $1`,
       [operationId]
     );
-    await owner.query('SELECT * FROM uts.maintain_subject_operation_rows()');
+    await maintainSubjectOperationRows(createUtsDb(owner));
     expect(
       (
         await owner.query('SELECT 1 FROM uts.subject_operations WHERE operation_id = $1', [
@@ -625,9 +640,7 @@ it('expires and erases standalone mailbox receipts without recreating an erased 
     `UPDATE uts.unconfirmed_mailbox_receipts SET expires_at = now() - interval '1 minute' WHERE operation_id = $1`,
     [expired.operationId]
   );
-  const cleaned = await owner.query(
-    'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()'
-  );
+  const cleaned = { rows: await maintainSubjectOperationRows(createUtsDb(owner)) };
   expect(cleaned.rows).toContainEqual({ kind: 'unconfirmed_mailbox_receipts', deleted: 1 });
   expect(await exists(expired.subject)).toBe(0);
   expect(await exists(erased.subject)).toBe(1);

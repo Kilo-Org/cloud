@@ -237,7 +237,9 @@ ${extra}`;
     expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`, callerPin))).toEqual([]);
     expect(
       problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`, callerPin))
-    ).toEqual([]);
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
     // Missing callerWorkflowRefs or a different caller workflow is refused.
     expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`))).toContain(
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
@@ -298,7 +300,9 @@ ${extra}`;
     expect(problems(pinnedJanitor(`secrets: []\n${exactGrant}`))).toEqual([]);
     expect(
       problems(pinnedJanitor(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))
-    ).toEqual([]);
+    ).toContain(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
     expect(
       problems(
         pinnedJanitor(

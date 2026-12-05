@@ -176,6 +176,7 @@ test('retries a 503 after its retryAfterSeconds and a transport error after 5 s'
 test('refuses an undeclared key, another STS origin and a missing OIDC permission', () => {
   for (const [inputs, message] of [
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],
+    [{ INPUT_SECRETS: 'KILOCODE_MAINTAINER_APP_KEY' }, /not an output of action.yml/],
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
     [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, /id-token: write/],
   ]) {

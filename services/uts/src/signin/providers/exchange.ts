@@ -140,10 +140,20 @@ function oauthErrorCode(body: unknown): string | null {
   return OAUTH_ERROR_CODE.test(code) ? code : null;
 }
 
+/** The provider's bounded `message` text, or null; it classifies an answer, never a log line. */
+function providerMessage(body: unknown): string | null {
+  const parsed = z.looseObject({ message: z.string() }).safeParse(body);
+  return parsed.success ? parsed.data.message.slice(0, 512) : null;
+}
+
 type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
 
 /** The longest delay a sign-in page asks a browser to wait. */
 const MAX_RETRY_AFTER_SECONDS = 300;
+
+/** GitHub names no delay for its secondary throttling and asks for a minute's wait. */
+const SECONDARY_RATE_LIMIT_RETRY_SECONDS = 60;
+const SECONDARY_RATE_LIMIT = /secondary rate limit/i;
 
 /** Seconds a `Retry-After` header names: a plain number, or an HTTP date (RFC 9110). */
 function retryAfterHeaderSeconds(header: string): number | undefined {
@@ -196,17 +206,27 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   const headerDelay = retryHeader === null ? undefined : retryAfterHeaderSeconds(retryHeader);
   // A 403 is a rate limit only when the budget is spent or the answer names a Retry-After:
   // GitHub sends x-ratelimit-reset on every ordinary answer, so it classifies nothing by itself.
-  const throttled =
-    response.headers.get('x-ratelimit-remaining') === '0' || headerDelay !== undefined;
+  // Its secondary throttling names no header at all and says so in the body's message.
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const throttled = remaining === '0' || headerDelay !== undefined;
+  const secondary =
+    response.status === 403 &&
+    !throttled &&
+    SECONDARY_RATE_LIMIT.test(providerMessage(body) ?? '');
   if (response.status >= 500)
     throw new ProviderError('retryable', reason, clampedDelay(headerDelay));
-  if (response.status === 429 || (response.status === 403 && throttled))
-    throw new ProviderError('retryable', reason, clampedDelay(headerDelay ?? resetDelay(response)));
+  if (response.status === 429 || (response.status === 403 && (throttled || secondary))) {
+    const delay = secondary
+      ? SECONDARY_RATE_LIMIT_RETRY_SECONDS
+      : clampedDelay(headerDelay ?? resetDelay(response));
+    throw new ProviderError('retryable', reason, delay);
+  }
   if (
     response.status === 401 ||
     code === 'invalid_client' ||
     code === 'unauthorized_client' ||
-    code === 'incorrect_client_credentials'
+    code === 'incorrect_client_credentials' ||
+    code === 'redirect_uri_mismatch'
   )
     throw new ProviderError('refused', reason);
   if (code !== null || response.status >= 400) throw new ProviderError('denied', reason);

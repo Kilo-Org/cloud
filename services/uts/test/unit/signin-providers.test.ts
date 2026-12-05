@@ -636,6 +636,36 @@ describe('OpenID Connect identity', () => {
     });
   });
 
+  it('treats a redirect_uri_mismatch as a refusal', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        Response.json({ error: 'redirect_uri_mismatch' }, { status: 400 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_400_redirect_uri_mismatch' },
+    });
+  });
+
+  it('retries GitHub secondary throttling named only in the message', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        Response.json(
+          { message: 'You have exceeded a secondary rate limit.' },
+          {
+            status: 403,
+            headers: { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': '9999999999' },
+          }
+        ),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'token_403', retryAfterSeconds: 60 },
+    });
+  });
+
   it('reads the rate-limit reset when the answer names no Retry-After', async () => {
     const spec = testSpec();
     standIn({

@@ -120,7 +120,7 @@ function formOf(call: StandInCall | undefined): FormData {
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
-  it('checks the token once, stores the email, then sends one plain-text message', async () => {
+  it('checks the token once, stores the email, then sends one text and HTML message', async () => {
     const { calls, fetcher } = standIns();
     const { calls: stored, store } = storeRecording();
     const response = await handleEmailRequest(
@@ -153,6 +153,13 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
+    // The HTML part carries the same link (as the button and as text) and the same code.
+    const html = String(message.get('html'));
+    const link = /signin\/email\/link#t=[A-Za-z0-9_-]{43}/.exec(text)?.[0];
+    expect(link).toBeDefined();
+    expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
+    expect(html).toContain(`>${/sign-in page: (\d{6})/.exec(text)?.[1]}</span>`);
+    expect(html).toContain('until 12:10 UTC');
   });
 
   it('sends the link alone while codes are stopped', async () => {

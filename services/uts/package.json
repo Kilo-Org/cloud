@@ -20,6 +20,7 @@
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts/src services/uts/test services/uts/scripts services/uts/drizzle.config.ts"
   },
   "dependencies": {
+    "@kilocode/app-shared": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",

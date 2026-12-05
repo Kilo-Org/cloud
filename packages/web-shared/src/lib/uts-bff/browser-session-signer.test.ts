@@ -185,5 +185,9 @@ describe('browser-session signer failure marks', () => {
     const replaced = new Error('The Web token signer is not configured');
     other.markStsSecretReadFailure(replaced, 'config');
     expect(stsSecretReadFailureReason(replaced)).toBe('config');
+
+    // A config error from the other layer's own class instance is classified without instanceof.
+    const misconfigured = new other.StsSecretReadConfigError('no STS environment for this build');
+    expect(stsSecretReadFailureReason(misconfigured)).toBe('config');
   });
 });

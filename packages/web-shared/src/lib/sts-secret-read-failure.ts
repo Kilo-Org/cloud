@@ -26,6 +26,8 @@ export class StsSecretReadConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'StsSecretReadConfigError';
+    // Classified by the mark, not by the class: a separate bundle layer holds its own copy.
+    markStsSecretReadFailure(this, 'config');
   }
 }
 
@@ -63,8 +65,9 @@ export function markStsSecretReadFailure(error: unknown, reason: StsSecretReadFa
 }
 
 /**
- * The emitted reason of a failed STS read. A replacement error's recorded reason answers first;
- * the client's reason is matched by value, without importing the client, so the light reader keeps
+ * The emitted reason of a failed STS read. The reason the error carries answers first, so a
+ * config error and a replacement error are classified the same way in every bundle layer; the
+ * client's reason is matched by value, without importing the client, so the light reader keeps
  * its no-transport import graph; anything that is not one of those values is `transport`. Nothing
  * of the error is copied out.
  */
@@ -75,7 +78,6 @@ export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailure
     if (carried !== undefined) return carried;
     if (marks.loadFailures.has(error)) return 'load';
   }
-  if (error instanceof StsSecretReadConfigError) return 'config';
   if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {
     return error.reason;
   }

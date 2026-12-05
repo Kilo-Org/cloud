@@ -74,8 +74,6 @@ import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
-import kiloclawPolicy from '../../policy/kiloclaw.yaml';
-import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
 import notificationsPolicy from '../../policy/notifications.yaml';
 import o11yPolicy from '../../policy/o11y.yaml';
@@ -165,14 +163,12 @@ const sources: Record<PolicyFile, string> = {
   'kilo-code-review-worker.yaml': kiloCodeReviewWorkerPolicy,
   'kilo-mcp.yaml': kiloMcpPolicy,
   'kilo-ops.yaml': kiloOpsPolicy,
-  'kiloclaw.yaml': kiloclawPolicy,
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
   'ci-db-migrate-app-staging.yaml': ciDbMigrateAppStagingPolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
-  'model-eval-ingest.yaml': modelEvalIngestPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,
   'o11y.yaml': o11yPolicy,

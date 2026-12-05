@@ -43,57 +43,19 @@ export function productionWebInternalAuth(
   return production ? { ...env, WEB_INTERNAL_AUTH: 'sts' } : env;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Scopes pending registration in `@kilocode/sts-contracts`.
-//
-// Workers present these to the web app, audience `web`, one scope per sender boundary; the
-// receiving route accepts each only from the workload STS grants it to. None is in the registry
-// yet. Once one is registered, import it from `@kilocode/sts-contracts` and delete it here.
-// Every scope defined outside the registry lives in this block.
-// ---------------------------------------------------------------------------------------------
-export const STS_WEB_COMPUTE_BALANCE_ALERT = {
-  audience: 'web',
-  scope: 'web:compute-balance-alert.send',
-} as const satisfies ServiceTokenRequest;
-export const STS_WEB_SCIM_SYNC = {
-  audience: 'web',
-  scope: 'web:scim.sync',
-} as const satisfies ServiceTokenRequest;
-export const STS_WEB_USER_DATA_EXPORT_READY = {
-  audience: 'web',
-  scope: 'web:user-data-exports.ready',
-} as const satisfies ServiceTokenRequest;
-export const STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE = {
-  audience: 'web',
-  scope: 'web:auto-routing.pool-pins.write',
-} as const satisfies ServiceTokenRequest;
-export const STS_WEB_USAGE_RECEIPTS_READ = {
-  audience: 'web',
-  scope: 'web:usage.receipts.read',
-} as const satisfies ServiceTokenRequest;
-export const STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ = {
-  audience: 'web',
-  scope: 'web:auto-routing.production-profile.read',
-} as const satisfies ServiceTokenRequest;
-/** auto-routing's classifier records its own LLM usage at `/api/internal/usage/record`. */
-export const STS_WEB_USAGE_RECORD_CLASSIFIER = {
-  audience: 'web',
-  scope: 'web:usage.classifier.record',
-} as const satisfies ServiceTokenRequest;
-/** auto-routing-benchmark's grader records its own LLM usage at `/api/internal/usage/record`. */
-export const STS_WEB_USAGE_RECORD_BENCHMARK_GRADER = {
-  audience: 'web',
-  scope: 'web:usage.benchmark-grader.record',
-} as const satisfies ServiceTokenRequest;
-/**
- * Security Auto Analysis pushes remediation lifecycle events to the security notifications route.
- * `web:security-notifications.dispatch` on the same route stays Security Sync's alone.
- */
-export const STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE = {
-  audience: 'web',
-  scope: 'web:security-notifications.lifecycle',
-} as const satisfies ServiceTokenRequest;
-// --- End of scopes pending registration. -----------------------------------------------------
+// The web-app sender scopes live in `@kilocode/sts-contracts`; re-exported here for the senders
+// that import them beside the credential helper.
+export {
+  STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_COMPUTE_BALANCE_ALERT,
+  STS_WEB_SCIM_SYNC,
+  STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  STS_WEB_USAGE_RECEIPTS_READ,
+  STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+  STS_WEB_USAGE_RECORD_CLASSIFIER,
+  STS_WEB_USER_DATA_EXPORT_READY,
+} from '@kilocode/sts-contracts';
 
 export type WebInternalCredentialFailure =
   /** `WEB_INTERNAL_AUTH` holds a value other than `sts` or `legacy`. */

@@ -26,7 +26,6 @@
     "@kilocode/kiloclaw-instance-tiers": "workspace:*",
     "@kilocode/kiloclaw-secret-catalog": "workspace:*",
     "@kilocode/notifications": "workspace:*",
-    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@northflank/js-client": "0.9.5",
     "drizzle-orm": "catalog:",

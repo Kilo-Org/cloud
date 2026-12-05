@@ -1,9 +1,0 @@
-# The model-eval-ingest Worker (services/model-eval-ingest/wrangler.jsonc). It reads no runtime
-# secret: /internal/sync admits only STS bearer tokens. The `STS` SecretsBroker binding stays
-# registered (the workload's registration) until its unused bundle grant is retired.
-workload: model-eval-ingest
-environments:
-  - production
-identity:
-  kind: worker-binding
-secrets: []

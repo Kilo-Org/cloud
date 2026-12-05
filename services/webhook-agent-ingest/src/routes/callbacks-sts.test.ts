@@ -202,7 +202,7 @@ describe('execution callback credential accept mode', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'legacy-only', 'legacy-and-sts'] as const)(
+  it.each([undefined, 'legacy-only', 'legacy-and-sts', 'legacy-and-binding'] as const)(
     'pins production to STS when the switch is %j',
     async mode => {
       const h = await harness({

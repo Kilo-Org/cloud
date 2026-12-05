@@ -254,7 +254,7 @@ const legacy = { kind: 'legacy' } as const;
  * `INTERNAL_CREDENTIAL_ACCEPT`, so a stale legacy mode can never re-admit the shared secret. The
  * switch governs non-production deployments. Mirrors `user-data-export`.
  */
-function productionReceiverEnv(env: GitAssertionEnv): GitAssertionEnv {
+export function productionReceiverEnv(env: GitAssertionEnv): GitAssertionEnv {
   const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
   const admitsLegacy =
     mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
@@ -265,6 +265,11 @@ function productionReceiverEnv(env: GitAssertionEnv): GitAssertionEnv {
 
 function refused(status: number, error: string): Admission {
   return { kind: 'refused', response: Response.json({ error }, { status, headers: noStore }) };
+}
+
+/** The STS-protected resource document of the receiver, under the production pin. */
+export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | null {
+  return gitServiceReceiver.protectedResourceMetadata(productionReceiverEnv(env));
 }
 
 let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;

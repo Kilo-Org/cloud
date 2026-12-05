@@ -50,12 +50,10 @@ export function callbackCredentialAcceptance(mode: string | undefined): Callback
 export function executionCallbackAcceptance(
   env: CallbackCredentialEnv
 ): CallbackAcceptance | null {
-  const mode = env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT;
-  const admitsLegacy =
-    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
-  return callbackCredentialAcceptance(
-    env.ENVIRONMENT === 'production' && admitsLegacy ? 'sts-only' : mode
-  );
+  const acceptance = callbackCredentialAcceptance(env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
+  return env.ENVIRONMENT === 'production' && acceptance?.legacy
+    ? ACCEPTANCE['sts-only']
+    : acceptance;
 }
 
 /**

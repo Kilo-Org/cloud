@@ -38,6 +38,7 @@ import {
   admitGitAssertion,
   gitBrowserResourceMetadata,
   gitServiceReceiver,
+  gitServiceResourceMetadata,
   type GitAssertionEnv,
 } from './git-assertion-auth.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -1812,7 +1813,7 @@ export default {
     }
     if (request.method === 'GET' && path === gitServiceReceiver.metadataPath) {
       return (
-        gitServiceReceiver.protectedResourceMetadata(env) ?? new Response(null, { status: 404 })
+        gitServiceResourceMetadata(env) ?? new Response(null, { status: 404 })
       );
     }
     if (!isGitTokenRoute(path)) return new Response(null, { status: 404 });

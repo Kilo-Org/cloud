@@ -327,6 +327,19 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.github.com/repos/acme/repo');
   });
 
+  it('keeps a user-token probe direct for an organization enrolled in the egress', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService({
+      GITHUB_EGRESS_ORG_IDS: '11111111-1111-4111-8111-11111111111a',
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+    }).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.github.com/repos/acme/repo');
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('egress.example.com');
+  });
+
   it('treats an empty base override as unset and keeps the real api.github.com probe', async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);

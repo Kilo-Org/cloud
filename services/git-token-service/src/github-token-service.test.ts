@@ -2,11 +2,13 @@ import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
+import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
 import {
   GitHubRepositoryPermissionsUnavailableError,
   GitHubTokenGenerationError,
   GitHubTokenService,
 } from './github-token-service.js';
+import { createGitHubEgressRoutes } from './github-egress.js';
 
 vi.mock('@octokit/auth-app', () => ({
   createAppAuth: vi.fn(),
@@ -16,6 +18,14 @@ vi.mock('@octokit/rest', () => ({
 }));
 
 const mockGetInstallation = vi.fn();
+
+/** Every `fetch` the service handed to Octokit, which is how the egress reaches a GitHub call. */
+function octokitRequests(): unknown[] {
+  return vi.mocked(Octokit).mock.calls.flatMap(([options]) => {
+    const fetch = (options as { request?: { fetch?: unknown } } | undefined)?.request?.fetch;
+    return fetch === undefined ? [] : [fetch];
+  });
+}
 
 type RefreshableGitHubTokenService = {
   refreshInstallationAccountLoginIfDue(
@@ -715,5 +725,167 @@ describe('GitHubTokenService', () => {
 
     await expect(service.getTokenForRepo('123', 'repository')).rejects.toBe(cacheError);
     expect(createAppAuth).not.toHaveBeenCalled();
+  });
+
+  it('threads the egress fetch into the mint and the installation lookups', async () => {
+    const egressFetch = vi.fn();
+    const egress = { forInstallation: vi.fn(async () => egressFetch as unknown as typeof fetch) };
+    const auth = vi.fn().mockResolvedValue({
+      token: 'installation-token',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+    vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
+    mockGetInstallation.mockResolvedValue({ data: { permissions: { contents: 'read' } } });
+    const service = new GitHubTokenService(
+      {
+        GITHUB_APP_ID: 'app-id',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+      } as CloudflareEnv,
+      undefined,
+      egress
+    );
+
+    await expect(service.getToken('123')).resolves.toBe('installation-token');
+    expect(egress.forInstallation).toHaveBeenCalledWith('123');
+    expect(octokitRequests()).toContain(egressFetch);
+
+    await expect(
+      service.getRepositoryOnlyToken('123', 'repository', 'standard', null)
+    ).resolves.toBe('installation-token');
+    expect(egress.forInstallation).toHaveBeenCalledTimes(3);
+    expect(octokitRequests()).toContain(egressFetch);
+  });
+
+  it('keeps the mint and the lookups direct when the installation stays direct', async () => {
+    const egress = { forInstallation: vi.fn(async () => null) };
+    const auth = vi.fn().mockResolvedValue({
+      token: 'installation-token',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+    vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
+    mockGetInstallation.mockResolvedValue({ data: { permissions: { contents: 'read' } } });
+    const service = new GitHubTokenService(
+      {
+        GITHUB_APP_ID: 'app-id',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+      } as CloudflareEnv,
+      undefined,
+      egress
+    );
+
+    await expect(service.getToken('123')).resolves.toBe('installation-token');
+    expect(egress.forInstallation).toHaveBeenCalledWith('123');
+    expect(vi.mocked(createAppAuth).mock.calls[0]?.[0]).not.toHaveProperty('request');
+
+    await expect(
+      service.getRepositoryOnlyToken('123', 'repository', 'standard', null)
+    ).resolves.toBe('installation-token');
+    expect(octokitRequests()).toEqual([]);
+  });
+
+  it('routes the installation login repair lookup through the egress', async () => {
+    const egressFetch = vi.fn();
+    const egress = { forInstallation: vi.fn(async () => egressFetch as unknown as typeof fetch) };
+    vi.mocked(createAppAuth).mockReturnValue(
+      Object.assign(vi.fn().mockResolvedValue({ token: 'app-token' }), { hook: vi.fn() })
+    );
+    mockGetInstallation.mockResolvedValue({ data: { account: { login: 'acme' } } });
+    const service = new GitHubTokenService(
+      {
+        GITHUB_APP_ID: 'app-id',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+      } as CloudflareEnv,
+      undefined,
+      egress
+    );
+
+    await expect(service.refreshInstallationAccountLoginIfDue('123')).resolves.toBe('acme');
+    expect(egress.forInstallation).toHaveBeenCalledWith('123');
+    expect(octokitRequests()).toContain(egressFetch);
+  });
+
+  it('fails the mint instead of falling back to a direct call when the route cannot be read', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const egress = {
+      forInstallation: vi.fn(async () => {
+        throw new Error('egress route unavailable');
+      }),
+    };
+    const service = new GitHubTokenService(
+      {
+        GITHUB_APP_ID: 'app-id',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
+      } as CloudflareEnv,
+      undefined,
+      egress
+    );
+
+    await expect(service.getToken('123')).rejects.toBeInstanceOf(GitHubTokenGenerationError);
+    expect(createAppAuth).not.toHaveBeenCalled();
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('egress route unavailable');
+  });
+
+  it('sends the installation mint through the egress and never falls back after a refusal', async () => {
+    const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
+    const EGRESS_ORIGIN = 'https://egress.example.com';
+    const [authApp, rest, cryptoModule] = await Promise.all([
+      vi.importActual('@octokit/auth-app') as Promise<{ createAppAuth: typeof createAppAuth }>,
+      vi.importActual('@octokit/rest') as Promise<{ Octokit: typeof Octokit }>,
+      import('node:crypto'),
+    ]);
+    vi.mocked(createAppAuth).mockImplementation(
+      authApp.createAppAuth as unknown as typeof createAppAuth
+    );
+    vi.mocked(Octokit).mockImplementation(function (
+      options?: ConstructorParameters<typeof rest.Octokit>[0]
+    ) {
+      return new rest.Octokit(options) as unknown as Octokit;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const { privateKey } = cryptoModule.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const transport = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 502,
+          headers: { 'Kilo-Egress-Refusal': 'egress_unavailable' },
+        })
+    );
+    const db = {
+      select: () => ({
+        from: () => ({ where: async () => [{ organizationId: ORGANIZATION }] }),
+      }),
+    } as unknown as GitHubEgressInstallationDb;
+    const globalFetch = vi.fn();
+    vi.stubGlobal('fetch', globalFetch);
+    const service = new GitHubTokenService(
+      {
+        GITHUB_APP_ID: '123',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey }),
+      } as CloudflareEnv,
+      undefined,
+      createGitHubEgressRoutes(
+        { GITHUB_EGRESS_ORG_IDS: ORGANIZATION, GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
+        undefined,
+        { db, serviceTokens: { get: async () => 'synthetic-sts-token' }, transport }
+      )
+    );
+
+    await expect(service.getToken('4242')).rejects.toBeInstanceOf(GitHubTokenGenerationError);
+
+    expect(transport).toHaveBeenCalledOnce();
+    const [request] = transport.mock.calls[0] as unknown as [Request, RequestInit];
+    expect(request.url).toBe(
+      `${EGRESS_ORIGIN}/git-token-service/api.github.com/app/installations/4242/access_tokens`
+    );
+    expect(request.headers.get('X-Kilo-Org')).toBe(ORGANIZATION);
+    expect(request.headers.get('Kilo-Egress-Authorization')).toBe('Bearer synthetic-sts-token');
+    expect(globalFetch).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

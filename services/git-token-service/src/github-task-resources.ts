@@ -1,4 +1,5 @@
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import {
@@ -46,7 +47,12 @@ export class GitHubTaskResources {
   constructor(
     private readonly token: string,
     private readonly env: ResourceEnv,
-    private readonly ctx?: SecretsExecutionContext
+    private readonly ctx?: SecretsExecutionContext,
+    /**
+     * The egress `fetch` for an installation credential. Resource lookups use it; the
+     * scoped-token exchange that carries the App client secret never does.
+     */
+    private readonly githubFetch: GitHubEgressFetch | null = null
   ) {
     this.root = (env.GITHUB_API_BASE_URL?.trim() || 'https://api.github.com').replace(/\/+$/, '');
   }
@@ -73,8 +79,21 @@ export class GitHubTaskResources {
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<unknown> {
+    return await this.requestWith(this.githubFetch ?? fetch, path, init);
+  }
+
+  /** A request that must never travel through the egress, such as the App scoped-token exchange. */
+  private async directRequest(path: string, init: RequestInit = {}): Promise<unknown> {
+    return await this.requestWith(fetch, path, init);
+  }
+
+  private async requestWith(
+    transport: typeof fetch,
+    path: string,
+    init: RequestInit = {}
+  ): Promise<unknown> {
     try {
-      const response = await fetch(`${this.root}${path}`, {
+      const response = await transport(`${this.root}${path}`, {
         headers: {
           Authorization: `Bearer ${this.token}`,
           Accept: 'application/vnd.github+json',
@@ -227,20 +246,23 @@ export class GitHubTaskResources {
     );
     if (!clientId || !clientSecret) throw new GitHubTaskResourceError('source_unavailable');
     const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-    const value = await this.request(`/applications/${encodeURIComponent(clientId)}/token/scoped`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basic}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-        'User-Agent': 'Kilo-Git-Token-Service',
-      },
-      body: JSON.stringify({
-        access_token: this.token,
-        target: scope.owner,
-        repository_ids: scope.repositoryIds,
-      }),
-    });
+    const value = await this.directRequest(
+      `/applications/${encodeURIComponent(clientId)}/token/scoped`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basic}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'Kilo-Git-Token-Service',
+        },
+        body: JSON.stringify({
+          access_token: this.token,
+          target: scope.owner,
+          repository_ids: scope.repositoryIds,
+        }),
+      }
+    );
     const parsed = z
       .object({
         token: z.string().min(1),

@@ -3,6 +3,7 @@ import {
   GITHUB_EGRESS_INSTALLATION_CACHE_TTL_MS,
   createGitHubEgressInstallationResolver,
   parseGitHubEgressOrganizationIds,
+  resolveGitHubEgressInstallationRoute,
   resolveGitHubEgressRouteForOrganization,
   type GitHubEgressInstallationDb,
 } from './github-egress-route';
@@ -258,5 +259,85 @@ describe('createGitHubEgressInstallationResolver', () => {
     resolver.clear();
     await resolver.forInstallation(params);
     expect(selects).toBe(2);
+  });
+
+  it('returns the enrolled owner beside the shared route and no organization on the direct route', async () => {
+    const resolver = createGitHubEgressInstallationResolver();
+
+    await expect(
+      resolver.forInstallationResolution({
+        installationId: '1',
+        organizationIds: ENROLLED_ORGANIZATION,
+        db: fakeDb(() => [{ organizationId: OTHER_ORGANIZATION }]),
+      })
+    ).resolves.toEqual({ route: 'direct', organizationId: null });
+    await expect(
+      resolver.forInstallationResolution({
+        installationId: '2',
+        organizationIds: ENROLLED_ORGANIZATION,
+        db: fakeDb(() => [
+          { organizationId: OTHER_ORGANIZATION },
+          { organizationId: ENROLLED_ORGANIZATION },
+        ]),
+      })
+    ).resolves.toEqual({ route: 'shared', organizationId: ENROLLED_ORGANIZATION });
+    await expect(
+      resolver.forInstallationResolution({
+        installationId: '',
+        organizationIds: ENROLLED_ORGANIZATION,
+        db: fakeDb(() => []),
+      })
+    ).resolves.toEqual({ route: 'direct', organizationId: null });
+  });
+
+  it('shares one cached mapping between the route and the resolution', async () => {
+    let selects = 0;
+    const db = fakeDb(
+      () => [{ organizationId: ENROLLED_ORGANIZATION }],
+      () => {
+        selects += 1;
+      }
+    );
+    const resolver = createGitHubEgressInstallationResolver();
+    const params = { installationId: '1', organizationIds: ENROLLED_ORGANIZATION, db };
+
+    await expect(resolver.forInstallation(params)).resolves.toBe('shared');
+    await expect(resolver.forInstallationResolution(params)).resolves.toEqual({
+      route: 'shared',
+      organizationId: ENROLLED_ORGANIZATION,
+    });
+    expect(selects).toBe(1);
+  });
+});
+
+describe('resolveGitHubEgressInstallationRoute', () => {
+  it('returns the enrolled owner for a shared installation', async () => {
+    await expect(
+      resolveGitHubEgressInstallationRoute({
+        installationId: '1',
+        organizationIds: ENROLLED_ORGANIZATION,
+        db: fakeDb(() => [{ organizationId: ENROLLED_ORGANIZATION }]),
+      })
+    ).resolves.toEqual({ route: 'shared', organizationId: ENROLLED_ORGANIZATION });
+  });
+
+  it('stays direct without a lookup for a missing installation or allowlist', async () => {
+    const db = fakeDb(() => {
+      throw new Error('the database must not be read');
+    });
+    await expect(
+      resolveGitHubEgressInstallationRoute({
+        installationId: undefined,
+        organizationIds: ENROLLED_ORGANIZATION,
+        db,
+      })
+    ).resolves.toEqual({ route: 'direct', organizationId: null });
+    await expect(
+      resolveGitHubEgressInstallationRoute({
+        installationId: '1',
+        organizationIds: ' , ',
+        db,
+      })
+    ).resolves.toEqual({ route: 'direct', organizationId: null });
   });
 });

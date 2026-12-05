@@ -35,6 +35,15 @@ export type GitHubEgressInstallationRouteParams = {
 };
 
 /**
+ * The route for one installation and, on the shared route, the enrolled organization the call
+ * acts for. The organization is the value a caller sends to the egress for logging and the
+ * per-organization limit; `direct` carries none.
+ */
+export type GitHubEgressInstallationResolution =
+  | { readonly route: 'direct'; readonly organizationId: null }
+  | { readonly route: 'shared'; readonly organizationId: string };
+
+/**
  * Reads `GITHUB_EGRESS_ORG_IDS`: exact Kilo organization ids separated by commas. Whitespace
  * around an entry is ignored, blank entries are dropped, and an unset or blank value enrolls no
  * organization. There is no wildcard: every entry is compared as an exact id, so a value that
@@ -74,6 +83,9 @@ export function createGitHubEgressInstallationResolver(
   options: { now?: () => number; ttlMs?: number; maxEntries?: number } = {}
 ): {
   forInstallation(params: GitHubEgressInstallationRouteParams): Promise<GitHubEgressRoute>;
+  forInstallationResolution(
+    params: GitHubEgressInstallationRouteParams
+  ): Promise<GitHubEgressInstallationResolution>;
   clear(): void;
 } {
   const now = options.now ?? (() => Date.now());
@@ -118,16 +130,24 @@ export function createGitHubEgressInstallationResolver(
     return organizationIds;
   }
 
+  async function resolveInstallation(
+    params: GitHubEgressInstallationRouteParams
+  ): Promise<GitHubEgressInstallationResolution> {
+    if (!params.installationId) return { route: 'direct', organizationId: null };
+    const enrolled = parseGitHubEgressOrganizationIds(params.organizationIds);
+    if (enrolled.size === 0) return { route: 'direct', organizationId: null };
+    const organizationIds = await lookupOrganizationIds(params.db, params.installationId);
+    const organizationId = organizationIds.find(id => enrolled.has(id));
+    return organizationId === undefined
+      ? { route: 'direct', organizationId: null }
+      : { route: 'shared', organizationId };
+  }
+
   return {
     async forInstallation(params) {
-      if (!params.installationId) return 'direct';
-      const enrolled = parseGitHubEgressOrganizationIds(params.organizationIds);
-      if (enrolled.size === 0) return 'direct';
-      const organizationIds = await lookupOrganizationIds(params.db, params.installationId);
-      return organizationIds.some(organizationId => enrolled.has(organizationId))
-        ? 'shared'
-        : 'direct';
+      return (await resolveInstallation(params)).route;
     },
+    forInstallationResolution: resolveInstallation,
     clear() {
       cache.clear();
     },
@@ -141,4 +161,15 @@ export function resolveGitHubEgressRouteForInstallation(
   params: GitHubEgressInstallationRouteParams
 ): Promise<GitHubEgressRoute> {
   return sharedInstallationResolver.forInstallation(params);
+}
+
+/**
+ * The shared installation resolution: direct, or shared with the enrolled organization the call
+ * acts for. Use it when the caller must name the organization, such as in the egress's
+ * `X-Kilo-Org` header.
+ */
+export function resolveGitHubEgressInstallationRoute(
+  params: GitHubEgressInstallationRouteParams
+): Promise<GitHubEgressInstallationResolution> {
+  return sharedInstallationResolver.forInstallationResolution(params);
 }

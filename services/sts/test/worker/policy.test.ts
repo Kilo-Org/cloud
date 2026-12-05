@@ -1720,6 +1720,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'ai-attribution:admin.write': ['web'],
     'git-token-service:github-user-authorizations.disconnect': ['web'],
     'git-token-service:github-user-authorizations.token': ['web'],
+    'github-egress-rest:git-token-service': ['git-token-service'],
+    'github-egress-git:git-token-service': ['git-token-service'],
     'git-token-service:gitlab-credentials.resolve': ['web'],
     'git-token-service:bitbucket.repositories.read': ['web'],
     'git-token-service:bitbucket.workspace-access-token': ['web'],
@@ -1799,14 +1801,12 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-    'github-egress-rest:git-token-service': 'egress caller scope; its grant lands with the caller',
     'github-egress-rest:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
     'github-egress-rest:web': 'egress caller scope; its grant lands with the caller',
     'github-egress-rest:cloudflare-security-sync':
       'egress caller scope; its grant lands with the caller',
     'github-egress-rest:security-auto-analysis':
       'egress caller scope; its grant lands with the caller',
-    'github-egress-git:git-token-service': 'egress caller scope; its grant lands with the caller',
     'github-egress-git:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
     'github-egress-git:web': 'egress caller scope; its grant lands with the caller',
     'github-egress-git:cloudflare-security-sync':

@@ -1,6 +1,7 @@
 import type { GitHubTaskDecision, GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import type { GetCloudAgentAuthForRepoSuccess } from './index.js';
 import type { GitHubTokenService } from './github-token-service.js';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { GitHubTaskResources } from './github-task-resources.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -13,7 +14,9 @@ export async function authorizeGitHubTaskCredential(
   grant: GitHubTaskGrant,
   decision: Extract<GitHubTaskDecision, { allowed: true }>,
   requestUrl: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  /** The egress `fetch` for an installation credential; user credentials stay direct. */
+  githubFetch: GitHubEgressFetch | null = null
 ): Promise<string | null> {
   const ownerRead =
     decision.operation === 'read' &&
@@ -27,7 +30,7 @@ export async function authorizeGitHubTaskCredential(
     auth.source === 'installation' && ownerRead
       ? await tokens.getToken(auth.installationId, auth.appType)
       : auth.githubToken;
-  const resources = new GitHubTaskResources(lookupToken, env, ctx);
+  const resources = new GitHubTaskResources(lookupToken, env, ctx, githubFetch);
   const scope = await resources.verify(grant, decision.checks);
   if (
     decision.operation === 'read' &&

@@ -197,6 +197,37 @@ describe('sandbox status subscription', () => {
     dispose();
   });
 
+  it.each([401, 403])('stops retrying after a %i refusal', async status => {
+    getTicket.mockRejectedValue(Object.assign(new Error('refused'), { retryable: false, status }));
+    const dispose = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(getTicket).toHaveBeenCalledTimes(1);
+    expect(createManager).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it('connects a fresh observation after a refusal', async () => {
+    getTicket.mockRejectedValueOnce(
+      Object.assign(new Error('Unauthorized'), { retryable: false, status: 401 })
+    );
+    const stopFirst = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+    stopFirst();
+
+    getTicket.mockResolvedValue({ ticket: 'fresh-ticket', expiresAt: 100 });
+    const stopSecond = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(config.ticket).toBe('fresh-ticket');
+    expect(connect).toHaveBeenCalledTimes(1);
+    stopSecond();
+  });
+
   it('retries failed ticket acquisition with capped backoff and connects after recovery', async () => {
     getTicket.mockRejectedValue(new Error('Temporarily unavailable'));
     const dispose = subscribe();

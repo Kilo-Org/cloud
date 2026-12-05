@@ -53,7 +53,9 @@ import {
   releaseGitHubInstallationDelivery,
 } from '@/lib/integrations/db/github-installations';
 import { observeWatchPrWebhook } from '@/lib/cloud-agent/watch-pr-webhook';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { observePrWebhook } from './pr-observations-webhook';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 
 /**
  * A retained but unhealthy association (locally disconnected, suspended, or
@@ -881,10 +883,19 @@ export async function handleGitHubWebhook(
             });
             if (reviewMemoryResult.recorded) handlersTriggered.push('review_memory_feedback');
           } catch (error) {
-            logExceptInTest(`Error handling review memory feedback${logSuffix}:`, error);
-            captureException(error, {
-              tags: { source: `${sentryPrefix}webhook_review_memory_feedback` },
-            });
+            if (isGitHubIpAllowListDenial(error)) {
+              logExceptInTest(
+                JSON.stringify({
+                  event: 'github.review_memory_feedback_ip_allow_list_denied',
+                  reason: GITHUB_IP_ALLOW_LIST_ERROR,
+                })
+              );
+            } else {
+              logExceptInTest(`Error handling review memory feedback${logSuffix}:`, error);
+              captureException(error, {
+                tags: { source: `${sentryPrefix}webhook_review_memory_feedback` },
+              });
+            }
           }
           if (logResult.webhookEvent) {
             await updateWebhookEvent(logResult.webhookEvent, {

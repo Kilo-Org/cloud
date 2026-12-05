@@ -1596,9 +1596,21 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants exactly the production Web secrets the reader enrolls', () => {
+  it('grants every production Web secret and only pending revocations beyond them', () => {
+    // The bot mint retired first, so the policy may keep granting `BOT_TOKEN_MINT_SECRET` until
+    // the follow-up PR revokes it: this parity assertion passes with or without that grant. The
+    // shipped-policy snapshots (`WEB_PRODUCTION_SECRETS` above) follow deliberate YAML changes,
+    // so that PR updates them instead.
+    const PENDING_REVOCATIONS: readonly string[] = ['BOT_TOKEN_MINT_SECRET'];
     const granted = policyFor('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
+    expect(
+      granted.filter(
+        name =>
+          !PENDING_REVOCATIONS.includes(name) &&
+          !WEB_PRODUCTION_SECRET_NAMES.some(enrolled => enrolled === name)
+      )
+    ).toEqual([]);
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {

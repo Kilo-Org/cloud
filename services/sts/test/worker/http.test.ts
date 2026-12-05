@@ -223,13 +223,23 @@ describe('worker-binding entry', () => {
   });
 
   it('answers unavailable with a retry when the bundle object call fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     // An invalid workload name makes the bundle object's own input check throw.
-    expect(await serveBundle(env, config, 'Not A Workload', {})).toEqual({
+    expect(await serveBundle(env, config, 'Not A Workload', {}, { channel: 'http' })).toEqual({
       status: 'unavailable',
       reason: 'internal',
       retryAfterSeconds: 30,
     });
+    expect(errors).toHaveBeenCalledWith(
+      'sts: bundle object call failed',
+      expect.objectContaining({
+        workload: 'Not A Workload',
+        channel: 'http',
+        reason: expect.any(String),
+        detail: expect.any(String),
+        elapsedMs: expect.any(Number),
+      })
+    );
   });
 });
 
@@ -245,6 +255,41 @@ describe('HTTP denials', () => {
     expect(await pendingDenials()).toEqual([]);
     const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).toContain('token not verified');
+    expect(logged).not.toContain(token);
+  });
+
+  it('logs an empty bearer on a CI route with its stage, outcome and issuer', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, { method: 'POST' });
+    expect(response.status).toBe(401);
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: no bearer token',
+      { stage: 'authorization', outcome: 'missing', issuer: config.issuer }
+    );
+  });
+
+  it('logs a provider lookup failure on a CI route before answering 503', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = unsignedToken({
+      iss: 'https://token.actions.githubusercontent.com',
+      aud: config.issuer,
+    });
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(503);
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: provider lookup failed',
+      {
+        stage: 'discovery',
+        outcome: 'unavailable',
+        issuer: config.issuer,
+        elapsedMs: expect.any(Number),
+        retryAfterSeconds: 30,
+      }
+    );
+    const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).not.toContain(token);
   });
 });

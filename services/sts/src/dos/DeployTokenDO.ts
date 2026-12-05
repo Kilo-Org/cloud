@@ -94,6 +94,18 @@ export function mintingLogin(config: StsConfig): {
 
 const HOUR_MS = 60 * 60 * 1000;
 
+/**
+ * A staging Worker's name ends in this, and it shares the production Cloudflare account: a
+ * production deploy never names one, and a staging deploy changes it outside every production
+ * token's window. The window check must not report it as unexpected there.
+ */
+const STAGING_SCRIPT_SUFFIX = '-staging';
+
+/** Whether the window check of `environment` considers a Worker script named `name`. */
+export function auditedInEnvironment(environment: StsConfig['environment'], name: string): boolean {
+  return environment !== 'production' || !name.endsWith(STAGING_SCRIPT_SUFFIX);
+}
+
 const CallerSchema = z.strictObject({
   workload: WorkloadNameSchema,
   identity: z.literal('github'),
@@ -1455,6 +1467,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     // A change inside a window checked before was compared then, against every token live then.
     const checked = windows.filter(window => window.row.windowCheck === 'checked');
     const unexpected = scripts
+      .filter(script => auditedInEnvironment(this.#config.environment, script.name))
       .filter(
         script =>
           batch.some(window => inside(window, script.modifiedAt)) &&

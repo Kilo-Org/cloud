@@ -55,6 +55,14 @@ type SigningState = { key: CryptoKey; kid: string; jwks: ManagerJwks };
 /** KV storage key of the signing key (see `crypto/key-store.ts`). */
 const SIGNING_KEY_NAME = 'manager-signing-key';
 
+/**
+ * The bundled schema version: one step per migration. A later deploy with a new migration bumps
+ * it, so every object runs the migrator once more; an object already at it skips the migrator's
+ * table reads and DDL on each cold start.
+ */
+const SCHEMA_VERSION = migrations.journal.entries.length;
+const SCHEMA_VERSION_KEY = 'schema-version';
+
 const StoredSigningKeySchema = z.strictObject({
   kid: z.string().min(1),
   privateJwk: z.string().min(1),
@@ -81,8 +89,11 @@ export class SignerDO extends DurableObject<Env> {
     this.#logins = { refresher: config.manager.login, minting: config.minting.login };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
-      this.#signing = await this.#loadOrCreateKey();
+      // Signing needs no SQL table, so a cold start waits for the slower of the key read and the
+      // schema check, not for both: a request arriving after a hibernation must not spend the
+      // caller's assertion deadline on migrations it already ran.
+      const [signing] = await Promise.all([this.#loadOrCreateKey(), this.#ensureSchema()]);
+      this.#signing = signing;
     });
   }
 
@@ -126,6 +137,19 @@ export class SignerDO extends DurableObject<Env> {
   #requireSigning(): SigningState {
     if (this.#signing === null) throw new Error('signing key is not initialised');
     return this.#signing;
+  }
+
+  /**
+   * Runs the bundled migrations unless this object already holds them, then records the version.
+   * A missing or unreadable marker runs them, so a wiped object, or one created by a build before
+   * the marker, migrates as it did before; the marker is an optimization, never a precondition.
+   */
+  async #ensureSchema(): Promise<void> {
+    const stored = await this.ctx.storage.get(SCHEMA_VERSION_KEY);
+    const applied = z.number().int().nonnegative().safeParse(stored);
+    if (applied.success && applied.data >= SCHEMA_VERSION) return;
+    await migrate(this.#db, migrations);
+    await this.ctx.storage.put(SCHEMA_VERSION_KEY, SCHEMA_VERSION);
   }
 
   async #loadOrCreateKey(): Promise<SigningState> {

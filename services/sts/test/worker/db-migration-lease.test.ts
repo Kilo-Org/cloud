@@ -656,6 +656,82 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     });
   });
 
+  it('retries a transient connection failure before answering 503, and the failed tries cost no lease budget', async () => {
+    const claims = makeClaims({ run_id: '779001' });
+    fakePg.createResult = {
+      status: 'unavailable',
+      errorClass: 'DatabaseError',
+      sqlState: '08006',
+      detail: 'DatabaseError SQLSTATE 08006: connection failure',
+    };
+    const failed = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      claims
+    );
+    expect(failed.status).toBe(503);
+    // The initial call and its two quick retries.
+    expect(fakePg.created).toHaveLength(3);
+
+    // The one failed row spent none of maxPerRun (2): two leases still issue on this run.
+    fakePg.createResult = { status: 'ok' };
+    for (let i = 0; i < 2; i += 1) {
+      const issued = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app' },
+        claims
+      );
+      expect(issued.status).toBe(200);
+      if (issued.body.status === 'ok') {
+        await postJson(
+          STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+          { leaseId: issued.body.leaseId },
+          claims
+        );
+      }
+    }
+    const limited = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      claims
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.body).toMatchObject({ status: 'limited', reason: 'run_limit' });
+  });
+
+  it('retries a transient connection failure on a drop before scheduling the alarm', async () => {
+    const claims = makeClaims({ run_id: '779002' });
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      claims
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    fakePg.dropResult = {
+      status: 'unavailable',
+      errorClass: 'DatabaseError',
+      sqlState: '08006',
+      detail: 'DatabaseError SQLSTATE 08006: connection failure',
+    };
+    const failed = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    expect(failed.status).toBe(503);
+    expect(fakePg.dropped).toHaveLength(3);
+
+    fakePg.dropResult = { status: 'dropped' };
+    const revoked = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toEqual({ status: 'revoked', leaseId: issued.body.leaseId });
+  });
+
   it('enforces 5 failed attempts per run and 30 per workload per hour before any DB work', async () => {
     fakePg.createResult = {
       status: 'unavailable',

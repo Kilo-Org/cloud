@@ -83,6 +83,13 @@ export const TOKEN_HTTP_PATH = '/v1/token';
 const JWKS_CACHE_MS = 5 * 60 * 1000;
 
 /**
+ * How long one colo's edge copy of the service-token key set answers. Its key holds the
+ * revoked-kid list and the minute, so an emergency removal never reads an older copy, and a
+ * scheduled removal shows up within this bound (README "Service tokens").
+ */
+const TOKEN_JWKS_EDGE_CACHE_MS = 60_000;
+
+/**
  * Plain data only, never a promise: workerd ties a promise to the request that created it, so a
  * request awaiting another request's pending call stalls when that request ends first.
  */
@@ -253,17 +260,23 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * `TOKEN_SIGNING_KIDS_REVOKED` is left out here as well as in the signer, so an emergency removal
  * never waits on an object, and a change of that list rebuilds the copy and the object's
  * document. The route answers `no-store`: a key-set removal is the only recall of an STS token
- * (design Q50), so no HTTP cache may hold the set, nor serve it stale while STS answers 503; only
- * the verifier's own 5-minute copy counts. A scheduled removal (a
- * retired key leaving the ring) can therefore reach verifiers up to 10 minutes later: up to 5
- * minutes from the shard read in the object's document and this copy, then up to 5 in the
- * verifier's. An emergency removal is filtered from every answer, so it reaches them within the
- * verifier's 5 minutes.
+ * (design Q50), so no client or proxy holds the set, nor is served it stale while STS answers 503;
+ * only the verifier's own 5-minute copy counts. STS keeps one copy of its own at each colo's edge,
+ * keyed by the revoked-kid list and the minute, so it can be at most `TOKEN_JWKS_EDGE_CACHE_MS`
+ * older than the object's document; a stale set never goes there. A scheduled removal (a retired
+ * key leaving the ring) can therefore reach verifiers up to 11 minutes later: up to 5 minutes from
+ * the shard read in the object's document and this copy, plus the edge copy, then up to 5 in the
+ * verifier's. An emergency removal changes the list, so a copy built under the older list never
+ * answers it: it reaches them within the verifier's 5 minutes.
  */
-async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] | null> {
+async function tokenKeySetKeys(
+  env: Env,
+  config: StsConfig
+): Promise<{ keys: TokenJwk[]; stale: boolean } | null> {
   const cached = tokenJwksCache;
   const revokedKids = config.revokedTokenKids.join(',');
   let keys: TokenJwk[];
+  let stale = false;
   if (
     cached !== null &&
     cached.environment === config.environment &&
@@ -291,16 +304,17 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
       });
       return null;
     }
-    const { builtAt, stale } = outcome.value;
+    const read = outcome.value;
     // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
-    if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+    if (read.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
       console.warn('sts: token key set could not be loaded', {
         outcome: 'expired_on_arrival',
         reason: 'none',
       });
       return null;
     }
-    keys = outcome.value.keys.map(key => ({ ...key }));
+    keys = read.keys.map(key => ({ ...key }));
+    stale = read.stale;
     // A stale set answers this request only; whatever copy the isolate holds stays as it is.
     if (!stale) {
       tokenJwksCache = {
@@ -308,20 +322,66 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
         revokedKids,
         keys,
         // On a clock behind the object's, the copy still expires one period after this call.
-        expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
+        expiresAt: Math.min(read.builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
       };
     }
   }
-  return keys.filter(key => !config.revokedTokenKids.includes(key.kid));
+  return { keys: keys.filter(key => !config.revokedTokenKids.includes(key.kid)), stale };
+}
+
+/**
+ * The edge copy's key: an internal URL that is no route, holding the environment, the minute and
+ * the revoked-kid list. A copy built under an older list or minute is never read, so an emergency
+ * removal cannot wait on the cache and a scheduled one shows within the minute.
+ */
+export function keySetCacheKey(config: StsConfig): Request {
+  const minute = Math.floor(Date.now() / TOKEN_JWKS_EDGE_CACHE_MS);
+  const revoked = encodeURIComponent(config.revokedTokenKids.join(','));
+  return new Request(
+    `${config.issuer}/__sts-key-set-cache/${config.environment}/${minute}=${revoked}`
+  );
 }
 
 /**
  * The ordinary key-set route: the same filtered keys the snapshot signs, or 503 when the key-set
- * object could not load a fresh set.
+ * object could not load a fresh set. The answer is served from this colo's edge copy when it has
+ * one, so many isolates share one key-set read.
  */
 async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
-  const keys = await tokenKeySetKeys(env, config);
-  return keys === null ? unavailableResponse() : jsonResponse({ keys }, 200, 'no-store');
+  const cacheKey = keySetCacheKey(config);
+  const cached = await caches.default.match(cacheKey);
+  if (cached !== undefined) return keySetResponse(cached.body);
+  const read = await tokenKeySetKeys(env, config);
+  if (read === null) return unavailableResponse();
+  const body = JSON.stringify({ keys: read.keys });
+  // A stale set answers this request only: the next one asks the object again.
+  if (!read.stale) {
+    try {
+      await caches.default.put(
+        cacheKey,
+        new Response(body, {
+          headers: {
+            'content-type': 'application/json',
+            'cache-control': `max-age=${TOKEN_JWKS_EDGE_CACHE_MS / 1000}`,
+          },
+        })
+      );
+    } catch (error) {
+      // A cache that cannot store the copy must not fail the key set.
+      console.warn('sts: token key set edge copy could not be stored', {
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+    }
+  }
+  return keySetResponse(body);
+}
+
+/** The key-set answer itself: plain data, and `no-store` so only STS holds a copy. */
+function keySetResponse(body: BodyInit | null): Response {
+  return new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  });
 }
 
 let signedSnapshotCache:
@@ -346,13 +406,13 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
     const issuedAt = Date.now();
     const key = await importSnapshotKey(env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8);
     if (key === null) return unavailableResponse();
-    const keys = await tokenKeySetKeys(env, config);
-    if (keys === null) return unavailableResponse();
+    const read = await tokenKeySetKeys(env, config);
+    if (read === null) return unavailableResponse();
     const jws = await signJwksSnapshot({
       issuer: config.issuer,
       keyVersion,
       issuedAt,
-      keys,
+      keys: read.keys,
       signingKey: key,
     });
     return jws === null ? unavailableResponse() : snapshotResponse(jws);
@@ -526,6 +586,7 @@ async function bundleRequest(
   if (body.status === 'invalid') return jsonResponse({ error: 'invalid_request' }, 400, 'no-store');
   return bundleResponse(
     await serveBundle(env, config, outcome.workload, body.value, {
+      channel: 'http',
       run: outcome.run,
       vercelTarget: outcome.vercelTarget,
     })
@@ -610,10 +671,26 @@ async function oidcRoute<Result>(
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
   const token = bearerToken(request);
-  if (token.length === 0) return respond({ status: 'denied', reason: 'identity_rejected' });
+  if (token.length === 0) {
+    // A CI job with no token would otherwise get a 401 with no trace of it anywhere.
+    console.warn(`sts: ${route.route} request refused: no bearer token`, {
+      stage: 'authorization',
+      outcome: 'missing',
+      issuer: config.issuer,
+    });
+    return respond({ status: 'denied', reason: 'identity_rejected' });
+  }
 
+  const started = performance.now();
   const outcome = await identityVerifier(config, policies).verify(token);
   if (outcome.status === 'unavailable') {
+    console.warn(`sts: ${route.route} request refused: provider lookup failed`, {
+      stage: outcome.stage,
+      outcome: outcome.outcome,
+      issuer: config.issuer,
+      elapsedMs: Math.round(performance.now() - started),
+      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
+    });
     return respond({ status: 'unavailable', retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS });
   }
   if (outcome.status === 'denied') {

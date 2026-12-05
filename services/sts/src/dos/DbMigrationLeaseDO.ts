@@ -151,6 +151,17 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
 }
 
+/** A Postgres connection failure: the server is restarting, or the connection went stale. */
+const TRANSIENT_CONNECTION_SQLSTATE = '08006';
+/** One quick retry of a Postgres call before STS answers 503, with its backoff. */
+const PG_QUICK_RETRY_DELAYS_MS = [100, 250];
+
+function sleep(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
 function parseStoredCaller(raw: string): DbMigrationLeaseAuditCaller {
   return CallerSchema.parse(JSON.parse(raw));
 }
@@ -410,11 +421,15 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const expiresAt = issuedAt + ttlSeconds * 1000;
     const validUntil = new Date(expiresAt);
 
-    const created = await DbMigrationLeaseDO.postgresClient.createLease(resolved.connection, {
-      roleName,
-      passwordVerifier: verifier,
-      validUntil,
-    });
+    const { outcome: created, retried } = await this.#withConnectionRetry(
+      () =>
+        DbMigrationLeaseDO.postgresClient.createLease(resolved.connection, {
+          roleName,
+          passwordVerifier: verifier,
+          validUntil,
+        }),
+      deadline
+    );
 
     if (created.status !== 'ok') {
       if (created.status === 'auth_failed' && resolved.targetConfig.mode === 'direct') {
@@ -442,8 +457,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         created.sqlState,
         created.errno
       );
-      if (created.status === 'unavailable') {
-        // An unreachable/timed-out create may have committed on the server; schedule a defensive drop.
+      if (created.status === 'unavailable' || retried) {
+        // An unreachable/timed-out create may have committed on the server, and so may the first
+        // attempt of a retried one: schedule a defensive drop either way.
         this.#db
           .update(schema.dbMigrationLease)
           .set({ state: 'failed', expiresAt, dropCause: 'late', dropRetryAt: Date.now() })
@@ -577,9 +593,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (resolved.status !== 'ok') {
       return await this.#recordDropFailure(row, caller, cause, now, resolved.detail);
     }
-    const dropped = await DbMigrationLeaseDO.postgresClient.dropLease(
-      resolved.connection,
-      row.roleName
+    const { outcome: dropped } = await this.#withConnectionRetry(() =>
+      DbMigrationLeaseDO.postgresClient.dropLease(resolved.connection, row.roleName)
     );
     if (dropped.status === 'dropped' || dropped.status === 'gone') {
       this.#db
@@ -661,6 +676,30 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .set({ state: 'failed', endedAt: now, expiresAt: now })
       .where(eq(schema.dbMigrationLease.slot, slot))
       .run();
+  }
+
+  /**
+   * One Postgres call, with a quick retry after each transient connection failure (SQLSTATE
+   * 08006); the server often answers the next one. Any other outcome comes back at once, and no
+   * retry starts when it would pass `deadline`. `retried` tells the caller a create may have
+   * committed before the failure answered, so a role may exist even though no call said `ok`.
+   */
+  async #withConnectionRetry<T extends { status: string; sqlState?: string }>(
+    call: () => Promise<T>,
+    deadline?: number
+  ): Promise<{ outcome: T; retried: boolean }> {
+    let outcome = await call();
+    let retried = false;
+    for (const delayMs of PG_QUICK_RETRY_DELAYS_MS) {
+      if (outcome.status !== 'unavailable' || outcome.sqlState !== TRANSIENT_CONNECTION_SQLSTATE) {
+        break;
+      }
+      if (deadline !== undefined && Date.now() + delayMs >= deadline) break;
+      await sleep(delayMs);
+      outcome = await call();
+      retried = true;
+    }
+    return { outcome, retried };
   }
 
   #limitFor(

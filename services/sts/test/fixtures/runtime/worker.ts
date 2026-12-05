@@ -227,7 +227,9 @@ async function readFilled(env: ProbeEnv, deadlineMs: string | null): Promise<Res
     readConfig(env),
     'audit-relay',
     {},
-    deadlineMs === null ? {} : { deadlineMs: Number(deadlineMs) }
+    deadlineMs === null
+      ? { channel: 'worker_rpc' }
+      : { channel: 'worker_rpc', deadlineMs: Number(deadlineMs) }
   );
   return Response.json({
     status: result.status,

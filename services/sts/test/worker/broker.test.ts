@@ -119,6 +119,28 @@ describe('SecretsBroker', () => {
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
   });
 
+  it('logs the channel, elapsed time and one bounded error line when the bundle object call fails', async () => {
+    standInBundleObject(() => {
+      throw Object.assign(new Error('rpc failed\n with internal detail'), { name: 'RpcError' });
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    });
+    expect(errors).toHaveBeenCalledWith('sts: bundle object call failed', {
+      workload: 'o11y',
+      channel: 'worker_rpc',
+      reason: 'RpcError',
+      detail: 'rpc failed with internal detail',
+      elapsedMs: expect.any(Number),
+    });
+  });
+
   it('clears the deadline timer when the bundle object answers in time', async () => {
     standInBundleObject(async () => OK_BUNDLE);
     vi.useFakeTimers();

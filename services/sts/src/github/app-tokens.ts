@@ -1,6 +1,8 @@
 import {
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS, GITHUB_FETCH_TIMEOUT_MS } from '../constants';
@@ -201,10 +203,7 @@ export class GithubAppTokens {
   #isRelayRefusal(response: Response): boolean {
     if (this.#relayAuth === undefined) return false;
     if (response.headers.has(GITHUB_RELAY_ERROR_HEADER)) return true;
-    return (
-      response.status === 401 &&
-      (response.headers.get('www-authenticate')?.includes('resource_metadata=') ?? false)
-    );
+    return response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER) !== GITHUB_RELAY_UPSTREAM_VALUE;
   }
 
   async #request(jwt: string, path: string, init?: { method: 'POST'; body?: unknown }) {
@@ -236,7 +235,7 @@ export class GithubAppTokens {
         timedOut ? 'github request timed out' : 'github request failed'
       );
     }
-    if (response.status === 401 && relayToken !== null) {
+    if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
       this.#relayAuth?.invalidate(relayToken);
     }
     return response;
@@ -535,10 +534,10 @@ export class GithubAppTokens {
         redirect: 'manual',
         signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       });
-      if (response.status === 401 && relayToken !== null) {
+      if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
         this.#relayAuth?.invalidate(relayToken);
       }
-      const revoked = response.status === 204;
+      const revoked = !this.#isRelayRefusal(response) && response.status === 204;
       await response.body?.cancel();
       return revoked;
     } catch {

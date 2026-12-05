@@ -1,4 +1,8 @@
-import { GITHUB_RELAY_ERROR_HEADER } from '@kilocode/sts-contracts';
+import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   GithubAppTokens,
@@ -150,15 +154,21 @@ describe('installation lookup and mint 403 classification', () => {
 describe('relay routing and auth handling', () => {
   it('sends Kilo-Relay-Authorization to the relay base URL for installation, mint and revoke', async () => {
     const now = Date.now();
+    const upstreamHeaders = { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE };
     const { tokens, seen } = client(
       (url, init) => {
-        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        if (init?.method === 'DELETE') {
+          return new Response(null, { status: 204, headers: upstreamHeaders });
+        }
         if (url.endsWith('/orgs/Kilo-Org/installation')) {
-          return Response.json({
-            id: 109297838,
-            app_slug: 'kilo-maintainer',
-            account: { login: 'Kilo-Org' },
-          });
+          return Response.json(
+            {
+              id: 109297838,
+              app_slug: 'kilo-maintainer',
+              account: { login: 'Kilo-Org' },
+            },
+            { headers: upstreamHeaders }
+          );
         }
         return Response.json(
           {
@@ -168,7 +178,7 @@ describe('relay routing and auth handling', () => {
             repositories: [{ full_name: 'Kilo-Org/kilocode' }],
             repository_selection: 'selected',
           },
-          { status: 201 }
+          { status: 201, headers: upstreamHeaders }
         );
       },
       {
@@ -242,6 +252,56 @@ describe('relay routing and auth handling', () => {
       cause: 'relay_refused',
     });
     expect(invalidated).toEqual(['stale-sts-jwt']);
+  });
+
+  it('treats an old relay 403 {"error":"not_allowed"} without upstream provenance header as unavailable relay_refused', async () => {
+    const { tokens } = client(() => Response.json({ error: 'not_allowed' }, { status: 403 }), {
+      baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+      relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+    });
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 403,
+      cause: 'relay_refused',
+    });
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        Date.now()
+      )
+    ).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 403,
+      cause: 'relay_refused',
+    });
+  });
+
+  it('classifies a relayed 403 with GitHub upstream provenance header as a GitHub refusal', async () => {
+    const { tokens } = client(
+      () =>
+        Response.json(
+          { message: 'The Kilo-Org organization has an IP allow list enabled.' },
+          {
+            status: 403,
+            headers: { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE },
+          }
+        ),
+      {
+        baseUrl: 'https://github-relay.kiloapps.io/sts-github-app',
+        relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+      }
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'not_configured',
+      problem: 'ip_allow_list',
+      httpStatus: 403,
+      cause: 'ip_allow_list',
+    });
   });
 
   it('returns unavailable relay_refused without calling fetch when no relay token can be minted', async () => {

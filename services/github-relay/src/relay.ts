@@ -145,6 +145,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
   const maxInFlight = deps.maxInFlight ?? MAX_IN_FLIGHT;
   const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
   const stagingSts = deps.verifiers.find(sts => sts.environment === 'staging');
+  const productionSts = deps.verifiers.find(sts => sts.environment === 'production');
   const mint = {
     name: 'mint' as const,
     post: deps.migrationProxyMintPost,
@@ -266,15 +267,13 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
 
     const stsMatch = matchStsGithubAppTarget(request.target);
     if (stsMatch.matched) {
-      if (!stsMatch.allowed) {
+      if (!stsMatch.allowed || productionSts === undefined) {
         return finish(stsRefusal(403, 'not_allowed', 'path_not_allowed'), 'path_not_allowed');
       }
       const { route } = stsMatch;
       line.route = route.name;
       const authorization = request.headers.get(RELAY_AUTHORIZATION_HEADER);
-      const issuer = bearerIssuer(authorization);
-      const sts = deps.verifiers.find(entry => entry.issuer === issuer) ?? deps.verifiers[0];
-      const verified = await sts.verifier.verify(
+      const verified = await productionSts.verifier.verify(
         authorization,
         { issuer: 'sts', scope: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope },
         { waitUntil }
@@ -298,7 +297,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         );
       }
       line.caller = verified.caller.workload;
-      line.environment = sts.environment;
+      line.environment = productionSts.environment;
       if (request.method !== route.method) {
         return finish(
           stsRefusal(405, 'method_not_allowed', 'method_not_allowed', { allow: route.method }),

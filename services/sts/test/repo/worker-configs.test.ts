@@ -158,14 +158,12 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
-  it('routes production and staging STS GitHub App calls through the GitHub relay', () => {
+  it('routes production STS GitHub App calls through the GitHub relay and keeps staging/local direct', () => {
     const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
     expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
       'https://github-relay.kiloapps.io/sts-github-app'
     );
-    expect(sts?.config.env?.staging?.vars?.GITHUB_APP_RELAY_URL).toBe(
-      'https://github-relay.kiloapps.io/sts-github-app'
-    );
+    expect(sts?.config.env?.staging?.vars?.GITHUB_APP_RELAY_URL).toBe('');
     expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
   });
 

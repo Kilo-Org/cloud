@@ -126,7 +126,7 @@
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
         "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy-staging.kiloapps.io",
-        "GITHUB_APP_RELAY_URL": "https://github-relay.kiloapps.io/sts-github-app",
+        "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "LEASE_REPLICA_SWEEP_BINDINGS": "",
       },

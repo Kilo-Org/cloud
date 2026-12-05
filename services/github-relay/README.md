@@ -120,13 +120,14 @@ Kilo Maintainer GitHub App (`client_id: Iv23liaoCOSZgYYc58tR`, installation `109
 | `POST` | `/sts-github-app/app/installations/109297838/access_tokens` | `POST /app/installations/109297838/access_tokens` | `sts-access-tokens` |
 | `DELETE` | `/sts-github-app/installation/token` | `DELETE /installation/token` | `sts-revoke` |
 
-- **Authentication:** `Kilo-Relay-Authorization: Bearer <STS token>` signed by STS's own
-  `TokenSignerDO` (`workload: sts`, `audience: github-relay`,
+- **Authentication:** `Kilo-Relay-Authorization: Bearer <STS token>` signed by production STS's
+  own `TokenSignerDO` (`workload: sts`, `audience: github-relay`,
   `scope: github-relay:sts.github-app-mint`). No external STS policy grants this scope. The relay
-  verifies it against the staging or production STS JWKS matching its `iss` (controlled by
-  `RELAY_STS_ENVIRONMENTS`), and refuses any other workload or scope before reading a body or
-  calling GitHub. Relay-originated refusals carry `x-kilo-relay-error` so STS never confuses a
-  relay error with a GitHub App error.
+  pins `/sts-github-app/*` to the **production** STS verifier alone: staging-signed tokens are
+  refused on all three routes, and if no production verifier is configured the relay fails closed
+  with `403 not_allowed` (`x-kilo-relay-error: path_not_allowed`). Relay-originated refusals carry
+  `x-kilo-relay-error`, while every response forwarded from GitHub carries
+  `x-kilo-relay-upstream: github`.
 - **Request validation:** `GET` and `POST` require an RS256 App JWT in `Authorization` naming
   `iss: Iv23liaoCOSZgYYc58tR` (within GitHub's 10-minute lifetime); `DELETE` requires a `Bearer` or
   `token` installation credential. `GET` and `DELETE` refuse any body; `POST` caps the body at
@@ -138,9 +139,10 @@ Kilo Maintainer GitHub App (`client_id: Iv23liaoCOSZgYYc58tR`, installation `109
   `repository_selection === "selected"`, exact case-insensitive repository match under `Kilo-Org/`,
   exact permission match (plus implicit `metadata: read`), and expiry within one hour; if a 201
   answer fails validation, the relay revokes the token best-effort and returns 502. GitHub 401,
-  403, 404, 422, and 429 errors pass through with at most GitHub's short string `message` and
-  numeric `Retry-After` so STS can classify causes such as `ip_allow_list`. Redirects are never
-  followed. No token, JWT, repository list, permission map, or body is logged.
+  403, 404, 422, and 429 errors pass through with `x-kilo-relay-upstream: github`, at most GitHub's
+  short string `message`, and numeric `Retry-After` so STS can classify causes such as
+  `ip_allow_list`. Redirects are never followed. No token, JWT, repository list, permission map, or
+  body is logged.
 
 ## Logs
 
@@ -289,9 +291,16 @@ STS grant until its own production rollout is approved.
 
 ### Deploy order for STS GitHub App minting via relay
 
-Deploy `github-relay` **before** deploying `services/sts` (if STS sets `GITHUB_APP_RELAY_URL`
-first, the old relay rejects `/sts-github-app/*` with `403 not_allowed` and refuses production STS
-tokens).
+Preferred order: **redeploy the `github-relay` VM first, then deploy `services/sts`**.
+
+**Merge timing note:** merging to `main` deploys `services/sts` automatically via
+`.github/workflows/deploy-production.yml` / `.github/workflows/deploy-workers.yml`, whereas the
+`github-relay` VM is updated manually by the commands below. Redeploy the VM immediately right
+after merge (or beforehand from the approved commit). During any gap where production STS runs
+against the older relay binary (or if the VM rolls back to `server.mjs.previous`), the old relay's
+`403 {"error":"not_allowed"}` lacks `x-kilo-relay-upstream: github`, so STS fails closed to a
+retryable HTTP `503` (`relay_refused`, logged without `mint_failed` / `denied` audit pollution)
+until the VM restarts.
 
 1. **Redeploy the `github-relay` VM** (from repository root on an authorized workstation):
 
@@ -332,7 +341,10 @@ tokens).
 
    Confirm the startup log line shows `"environments":["staging","production"]`.
 
-2. **Deploy STS (`services/sts`)** via the normal `main` production deploy (`.github/workflows/deploy-workers.yml`) so `sts` and `sts-staging` pick up `GITHUB_APP_RELAY_URL=https://github-relay.kiloapps.io/sts-github-app`.
+2. **Confirm `services/sts` production deploy** (runs automatically on merge to `main` via
+   `.github/workflows/deploy-production.yml` / `.github/workflows/deploy-workers.yml`) so `sts`
+   picks up `GITHUB_APP_RELAY_URL=https://github-relay.kiloapps.io/sts-github-app` (staging stays
+   empty `""`).
 
 3. **Probe end-to-end:** after the kilocode caller switch returns, run:
 

@@ -1,6 +1,8 @@
 import {
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppPermissionMapSchema,
   STS_GITHUB_APP_RELAY,
   type GithubAppPermissionLevel,
@@ -404,7 +406,10 @@ function relayErrorResponse(
  * Never sets `GITHUB_RELAY_ERROR_HEADER` (which identifies relay-originated refusals).
  */
 async function forwardGithubError(upstream: Response, signal: AbortSignal): Promise<Response> {
-  const headers: Record<string, string> = { 'cache-control': 'no-store' };
+  const headers: Record<string, string> = {
+    'cache-control': 'no-store',
+    [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE,
+  };
   const retryAfter = upstream.headers.get('retry-after');
   if (retryAfter !== null && RETRY_AFTER_SECONDS.test(retryAfter)) {
     headers['retry-after'] = retryAfter;
@@ -489,7 +494,10 @@ export async function forwardStsGithubAppRequest(options: {
       return {
         response: new Response(null, {
           status: upstream.status,
-          headers: { 'cache-control': 'no-store' },
+          headers: {
+            'cache-control': 'no-store',
+            [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE,
+          },
         }),
         reason: null,
       };
@@ -526,7 +534,10 @@ export async function forwardStsGithubAppRequest(options: {
     return {
       response: Response.json(validated, {
         status: 200,
-        headers: { 'cache-control': 'no-store' },
+        headers: {
+          'cache-control': 'no-store',
+          [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE,
+        },
       }),
       reason: null,
     };
@@ -561,7 +572,10 @@ export async function forwardStsGithubAppRequest(options: {
   return {
     response: Response.json(validated.reply, {
       status: 201,
-      headers: { 'cache-control': 'no-store' },
+      headers: {
+        'cache-control': 'no-store',
+        [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE,
+      },
     }),
     reason: null,
   };

@@ -1,9 +1,12 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppTokenResultSchema,
   STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
   STS_INTERNAL_WORKLOAD,
+  githubAppTokenResultHttpStatus,
   type GithubAppTokenResult,
 } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, decodeJwt, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
@@ -162,6 +165,8 @@ type Faults = {
   dropPermission: string | null;
   omitKey: boolean;
   deleteStatus: number;
+  omitRelayUpstreamHeader: boolean;
+  rawInstallationBody: unknown;
 };
 
 type FakeGithub = {
@@ -196,6 +201,8 @@ function installFakes(
     dropPermission: null,
     omitKey: false,
     deleteStatus: 204,
+    omitRelayUpstreamHeader: false,
+    rawInstallationBody: null,
   };
   const issuer = providerFetch([github]).fetch;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -251,20 +258,35 @@ function installFakes(
       body,
     });
 
+    const relayUpstreamHeaders: Record<string, string> =
+      isGithubRelay && !faults.omitRelayUpstreamHeader
+        ? { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE }
+        : {};
+
     if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
       if (faults.installationStatus !== 200) {
+        const responseHeaders = {
+          ...relayUpstreamHeaders,
+          ...faults.installationHeaders,
+        };
+        if (faults.rawInstallationBody !== null) {
+          return Response.json(faults.rawInstallationBody, {
+            status: faults.installationStatus,
+            headers: responseHeaders,
+          });
+        }
         return faults.installationMessage !== null
           ? Response.json(
               { message: faults.installationMessage },
-              { status: faults.installationStatus, headers: faults.installationHeaders }
+              { status: faults.installationStatus, headers: responseHeaders }
             )
           : new Response('refused', {
               status: faults.installationStatus,
-              headers: faults.installationHeaders,
+              headers: responseHeaders,
             });
       }
       if (authorization === null || publicKey === null) {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
         await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
@@ -272,19 +294,21 @@ function installFakes(
           algorithms: ['RS256'],
         });
       } catch {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       return Response.json(
         faults.installationBody ?? {
           id: INSTALLATION_ID,
           app_slug: 'kilo-maintainer',
           account: { login: 'Kilo-Org' },
-        }
+        },
+        { headers: relayUpstreamHeaders }
       );
     }
     if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
       if (faults.createStatus !== 200) {
         const responseHeaders = {
+          ...relayUpstreamHeaders,
           ...(faults.createStatus === 429 ? { 'retry-after': '90' } : {}),
           ...faults.createHeaders,
         };
@@ -299,7 +323,7 @@ function installFakes(
             });
       }
       if (authorization === null || publicKey === null) {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
         await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
@@ -307,7 +331,7 @@ function installFakes(
           algorithms: ['RS256'],
         });
       } catch {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       const request = body as {
         repositories: string[];
@@ -315,7 +339,10 @@ function installFakes(
       };
       // As GitHub: the body names bare repository names; an owner prefix is not accessible.
       if (request.repositories.some(name => name.includes('/'))) {
-        return new Response('not accessible to the installation', { status: 422 });
+        return new Response('not accessible to the installation', {
+          status: 422,
+          headers: relayUpstreamHeaders,
+        });
       }
       serial += 1;
       const permissions: Record<string, string> = { ...request.permissions };
@@ -334,10 +361,10 @@ function installFakes(
         repository_selection: 'selected',
       };
       faults.editAnswer?.(answer);
-      return Response.json(answer);
+      return Response.json(answer, { headers: relayUpstreamHeaders });
     }
     if (path === '/installation/token' && method === 'DELETE') {
-      return new Response(null, { status: faults.deleteStatus });
+      return new Response(null, { status: faults.deleteStatus, headers: relayUpstreamHeaders });
     }
     return new Response('not found', { status: 404 });
   };
@@ -783,6 +810,50 @@ describe('mint', () => {
     // Calls 0..4 reused the cached relay token; call 5 minted a fresh one after the relay 401.
     expect(new Set(verifiedTokens.slice(0, 5)).size).toBe(1);
     expect(verifiedTokens[5]).not.toBe(verifiedTokens[0]);
+  });
+
+  it('fails closed to retryable 503 with zero mint_failed or denied audit rows when an old relay returns 403 not_allowed without provenance header', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 403;
+    installed.faults.rawInstallationBody = { error: 'not_allowed' };
+    installed.faults.omitRelayUpstreamHeader = true;
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-relay.sts-test.invalid/sts-github-app',
+    };
+    const error = vi.spyOn(console, 'error');
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) =>
+        await new GithubAppTokenDO(state, relayEnv).mint({
+          environment: config.environment,
+          caller: {
+            workload: 'ci-app-token',
+            identity: 'github',
+            channel: 'http',
+            run: { jobWorkflowRef: WORKFLOW, runId: '9100' },
+          },
+          grant,
+          repositories: ['Kilo-Org/widgets'],
+          permissions: { contents: 'read' },
+          requestedAt: Date.now(),
+        })
+    );
+    expect(result).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    if (result.status !== 'unavailable')
+      throw new Error(`expected unavailable, got ${result.status}`);
+    expect(githubAppTokenResultHttpStatus(result)).toBe(503);
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"relay_refused"');
+    expect(await objectEvents()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
   });
 
   it.each([

@@ -19,6 +19,14 @@ export const STS_INTERNAL_WORKLOAD = 'sts';
 export const GITHUB_RELAY_ERROR_HEADER = 'x-kilo-relay-error';
 
 /**
+ * Response header stamped by `services/github-relay` on responses forwarded from GitHub on
+ * `/sts-github-app/*`. Any relayed response without this header (such as an older relay build's
+ * 403 `not_allowed` or a proxy error) fails closed to retryable 503 `relay_refused`.
+ */
+export const GITHUB_RELAY_UPSTREAM_HEADER = 'x-kilo-relay-upstream';
+export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
+
+/**
  * Pinned Kilo Maintainer App identity and relay path prefix used when STS calls GitHub through
  * `services/github-relay`.
  */

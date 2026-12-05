@@ -1,5 +1,7 @@
 import {
   GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
   MIGRATION_PROXY_GITHUB_MINT_PROOF,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
@@ -980,8 +982,87 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   });
 
   it.each([
+    ['GET installation', 'GET', STS_INSTALL_PATH, { authorization: stsAppAssertion() }, {}],
+    [
+      'POST access_tokens',
+      'POST',
+      STS_MINT_PATH,
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+    ],
+    [
+      'DELETE revoke',
+      'DELETE',
+      STS_REVOKE_PATH,
+      { authorization: `token ${INSTALLATION_TOKEN}` },
+      {},
+    ],
+  ])(
+    'refuses a staging-signed STS token on %s even when staging verifier is configured',
+    async (_label, method, target, extraHeaders, overrides) => {
+      const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+        now: () => STS_NOW,
+        verifiers: [verifierOf(staging), verifierOf(production)],
+      });
+      const response = await relay(
+        request(
+          target,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(staging)}`,
+            ...extraHeaders,
+          },
+          { method, ...overrides }
+        )
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).not.toBeNull();
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['GET installation', 'GET', STS_INSTALL_PATH, { authorization: stsAppAssertion() }, {}],
+    [
+      'POST access_tokens',
+      'POST',
+      STS_MINT_PATH,
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+    ],
+    [
+      'DELETE revoke',
+      'DELETE',
+      STS_REVOKE_PATH,
+      { authorization: `token ${INSTALLATION_TOKEN}` },
+      {},
+    ],
+  ])(
+    'fails closed with 403 path_not_allowed on %s when no production verifier is configured',
+    async (_label, method, target, extraHeaders, overrides) => {
+      const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+        now: () => STS_NOW,
+        verifiers: [verifierOf(staging)],
+      });
+      const response = await relay(
+        request(
+          target,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            ...extraHeaders,
+          },
+          { method, ...overrides }
+        )
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('path_not_allowed');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it.each([
     ['missing STS token', async () => null, 401],
-    ['production token on staging-only relay', async () => await stsMintToken(production), 401],
     ['wrong audience', async () => await stsMintToken(production, { aud: 'web' }), 403],
     [
       'migration-proxy read scope',
@@ -1011,13 +1092,10 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         await stsMintToken(production, { sub: 'service:web', client_id: 'web', req: 'web' }),
       403,
     ],
-  ])('refuses %s without contacting GitHub', async (label, makeToken, expectedStatus) => {
+  ])('refuses %s without contacting GitHub', async (_label, makeToken, expectedStatus) => {
     const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
       now: () => STS_NOW,
-      verifiers:
-        label === 'production token on staging-only relay'
-          ? [verifierOf(staging)]
-          : [verifierOf(production), verifierOf(staging)],
+      verifiers: [verifierOf(production), verifierOf(staging)],
     });
     const token = await makeToken();
     const headers: Record<string, string> = { authorization: stsAppAssertion() };
@@ -1025,6 +1103,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     const response = await relay(request(STS_INSTALL_PATH, headers));
     expect(response.status).toBe(expectedStatus);
     expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).not.toBeNull();
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
     expect(upstream).toEqual([]);
   });
 
@@ -1186,6 +1265,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     expect(response.status).toBe(502);
     expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
     expect(upstream.map(call => `${call.init.method} ${call.url}`)).toEqual([
       `POST https://api.github.com/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`,
       'DELETE https://api.github.com/installation/token',
@@ -1214,6 +1294,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     expect(response.status).toBe(403);
     expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBeNull();
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBe(GITHUB_RELAY_UPSTREAM_VALUE);
     expect(await response.json()).toEqual({
       message: 'The Kilo-Org organization has an IP allow list enabled.',
     });

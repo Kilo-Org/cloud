@@ -278,7 +278,7 @@ const EXPECTED: Expected[] = [
         target: 'uts',
         ttlSeconds: 900,
         maxPerRun: 2,
-        maxPerHour: 6,
+        maxPerHour: 60,
       },
     ],
     carveOut: false,

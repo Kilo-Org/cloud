@@ -534,3 +534,9 @@ export const DB_MIGRATION_LEASE_DROPS_PER_ALARM = 5;
 
 /** How long ended DB migration lease rows stay in DO SQLite for revoke idempotency and limits. */
 export const DB_MIGRATION_LEASE_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Failed DB migration lease attempts allowed per GitHub run attempt within an hour. */
+export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN = 5;
+
+/** Failed DB migration lease attempts allowed per workload within an hour. */
+export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR = 30;

@@ -1952,6 +1952,8 @@ jobs:
         run: pnpm --filter cloudflare-uts test:postgres
 
       - name: Exercise the UTS migration gate over local TLS
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           sudo install -d -m 0755 /usr/local/libexec/kilo
           sudo ln -s "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node

@@ -661,7 +661,7 @@ export const DB_MIGRATION_LEASE_GRANT = 'db-migration-lease';
 
 /** Ceilings on CI database migration lease grants. */
 export const DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING = 4;
-export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 12;
+export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
 
 /**
  * Q71 carve-out for CI database migration leases (decided by Igor 2026-12-05):
@@ -706,7 +706,7 @@ export const DbMigrationLeaseGrantSchema = z.strictObject({
     .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
     .default(DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS),
   maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
-  maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(6),
+  maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(60),
 });
 
 export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;

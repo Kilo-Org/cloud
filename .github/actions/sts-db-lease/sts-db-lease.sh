@@ -134,14 +134,27 @@ refusal_detail() {
   ' "$tmp/response.json" 2>/dev/null || true
 }
 
-retry_wait_from_response() {
-  local retry_after
-  retry_after=$(jq -s -r '
+refusal_reason() {
+  jq -s -r '
+    if length == 1 and (.[0] | type == "object" and (.reason | type) == "string" and (.reason | test("^[a-z_]{1,64}$")))
+    then .[0].reason
+    else empty
+    end
+  ' "$tmp/response.json" 2>/dev/null || true
+}
+
+raw_retry_after_from_response() {
+  jq -s -r '
     if length == 1 and (.[0] | type == "object" and (.retryAfterSeconds | type) == "number")
     then .[0].retryAfterSeconds | floor
     else empty
     end
-  ' "$tmp/response.json" 2>/dev/null || true)
+  ' "$tmp/response.json" 2>/dev/null || true
+}
+
+retry_wait_from_response() {
+  local retry_after
+  retry_after=$(raw_retry_after_from_response)
   if [[ $retry_after =~ ^[0-9]+$ ]] && ((retry_after >= 1)); then
     if ((retry_after > MAX_RETRY_WAIT_SECONDS)); then
       echo "$MAX_RETRY_WAIT_SECONDS"
@@ -201,7 +214,16 @@ while :; do
       fi
     elif [[ $status == 200 ]]; then
       break
-    elif [[ $status == 503 || $status == 429 || $status =~ ^5[0-9][0-9]$ ]]; then
+    elif [[ $status == 429 ]]; then
+      detail=$(refusal_detail)
+      reason=$(refusal_reason)
+      raw_retry_after=$(raw_retry_after_from_response)
+      if [[ $mode == issue ]] && { [[ $reason == run_limit || $reason == failure_limit ]] || { [[ $reason == rate_limited && $raw_retry_after =~ ^[0-9]+$ ]] && ((raw_retry_after > MAX_RETRY_WAIT_SECONDS)); }; }; then
+        fail "STS refused DB migration lease with HTTP 429${detail:+ ($detail)}${raw_retry_after:+ (retryAfterSeconds=$raw_retry_after)}"
+      fi
+      problem="STS returned HTTP 429${detail:+ ($detail)}${raw_retry_after:+ (retryAfterSeconds=$raw_retry_after)}"
+      wait_seconds=$(retry_wait_from_response)
+    elif [[ $status == 503 || $status =~ ^5[0-9][0-9]$ ]]; then
       detail=$(refusal_detail)
       problem="STS returned HTTP $status${detail:+ ($detail)}"
       wait_seconds=$(retry_wait_from_response)

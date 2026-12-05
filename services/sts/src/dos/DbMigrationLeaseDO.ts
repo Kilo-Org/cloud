@@ -27,6 +27,8 @@ import {
   DB_MIGRATION_LEASE_DROP_RETRY_CAP_MS,
   DB_MIGRATION_LEASE_DROP_RETRY_MS,
   DB_MIGRATION_LEASE_ISSUE_BUDGET_MS,
+  DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR,
+  DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
   DB_MIGRATION_LEASE_ROW_RETENTION_MS,
   MINTING_CREDENTIAL_CACHE_MS,
@@ -385,6 +387,17 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         status: resolved.status,
         detail: resolved.detail,
       });
+      if (resolved.status === 'unavailable') {
+        await this.#auditIssueFailed(
+          caller,
+          grant.target,
+          leaseId,
+          roleName,
+          'unavailable',
+          resolved.detail,
+          'ConnectionResolveError'
+        );
+      }
       this.#failWithoutRole(slot, deadline);
       return resolved.status === 'not_configured'
         ? { status: 'refused', reason: 'not_configured' }
@@ -413,6 +426,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         leaseId,
         roleName,
         status: created.status,
+        errorClass: created.errorClass,
+        sqlState: created.sqlState,
+        errno: created.errno,
         detail: created.detail,
       });
       await this.#auditIssueFailed(
@@ -421,7 +437,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         leaseId,
         roleName,
         created.status,
-        created.detail
+        created.detail,
+        created.errorClass,
+        created.sqlState,
+        created.errno
       );
       if (created.status === 'unavailable') {
         // An unreachable/timed-out create may have committed on the server; schedule a defensive drop.
@@ -689,12 +708,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       };
     }
 
-    const attempt = caller.run.runAttempt ?? null;
-    const inRun = recent.filter(
+    const counted = recent.filter(
       row =>
         row.createdAt > hourAgo &&
-        row.runId === caller.run.runId &&
-        (row.runAttempt ?? null) === attempt
+        (row.state === 'active' ||
+          row.state === 'dropped' ||
+          row.state === 'unconfirmed' ||
+          (row.state === 'pending' && row.expiresAt > now))
+    );
+
+    const attempt = caller.run.runAttempt ?? null;
+    const inRun = counted.filter(
+      row => row.runId === caller.run.runId && (row.runAttempt ?? null) === attempt
     );
     if (inRun.length >= grant.maxPerRun) {
       const oldest = Math.min(...inRun.map(row => row.createdAt));
@@ -705,9 +730,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       };
     }
 
-    const inHour = recent.filter(row => row.createdAt > hourAgo);
-    if (inHour.length >= grant.maxPerHour) {
-      const oldest = Math.min(...inHour.map(row => row.createdAt));
+    if (counted.length >= grant.maxPerHour) {
+      const oldest = Math.min(...counted.map(row => row.createdAt));
       return {
         status: 'limited',
         reason: 'rate_limited',
@@ -715,6 +739,30 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       };
     }
 
+    const failed = recent.filter(
+      row =>
+        row.createdAt > hourAgo &&
+        (row.state === 'failed' || (row.state === 'pending' && row.expiresAt <= now))
+    );
+    const failedInRun = failed.filter(
+      row => row.runId === caller.run.runId && (row.runAttempt ?? null) === attempt
+    );
+    if (failedInRun.length >= DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN) {
+      const oldest = Math.min(...failedInRun.map(row => row.createdAt));
+      return {
+        status: 'limited',
+        reason: 'failure_limit',
+        retryAfterSeconds: retryAfterSeconds(oldest + HOUR_MS - now),
+      };
+    }
+    if (failed.length >= DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR) {
+      const oldest = Math.min(...failed.map(row => row.createdAt));
+      return {
+        status: 'limited',
+        reason: 'failure_limit',
+        retryAfterSeconds: retryAfterSeconds(oldest + HOUR_MS - now),
+      };
+    }
     return null;
   }
 
@@ -785,7 +833,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     leaseId: string,
     roleName: string,
     outcome: 'auth_failed' | 'refused' | 'unavailable' | 'late',
-    detail: string
+    detail: string,
+    errorClass?: string,
+    sqlState?: string,
+    errno?: string
   ): Promise<void> {
     try {
       await this.#audit.append(
@@ -798,6 +849,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           roleName,
           outcome,
           detail,
+          ...(errorClass === undefined ? {} : { errorClass }),
+          ...(sqlState === undefined ? {} : { sqlState }),
+          ...(errno === undefined ? {} : { errno }),
         })
       );
     } catch (error) {

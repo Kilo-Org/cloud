@@ -1801,6 +1801,16 @@ Other Workers in this repository reach Supabase Postgres in two ways:
    and `sslMode: "verify-full"`. The `kilo_lease_issuer` password is also archived in Infisical
    `/ci/minting` (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the
    rotation source of truth.
+   - **Do not route leased `kilo_mig_*` logins through a pooler that maintains pooled server
+     backends (such as Supabase's Supavisor session pooler `*.pooler.supabase.com` with
+     `poolerProjectRef`).** When STS revokes a lease (`ALTER ROLE ... NOLOGIN` +
+     `pg_terminate_backend` + `DROP ROLE`), Supavisor detects the terminated idle backend and
+     reconnects to Postgres using the revoked `kilo_mig_*` credentials, logging repeated `28P01`
+     auth failures that trigger Supabase's fail2ban ban against Supavisor's IP (causing subsequent
+     pooled connections to fail with `SQLSTATE 08006`). Point `clientHost` directly at the database
+     host (`db.<project-ref>.supabase.co:5432`) without `poolerProjectRef`. `poolerProjectRef`
+     remains accepted in config only for existing targets while migrating off Supavisor; do not use
+     it for new lease targets.
 2. **`direct` (public-CA Postgres endpoints and local/CI container tests):** STS connects directly
    over `cloudflare:sockets` with `pg.Client`, reading the issuer password from Infisical
    `/ci/minting` as the `minting` identity. Non-loopback hosts require `rejectUnauthorized: true`
@@ -1818,7 +1828,7 @@ dynamic:
     target: app # 'app' | 'uts'
     ttlSeconds: 900 # 300..1800, default 900 (15 min)
     maxPerRun: 2 # 1..4, default 2
-    maxPerHour: 6 # 1..12, default 6
+    maxPerHour: 60 # 1..120, default 60
 ```
 
 Rules the loader enforces (`src/policy/schema.ts`):
@@ -1889,8 +1899,11 @@ Rules the loader enforces (`src/policy/schema.ts`):
 ### Lifecycle, revocation, and audit
 
 - `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces
-  `maxPerRun`, `maxPerHour`, and active lease limits before calling Postgres. It never stores
-  passwords, SCRAM verifiers, or connection URLs.
+  `maxPerRun`, `maxPerHour`, active lease limits, and separate failed-attempt caps (at most 5 failed
+  attempts per run attempt and 30 per workload per hour, refused with `429 failure_limit`) before
+  recording a pending row or calling Infisical or Postgres. Failed issue attempts do not count
+  toward `maxPerRun` or `maxPerHour` — only issued leases (and unexpired in-flight creations) count.
+  It never stores passwords, SCRAM verifiers, or connection URLs.
 - On `POST /v1/ci/db-migration-lease/revoke` (same workload and same GitHub `run_id` required;
   other callers receive `404 not_found` + audited denial) or when the Durable Object alarm fires
   at `expiresAt`:
@@ -1904,8 +1917,10 @@ Rules the loader enforces (`src/policy/schema.ts`):
 - Failed drops retry with exponential backoff (30 s up to 1 h) for 24 hours past expiry before
   marking the lease `unconfirmed` and logging an error.
 - Audit stream `sts:<environment>:db-migration-leases` records `ai.kilo.sts.db_migration_lease.issued`,
-  `ai.kilo.sts.db_migration_lease.issue_failed`, and `ai.kilo.sts.db_migration_lease.dropped`;
-  denials are recorded in `DenialDO` as `ai.kilo.sts.db_migration_lease.denied`.
+  `ai.kilo.sts.db_migration_lease.issue_failed` (emitting only allowlisted `errorClass`, `sqlState`,
+  `errno`, cause class/SQLSTATE/errno, and fixed safe diagnostic phrases — never raw error messages
+  or credentials), and `ai.kilo.sts.db_migration_lease.dropped`; denials are recorded in `DenialDO`
+  as `ai.kilo.sts.db_migration_lease.denied`.
 
 ### Operator runbook: provisioning and cutover
 
@@ -2005,38 +2020,39 @@ on argv.
          | jq -r '.result | {id, name, caching, origin_connection_limit, mtls}'
      }
 
-     # Run once per target with that target's KILO_LEASE_ISSUER_PASSWORD in env:
-     create_hyperdrive sts-db-mig-lease-app-staging "<staging-pooler>" "kilo_lease_issuer.<staging-ref>"
-     create_hyperdrive sts-db-mig-lease-app-prod    "<prod-pooler>"    "kilo_lease_issuer.<prod-ref>"
-     create_hyperdrive sts-db-mig-lease-uts-prod    "aws-0-eu-central-1.pooler.supabase.com" "kilo_lease_issuer.ngggrkxdmuyzmfcuopql"
-     ```
-   - Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
-     `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
-   - Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
-     `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
-     require `sslMode: "verify-full"`):
-     ```json
-     {
-       "app": {
-         "mode": "hyperdrive",
-         "binding": "DB_MIGRATION_LEASE_APP",
-         "clientHost": "<app pooler host>",
-         "clientPort": 5432,
-         "clientDatabase": "postgres",
-         "poolerProjectRef": "<app 20-char ref>",
-         "sslMode": "verify-full"
-       },
-       "uts": {
-         "mode": "hyperdrive",
-         "binding": "DB_MIGRATION_LEASE_UTS",
-         "clientHost": "aws-0-eu-central-1.pooler.supabase.com",
-         "clientPort": 5432,
-         "clientDatabase": "postgres",
-         "poolerProjectRef": "ngggrkxdmuyzmfcuopql",
-         "sslMode": "verify-full"
-       }
-     }
-     ```
+    # Run once per target with that target's KILO_LEASE_ISSUER_PASSWORD in env (use the direct DB
+    # host for the Hyperdrive origin when reachable, and ALWAYS use the direct DB host for
+    # clientHost below — never route ephemeral kilo_mig_* leases through Supavisor session mode):
+    create_hyperdrive sts-db-mig-lease-app-staging "db.<staging-ref>.supabase.co" "kilo_lease_issuer"
+    create_hyperdrive sts-db-mig-lease-app-prod    "db.<prod-ref>.supabase.co"    "kilo_lease_issuer"
+    create_hyperdrive sts-db-mig-lease-uts-prod    "db.<uts-ref>.supabase.co"     "kilo_lease_issuer"
+    ```
+  - Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
+    `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
+  - Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
+    `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
+    require `sslMode: "verify-full"`; omit `poolerProjectRef` and point `clientHost` directly at
+    the database host, never a Supavisor pooler that keeps pooled backends):
+    ```json
+    {
+      "app": {
+        "mode": "hyperdrive",
+        "binding": "DB_MIGRATION_LEASE_APP",
+        "clientHost": "db.<app-ref>.supabase.co",
+        "clientPort": 5432,
+        "clientDatabase": "postgres",
+        "sslMode": "verify-full"
+      },
+      "uts": {
+        "mode": "hyperdrive",
+        "binding": "DB_MIGRATION_LEASE_UTS",
+        "clientHost": "db.<uts-ref>.supabase.co",
+        "clientPort": 5432,
+        "clientDatabase": "postgres",
+        "sslMode": "verify-full"
+      }
+    }
+    ```
 4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). Keep GitHub
    repository variable `DB_MIGRATION_CREDENTIAL_SOURCE` unset (defaults to `secret`).
 5. **Staging cutover and proof (staging environment ONLY):**

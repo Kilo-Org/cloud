@@ -10,11 +10,12 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET, MINTING_FOLDER } from '../../src/constants';
-import type {
-  CreateLeaseOutcome,
-  DbMigrationIssuerConnection,
-  DbMigrationPostgresClient,
-  DropLeaseOutcome,
+import {
+  classifyDbError,
+  type CreateLeaseOutcome,
+  type DbMigrationIssuerConnection,
+  type DbMigrationPostgresClient,
+  type DropLeaseOutcome,
 } from '../../src/db-migration-leases/postgres';
 import { SCRAM_VERIFIER_PATTERN } from '../../src/db-migration-leases/scram';
 import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
@@ -239,13 +240,13 @@ describe('db-migration-lease policy validation', () => {
     const stagingApp = policyIndex.get('staging', 'ci-db-migrate-app-staging');
     const prodUts = policyIndex.get('production', 'ci-uts-migrate');
     expect(prodApp?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 6 },
+      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
     expect(stagingApp?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 6 },
+      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
     expect(prodUts?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 6 },
+      { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
   });
 
@@ -312,6 +313,63 @@ secrets: [${DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET}]
 `,
       })
     ).toThrow(/minting credential/);
+  });
+
+  it('accepts maxPerHour up to 120 and refuses values above 120', () => {
+    const atCeiling = loadPolicies({
+      'ci-high-hour.yaml': `
+workload: ci-high-hour
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: uts-production-migrations
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${UTS_WF}]
+  events: [push, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: uts
+    maxPerRun: 2
+    maxPerHour: 120
+`,
+    });
+    expect(atCeiling.get('production', 'ci-high-hour')?.dynamic).toEqual([
+      {
+        grant: 'db-migration-lease',
+        target: 'uts',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 120,
+      },
+    ]);
+
+    expect(() =>
+      loadPolicies({
+        'ci-over-hour.yaml': `
+workload: ci-over-hour
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: uts-production-migrations
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${UTS_WF}]
+  events: [push, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: uts
+    maxPerRun: 2
+    maxPerHour: 121
+`,
+      })
+    ).toThrow(/120/);
   });
 });
 
@@ -494,6 +552,247 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(third.status).toBe(429);
     expect(third.body).toMatchObject({ status: 'limited', reason: 'run_limit' });
     expect(Number(third.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('keeps failed DB issues out of issued limits and enforces separate per-run (5) and hourly (30) failure caps', async () => {
+    const claims = makeClaims({ run_id: '777050' });
+    fakePg.createResult = {
+      status: 'unavailable',
+      errorClass: 'DatabaseError',
+      sqlState: '08006',
+      detail: 'DatabaseError SQLSTATE 08006: connection failure',
+    };
+
+    // Four failed DB attempts exceed both maxPerRun (2) and equal maxPerHour (4) in the fixture
+    // policy, yet every attempt returns 503 (never 429) and records its cause in issue_failed.
+    for (let i = 0; i < 4; i += 1) {
+      const failed = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app' },
+        claims
+      );
+      expect(failed.status).toBe(503);
+      expect(failed.body).toMatchObject({ status: 'unavailable' });
+    }
+
+    // Once Postgres recovers, the same run still gets its full maxPerRun (2) issued leases.
+    fakePg.createResult = { status: 'ok' };
+    for (let i = 0; i < 2; i += 1) {
+      const ok = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app' },
+        claims
+      );
+      expect(ok.status).toBe(200);
+      if (ok.body.status === 'ok') {
+        await postJson(
+          STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+          { leaseId: ok.body.leaseId },
+          claims
+        );
+      }
+    }
+
+    // Repeated 429 run_limit refusals on this run do not insert rows or block other runs' hourly budget.
+    for (let i = 0; i < 3; i += 1) {
+      const limited = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app' },
+        claims
+      );
+      expect(limited.status).toBe(429);
+      expect(limited.body).toMatchObject({ status: 'limited', reason: 'run_limit' });
+    }
+
+    // Two more distinct runs fill the remaining 2 of the fixture's maxPerHour (4), then a 5th issued
+    // lease hits rate_limited.
+    for (const runId of ['777051', '777052']) {
+      const runClaims = makeClaims({ run_id: runId });
+      const ok = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app' },
+        runClaims
+      );
+      expect(ok.status).toBe(200);
+      if (ok.body.status === 'ok') {
+        await postJson(
+          STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+          { leaseId: ok.body.leaseId },
+          runClaims
+        );
+      }
+    }
+
+    const rateLimited = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      makeClaims({ run_id: '777053' })
+    );
+    expect(rateLimited.status).toBe(429);
+    expect(rateLimited.body).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+
+    const failedEvents = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+          .map(
+            r =>
+              JSON.parse(r.event) as {
+                type: string;
+                data: { outcomeDetail?: string; attributes: Record<string, unknown> };
+              }
+          )
+          .filter(e => e.type === 'ai.kilo.sts.db_migration_lease.issue_failed')
+    );
+    expect(failedEvents).toHaveLength(4);
+    expect(failedEvents[0]?.data.outcomeDetail).toBe('unavailable');
+    expect(failedEvents[0]?.data.attributes).toMatchObject({
+      outcome: 'unavailable',
+      errorClass: 'DatabaseError',
+      sqlState: '08006',
+      detail: 'DatabaseError SQLSTATE 08006: connection failure',
+    });
+  });
+
+  it('enforces 5 failed attempts per run and 30 per workload per hour before any DB work', async () => {
+    fakePg.createResult = {
+      status: 'unavailable',
+      errorClass: 'Error',
+      errno: 'ECONNREFUSED',
+      detail: 'Error ECONNREFUSED',
+    };
+
+    // Six distinct runs each fail 5 times (30 total). A 6th attempt within each run hits
+    // failure_limit (429) without calling Postgres or inserting a row.
+    for (let runIdx = 0; runIdx < 6; runIdx += 1) {
+      const runClaims = makeClaims({ run_id: `77800${runIdx}` });
+      for (let i = 0; i < 5; i += 1) {
+        const res = await postJson<DbMigrationLeaseResult>(
+          STS_DB_MIGRATION_LEASE_HTTP_PATH,
+          { target: 'app' },
+          runClaims
+        );
+        expect(res.status).toBe(503);
+      }
+      const pgCallsBefore = fakePg.created.length;
+      const sixthInRun = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app' },
+        runClaims
+      );
+      expect(sixthInRun.status).toBe(429);
+      expect(sixthInRun.body).toMatchObject({ status: 'limited', reason: 'failure_limit' });
+      expect(Number(sixthInRun.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(fakePg.created).toHaveLength(pgCallsBefore);
+    }
+
+    // A 7th fresh run hits the 30/hour workload failure cap before touching Postgres or SQLite.
+    const pgCallsBeforeHourlyCap = fakePg.created.length;
+    const seventhRun = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      makeClaims({ run_id: '778099' })
+    );
+    expect(seventhRun.status).toBe(429);
+    expect(seventhRun.body).toMatchObject({ status: 'limited', reason: 'failure_limit' });
+    expect(Number(seventhRun.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(fakePg.created).toHaveLength(pgCallsBeforeHourlyCap);
+
+    const storedRows = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ count: number }>('SELECT COUNT(*) AS count FROM db_migration_lease')
+          .one()
+    );
+    expect(storedRows.count).toBe(30);
+  });
+
+  it('classifies DB errors strictly from the allowlist and never emits raw error or cause text', () => {
+    const pgConnErr = Object.assign(new Error('connection failure on internal-host.example'), {
+      name: 'DatabaseError',
+      code: '08006',
+    });
+    expect(classifyDbError(pgConnErr)).toEqual({
+      status: 'unavailable',
+      errorClass: 'DatabaseError',
+      sqlState: '08006',
+      detail: 'DatabaseError SQLSTATE 08006: connection failure',
+    });
+
+    const authErr = Object.assign(
+      new Error('password authentication failed for user "kilo_lease_issuer"'),
+      { name: 'DatabaseError', code: '28P01' }
+    );
+    expect(classifyDbError(authErr)).toEqual({
+      status: 'auth_failed',
+      errorClass: 'DatabaseError',
+      sqlState: '28P01',
+      detail: 'DatabaseError SQLSTATE 28P01: password authentication failed',
+    });
+
+    const innerCause = Object.assign(
+      new Error('raw inner secret-cause-token connect ECONNREFUSED 198.51.100.10:5432'),
+      { name: 'SystemError', code: 'ECONNREFUSED' }
+    );
+    const socketErr = Object.assign(new Error('connect ETIMEDOUT 198.51.100.10:5432'), {
+      code: 'ETIMEDOUT',
+      cause: innerCause,
+    });
+    expect(classifyDbError(socketErr)).toEqual({
+      status: 'unavailable',
+      errorClass: 'Error',
+      errno: 'ETIMEDOUT',
+      detail: 'Error ETIMEDOUT: timeout (cause: SystemError ECONNREFUSED)',
+    });
+
+    // Adversarial credential formats that bypass regex redaction must never leak:
+    // passwords with @ or / in URLs, E'...' escapes, dollar quotes, JSON keys, truncated literals,
+    // raw cause messages, and hostile error.name values.
+    const s1 = `p@ss/w0rd-${crypto.randomUUID().slice(0, 8)}`;
+    const s2 = `esc-${crypto.randomUUID().slice(0, 8)}`;
+    const s3 = `dollar-${crypto.randomUUID().slice(0, 8)}`;
+    const s4 = `json-${crypto.randomUUID().slice(0, 8)}`;
+    const s5 = `trunc-${crypto.randomUUID().slice(0, 8)}`;
+    const s6 = `cause-${crypto.randomUUID().slice(0, 8)}`;
+    const s7 = `name-${crypto.randomUUID().slice(0, 8)}`;
+    const hostileCause = Object.assign(new Error(`Connection terminated with ${s6}`), {
+      name: `Bad Name ${s7}`,
+      code: '08003',
+    });
+    const adversarial = Object.assign(
+      new Error(
+        [
+          'Connection terminated:',
+          `${'postgresql'}://user:${s1}@db.example:5432/postgres`,
+          `PASSWORD E'${s2}\\''`,
+          `PASSWORD $q$${s3}$q$`,
+          `{"password":"${s4}"}`,
+          `PASSWORD '${s5}`,
+        ].join(' ')
+      ),
+      { name: `Hostile Error ${s7}`, cause: hostileCause }
+    );
+    const classified = classifyDbError(adversarial);
+    expect(classified).toEqual({
+      status: 'unavailable',
+      errorClass: 'Error',
+      detail: 'Error: Connection terminated (cause: Error SQLSTATE 08003)',
+    });
+    for (const secret of [s1, s2, s3, s4, s5, s6, s7, 'db.example', 'postgresql']) {
+      expect(classified.detail).not.toContain(secret);
+      expect(classified.errorClass).not.toContain(secret);
+    }
+
+    // Arbitrary unrecognized error message emits only class (no raw message text at all).
+    const unknownMsg = new Error('unrecognized diagnostic payload with arbitrary user data');
+    expect(classifyDbError(unknownMsg)).toEqual({
+      status: 'unavailable',
+      errorClass: 'Error',
+      detail: 'Error',
+    });
   });
 
   it('drops expired leases automatically when the DO alarm runs and retries transient drop failures', async () => {

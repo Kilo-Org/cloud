@@ -1239,17 +1239,19 @@ an account it chose.
 
 A code exchange the provider refused (`token_400`, `token_403`, an OAuth error code) answers 400
 with the `provider_refused` page: the code expired or was reused, or the provider refused the
-user's authorization, so the user starts again. A provider that did not answer, or answered 5xx,
-answers 503 with `Retry-After`; an answer that fails its checks (an ID token that does not verify,
-a body without its fields, a redirect) answers 502. Each failure logs
-`uts.signin.provider_failed` with the provider, kind and reason. A provider's 429 is retryable
-(503); a client-authentication error (`invalid_client`, `unauthorized_client`) is a refusal (502),
-not the user's denial. The lazy import's own failures (`src/signin/lazy-import.ts`: no origin or
-binding, no STS token, a non-2xx answer, a timeout or a failed request, a body that is not a
-resolve answer, a resolve that answered `retry`) log `uts.signin.lazy_import_failed` with the
-step, the status or a fixed error category (`timeout`, `network`, `invalid_json`,
-`invalid_schema`) and the elapsed time, and never the token, the sign-in input or an error's own
-message.
+user's authorization, so the user starts again. A provider that did not answer, answered 5xx, or
+asked for a slower retry (429, or a 403 whose `x-ratelimit-remaining` is `0`) answers 503 with
+`Retry-After`: the answer's own delay (clamped to 1..300 seconds), else the time to its
+`x-ratelimit-reset`, else two seconds. An answer that fails its checks (an ID token that does not
+verify, a body without its fields, a redirect), a 401, and a client-authentication error
+(`invalid_client`, `unauthorized_client`, `incorrect_client_credentials`) answer 502: our
+configuration or a broken upstream, not the user's sign-in. Each failure logs
+`uts.signin.provider_failed` with the provider, kind and reason. The lazy import's own failures
+(`src/signin/lazy-import.ts`: no origin or binding, no STS token, a non-2xx answer, a timeout or
+a failed request, a body that is not a resolve answer, a resolve that answered `retry`) log
+`uts.signin.lazy_import_failed` with the step, the status or a fixed error category (`timeout`,
+`network`, `invalid_json`, `invalid_schema`) and the elapsed time, and never the token, the
+sign-in input or an error's own message.
 
 **Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
 each request), so no sign-in route asks for a reusable secret in one: the email link's token

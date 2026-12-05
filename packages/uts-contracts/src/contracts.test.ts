@@ -147,14 +147,9 @@ describe('the development web loopback redirect', () => {
 });
 
 describe('BFF attribution resource scopes', () => {
-  it('offers attribution only with receiver readiness and a registered origin', () => {
-    expect(bffAttributionResourceScopes({}, true)).toEqual([]);
-    expect(
-      bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, false)
-    ).toEqual([]);
-    expect(bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, true)).toEqual(
-      BFF_ATTRIBUTION_RESOURCE_SCOPES
-    );
+  it('offers attribution only with a registered origin', () => {
+    expect(bffAttributionResourceScopes(false)).toEqual([]);
+    expect(bffAttributionResourceScopes(true)).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
   });
 });
 

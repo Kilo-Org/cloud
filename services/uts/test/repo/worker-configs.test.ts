@@ -878,21 +878,12 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('enables the HTTPS feed in each block with its own STS issuer', () => {
+  it('names the HTTPS feed STS issuer of each block', () => {
     const feed = configAt(FEED_CONFIG).config;
-    const varsOf = (vars: Record<string, unknown> | undefined) => ({
-      enabled: vars?.FEED_HTTPS_ENABLED,
-      sts: vars?.STS_URL,
-    });
-    expect(varsOf(feed.vars)).toEqual({ enabled: 'true', sts: STS_ISSUERS.production });
-    expect(varsOf(feed.env?.staging?.vars)).toEqual({
-      enabled: 'true',
-      sts: STS_ISSUERS.staging,
-    });
-    expect(varsOf(feed.env?.local?.vars)).toEqual({
-      enabled: 'true',
-      sts: LOCAL_STS_ISSUER,
-    });
+    const varsOf = (vars: Record<string, unknown> | undefined) => vars?.STS_URL;
+    expect(varsOf(feed.vars)).toBe(STS_ISSUERS.production);
+    expect(varsOf(feed.env?.staging?.vars)).toBe(STS_ISSUERS.staging);
+    expect(varsOf(feed.env?.local?.vars)).toBe(LOCAL_STS_ISSUER);
   });
 
   it('binds the HTTPS rate limiters only to the deployed production feed', () => {
@@ -1012,16 +1003,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('enable the authority gate in production only, for the single-account canary', () => {
-    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() });
-    const varsOf = (block: unknown) => VarsSchema.parse(block).vars ?? {};
-    expect(varsOf(raw).UTS_AUTHORITY_SYNC_MODE).toBe('on');
-    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(raw).env.staging;
-    expect(varsOf(staging).UTS_AUTHORITY_SYNC_MODE).toBeUndefined();
-  });
-
-  it('fail a feed switch that is not exactly true, and an STS issuer of another environment', () => {
+  it('fail an STS issuer of another environment', () => {
     const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => {
         const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
@@ -1032,21 +1014,15 @@ describe('the UTS configs themselves', () => {
           env: { ...env, staging: { ...env.staging, vars: { ...stagingVars, ...staging } } },
         };
       });
-    expect(utsConfigProblems(edited({ FEED_HTTPS_ENABLED: 'yes' }, {}))).toEqual([
-      expect.stringContaining(`${FEED_CONFIG} (top level): FEED_HTTPS_ENABLED`),
-    ]);
     expect(
       utsConfigProblems(
-        edited(
-          { FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.staging },
-          { FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.staging }
-        )
+        edited({ STS_URL: STS_ISSUERS.staging }, { STS_URL: STS_ISSUERS.staging })
       )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (top level): STS_URL`)]);
     expect(
       utsConfigProblems(
         edited(
-          { FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.production },
+          { STS_URL: STS_ISSUERS.production },
           { STS_URL: 'http://localhost:8825' }
         )
       )
@@ -1142,29 +1118,6 @@ describe('the UTS configs themselves', () => {
     });
     expect(vars.SIGNIN_ANACONDA_CLIENT_ID).not.toBe('8272288e-e862-4a1d-b31f-f06974b24c3f');
     expect(read.gitlab).toEqual({ status: 'unattested' });
-  });
-
-  it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {
-    const mint = configAt(MINT_CONFIG).config;
-    expect(mint.vars?.HOME_WIDGET_GRANT_ENABLED).toBeUndefined();
-    expect(mint.env?.staging?.vars?.HOME_WIDGET_GRANT_ENABLED).toBeUndefined();
-    const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
-      mintWith(raw => {
-        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
-        const stagingVars = z.record(z.string(), z.unknown()).parse(env.staging?.vars);
-        return {
-          ...raw,
-          vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), ...top },
-          env: { ...env, staging: { ...env.staging, vars: { ...stagingVars, ...staging } } },
-        };
-      });
-    expect(utsConfigProblems(edited({}, { HOME_WIDGET_GRANT_ENABLED: 'true' }))).toEqual([]);
-    expect(utsConfigProblems(edited({}, { HOME_WIDGET_GRANT_ENABLED: 'on' }))).toEqual([
-      expect.stringContaining(`${MINT_CONFIG} (env.staging): HOME_WIDGET_GRANT_ENABLED is "on"`),
-    ]);
-    expect(utsConfigProblems(edited({ HOME_WIDGET_GRANT_ENABLED: 'true' }, {}))).toEqual([
-      expect.stringContaining(`${MINT_CONFIG} (top level): HOME_WIDGET_GRANT_ENABLED stays off`),
-    ]);
   });
 
   it('keep the feed logs at a 5 percent head sample in every block, and fail a larger or missing one', () => {

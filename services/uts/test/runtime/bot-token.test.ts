@@ -258,7 +258,7 @@ it.each([
   expect(await verify(crypto.randomUUID())).toMatchObject({ status: 403, error: 'org_mismatch' });
 });
 
-it('serves CI bot provisioning only at the internal bot route, and hides it while off', async () => {
+it('serves CI bot provisioning only at the internal bot route', async () => {
   const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
   const options = {
     authorizationHandoff: null,
@@ -284,16 +284,12 @@ it('serves CI bot provisioning only at the internal bot route, and hides it whil
       createExecutionContext(),
       options
     );
-  const onEnv = { ...env, UTS_INTERNAL_BOT_ENSURE_MODE: 'on' };
   // The test identity store points at an unreachable database: admission shows as 503, never 403.
   expect(
-    (await provision(onEnv, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
+    (await provision(env, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
   ).toBe(503);
   expect(
-    (await provision(env, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
-  ).toBe(404);
-  expect(
-    (await provision(onEnv, '/internal/ci-bot-account', { bot: 'ci-kilo-bench-eval' })).status
+    (await provision(env, '/internal/ci-bot-account', { bot: 'ci-kilo-bench-eval' })).status
   ).toBe(404);
 });
 

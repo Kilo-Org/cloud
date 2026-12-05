@@ -9,13 +9,6 @@ export function organizationAuthorityHold(
   ctx: WaitUntil,
   config: UtsConfig
 ): InternalDeps['organizationHold'] {
-  if (
-    env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE !== 'on' ||
-    env.UTS_AUTHORITY_SYNC_MODE !== 'on' ||
-    env.UTS_AUTHORITY_HOLD_MODE !== 'on' ||
-    env.UTS_WEB_AUTHORITY_CALLERS !== 'on'
-  )
-    return undefined;
   const binding = identityStoreBinding(env);
   if (binding.kind !== 'ready') return undefined;
   return (request, workload) =>

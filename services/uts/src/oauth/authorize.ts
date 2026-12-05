@@ -248,8 +248,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
-    // The Web sign-in is served only with its cutover (`UTS_BROWSER_SESSIONS=on`): otherwise an
-    // unknown identity could create a UTS-only account Web cannot admit.
+    // The Web sign-in must be served: otherwise an unknown identity could create a UTS-only
+    // account Web cannot admit.
     if (!deps.config.webBrowserSignIn) return webClientUnavailable();
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready') return webClientUnavailable();

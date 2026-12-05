@@ -1226,7 +1226,7 @@ describe('authorization endpoint', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
     });
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
-    // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
+    // The kilo-web authorization is served with the Web sign-in.
     const deps = oauthDeps(grants.access, {
       config: { ...config, webBrowserSignIn: true },
       handoff: inOrg,

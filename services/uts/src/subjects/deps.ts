@@ -49,12 +49,7 @@ function connectSubjectDeps(
     subjects: work =>
       withIdentityStore(connectionString, context, store =>
         work(
-          identityStoreSubjects(
-            store,
-            importContinuity,
-            additionalBulkProviders,
-            env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE === 'on'
-          )
+          identityStoreSubjects(store, importContinuity, additionalBulkProviders, true)
         )
       ),
     publish: feedPublisher(env, config, context),

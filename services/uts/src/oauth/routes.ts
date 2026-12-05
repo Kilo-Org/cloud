@@ -17,8 +17,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
-import { legacyBridgeKeys, webClientKeys } from '../bff/client-auth';
-import { type WebClientDeps, noSsoAuthority, workspaceAdmissionScopes } from '../bff/deps';
+import { webClientKeys } from '../bff/client-auth';
+import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
 import { handleBrowserSessionRequest } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
@@ -29,11 +29,7 @@ import { isolateSignerKeys, newKeyCopyState, shardSignerKeys } from '../exchange
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
-import {
-  type HomeWidgetService,
-  handleHomeWidgetExchange,
-  homeWidgetService,
-} from '../home-widget/exchange';
+import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -133,8 +129,6 @@ export type OAuthDeps = {
   thirdParty: ThirdPartyAccess;
   /** The RFC 8693 broker exchange; null until an STS token verifier is wired. */
   exchange: ExchangeService | null;
-  /** The home-widget exchange's switch (src/home-widget/exchange.ts). */
-  homeWidget: HomeWidgetService;
   /**
    * The secret-reading deps, built on first use in the request, so the refresh, revocation,
    * introspection, ticket and browser-session routes never wait for STS.
@@ -186,7 +180,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
-  const scopes = workspaceAdmissionScopes(options.scopes, env);
+  const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
   const signInStore = signInAccess(binding.connectionString, ctx);
@@ -260,12 +254,6 @@ export function oauthService(
         sign: signer,
         scopes,
         publish,
-        // The authority check stays closed until the identity store holds SSO authority data. The
-        // bridge verifies only under its own key set, so it also needs `KILO_WEB_BRIDGE_JWKS`.
-        bridge:
-          env.LEGACY_BRIDGE_ENABLED === 'true'
-            ? { status: 'on', authority: noSsoAuthority, keys: () => legacyBridgeKeys(env) }
-            : { status: 'off' },
         windows: handleWindows,
         now: Date.now,
       },
@@ -287,24 +275,18 @@ export function oauthService(
               windows: exchangeWindows,
               now: Date.now,
               get work() {
-                if (env.UTS_WORK_SOURCES !== 'on') return undefined;
                 return {
                   store: workSources(binding.connectionString, ctx),
-                  securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
+                  securityEnabled: true,
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
-              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
-                ? {
-                    runtime: {
-                      store: runtimeDelegations(binding.connectionString, ctx),
-                      pepper: (id: string) => delegationPepper(secrets, id),
-                    },
-                  }
-                : {}),
+              runtime: {
+                store: runtimeDelegations(binding.connectionString, ctx),
+                pepper: (id: string) => delegationPepper(secrets, id),
+              },
             },
-      homeWidget: homeWidgetService(env),
       secretDeps: () => {
         secretDeps ??= buildSecretDeps();
         return secretDeps;
@@ -385,10 +367,8 @@ export async function handleOAuthRequest(
         attestation: async () => (await deps.secretDeps()).attestation,
         webClient: (tokenRequest, grantType, params) =>
           handleWebClientToken(tokenRequest, grantType, params, deps.web),
-        homeWidgetGrant:
-          deps.homeWidget.status === 'on'
-            ? (tokenRequest, params) => handleHomeWidgetExchange(tokenRequest, params, deps)
-            : null,
+        homeWidgetGrant: (tokenRequest, params) =>
+          handleHomeWidgetExchange(tokenRequest, params, deps),
       });
     case UTS_REVOKE_PATH:
       return await handleRevoke(request, deps);

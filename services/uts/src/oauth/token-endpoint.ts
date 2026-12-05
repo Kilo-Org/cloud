@@ -117,11 +117,8 @@ export type TokenDeps = {
    * wired, and the grant is then not offered.
    */
   exchange: ExchangeService | null;
-  /**
-   * The home-widget exchange (a `subject_token_type` of refresh token); null where
-   * `HOME_WIDGET_GRANT_ENABLED` is not `true`, and the exchange is then not offered.
-   */
-  homeWidgetGrant: HomeWidgetGrant | null;
+  /** The home-widget exchange (a `subject_token_type` of refresh token). */
+  homeWidgetGrant: HomeWidgetGrant;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -653,9 +650,6 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         // token the broker's.
         const subjectType = form.params.one('subject_token_type');
         if (subjectType.status === 'present' && subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN) {
-          if (deps.homeWidgetGrant === null) {
-            return oauthError('invalid_request', 400, 'a refresh token is not exchanged here');
-          }
           return await deps.homeWidgetGrant(request, form.params);
         }
         if (deps.exchange === null) return oauthError('unsupported_grant_type', 400);

@@ -327,7 +327,6 @@ try {
       ...config,
       vars: {
         ...config.vars,
-        UTS_BROWSER_SESSIONS: 'on',
         UTS_WEB_ACCOUNT_COPY: 'on',
         SIGNIN_GOOGLE_CLIENT_ID: clients.google,
         SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
@@ -401,7 +400,6 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_ACCOUNT_COPY: 'on',
       UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
       UTS_ACCOUNT_IMPORT_DRAIN: 'all',

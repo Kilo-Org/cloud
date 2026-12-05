@@ -109,7 +109,7 @@ describe('session-ingest wrangler.jsonc', () => {
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://ingest.kilosessions.ai',
       SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: 'sts-only',
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
+      SESSION_INGEST_CALLER_ACCEPT: 'binding-only',
       SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
       SESSION_INGEST_LIVE_ROSTER: 'on',
     });

@@ -37,10 +37,10 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
-    // Scoped cloud-agent routes and the session export accept the Cloud Agent Next service
-    // binding whose `props.caller` names it, beside the legacy shared key, so the sender can
-    // switch without a refused call. Move to `binding-only` once the legacy arm is drained.
-    "SESSION_INGEST_CALLER_ACCEPT": "legacy-and-binding",
+    // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
+    // binding whose `props.caller` names it and refuse the shared key. Restore
+    // `legacy-and-binding` only to roll back a sender that still sends the secret.
+    "SESSION_INGEST_CALLER_ACCEPT": "binding-only",
     // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
     // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
     "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",

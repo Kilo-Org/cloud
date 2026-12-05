@@ -106,9 +106,9 @@
    * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
    * cleanup; they are not a rollback path for the production analytics lookup.
    * A store secret itself goes only once its last consumer reads it through STS (design C.5):
-   * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET. The o11y admin routes stopped reading that name when they
-   * became STS-only (#13678); its binding stays for the rollback deployment.
+   * other Workers also bind O11Y_CF_AE_API_TOKEN. The o11y admin routes stopped reading
+   * O11Y_KILO_GATEWAY_CLIENT_SECRET when they became STS-only (#13678), so the STS policy no
+   * longer grants it; its binding stays as the local development read.
    */
   "secrets_store_secrets": [
     {

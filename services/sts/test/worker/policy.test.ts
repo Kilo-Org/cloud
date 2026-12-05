@@ -1420,7 +1420,6 @@ secrets: [APP_TWO_SECRET]
     const o11y = policyFor('production', 'o11y');
     expect(o11y?.identity.kind).toBe('worker-binding');
     const o11ySharedSecrets = [
-      'O11Y_KILO_GATEWAY_CLIENT_SECRET',
       'O11Y_SLACK_WEBHOOK_PAGE',
       'O11Y_SLACK_WEBHOOK_TICKET',
       'O11Y_CF_CONTAINERS_API_TOKEN',
@@ -1440,9 +1439,8 @@ secrets: [APP_TWO_SECRET]
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The three runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
+    // The two runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
     expect(policyFor('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual([
-      'INTERNAL_API_SECRET',
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
     ]);

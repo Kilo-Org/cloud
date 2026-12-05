@@ -433,7 +433,7 @@ const RECEIVER_EDGES = {
     ],
   },
   models_health: {
-    switch: 'MODELS_HEALTH_RECEIVER_AUTH',
+    nonProductionSwitch: 'MODELS_HEALTH_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [

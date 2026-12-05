@@ -18,6 +18,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { checkBrowserSession } from '@/components/auth/UtsSessionProvider';
+import { STREAM_TICKET_REAUTH_CHECK } from '@/lib/auth/browser-session-check';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
 import {
   requestStreamTicket,
@@ -261,8 +262,10 @@ export function SandboxStatusIndicator({
     const cloudAgentSessionId = cloudAgentSessionIdRef.current;
     const key = sandboxObservationKey(scopeId, organizationId);
     const offerSignIn = () => {
-      void checkBrowserSession(undefined, (input, init) =>
-        fetch(input, { ...init, signal: controller.signal })
+      void checkBrowserSession(
+        undefined,
+        (input, init) => fetch(input, { ...init, signal: controller.signal }),
+        STREAM_TICKET_REAUTH_CHECK
       ).then(check => {
         // An unavailable check neither confirms nor denies an earlier answer.
         if (!disposed && check.kind !== 'unavailable') {

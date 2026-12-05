@@ -7,6 +7,7 @@ import type * as SandboxStatusStream from './sandbox-status-stream';
 import type * as UtsSessionProvider from '@/components/auth/UtsSessionProvider';
 import type { BrowserSessionCheck } from '@/components/auth/UtsSessionProvider';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
+import { STREAM_TICKET_REAUTH_CHECK } from '@/lib/auth/browser-session-check';
 import type { SandboxStatusIndicator as Indicator } from './SandboxStatusIndicator';
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
@@ -173,6 +174,11 @@ describe('SandboxStatusIndicator re-authentication', () => {
     await disconnect(401);
 
     expect(mockCheck).toHaveBeenCalledTimes(1);
+    expect(mockCheck).toHaveBeenCalledWith(
+      undefined,
+      expect.any(Function),
+      STREAM_TICKET_REAUTH_CHECK
+    );
     const link = dom.container.querySelector('a');
     expect(link?.textContent).toBe('Sign in again');
     expect(link?.getAttribute('href')).toBe(

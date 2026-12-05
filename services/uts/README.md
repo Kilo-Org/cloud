@@ -2125,7 +2125,8 @@ In this order:
    The real Discord sign-in after the deploy is the final proof of step 3: it is the first call
    that sends the client secret to Discord. If Discord refuses the client (`invalid_client`, which
    UTS logs as `uts.signin.provider_failed` with `provider` `discord`, `kind` `refused` and
-   `reason` `token_401` or `token_400`, the status of the token call), roll back
+   `reason` `token_401_invalid_client` or `token_400_invalid_client`, the status of the token
+   call and the provider's OAuth error code), roll back
    `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
    stay.
 

@@ -39,8 +39,12 @@ const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
 const APPLE_AUDIENCE = 'https://appleid.apple.com';
-/** GitHub's REST API refuses a request without a user agent. */
-const GITHUB_USER_AGENT = 'kilo-uts';
+/**
+ * Every outbound call names UTS: a Workers `fetch` sends no `User-Agent`, and GitHub's REST API and
+ * Anaconda's Cloudflare edge refuse a request without one (Anaconda answers 403 "Attention
+ * Required" before its token endpoint sees the request).
+ */
+const USER_AGENT = 'kilo-uts';
 
 export type FlowValues = { state: string; challenge: string; nonce: string };
 
@@ -105,12 +109,36 @@ class ProviderError extends Error {
   }
 }
 
-/** One outbound call; a network failure, a timeout or a 5xx is retryable. */
-async function call(url: string, init: RequestInit, step: string): Promise<unknown> {
+/**
+ * The provider's OAuth error code (RFC 6749 section 5.2), or Anaconda's `{ error: { code } }`.
+ * Only a short token-shaped code leaves, never the description: a body can echo request values.
+ */
+const OAuthErrorSchema = z.looseObject({
+  error: z.union([z.string(), z.looseObject({ code: z.string() })]),
+});
+const OAUTH_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function oauthErrorCode(body: unknown): string | null {
+  const parsed = OAuthErrorSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { error } = parsed.data;
+  const code = typeof error === 'string' ? error : error.code;
+  return OAUTH_ERROR_CODE.test(code) ? code : null;
+}
+
+type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
+
+/**
+ * One outbound call; a network failure, a timeout or a 5xx is retryable. The failure reason is
+ * `<step>_<status>`, followed by `_<code>` when the body carries an OAuth error code; an answer
+ * with an error code is a refusal even with status 200, as GitHub answers a refused code.
+ */
+async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, {
       ...init,
+      headers: { ...init.headers, 'User-Agent': USER_AGENT },
       redirect: 'manual',
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     });
@@ -118,8 +146,10 @@ async function call(url: string, init: RequestInit, step: string): Promise<unkno
     throw new ProviderError('retryable', `${step}_unreachable`);
   }
   const body: unknown = await response.json().catch(() => null);
-  if (response.status >= 500) throw new ProviderError('retryable', `${step}_${response.status}`);
-  if (!response.ok) throw new ProviderError('refused', `${step}_${response.status}`);
+  const code = oauthErrorCode(body);
+  const reason = code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
+  if (response.status >= 500) throw new ProviderError('retryable', reason);
+  if (!response.ok || code !== null) throw new ProviderError('refused', reason);
   return body;
 }
 
@@ -339,7 +369,7 @@ async function githubIdentity(
   redirectUri: string,
   verifier: string
 ): Promise<ProviderIdentity> {
-  // GitHub answers a refused code with 200 and an `error` member, which this parse refuses.
+  // GitHub answers a refused code with 200 and an `error` member, which `call` refuses.
   const { access_token: accessToken } = parse(
     AccessTokenSchema,
     await tokenRequest(spec.endpoints.token, spec, credentials, {
@@ -353,7 +383,6 @@ async function githubIdentity(
   const headers = {
     Accept: 'application/vnd.github+json',
     Authorization: `Bearer ${accessToken}`,
-    'User-Agent': GITHUB_USER_AGENT,
     'X-GitHub-Api-Version': '2022-11-28',
   };
   const [user, emails] = await Promise.all([

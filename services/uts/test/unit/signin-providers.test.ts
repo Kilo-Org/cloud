@@ -70,6 +70,21 @@ describe('authorization request', () => {
       expect(url.searchParams.has('nonce')).toBe(false);
     }
   });
+
+  it('asks Anaconda for exactly what Web asks it for', () => {
+    const url = authorizationUrl(PROVIDER_SPECS.anaconda, 'client-1', REDIRECT, FLOW);
+    expect(url.origin + url.pathname).toBe('https://anaconda.com/api/auth/oauth2/authorize');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      response_type: 'code',
+      client_id: 'client-1',
+      redirect_uri: REDIRECT,
+      scope: 'openid profile email',
+      state: 'state-value',
+      nonce: 'nonce-value',
+      code_challenge: 'challenge-value',
+      code_challenge_method: 'S256',
+    });
+  });
 });
 
 describe('flow values', () => {
@@ -510,6 +525,67 @@ describe('OpenID Connect identity', () => {
     });
   });
 
+  it("names the provider's OAuth error code, never its description", async () => {
+    const spec = testSpec();
+    const answers: [Response, string][] = [
+      [
+        Response.json({ error: 'invalid_grant', error_description: 'code-1 shh' }, { status: 400 }),
+        'token_400_invalid_grant',
+      ],
+      // Anaconda nests the code.
+      [
+        Response.json(
+          { error: { code: 'flow_error', message: 'Authorization code was invalid' } },
+          { status: 400 }
+        ),
+        'token_400_flow_error',
+      ],
+      // A value that is no error code stays out of the reason.
+      [Response.json({ error: 'code-1 was refused' }, { status: 400 }), 'token_400'],
+      [Response.json({ error: 'x'.repeat(65) }, { status: 400 }), 'token_400'],
+      // Cloudflare's block page in front of Anaconda.
+      [new Response('<title>Attention Required! | Cloudflare</title>', { status: 403 }), 'token_403'],
+    ];
+    for (const [answer, reason] of answers) {
+      standIn({ [spec.endpoints.token]: () => answer });
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'refused', reason },
+      });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('sends Anaconda a form POST with the secret, PKCE and a user agent, and no resource', async () => {
+    const spec = PROVIDER_SPECS.anaconda;
+    if (spec.protocol !== 'oidc') throw new Error('not OpenID Connect');
+    const calls = standIn({
+      [spec.endpoints.token]: () =>
+        Response.json({ error: { code: 'flow_error' } }, { status: 400 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_400_flow_error' },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://anaconda.com/api/auth/oauth2/token');
+    expect(calls[0].init?.method).toBe('POST');
+    // Without a user agent, Anaconda's edge answers 403 before the token endpoint.
+    expect(Object.fromEntries(new Headers(calls[0].init?.headers))).toEqual({
+      accept: 'application/json',
+      'content-type': 'application/x-www-form-urlencoded',
+      'user-agent': 'kilo-uts',
+    });
+    expect([...new URLSearchParams(bodyOf(calls[0]))]).toEqual([
+      ['grant_type', 'authorization_code'],
+      ['code', 'code-1'],
+      ['redirect_uri', REDIRECT],
+      ['code_verifier', 'verifier-1'],
+      ['client_id', 'client-1'],
+      ['client_secret', 'shh'],
+    ]);
+  });
+
   it('signs Apple a short ES256 client secret', async () => {
     const pair = await generateKeyPair('ES256', { extractable: true });
     const pem = await exportPKCS8(pair.privateKey);
@@ -610,7 +686,7 @@ describe('GitHub and Discord identity', () => {
     standIn({ 'https://gh.test/token': () => Response.json({ error: 'bad_verification_code' }) });
     expect(await providerIdentity(github, secret, callback)).toEqual({
       status: 'failed',
-      failure: { kind: 'refused', reason: 'token_response' },
+      failure: { kind: 'refused', reason: 'token_200_bad_verification_code' },
     });
   });
 

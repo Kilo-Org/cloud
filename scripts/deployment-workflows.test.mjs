@@ -1166,7 +1166,6 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
     CLOUDFLARE_API_TOKEN: 'deploy-fixture',
     CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: 'r2-id-fixture',
     CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: 'r2-key-fixture',
-
   };
   const evaluate = (raw, context) =>
     runInNewContext(

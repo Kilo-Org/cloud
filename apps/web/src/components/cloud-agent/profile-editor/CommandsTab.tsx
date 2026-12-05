@@ -4,8 +4,8 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Loader2, Trash2, Terminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import type {
   useProfileMutations,
   useCombinedProfileMutations,
@@ -102,13 +102,16 @@ export function CommandsTab({
         <div className="space-y-3 rounded-lg border border-dashed p-3">
           <div className="grid gap-1.5">
             <Label className="text-xs">Command</Label>
-            <Input
+            <Textarea
               value={newCommand}
               onChange={e => setNewCommand(e.target.value)}
               placeholder="npm install"
-              className="font-mono text-sm"
+              className="min-h-20 resize-y font-mono text-sm leading-6"
+              rows={3}
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
               autoFocus
-              onKeyDown={e => e.key === 'Enter' && !saving && handleAdd()}
             />
           </div>
           <div className="flex justify-end gap-2">

@@ -1,4 +1,3 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
 import type { KiloClawInstance } from './durable-objects/kiloclaw-instance';
 import type { KiloClawApp } from './durable-objects/kiloclaw-app';
 import type { KiloClawRegistry } from './durable-objects/kiloclaw-registry';
@@ -19,10 +18,6 @@ export type KiloClawEnv = {
   HYPERDRIVE?: Hyperdrive;
   KV_CLAW_CACHE: KVNamespace;
   SNAPSHOT_RESTORE_QUEUE?: Queue<SnapshotRestoreMessage>;
-
-  STS?: BundleBinding;
-  PROVIDER_SECRETS_SOURCE?: string;
-  SECRETS_COMPARE_ENABLED?: string;
 
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;

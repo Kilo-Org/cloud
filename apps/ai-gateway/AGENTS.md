@@ -32,9 +32,12 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   reads the NextAuth session cookie here: a request without a bearer is
   anonymous, even when the `apps/web` rewrite forwards a signed-in browser's
   cookie. The Jest setup applies the same value to this app's tests.
-  `NEXTAUTH_SECRET` must stay set on the `kilocode-ai-gateway` project: it
-  verifies HS256 bearer tokens. It is no longer checked at boot, so a missing
-  value shows up as every bearer token being refused.
+  `NEXTAUTH_SECRET` must stay granted in `services/sts/policy/ai-gateway.yaml` and enrolled in
+  `packages/web-shared/src/lib/ai-gateway/production-secret-names.ts`: the exact production
+  target reads it from the STS bundle to verify HS256 bearer tokens, while the
+  `kilocode-ai-gateway` project's environment value serves every other target, because no
+  staging STS reader has been proven. It is no longer checked at boot, so a missing value shows
+  up as every bearer token being refused.
 - `next.config.mjs` also inlines `KILO_STS_WORKLOAD=ai-gateway`, the workload
   STS grants the secure-proxy forward scope and the web internal sender scopes
   to; a build without it sends nothing rather than ask for a token it cannot

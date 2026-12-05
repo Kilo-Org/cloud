@@ -135,6 +135,7 @@ jest.mock('@/lib/code-reviews/review-memory/github-feedback', () => ({
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { captureException } from '@sentry/nextjs';
 import type { OpenPullRequest } from '@/lib/integrations/platforms/github/adapter';
 import {
   RECOVER_CONCURRENCY,
@@ -500,6 +501,32 @@ describe('recoverMissedReviews', () => {
       repositoriesConsidered: 2,
       reviewsStarted: 1,
     });
+  });
+
+  it('skips a repository GitHub blocks without reporting it as a failure', async () => {
+    mockFetchOpenPullRequests.mockRejectedValue(
+      Object.assign(new Error('Repository access blocked'), { status: 403 })
+    );
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      blockedRepositories: 1,
+      providerFailures: 0,
+      reviewsStarted: 0,
+    });
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('still reports a 403 permission refusal that is not a repository block', async () => {
+    mockFetchOpenPullRequests.mockRejectedValue(
+      Object.assign(new Error('Resource not accessible by integration'), { status: 403 })
+    );
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ blockedRepositories: 0, providerFailures: 1 });
+    expect(captureException).toHaveBeenCalledTimes(1);
   });
 
   it('counts a restart against the same per-run budget as a new review', async () => {

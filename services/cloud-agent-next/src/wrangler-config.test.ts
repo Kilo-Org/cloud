@@ -7,6 +7,11 @@ import { unstable_readConfig } from 'wrangler';
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
 describe('cloud-agent-next wrangler.jsonc', () => {
+  it('leaves the production wakeup allowlist to the Worker secret', () => {
+    expect(unstable_readConfig({ config }).vars).not.toHaveProperty('CLOUD_WAKEUP_ORG_IDS');
+    expect(unstable_readConfig({ config, env: 'dev' }).vars?.CLOUD_WAKEUP_ORG_IDS).toBe('');
+  });
+
   it('ships the worktree-chat UTS receiver off until its activation change', () => {
     const production = unstable_readConfig({ config });
 

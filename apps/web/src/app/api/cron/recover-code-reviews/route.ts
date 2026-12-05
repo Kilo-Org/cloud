@@ -55,6 +55,7 @@ export async function GET(request: Request) {
         skipped_stale: summary.skippedStale,
         skipped_draft: summary.skippedDraft,
         skipped_without_owner: summary.skippedWithoutOwner,
+        blocked_repositories: summary.blockedRepositories,
         skipped_start_limit: summary.skippedStartLimit,
         refused_by_handler: summary.refusedByHandler,
         provider_failures: summary.providerFailures,

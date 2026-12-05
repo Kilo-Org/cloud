@@ -65,6 +65,7 @@ function createFakeConnection(): {
         started += 1;
       },
       send: () => undefined,
+      sendWakeupRequest: () => false,
       recycle: () => {
         recycled += 1;
       },

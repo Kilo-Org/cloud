@@ -30,6 +30,7 @@ const readyConnection: ControlPlaneConnection = {
   supportsTransferGrants: () => false,
   start: () => undefined,
   send: () => undefined,
+  sendWakeupRequest: () => false,
   recycle: () => undefined,
   close: () => undefined,
 };

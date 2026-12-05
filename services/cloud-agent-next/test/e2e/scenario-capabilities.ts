@@ -25,6 +25,7 @@ export type CapabilityName =
   | 'callbacks'
   | 'gates'
   | 'kilo2Drain'
+  | 'cloudWakeups'
   | 'sandboxFaults'
   | 'controlPlaneV2'
   | 'controlPlaneRuntime'
@@ -456,6 +457,7 @@ export type ScenarioEnvironment = {
   gates?: GatesObservation;
   /** Explicit opt-in for a local stack prepared with the drain-capable Kilo v2 image. */
   kilo2Drain?: { ready: true };
+  cloudWakeups?: { profileId: string };
   sandboxFaults?: SandboxFaultObservation;
   controlPlaneV2?: ControlPlaneV2Observation;
   controlPlaneRuntime?: ControlPlaneRuntimeObservation;

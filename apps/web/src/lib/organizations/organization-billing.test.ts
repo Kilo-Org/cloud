@@ -100,6 +100,7 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
       expect(params).toEqual({
         metadata: {
           organizationId: testOrganization.id,
+          rootOrganizationId: testOrganization.id,
         },
       });
       return mockStripeCustomer;
@@ -184,6 +185,7 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
       expect(params).toEqual({
         metadata: {
           organizationId: orgWithoutUser.id,
+          rootOrganizationId: orgWithoutUser.id,
         },
       });
       return mockStripeCustomer;
@@ -195,6 +197,31 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     );
 
     expect(result).toBe('cus_test_789');
+  });
+
+  test('gives a sub-organization customer its family root', async () => {
+    const parent = await createOrganization('Parent Organization', testUser.id);
+    const child = await createOrganization('Child Organization', testUser.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const mockCreateStripeCustomer = async (params: {
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }): Promise<Stripe.Customer> => {
+      expect(params).toEqual({
+        metadata: {
+          organizationId: child.id,
+          rootOrganizationId: parent.id,
+        },
+      });
+      return { id: 'cus_child_123' } as Stripe.Customer;
+    };
+
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(child.id, mockCreateStripeCustomer)
+    ).resolves.toBe('cus_child_123');
   });
 
   test('should preserve other organization fields when updating stripe_customer_id', async () => {
@@ -269,6 +296,7 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
       expect(params).toEqual({
         metadata: {
           organizationId: freshOrg.id,
+          rootOrganizationId: freshOrg.id,
         },
       });
       return mockStripeCustomer;

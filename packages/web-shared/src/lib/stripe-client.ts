@@ -189,6 +189,8 @@ type ConstrainedMetadata = UserConstrainedMetadata | OrganizationConstrainedMetd
 type OrganizationConstrainedMetdata = {
   metadata: {
     organizationId: string;
+    /** The root organization of the family this organization pays through. */
+    rootOrganizationId?: string;
   };
 };
 

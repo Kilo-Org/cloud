@@ -1,0 +1,120 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+
+const mockConfigState = { bouncerUrl: 'https://bouncer.example.com' as string | null };
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  get BOUNCER_URL() {
+    return mockConfigState.bouncerUrl;
+  },
+}));
+
+import type * as ChargeGate from './charge-gate';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { organizations } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
+let decideCheckoutCharge: typeof ChargeGate.decideCheckoutCharge;
+
+beforeAll(() => {
+  ({ decideCheckoutCharge } = jest.requireActual<typeof ChargeGate>('./charge-gate'));
+});
+
+const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
+
+beforeEach(() => {
+  // Both apps install the auth in `instrumentation.ts`; this test does the same so the request
+  // carries its route's token.
+  globalThis.__kilocodeBouncerAuth = {
+    headers: async ({ scope }) => ({ authorization: `Bearer token-for-${scope}` }),
+    refused: () => undefined,
+  };
+  mockFetch.mockReset();
+  mockFetch.mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+  global.fetch = mockFetch;
+});
+
+afterEach(() => {
+  globalThis.__kilocodeBouncerAuth = undefined;
+});
+
+function lastRequestBody(): Record<string, unknown> {
+  const body = mockFetch.mock.calls[0]?.[1]?.body;
+  if (typeof body !== 'string') throw new Error('expected a string request body');
+  return JSON.parse(body) as Record<string, unknown>;
+}
+
+async function childOfParent(facts: { ssoDomain?: string; freeTrialEndAt?: string }) {
+  const owner = await insertTestUser();
+  const member = await insertTestUser();
+  const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
+  const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
+  if (facts.ssoDomain || facts.freeTrialEndAt) {
+    await db
+      .update(organizations)
+      .set({
+        ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
+        ...(facts.freeTrialEndAt ? { free_trial_end_at: facts.freeTrialEndAt } : {}),
+      })
+      .where(eq(organizations.id, parent.id));
+  }
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: parent.id })
+    .where(eq(organizations.id, child.id));
+  await addUserToOrganization(child.id, member.id, 'member');
+  return { member, parent, child };
+}
+
+describe('decideCheckoutCharge', () => {
+  it('asks about the family root with its trust answer for an established sub-organization', async () => {
+    const { member, parent, child } = await childOfParent({
+      ssoDomain: 'parent.example.com',
+      freeTrialEndAt: '2025-01-01T00:00:00.000Z',
+    });
+
+    await decideCheckoutCharge({
+      userId: member.id,
+      organizationId: child.id,
+      flow: 'topup',
+      requestId: 'checkout:r',
+    });
+
+    expect(lastRequestBody()).toMatchObject({
+      requestId: 'checkout:r',
+      accountId: `org:${parent.id}`,
+      trustedOrganization: true,
+    });
+  });
+
+  it('reports the family as untrusted while its root is in trial', async () => {
+    const { member, parent, child } = await childOfParent({});
+
+    await decideCheckoutCharge({
+      userId: member.id,
+      organizationId: child.id,
+      flow: 'seats',
+      requestId: 'checkout:r',
+    });
+
+    expect(lastRequestBody()).toMatchObject({
+      accountId: `org:${parent.id}`,
+      trustedOrganization: false,
+    });
+  });
+
+  it('asks about the person and omits trust for a personal checkout', async () => {
+    const person = await insertTestUser();
+
+    await decideCheckoutCharge({
+      userId: person.id,
+      flow: 'topup',
+      requestId: 'checkout:r',
+    });
+
+    expect(lastRequestBody()).toMatchObject({ accountId: `user:${person.id}` });
+    expect(lastRequestBody()).not.toHaveProperty('trustedOrganization');
+  });
+});

@@ -544,7 +544,10 @@ describe('OpenID Connect identity', () => {
       [Response.json({ error: 'code-1 was refused' }, { status: 400 }), 'token_400'],
       [Response.json({ error: 'x'.repeat(65) }, { status: 400 }), 'token_400'],
       // Cloudflare's block page in front of Anaconda.
-      [new Response('<title>Attention Required! | Cloudflare</title>', { status: 403 }), 'token_403'],
+      [
+        new Response('<title>Attention Required! | Cloudflare</title>', { status: 403 }),
+        'token_403',
+      ],
     ];
     for (const [answer, reason] of answers) {
       standIn({ [spec.endpoints.token]: () => answer });

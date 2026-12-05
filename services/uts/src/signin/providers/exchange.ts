@@ -147,7 +147,8 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   }
   const body: unknown = await response.json().catch(() => null);
   const code = oauthErrorCode(body);
-  const reason = code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
+  const reason =
+    code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
   if (response.status >= 500) throw new ProviderError('retryable', reason);
   if (!response.ok || code !== null) throw new ProviderError('refused', reason);
   return body;

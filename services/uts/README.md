@@ -2790,12 +2790,14 @@ has two steps:
 1. **This change** ships the workflow, the staging STS lease target
    (`services/sts/policy/ci-uts-migrate-staging.yaml`, `DB_MIGRATION_LEASE_UTS` in the `staging`
    block of `services/sts/wrangler.jsonc`) and the `uts_db_changed` output of
-   `check-deployment-changes.yml`. Dispatch `UTS staging migrations` on `main` with `mode: status`
-   after the release that deploys `sts-staging` and confirm the ledger reads and the lease is
-   revoked.
-2. **Immediately after that proof is green**, `deploy-staging.yml` gains a `uts-migrations` job
-   that calls this workflow with the candidate's SHA when `check-deployment-changes.yml` reports
-   `uts_db_changed`, and `deploy-workers` waits for it. From then on a release never deploys a
+   `check-deployment-changes.yml`. After the release that deploys `sts-staging`, dispatch
+   `UTS staging migrations` on `main` with `mode: apply` (or confirm `mode: status` reports zero
+   pending migrations after any pending files are applied) and confirm the lease is revoked so the
+   recorded staging baseline has no unapplied migrations.
+2. **Only after the staging ledger has zero pending migrations at that baseline**,
+   `deploy-staging.yml` gains a `uts-migrations` job that calls this workflow with the candidate's
+   SHA when `check-deployment-changes.yml` reports `uts_db_changed`, and `deploy-workers` waits for
+   it. From then on a release never deploys a
    `uts-staging` Worker ahead of that commit's migrations, and a failed apply stops the Worker
    deploy and the release record. The window starts at the last completed release, so a commit
    whose migration run failed is included in the next run's diff, and the launcher applies

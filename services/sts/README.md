@@ -436,7 +436,6 @@ at the start of each entry.
 | `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the mint objects log in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
-| `MIGRATION_PROXY_AUDIENCE` | The audience a GitHub job's token for the migration proxy carries, `https://migration-proxy.kiloapps.io` (staging `https://migration-proxy-staging.kiloapps.io`); only `attestGithubRun` verifies with it ([Migration run attestation](#migration-run-attestation)). Empty: this environment attests no run. Must differ from `STS_ISSUER`. |
 | `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in staging, local dev, and tests (`https://api.github.com` directly). |
 | `LEASE_REPLICA_SWEEP_BINDINGS` | Comma list of the Hyperdrive bindings (`LEASE_SWEEP_<NAME>`) of the read replicas the lease object sweeps once a minute ([Replica sessions](#database-leases)); empty sweeps none. Each name must be a `hyperdrive` binding of the same block (repo check); the binding holds the sweeper login, at Cloudflare, not here. |
 | `CF_DEPLOY_ACCOUNT_ID` | The Cloudflare account STS mints CI deploy tokens in (32 hexadecimal characters). Empty: this environment mints none, and every deploy-token request answers `unavailable` ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). Not a credential. |
@@ -804,9 +803,8 @@ presents the same `job_workflow_ref`, so the `environment` claim is what keeps o
 job from opening another project's token. The promote policy holds the one team token
 (`VERCEL_TOKEN`), which a project token cannot replace: promotion with the project tokens failed
 and was reverted (#5513). The Vercel project tokens can deploy production, so the staging stage
-policies read them from the production manager too. The first nine are reusable workflows: a
-deploy workflow's own file belongs to its trigger-only policy (see "Trigger-only policies" below),
-so the reader jobs live in files of their own, and `scripts/deployment-workflows.test.mjs` pins
+policies read them from the production manager too. The first nine are reusable workflows: the
+reader jobs live in files of their own, and `scripts/deployment-workflows.test.mjs` pins
 every caller of `decide-vercel-apps.yml` and the OIDC scope its jobs request. Their callers run on
 `workflow_run`, `schedule` and `workflow_dispatch`, which those policies accept under the D53/M112
 carve-out (manager ruling M112, extending D53):
@@ -1128,9 +1126,9 @@ Rules the loader enforces:
   `issues`, `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy
   that lists `workflow_run` lists no other event, binds an `environment`, and does not grant
   `production`: GitHub gives a `workflow_run` job the default branch as its `ref` even when a fork's
-  pull request started the upstream run, and STS cannot see that run. Three carve-outs: trigger-only
-  policies (Q71, below), the deploy-only policies of `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b,
-  below), and the secret bundles of `D53_M112_CI_BUNDLE_CARVE_OUT` (above).
+  pull request started the upstream run, and STS cannot see that run. Two carve-outs: the
+  deploy-only policies of `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b, below), and the secret bundles
+  of `D53_M112_CI_BUNDLE_CARVE_OUT` (above).
 - `jobWorkflowEvents`, when present, maps one or more exact entries in `jobWorkflowRefs` to
   nonempty event lists that replace `events` for those entries only. It does not change how the
   token selects a policy. It cannot be used with `workflow_run` in either list or to amend a
@@ -1201,66 +1199,6 @@ has a GitHub policy (360 a day per environment; a 304 when nothing changed), and
 push per GitHub policy per refresh: with the 8 kilocode policies, 8 `BundleDO` calls every 4
 minutes, or 2,880 a day in production.
 
-## Migration run attestation
-
-The migration proxy (`services/migration-proxy`, design Q64a) applies database migrations for a
-GitHub `db-gate` job that holds no database credential. No deploy workflow uses it today: both
-`db-gate` jobs hold the direct credential (Exception #12), and this section describes the
-attestation path the proxy keeps. The job sends its GitHub OIDC token, requested with the proxy's
-own audience
-(`MIGRATION_PROXY_AUDIENCE`: `https://migration-proxy.kiloapps.io`, staging
-`https://migration-proxy-staging.kiloapps.io`), to the proxy; the proxy passes the raw token to
-`SecretsBroker.attestGithubRun({ token })` over its STS binding, and STS answers
-`GithubRunAttestationResultSchema` (`@kilocode/sts-contracts`):
-
-- `ok`: `workload`, `github` (`repositoryId`, `repositoryOwnerId`, `environment`, `ref`, `sha`,
-  `eventName`, `jobWorkflowRef`, `runId`, `runAttempt`, all from the verified token) and
-  `expiresAt` (the token's own expiry). The proxy re-checks every value against its own config.
-- `denied`: `caller_not_allowed` (any props caller but `migration-proxy`), `identity_rejected`
-  (a token that does not verify with the proxy audience: the STS-issuer audience, another ref or
-  workflow file, an expired token, a missing `sha` or run claim, or an empty
-  `MIGRATION_PROXY_AUDIENCE`), `unknown_workload`, `environment_mismatch`, and
-  `grant_not_allowed` (a policy without `migration-run`).
-- `unavailable` with `retryAfterSeconds`: GitHub's discovery or key set could not be fetched.
-
-STS verifies the token as for `/v1/bundle` (issuer, exact subject, ref, workflow file, event
-allowlist, environment), but only with `MIGRATION_PROXY_AUDIENCE`, and then requires the matched
-policy's `migration-run` grant. The audiences never swap: every other route verifies with
-`STS_ISSUER`, so a proxy token reads no bundle, mints no token and gets no deploy token, and a
-token for STS starts no run. A policy holding `migration-run` is left out of every other route's
-verifier, so its job's token opens nothing there even with the STS audience.
-
-**Trigger-only policies.** No shipped policy holds `{ grant: migration-run }`: both deploy gates
-use the direct credential, and the policies that named `deploy-production.yml` and
-`deploy-staging.yml` were removed with their proxy arms. The loader still accepts the shape and
-requires: a `github-oidc` identity with an
-`environment` (production also only `refs/heads/main`); no secret, audience, scope, other dynamic
-grant or environment grant; and no other policy, in any environment, naming one of its workflow
-files (on top of the rule that two policies may not share a repository, environment and workflow
-file). Q71 carve-out (Igor, 2026-11-27): such a policy may list `workflow_run` together with
-`schedule` and `workflow_dispatch` and grant production, as may the deploy-only policies of
-`Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b) and the D53/M112 secret bundles above; the workflow's
-`workflow_run` trigger stays limited to `branches: [main]`. The name
-`migration-proxy` is registered for the proxy's own
-Worker: the change that adds the Worker turns it into its `worker-binding` policy (staging and
-production, `MIGRATION_PROXY_DB_PASSWORD` and `MIGRATION_PROXY_GITHUB_APP_KEY` in
-`/workloads/migration-proxy`), since the repository check refuses a worker-binding policy no
-Worker here binds STS as.
-
-**Audit.** An attestation STS gives writes no row (the proxy writes `run_started`). A refusal of an
-identified caller (a props caller, or a token whose signature verified) becomes
-`ai.kilo.sts.migration_attest.denied` through the denial object, channel `migration-attest`,
-merged per minute like every denial. The proxy's own events (`ai.kilo.migration_proxy.*`,
-`MIGRATION_PROXY_AUDIT_TYPES`) travel on its own queues, which audit-relay admits only for
-`migration-proxy:<environment>:` streams with source `kilo:migration-proxy:<environment>`.
-
-**Cost.** One RPC per proxy POST or poll: one JWKS-cached verify in the Worker, no Durable Object
-hop, and a denial hop only for a refusal. The attestation verifier is its own per-isolate instance
-(`src/migration/attest.ts`), apart from the routes' verifier, because it verifies with another
-audience and over every policy. So an isolate that serves both may fetch GitHub's discovery
-document and key set once more (two small fetches, then cached like the routes' copy), and keeps
-one more cached key set in memory, a few kilobytes.
-
 ## Database leases
 
 STS brokers one PostgreSQL role per request from Infisical's dynamic PostgreSQL engine (design 4.5,
@@ -1291,8 +1229,7 @@ dynamic:
     maxActive: 2 # the hourly and daily runs overlap
 ```
 
-The loader refuses an unknown grant or field (`ci-migration` included: it was removed with the
-migration proxy, design Q64a), a grant listed twice, a `maxTtlSeconds` above the grant's ceiling
+The loader refuses an unknown grant or field, a grant listed twice, a `maxTtlSeconds` above the grant's ceiling
 (8 hours), a `defaultTtlSeconds` above `maxTtlSeconds` or below 5 minutes, a `maxActive` above the
 grant's ceiling (4), and `replica-read` on any identity but `worker-binding`. A policy without
 `dynamic` leases nothing. No lease is served over HTTP: `/v1/lease` and `/v1/lease/revoke` are

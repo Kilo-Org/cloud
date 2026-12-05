@@ -32,9 +32,6 @@ import {
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_GIT_TOKEN_SERVICE_ROUTES,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
@@ -316,13 +313,6 @@ describe('STS scope registry', () => {
       'security-sync': {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
-      'github-relay': {
-        scopes: [
-          'github-relay:migration-proxy.read',
-          'github-relay:migration-proxy.mint',
-          'github-relay:migration-proxy.mint-proof',
-        ],
-      },
       'github-app-relay': {
         scopes: ['github-app-relay:sts.github-app-mint'],
       },
@@ -474,13 +464,6 @@ describe('STS scope registry', () => {
     ['security-sync:manual-sync.enqueue', 'security-sync', STS_SECURITY_SYNC_MANUAL_SYNC],
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
-    ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
-    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
-    [
-      'github-relay:migration-proxy.mint-proof',
-      'github-relay',
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-    ],
     ['github-app-relay:sts.github-app-mint', 'github-app-relay', STS_GITHUB_APP_RELAY_STS_MINT],
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],

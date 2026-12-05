@@ -50,7 +50,6 @@ import {
   type IdentityProvider,
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
-import { holdsMigrationRun } from './policy/schema';
 import type { PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import {
@@ -91,8 +90,6 @@ let gateCache: { environment: string; gate: WebhookGate } | null = null;
 
 /**
  * Provider discovery and key sets are cached in the verifier, so one instance serves the isolate.
- * A trigger-only policy (`migration-run`) is left out: its job's token opens no route here, only
- * `attestGithubRun` with the migration proxy's audience.
  */
 let verifierCache: { key: string; policies: PolicyIndex; instance: IdentityVerifier } | null = null;
 
@@ -127,7 +124,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policies: policies.all().filter(policy => !holdsMigrationRun(policy)),
+    policies: policies.all(),
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),

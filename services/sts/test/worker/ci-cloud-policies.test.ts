@@ -763,12 +763,16 @@ ${overrides.extra ?? ''}`;
       ).toThrow(/workflow_run|accepts only refs\/heads\/main/);
     });
 
-    // A dynamic grant takes the policy out of the carve-out; migration-run would make it a
-    // trigger-only policy, which holds no secret, so the loader refuses it either way.
+    // A dynamic grant takes the policy out of the carve-out, so it accepts workflow_run alone.
     it('refuses a carve-out policy with a dynamic grant', () => {
-      expect(load(carveOutPolicy({ extra: 'dynamic:\n  - grant: migration-run' }))).toThrow(
-        'a policy with dynamic migration-run holds nothing else'
-      );
+      expect(
+        load(
+          carveOutPolicy({
+            extra:
+              'dynamic:\n  - grant: github-app-token\n    installation: kilo-maintainer\n    repositories: [Kilo-Org/cloud]\n    permissions:\n      contents: read\n    maxPerHour: 1',
+          })
+        )
+      ).toThrow(/workflow_run/);
     });
 
     it('refuses a carve-out policy with no event', () => {

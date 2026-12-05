@@ -1,5 +1,4 @@
 import {
-  MIGRATION_RUN_GRANT,
   STS_ENVIRONMENTS,
   type StsEnvironment,
   type StsScopeRegistry,
@@ -13,7 +12,6 @@ import {
   RegistrationSchema,
   cloudflareDeployGrant,
   effectivePolicy,
-  holdsMigrationRun,
   isLeaseDynamicGrant,
   isRegistrationDocument,
   policyFileProblems,
@@ -49,9 +47,6 @@ export type PolicySnapshotEntry = {
 function dynamicKey(entry: DynamicGrant): string {
   if (isLeaseDynamicGrant(entry)) {
     return `${entry.grant}:${entry.maxTtlSeconds}:${entry.defaultTtlSeconds}:${entry.maxActive}`;
-  }
-  if (entry.grant === MIGRATION_RUN_GRANT) {
-    return entry.grant;
   }
   if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
     const repositories = [...entry.repositories].sort().join('+');
@@ -161,19 +156,6 @@ function bindingKeys(policy: Policy): string[] {
 }
 
 /**
- * The workflow files a policy's GitHub identity names, whatever its GitHub environment. A
- * trigger-only policy's files belong to it alone (README "Migration run attestation"): no other
- * policy, in any environment, may name one, so no token of that workflow file opens anything else.
- */
-function workflowKeys(policy: Policy): string[] {
-  const identity = policy.identity;
-  if (identity.kind !== 'github-oidc') return [];
-  return identity.jobWorkflowRefs.map(
-    workflow => `${identity.repositoryOwnerId}|${identity.repositoryId}|${workflow}`
-  );
-}
-
-/**
  * `scopeRegistry` is the registry token grants are checked against, and `cloudflareDeployPins` the
  * Cloudflare permission groups and zones deploy grants are checked against (default
  * `CLOUDFLARE_DEPLOY_PINS`); tests pass their own.
@@ -268,21 +250,6 @@ export function loadPolicies(
       throw new Error(
         `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
       );
-    }
-  }
-
-  const triggerWorkflows = new Map<string, string>();
-  for (const policy of policies.filter(holdsMigrationRun)) {
-    for (const key of workflowKeys(policy)) triggerWorkflows.set(key, policy.workload);
-  }
-  for (const policy of policies) {
-    for (const key of workflowKeys(policy)) {
-      const owner = triggerWorkflows.get(key);
-      if (owner !== undefined && owner !== policy.workload) {
-        throw new Error(
-          `workload ${policy.workload} names a workflow file of the trigger-only workload ${owner}`
-        );
-      }
     }
   }
 

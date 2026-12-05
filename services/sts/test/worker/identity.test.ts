@@ -161,7 +161,6 @@ describe('Fly machine identity', () => {
       attestationExp: issuedAt + 900,
       attestationIat: issuedAt,
       run: null,
-      github: null,
     });
   });
 
@@ -211,7 +210,6 @@ describe('GitHub Actions identity', () => {
       attestationExp: issuedAt + 300,
       attestationIat: issuedAt,
       run: { jobWorkflowRef: RELEASE_WORKFLOW, runId: '9001' },
-      github: null,
     });
   });
 

@@ -2,8 +2,6 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_ENVIRONMENTS,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
@@ -1797,9 +1795,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
-    'github-relay:migration-proxy.read': 'staging-only relay',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
       'STS internal relay mint; never granted to external policies',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
@@ -2152,26 +2147,6 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
     const staging = policyFor('staging', 'web');
     expect(staging?.audiences ?? []).not.toContain('ai-attribution');
     expect(staging?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual([]);
-  });
-});
-
-describe('GitHub relay installation mint', () => {
-  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
-      .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
-  });
-});
-
-describe('GitHub relay mint proof', () => {
-  it.each(STS_ENVIRONMENTS)('is not granted by any effective policy in %s', environment => {
-    expect(
-      policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope))
-    ).toEqual([]);
   });
 });
 

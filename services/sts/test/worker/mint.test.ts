@@ -36,7 +36,6 @@ import {
   STS_DENIED_PROBE_WORKLOAD,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_ENVIRONMENTS,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -1733,43 +1732,6 @@ describe('phase 2 C1 grants under the shipped policies', () => {
       }
     }
   );
-
-  it('hands the migration proxy its GitHub relay read only in staging', async () => {
-    const entry = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
-    const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
-    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
-      name =>
-        ({
-          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
-          mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
-            signed.push(request);
-            return { status: 'unavailable' };
-          },
-        }) as unknown as DurableObjectStub<TokenSignerDO>
-    );
-    try {
-      await mintAsShipped('staging', 'migration-proxy', entry);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(signed).toEqual([
-      expect.objectContaining({
-        environment: 'staging',
-        workload: 'migration-proxy',
-        request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
-      }),
-    ]);
-    for (const [environment, workload] of [
-      ['production', 'migration-proxy'],
-      ['staging', 'web'],
-      ['staging', 'ai-gateway'],
-    ] as const) {
-      expect(await mintAsShipped(environment, workload, entry)).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
-      });
-    }
-  });
 });
 
 describe('canary denied probe', () => {

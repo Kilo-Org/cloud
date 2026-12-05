@@ -26,9 +26,8 @@ const RSA_ENCRYPTION = [
 ];
 
 /**
- * The PKCS#8 DER of a PEM key; a PKCS#1 `RSA PRIVATE KEY` is wrapped in a `PrivateKeyInfo`, as
- * `services/migration-proxy/src/github.ts` does. GitHub hands App keys out in PKCS#1, while
- * WebCrypto imports only PKCS#8.
+ * The PKCS#8 DER of a PEM key; a PKCS#1 `RSA PRIVATE KEY` is wrapped in a `PrivateKeyInfo`. GitHub
+ * hands App keys out in PKCS#1, while WebCrypto imports only PKCS#8.
  */
 export function pkcs8Der(pem: string): Uint8Array {
   const pkcs1 = pem.includes('BEGIN RSA PRIVATE KEY');

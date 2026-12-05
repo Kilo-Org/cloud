@@ -1214,9 +1214,16 @@ export const adminRouter = createTRPCRouter({
 
     getStytchFingerprints: adminProcedure
       .input(GetStytchFingerprintsSchema)
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const userId = input.kilo_user_id;
         const fingerprintType = input.fingerprint_type;
+
+        await recordAdminAction(ctx, {
+          action: 'user.stytch_fingerprints.view',
+          target: userActionTarget(userId),
+          message: 'Viewed user Stytch fingerprints',
+          metadata: { fingerprintType },
+        });
 
         const fingerprintsQuery = db
           .select({
@@ -2004,8 +2011,22 @@ export const adminRouter = createTRPCRouter({
         return successResult();
       }),
 
-    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input }) => {
+    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input, ctx }) => {
       const invoices = await getStripeInvoices(input.stripe_customer_id);
+      const [owner] = await db
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.stripe_customer_id, input.stripe_customer_id))
+        .limit(1);
+      // The invoices are Stripe's view of the customer; the row names the Kilo
+      // user that owns the customer when one is linked, and only how many
+      // invoices were returned. Never a customer id or invoice detail.
+      await recordAdminAction(ctx, {
+        action: 'user.invoices.view',
+        target: owner ? userActionTarget(owner.id) : null,
+        message: 'Viewed user Stripe invoices',
+        metadata: { invoiceCount: invoices.length },
+      });
       return { invoices };
     }),
 

@@ -60,6 +60,9 @@ import {
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   addAdminAuditMetadata,
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
@@ -115,6 +118,46 @@ const SetChildMembershipsSchema = OrganizationIdInputSchema.extend({
 
 const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 
+type OwnerAuthority = { elevated: boolean };
+
+const OWNER_AUTHORITY_AUDIT_ACTION = 'organization.owner_authority.elevate' as const;
+
+/**
+ * Records one owner-authority elevation a resolver observed after the
+ * middleware admitted the caller as a real organization member. The write goes
+ * through recordAdminAction, which marks the enclosing organization audit
+ * scope, so a staff admission the middleware already audited is never written
+ * twice. A real owner never reaches the audited path.
+ */
+async function withOwnerAuthorityAudit<T>(
+  ctx: OrganizationAccessContext,
+  organizationId: string,
+  procedure: string,
+  elevated: boolean,
+  metadata: Record<string, unknown>,
+  run: () => Promise<T>
+): Promise<T> {
+  if (!elevated) return run();
+  const entry = {
+    action: OWNER_AUTHORITY_AUDIT_ACTION,
+    target: organizationActionTarget(organizationId),
+    message: `Used platform-admin owner authority for ${procedure}`,
+    metadata: { procedure, ...metadata },
+  } as const;
+  try {
+    const result = await run();
+    await recordAdminAction(ctx, entry);
+    return result;
+  } catch (error) {
+    await recordAdminAction(ctx, {
+      ...entry,
+      outcome: 'failure',
+      errorCode: adminAuditErrorCode(error),
+    });
+    throw error;
+  }
+}
+
 /**
  * Reserves owner authority for owners. Admins match owners everywhere else, but
  * may not grant the owner role nor act on an existing owner's membership. Both
@@ -125,29 +168,31 @@ const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
  * where the legacy staff policy grants it (support access off), through the
  * staff admission for this organization. With support access on, a grant
  * never stands in over a membership, so they are refused like any admin.
+ *
+ * The returned flag says the owner authority came from a staff or support
+ * admission, so a caller that acts on it can record the elevation.
  */
 async function requireOwnerAuthority(
   ctx: OrganizationAccessContext,
   organizationId: string,
   target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null },
   actorRoles?: { role: OrganizationRole }[]
-): Promise<void> {
+): Promise<OwnerAuthority> {
   const actorRole = await ensureOrganizationAccess(
     ctx,
     organizationId,
     ORGANIZATION_MANAGE_ROLES,
     actorRoles
   );
-  if (actorRole === 'owner') return;
-  if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return;
-  if (
-    ctx.user.is_admin &&
-    !isSupportAccessEnabled() &&
-    (await ensureOrganizationAccess(ctx, organizationId, ['owner'], actorRoles)) === 'owner'
-  ) {
-    return;
+  if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return { elevated: false };
+  if (actorRole !== 'owner' && (!ctx.user.is_admin || isSupportAccessEnabled())) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
   }
-  throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
+  // A real owner admission is `member`; a staff or support admission keeps its
+  // own kind. Deciding from that observed admission needs no extra membership
+  // read and cannot be flipped by a concurrent demotion.
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles: ['owner'] });
+  return { elevated: access.kind !== 'member' };
 }
 
 async function getDirectOrganizationRole(
@@ -928,43 +973,54 @@ export const organizationsMembersRouter = createTRPCRouter({
 
       // Owners can revoke any invitation; admins cannot revoke an owner invite,
       // which is a pending grant of owner authority.
-      await requireOwnerAuthority(ctx, organizationId, { currentRole: invitation.role });
-
-      // Expire the invitation by setting expires_at to NOW, atomically with the audit.
-      await db.transaction(async tx => {
-        await tx
-          .update(organization_invitations)
-          .set({ expires_at: sql`NOW()` })
-          .where(eq(organization_invitations.id, inviteId));
-
-        // A revoked invitation must never produce a later invite email. Mark the
-        // outbox row terminal so the cron drain skips it; the invitation row
-        // stays expired.
-        await tx
-          .update(external_side_effect_outbox)
-          .set({
-            status: 'failed',
-            claimed_at: null,
-            next_attempt_at: null,
-            last_error: 'revoked',
-          })
-          .where(eq(external_side_effect_outbox.invitation_id, inviteId));
-
-        await createAuditLog({
-          action: 'organization.user.revoke_invite',
-          actor_email: ctx.user.google_user_email,
-          actor_id: ctx.user.id,
-          actor_name: ctx.user.google_user_name,
-          details: { id: 'invite.revoked', email: invitation.email },
-          message: `Revoked invitation for ${invitation.email}`,
-          organization_id: organizationId,
-          tx,
-        });
+      const ownerAuthority = await requireOwnerAuthority(ctx, organizationId, {
+        currentRole: invitation.role,
       });
 
-      return successResult({
-        updated: inviteId,
-      });
+      return withOwnerAuthorityAudit(
+        ctx,
+        organizationId,
+        'members.deleteInvite',
+        ownerAuthority.elevated,
+        { inviteRole: invitation.role },
+        async () => {
+          // Expire the invitation by setting expires_at to NOW, atomically with the audit.
+          await db.transaction(async tx => {
+            await tx
+              .update(organization_invitations)
+              .set({ expires_at: sql`NOW()` })
+              .where(eq(organization_invitations.id, inviteId));
+
+            // A revoked invitation must never produce a later invite email. Mark the
+            // outbox row terminal so the cron drain skips it; the invitation row
+            // stays expired.
+            await tx
+              .update(external_side_effect_outbox)
+              .set({
+                status: 'failed',
+                claimed_at: null,
+                next_attempt_at: null,
+                last_error: 'revoked',
+              })
+              .where(eq(external_side_effect_outbox.invitation_id, inviteId));
+
+            await createAuditLog({
+              action: 'organization.user.revoke_invite',
+              actor_email: ctx.user.google_user_email,
+              actor_id: ctx.user.id,
+              actor_name: ctx.user.google_user_name,
+              details: { id: 'invite.revoked', email: invitation.email },
+              message: `Revoked invitation for ${invitation.email}`,
+              organization_id: organizationId,
+              tx,
+            });
+          });
+
+          return successResult({
+            updated: inviteId,
+          });
+        }
+      );
     }),
   resendInvite: organizationAdminMutationProcedure
     .input(ResendInviteSchema)
@@ -1009,22 +1065,33 @@ export const organizationsMembersRouter = createTRPCRouter({
 
       // Owners can resend any invitation; admins cannot resend an owner invite,
       // which is a pending grant of owner authority.
-      await requireOwnerAuthority(ctx, organizationId, { currentRole: invitation.role });
-
-      // Reset the existing outbox row rather than inserting a second one. The
-      // reset fences on the invitation still being valid, so a concurrent
-      // revoke (or a missing row) matches zero rows — refuse rather than
-      // report a queued resend that never happened.
-      const reset = await resetInviteEmailForResend(db, inviteId);
-      if (reset === null) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'This invitation can no longer be resent',
-        });
-      }
-
-      return successResult({
-        updated: inviteId,
+      const ownerAuthority = await requireOwnerAuthority(ctx, organizationId, {
+        currentRole: invitation.role,
       });
+
+      return withOwnerAuthorityAudit(
+        ctx,
+        organizationId,
+        'members.resendInvite',
+        ownerAuthority.elevated,
+        { inviteRole: invitation.role },
+        async () => {
+          // Reset the existing outbox row rather than inserting a second one. The
+          // reset fences on the invitation still being valid, so a concurrent
+          // revoke (or a missing row) matches zero rows — refuse rather than
+          // report a queued resend that never happened.
+          const reset = await resetInviteEmailForResend(db, inviteId);
+          if (reset === null) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'This invitation can no longer be resent',
+            });
+          }
+
+          return successResult({
+            updated: inviteId,
+          });
+        }
+      );
     }),
 });

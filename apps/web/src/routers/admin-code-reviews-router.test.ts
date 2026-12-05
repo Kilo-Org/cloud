@@ -2,13 +2,14 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  admin_action_audit_logs,
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
   kilocode_users,
   organizations,
   type User,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 const REPO = `test-org/admin-code-review-wait-${Date.now()}`;
 const START_DATE = '2035-01-01T00:00:00.000Z';
@@ -339,6 +340,18 @@ describe('adminCodeReviewsRouter', () => {
     });
     expect(exportRows[0]).toHaveProperty('attempt_id');
     expect(exportRows[0]).toHaveProperty('attempt_status');
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({ target_type: null, target_id: null });
   });
 
   it('buckets sandbox capacity and delivery failures instead of Other', async () => {

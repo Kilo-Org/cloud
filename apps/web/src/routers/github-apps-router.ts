@@ -38,8 +38,14 @@ import {
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   requireOrganizationStaffAuthority,
+  resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   getGitHubAppCredentials,
@@ -672,31 +678,56 @@ export const githubAppsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const role = input.organizationId
-        ? await ensureOrganizationAccess(ctx, input.organizationId)
-        : null;
-      const owner = resolveOwner(ctx, input.organizationId);
+      const organizationId = input.organizationId;
+      const access = organizationId ? await resolveOrganizationAccess(ctx, organizationId) : null;
+      const owner = resolveOwner(ctx, organizationId);
       const integration = await getGitHubIntegrationById(owner, input.integrationId);
       if (!integration) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Pending installation not found' });
       }
+      // A synthesized `owner` role from a staff admission is not a membership,
+      // so only a real owner, admin or the requester cancels as an ordinary
+      // caller.
       const ordinaryCanCancel =
-        !input.organizationId ||
-        role === 'owner' ||
-        role === 'admin' ||
+        organizationId === undefined ||
+        (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
         if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
           throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
         }
         // Staff cancelling another requester's install needs a verified grant.
-        await requireOrganizationStaffAuthority(ctx, input.organizationId);
+        await requireOrganizationStaffAuthority(ctx, organizationId);
       }
-      const result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+      // Only a caller below the ordinary owner, admin and requester rule, or a
+      // staff admission that is not a real membership, writes an admin audit
+      // row. Every ordinary caller runs the unchanged service call.
+      let result: { success: boolean };
+      if (organizationId !== undefined && (!ordinaryCanCancel || access?.kind !== 'member')) {
+        const entry = {
+          action: 'github_app.pending_installation.cancel' as const,
+          target: organizationActionTarget(organizationId),
+          message: 'Cancelled pending GitHub App installation request via staff authority',
+          metadata: { integrationId: input.integrationId },
+        };
+        try {
+          result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+          await recordAdminAction(ctx, entry);
+        } catch (error) {
+          await recordAdminAction(ctx, {
+            ...entry,
+            outcome: 'failure',
+            errorCode: adminAuditErrorCode(error),
+          });
+          throw error;
+        }
+      } else {
+        result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+      }
 
-      if (input.organizationId) {
+      if (organizationId) {
         await createAuditLog({
-          organization_id: input.organizationId,
+          organization_id: organizationId,
           action: 'organization.settings.change',
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,

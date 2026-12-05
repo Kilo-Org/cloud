@@ -15,19 +15,20 @@ export type InitiateResponseAction = AckAction | FailAction | RetryAction | Thro
 /**
  * Classify the response from initiateFromKilocodeSessionV2 into an action.
  *
- * Pure-ish function (only reads the response body) — no env, DO, or message side effects.
+ * Reads the response body once for every status, success included: an unread body can keep the
+ * callee's response open after this invocation ends. No env, DO, or message side effects.
  * The caller is responsible for executing the returned action.
  */
 export async function classifyInitiateResponse(
   response: Response
 ): Promise<InitiateResponseAction> {
+  const responseBody = await response.text();
+
   if (response.ok) {
     return { action: 'ack' };
   }
 
-  const errorBody = await response.text();
-
-  if (response.status === 400 && errorBody.includes('Session has already been initiated')) {
+  if (response.status === 400 && responseBody.includes('Session has already been initiated')) {
     return { action: 'ack' };
   }
 
@@ -37,23 +38,23 @@ export async function classifyInitiateResponse(
   }
 
   if (response.status === 402) {
-    return { action: 'fail', errorMessage: errorBody || 'Insufficient balance' };
+    return { action: 'fail', errorMessage: responseBody || 'Insufficient balance' };
   }
 
   if (response.status === 503) {
     // cloud-agent-next returns 503 for retryable sandbox/workspace startup failures — trigger queue retry
     return {
       action: 'retry',
-      errorMessage: `initiateFromKilocodeSessionV2 returned retryable 503: ${errorBody}`,
+      errorMessage: `initiateFromKilocodeSessionV2 returned retryable 503: ${responseBody}`,
     };
   }
 
   if (response.status >= 500) {
     return {
       action: 'throw',
-      errorMessage: `initiateFromKilocodeSessionV2 failed: ${response.status} - ${errorBody}`,
+      errorMessage: `initiateFromKilocodeSessionV2 failed: ${response.status} - ${responseBody}`,
     };
   }
 
-  return { action: 'fail', errorMessage: errorBody };
+  return { action: 'fail', errorMessage: responseBody };
 }

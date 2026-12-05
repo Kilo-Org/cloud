@@ -6,9 +6,11 @@ function makeResponse(status: number, body = ''): Response {
 }
 
 describe('classifyInitiateResponse', () => {
-  it('returns ack for 200 OK', async () => {
-    const result = await classifyInitiateResponse(makeResponse(200, '{}'));
+  it('returns ack for 200 OK after consuming the success body', async () => {
+    const response = makeResponse(200, '{"result":{"data":{"status":"running"}}}');
+    const result = await classifyInitiateResponse(response);
     expect(result).toEqual({ action: 'ack' });
+    expect(response.bodyUsed).toBe(true);
   });
 
   it('returns ack for 409 (execution already in progress)', async () => {

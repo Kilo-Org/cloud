@@ -37,15 +37,7 @@ export function assertAvailableProvider(env: KiloClawEnv, provider: ProviderId):
       'NF_EDGE_HEADER_VALUE',
       'NF_IMAGE_PATH_TEMPLATE',
     ] satisfies Array<keyof KiloClawEnv>;
-    const missing = requiredNorthflankKeys.filter(key => {
-      if (
-        env.PROVIDER_SECRETS_SOURCE === 'sts' &&
-        (key === 'NF_API_TOKEN' || key === 'NF_EDGE_HEADER_VALUE')
-      ) {
-        return false;
-      }
-      return !env[key];
-    });
+    const missing = requiredNorthflankKeys.filter(key => !env[key]);
     if (missing.length > 0) {
       throw invalidProviderConfiguration(
         `Provider northflank is not configured; missing ${missing.join(', ')}`,

@@ -41,6 +41,7 @@ import {
   fetchOpenPullRequests,
   type OpenPullRequest,
 } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubRepositoryAccessBlockedError } from '@/lib/integrations/platforms/github/repository-access-blocked';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   assertGitHubInstallationRuntimeAuthorized,
@@ -130,6 +131,12 @@ export type RecoverMissedReviewsSummary = {
   skippedStale: number;
   skippedDraft: number;
   skippedWithoutOwner: number;
+  /**
+   * Installed repositories GitHub refuses to the installation itself, such as
+   * one it blocked. The refusal belongs to the repository, not to Kilo, so the
+   * sweep skips it without a Sentry error.
+   */
+  blockedRepositories: number;
   skippedStartLimit: number;
   refusedByHandler: number;
   providerFailures: number;
@@ -163,6 +170,7 @@ function summaryWith(counts: Partial<RecoverMissedReviewsSummary>): RecoverMisse
     skippedStale: 0,
     skippedDraft: 0,
     skippedWithoutOwner: 0,
+    blockedRepositories: 0,
     skippedStartLimit: 0,
     refusedByHandler: 0,
     providerFailures: 0,
@@ -853,6 +861,14 @@ export async function recoverMissedReviews(
         try {
           await recoverRepository(entry, readiness.owner, readiness.installationId, run);
         } catch (error) {
+          if (isGitHubRepositoryAccessBlockedError(error)) {
+            summary.blockedRepositories += 1;
+            logExceptInTest('[recoverMissedReviews] Repository access blocked by GitHub; skipped', {
+              integrationId: entry.integration.id,
+              repository: entry.fullName,
+            });
+            return;
+          }
           reportRepositoryFailure(entry, error, summary);
         }
       })

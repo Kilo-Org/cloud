@@ -306,6 +306,41 @@ it('still reports the wrapper version when the CLI version probe fails', () => {
   );
 });
 
+it('does not replay a wakeup request that could not be written', () => {
+  withControlledConnection(({ connection, timeouts }) => {
+    const schedule = {
+      type: 'wakeup.request',
+      requestId: crypto.randomUUID(),
+      sessionId: 'cloud-chat',
+      kiloSessionId: 'native-chat',
+      command: { action: 'schedule', callId: 'one', delay: '20s', prompt: 'Read the report' },
+    } as const;
+    const cancel = {
+      ...schedule,
+      requestId: crypto.randomUUID(),
+      command: { action: 'cancel', id: 'wku_test' },
+    } as const;
+    const welcome = (socket: TestSocket) => {
+      socket.onopen?.();
+      socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+    };
+
+    expect(connection.sendWakeupRequest(schedule)).toBe(false);
+    const first = TestSocket.instances[0];
+    welcome(first);
+    expect(first.frames).not.toContainEqual(schedule);
+    first.failSendAt = first.sendCalls + 1;
+    expect(connection.sendWakeupRequest(cancel)).toBe(false);
+    expect(connection.snapshot().outboxBytes).toBe(0);
+    timeouts.findLast(timeout => !timeout.cleared && timeout.ms === 10)?.run();
+    const second = TestSocket.instances[1];
+    welcome(second);
+    expect(second.frames).not.toContainEqual(cancel);
+    expect(connection.sendWakeupRequest(schedule)).toBe(true);
+    expect(second.frames).toContainEqual(schedule);
+  });
+});
+
 describe('acknowledged heartbeat', () => {
   it.each(['connected', 'awaiting_welcome', 'connecting'] as const)(
     'recycles %s immediately without waiting for close or retaining old timers',

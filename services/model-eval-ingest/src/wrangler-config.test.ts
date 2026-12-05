@@ -19,12 +19,6 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
     });
     expect(production.services).toEqual([
       { binding: 'BENCH_DASHBOARD', service: 'kilo-bench-dashboard', entrypoint: 'Dashboard' },
-      {
-        binding: 'STS',
-        service: 'sts',
-        entrypoint: 'SecretsBroker',
-        props: { caller: 'model-eval-ingest' },
-      },
     ]);
     expect(production.secrets_store_secrets).toEqual([]);
     expect(production.triggers).toEqual({ crons: ['*/15 * * * *'] });

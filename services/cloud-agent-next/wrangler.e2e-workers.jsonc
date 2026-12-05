@@ -9,6 +9,7 @@
     // The e2e entry skips its Cloudflare Access check only in development; the
     // Access gate itself is covered by src/e2e-surface/access-gate.test.ts.
     "ENVIRONMENT": "development",
+    "CLOUD_WAKEUP_ORG_IDS": "",
     "NEXTAUTH_SECRET": "cloud-agent-e2e-workers-test-secret",
     "INTERNAL_API_SECRET": "cloud-agent-e2e-workers-test-internal-secret",
   },

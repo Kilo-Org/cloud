@@ -2459,6 +2459,19 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.clearSessionData({ kiloUserId, sessionId });
   }
 
+  /**
+   * Writes the deleted marker that fences ingest and same-ID creation without
+   * starting the physical cleanup. The delete route confirms it before it
+   * answers success; `clear` writes the same marker again before erasing.
+   */
+  async markDeleted(kiloUserId: string, sessionId: string): Promise<void> {
+    sessionIdSchema.parse(sessionId);
+    const doKey = `${kiloUserId}/${sessionId}`;
+    if (this.ctx.id.name && this.ctx.id.name !== doKey)
+      throw new Error('Session identity conflict');
+    writeIngestMetaValue(this.db, 'deleted', 'true');
+  }
+
   private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
     if (this.isDeleted()) return true;
     if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;

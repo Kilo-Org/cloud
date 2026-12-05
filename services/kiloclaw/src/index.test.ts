@@ -190,44 +190,6 @@ describe('controller google env validation', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
   });
-
-  it('uses broker credentials without requiring the legacy Google bindings', async () => {
-    const response = await app.fetch(
-      new Request('https://example.com/api/controller/google/token', { method: 'POST' }),
-      {
-        NEXTAUTH_SECRET: 'nextauth-fixture',
-        GATEWAY_TOKEN_SECRET: 'gateway-fixture',
-        KILOCLAW_INSTANCE_HOST_SUFFIX: '.example.com',
-        KILOCLAW_INSTANCE_URL_SCHEME: 'https',
-        GOOGLE_WORKSPACE_OAUTH_CLIENT_ID: 'client-fixture',
-        PROVIDER_SECRETS_SOURCE: 'sts',
-        STS: {
-          async getBundle() {
-            return {
-              status: 'ok',
-              workload: 'kiloclaw',
-              environment: 'production',
-              etag: '"0123456789abcdef"',
-              stale: false,
-              fetchedAt: '2026-01-01T00:00:00.000Z',
-              secrets: {
-                GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: {
-                  value: 'client-secret-fixture',
-                  version: 1,
-                },
-                GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: { value: 'key-fixture', version: 1 },
-              },
-              missing: [],
-            };
-          },
-        },
-      } as never,
-      { waitUntil: vi.fn() } as never
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
-  });
 });
 
 describe('proxy recovering state', () => {

@@ -276,7 +276,6 @@ export function renderLocalWorker(
     vars.STS_ISSUER = stsOrigin;
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
-    vars.SECRETS_COMPARE_ENABLED = 'false';
   }
   // The local feed makes UTS available, but Session Ingest also serves the Web app and the
   // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual

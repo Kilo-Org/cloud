@@ -3,6 +3,7 @@ import {
   webStsDeployment,
   type WebStsDeployment,
 } from '@/lib/internal-api-auth';
+import { recordUtsSignInObservation } from '@/lib/auth/uts-account-import';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { createOrUpdateUser } from '@/lib/user';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -31,7 +32,10 @@ import {
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  hasPendingDeletionRequest,
+  isBlockedAccount,
+} from '@kilocode/web-shared/lib/user/account-status';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
   getWebCopyRpId,
@@ -128,7 +132,7 @@ async function enrollMailbox(
       where: and(eq(users.id, id), webCopySubject(users.id, users.is_bot)),
       columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
     });
-    if (!user || isBlockedAccount(user) || user.account_deletion_requested_at) return refused;
+    if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return refused;
     const version = await readUserAuthorityVersion(tx, id);
     if (version?.deleted || version?.mailboxUnconfirmed) return refused;
     if (await pendingAuthority(tx, id)) return retry;
@@ -168,15 +172,14 @@ async function enrollMailbox(
   });
 }
 
-type WorkosSignup = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
+type WorkosSignIn = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
 
-async function provisionWorkos(input: WorkosSignup, environment: WebStsDeployment['environment']) {
-  const email = getDeliveredEmailAddress(input.email);
-  if (getLowerDomainFromEmail(email) !== input.domain) return refused;
+/** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
+async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
+  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
   const policy = await resolveSsoAuthorityForDomain(input.domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
-    return refused;
-  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email))) return refused;
+    return null;
   const workos = await lookupSso(input.appOrganizationId);
   if (
     !workos ||
@@ -184,8 +187,8 @@ async function provisionWorkos(input: WorkosSignup, environment: WebStsDeploymen
     !workos.connectionIds.includes(input.connection) ||
     !workos.verifiedDomains.includes(input.domain)
   )
-    return refused;
-  const proof = utsAuthMethodProofSchema.parse({
+    return null;
+  return utsAuthMethodProofSchema.parse({
     provider: 'workos',
     providerAccountId: input.subject,
     subject: input.subject,
@@ -197,6 +200,13 @@ async function provisionWorkos(input: WorkosSignup, environment: WebStsDeploymen
     observedAt: new Date().toISOString(),
     sourceEnvironment: environment,
   });
+}
+
+async function provisionWorkos(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
+  const email = getDeliveredEmailAddress(input.email);
+  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email))) return refused;
+  const proof = await workosProof(input, environment);
+  if (!proof) return refused;
   const result = await createOrUpdateUser(
     {
       provider: 'workos',
@@ -255,17 +265,36 @@ async function resolve(
       if ((await collisionOutcome(input.emailHint)).outcome === 'email_in_use') return emailInUse;
     }
     id = method?.kilo_user_id;
-    if (id === undefined && input.provider === 'workos') {
-      const provisioned = await provisionWorkos(input, environment);
-      if ('outcome' in provisioned) return provisioned;
-      id = provisioned.id;
+    if (input.provider === 'workos') {
+      if (id === undefined) {
+        const provisioned = await provisionWorkos(input, environment);
+        if ('outcome' in provisioned) return provisioned;
+        id = provisioned.id;
+      } else {
+        // UTS authenticated this exact subject in its own WorkOS callback: that is its proof.
+        const proof = await workosProof(input, environment);
+        if (!proof) return refused;
+        await recordUtsSignInObservation(
+          id,
+          { provider: 'workos', provider_account_id: input.subject },
+          proof
+        );
+      }
     }
   }
   if (id === undefined) return missing;
   const subject = id;
+  // The reason names no account or credential, only which check refused the copy.
+  const refuse = (reason: string) => {
+    console.warn(
+      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
+    );
+    return refused;
+  };
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
-  if (source.outcome !== 'snapshot' || source.snapshot.status !== 'active') return refused;
+  if (source.outcome !== 'snapshot') return refuse(source.reason);
+  if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   const snapshot = source.snapshot;
   if (input.provider === 'passkey') {
     const key = snapshot.passkeys.find(row => row.credential_id === input.subject);
@@ -285,7 +314,7 @@ async function resolve(
         row.provider_subject ===
           (input.provider === 'email' ? getDeliveredEmailAddress(input.subject) : input.subject)
     );
-    if (!exact) return refused;
+    if (!exact) return refuse('method_not_in_snapshot');
     const sso = snapshot.sso_authority;
     if (input.provider === 'workos') {
       if (
@@ -295,8 +324,8 @@ async function resolve(
         sso.workos_organization_id !== input.organization ||
         getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
       )
-        return refused;
-    } else if (sso !== null) return refused;
+        return refuse('sso_authority_mismatch');
+    } else if (sso !== null) return refuse('sso_required');
   }
   const ready = () =>
     db.transaction(
@@ -310,7 +339,7 @@ async function resolve(
             account_deletion_requested_at: true,
           },
         });
-        if (!user || isBlockedAccount(user) || user.account_deletion_requested_at) return false;
+        if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return false;
         const version = await readUserAuthorityVersion(tx, subject);
         if (
           version?.deleted ||
@@ -348,7 +377,8 @@ async function resolve(
     (result.outcome === 'refused' && result.error === 'stale')
   )
     return retry;
-  if (result.outcome !== 'imported' && result.outcome !== 'already_imported') return refused;
+  if (result.outcome !== 'imported' && result.outcome !== 'already_imported')
+    return refuse(result.outcome === 'refused' ? result.error : result.outcome);
   return (await ready()) ? { outcome: 'ready', accountId: subject } : retry;
 }
 

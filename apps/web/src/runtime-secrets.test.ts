@@ -59,6 +59,17 @@ it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])
   }
 );
 
+it('leaves the catalog mint secret on the environment on the exact production target', () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('MCP_CATALOG_TOKEN_SECRET')).toBe(false);
+});
+
 it('reads a selected Web secret without falling back when STS denies it', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,

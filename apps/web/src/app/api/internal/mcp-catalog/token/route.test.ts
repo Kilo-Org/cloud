@@ -11,13 +11,36 @@ import {
   STS_ISSUERS,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
 } from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import type * as WebConstants from '@kilocode/web-shared/lib/constants';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const originalEnv = process.env;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  STS_URL: 'http://localhost:8825',
-}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/config.server'
+  );
+  const { LOCAL_STS_ISSUER: localIssuer, STS_ISSUERS: issuers } =
+    jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts');
+  return {
+    ...actual,
+    // The loopback `sts-local` issuer outside Vercel; the production issuer on production's own
+    // target, whose canonical origin the constants mock below serves.
+    get STS_URL() {
+      return process.env.VERCEL_ENV === 'production' ? issuers.production : localIssuer;
+    },
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/constants', () => {
+  const actual = jest.requireActual<typeof WebConstants>('@kilocode/web-shared/lib/constants');
+  return {
+    ...actual,
+    get APP_URL() {
+      return process.env.VERCEL_ENV === 'production' ? 'https://app.kilo.ai' : actual.APP_URL;
+    },
+  };
+});
 
 beforeEach(() => {
   process.env = { ...originalEnv };
@@ -125,7 +148,11 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       const jwk = { ...(await exportJWK(keys.publicKey)), kid, alg: 'EdDSA' };
       const fetchStub = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
         const url = input instanceof Request ? input.url : String(input);
-        if (url !== `${LOCAL_STS_ISSUER}${JWKS_PATH}`) throw new Error('Unexpected test fetch');
+        if (
+          url !== `${LOCAL_STS_ISSUER}${JWKS_PATH}` &&
+          url !== `${STS_ISSUERS.production}${JWKS_PATH}`
+        )
+          throw new Error('Unexpected test fetch');
         return Response.json({ keys: [jwk] });
       });
       restoreFetch = () => fetchStub.mockRestore();
@@ -248,6 +275,49 @@ describe('POST /api/internal/mcp-catalog/token', () => {
       } finally {
         globalThis.__kilocodeServerSecretRead = previousRead;
       }
+    });
+
+    it('refuses the shared secret on the production target whatever the switch says', async () => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async () => 'catalog-secret');
+      installServerSecretRead(read);
+      try {
+        const res = await POST(createRequest({ authorization: 'Bearer catalog-secret' }));
+        expect(res.status).toBe(401);
+        expect(read).not.toHaveBeenCalled();
+        expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
+        expect(mockGenerateApiToken).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
+
+    it.each(callers)('admits %s on the production target with the switch on dual', async caller => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      process.env.MCP_CATALOG_TOKEN_RECEIVER_AUTH = 'dual';
+      mockRows.push(eligibleAccount());
+      mockMembershipRows.push({ role: 'member' });
+
+      const response = await POST(
+        createRequest(
+          await bearer({
+            workload: caller,
+            issuer: STS_ISSUERS.production,
+            environment: 'production',
+          })
+        )
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        token: 'minted-token',
+        userId: DEFAULT_BENCHMARK_USER_ID,
+        organizationId: DEFAULT_BENCHMARK_ORG_ID,
+      });
     });
   });
 

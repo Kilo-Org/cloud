@@ -71,10 +71,11 @@ function tokensFor(binding: MintBinding): InvalidatableServiceTokens {
  *
  * The binding props travel in the caller's own deployment, so a rollout of the callee can leave
  * a window where they are not delivered; the STS token travels in the request instead, so it is
- * unaffected by either Worker's rollout.
+ * unaffected by either Worker's rollout. The confirmed production deployment (`ENVIRONMENT`) is
+ * therefore pinned to `sts`, whatever the switch says; only a non-production deployment reads it.
  */
 export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
-  const configured = env.CLOUD_AGENT_NEXT_CALLER_AUTH;
+  const configured = env.ENVIRONMENT === 'production' ? 'sts' : env.CLOUD_AGENT_NEXT_CALLER_AUTH;
   const mode = configured === undefined || configured === '' ? 'legacy' : configured;
   if (mode !== 'legacy' && mode !== 'binding' && mode !== 'sts') {
     throw new Error('CLOUD_AGENT_NEXT_CALLER_AUTH must be legacy, binding or sts');

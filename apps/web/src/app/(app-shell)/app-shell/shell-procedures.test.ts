@@ -97,6 +97,7 @@ const BILLING_NAMESPACES = [
   'claudeBilling.',
   'organizations.funds.',
   'organizations.invoices',
+  'organizations.billingDetails.',
   'organizations.subscription.updateSeatCount',
   'organizations.subscription.getCustomerPortalUrl',
 ];

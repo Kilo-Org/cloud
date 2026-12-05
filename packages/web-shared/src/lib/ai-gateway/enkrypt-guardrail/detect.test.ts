@@ -36,6 +36,9 @@ const config = {
 function makeScan(overrides: Partial<EnkryptGuardrailScan> = {}): EnkryptGuardrailScan {
   return {
     sessionId: 'ses_e2e',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000003',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'https://github.com/Kilo-Org/cloud.git',
     organizationId: '00000000-0000-4000-8000-000000000002',
     kiloUserId: 'oauth/google:123',
     apiKind: 'chat_completions',
@@ -167,11 +170,12 @@ describe('scanRequest', () => {
           organizationId: '00000000-0000-4000-8000-000000000002',
           kiloUserId: 'oauth/google:123',
           sessionId: 'ses_e2e',
-          apiKind: 'chat_completions',
+          microdollarUsageId: '00000000-0000-4000-8000-000000000003',
+          requestedModel: 'anthropic/claude-sonnet-4.5',
+          projectId: 'https://github.com/Kilo-Org/cloud.git',
           decision: 'allowed',
           creditsCost: 3,
           scannedCharacters: 11,
-          totalCharacters: 11,
           addedLatencyMs: expect.any(Number),
         },
       ],
@@ -545,7 +549,7 @@ describe('scanRequest', () => {
     expect(result.usageRecords).toHaveLength(1);
     expect(result.usageRecords[0]).not.toHaveProperty('detectorsFired');
     expect(result.usageRecords[0]).toEqual(
-      expect.objectContaining({ decision: 'error', scannedCharacters: 11, totalCharacters: 11 })
+      expect.objectContaining({ decision: 'error', scannedCharacters: 11 })
     );
   });
 
@@ -581,9 +585,7 @@ describe('scanRequest', () => {
       deps(async () => detectResponse({ summary: {} }, { credits: '3' }))
     );
 
-    expect(result.usageRecords).toEqual([
-      expect.objectContaining({ scannedCharacters: 11, totalCharacters: 9_000 }),
-    ]);
+    expect(result.usageRecords).toEqual([expect.objectContaining({ scannedCharacters: 11 })]);
     expect(console.debug).toHaveBeenCalledWith(
       '[enkrypt-guardrail] decision',
       expect.objectContaining({

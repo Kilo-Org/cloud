@@ -4,15 +4,18 @@ import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { after } from 'next/server';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
-  api_kind,
-  enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
+  kilocode_users,
+  organizations,
+  usage_model,
+  usage_project,
+  usage_session,
 } from '@kilocode/db/schema';
 import type {
   EnkryptDetectorId,
-  EnkryptGuardrailApiKind,
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
 } from '@kilocode/db/schema-types';
@@ -28,10 +31,11 @@ import {
   unexpectedRejection,
   type PublicationOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
-import type {
-  EnkryptUsageWrite,
-  EnkryptUsageWriteInput,
-  EnkryptUsageWriteResponse,
+import {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
+  type EnkryptUsageWrite,
+  type EnkryptUsageWriteInput,
+  type EnkryptUsageWriteResponse,
 } from '@kilocode/usage-contracts';
 
 /**
@@ -45,10 +49,12 @@ export type EnkryptGuardrailCall = {
   organizationId: string;
   kiloUserId: string;
   sessionId: string | null;
-  microdollarUsageId?: string;
+  microdollarUsageId: string;
+  /** The model id the client requested, lowercased. */
+  requestedModel: string;
+  projectId: string | null;
   /** A benchmark case: its guardrail spend must never trigger an automatic top-up. */
   benchmarkCase?: boolean;
-  apiKind: EnkryptGuardrailApiKind;
   decision: EnkryptGuardrailDecision;
   /** Enkrypt's `X-Enkrypt-Credits-Cost` header, or null when the call returned none. */
   creditsCost: number | null;
@@ -59,8 +65,6 @@ export type EnkryptGuardrailCall = {
   detectorsFired?: EnkryptDetectorId[];
   /** The text this call sent to Enkrypt, in UTF-16 code units; see the ledger column. */
   scannedCharacters: number;
-  /** The text the scan covers, including what the verdict cache covered; see the ledger column. */
-  totalCharacters: number;
   /** How long this Enkrypt call took, in milliseconds; see the ledger column. */
   addedLatencyMs: number;
 };
@@ -88,10 +92,12 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
  * callers must defer it with `after()`.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
-  const { guardrail = 'input', detectorsFired = [], ...call } = usageRecord;
+  const { guardrail = 'input', detectorsFired = [], requestedModel, ...call } = usageRecord;
   const [firstDetector, ...otherDetectors] = detectorsFired;
+  const model = boundedRequestedModel(requestedModel);
   const usageWrite: EnkryptUsageWriteInput = {
     ...call,
+    ...(model ? { requestedModel: model } : {}),
     // Input calls and calls without a detection omit these fields, so a web app deployed before
     // them still accepts the write.
     ...(guardrail === 'output' ? { guardrail } : {}),
@@ -111,6 +117,17 @@ export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promi
   }
   if (isUSRegion() && (await recordEnkryptUsageInPrimaryRegion(usageWrite))) return;
   await recordEnkryptUsageLocally({ ...usageWrite, guardrail });
+}
+
+/**
+ * The client's model id, taken from the request body before the model is validated, so it can be
+ * arbitrarily long or hold NUL bytes, which PostgreSQL text rejects. Bounding it before publishing
+ * keeps the write under the usage ingress size limit.
+ */
+function boundedRequestedModel(requestedModel: string): string | undefined {
+  return (
+    requestedModel.replaceAll('\0', '').slice(0, ENKRYPT_REQUESTED_MODEL_MAX_LENGTH) || undefined
+  );
 }
 
 const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
@@ -187,45 +204,81 @@ async function detectorIds(
   });
 }
 
+/** `usage_model` and `usage_project` values are capped like the `usage_hourly` rollup caps them. */
+const USAGE_DIMENSION_MAX_LENGTH = ENKRYPT_REQUESTED_MODEL_MAX_LENGTH;
+/** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
+const USAGE_SESSION_MAX_LENGTH = 500;
+
+type UsageDimensions = {
+  requestedModel: string | null;
+  projectId: string | null;
+  sessionId: string | null;
+};
+
+function usageDimensions(usageWrite: EnkryptUsageWrite): UsageDimensions {
+  return {
+    requestedModel: usageWrite.requestedModel?.slice(0, USAGE_DIMENSION_MAX_LENGTH) || null,
+    projectId: usageWrite.projectId?.slice(0, USAGE_DIMENSION_MAX_LENGTH) || null,
+    sessionId: usageWrite.sessionId?.slice(0, USAGE_SESSION_MAX_LENGTH) || null,
+  };
+}
+
+type UsageDictionaryIds = {
+  organizationNumericId: number;
+  userNumericId: number;
+  decisionId: number;
+  guardrailId: number;
+  requestedModelId: number | null;
+  projectId: number | null;
+  sessionNumericId: number | null;
+};
+
 /**
- * The ids of the API kind, decision and guardrail dictionaries for one write. A warm write
- * resolves all three in one parameterized statement; a missing value keeps the original ordered
- * insert-if-absent and fresh read after a lost concurrent insert, as `lookupId` documents.
+ * The numeric ids of the organization and user, and the dictionary ids of one write. A warm write
+ * resolves all of them in one parameterized statement; a missing dictionary value keeps the
+ * ordered insert-if-absent and fresh read after a lost concurrent insert, as `lookupId`
+ * documents. New values are inserted in a fixed order (decision, guardrail, model, project,
+ * session), the order the `enkrypt_usage_v2` migration also uses, so concurrent writers cannot
+ * deadlock on them. A missing dimension is null.
  */
 async function usageDictionaryIds(
   tx: DrizzleTransaction,
-  usageWrite: EnkryptUsageWrite
-): Promise<{ apiKindId: number; decisionId: number; guardrailId: number }> {
+  usageWrite: EnkryptUsageWrite,
+  dimensions: UsageDimensions
+): Promise<UsageDictionaryIds> {
+  const { requestedModel, projectId, sessionId } = dimensions;
   const [warm] = await tx
     .select({
-      apiKindId: sql<
+      organizationNumericId: sql<
         number | null
-      >`(select ${api_kind.api_kind_id} from ${api_kind} where ${api_kind.api_kind} = ${usageWrite.apiKind})`,
+      >`(select ${organizations.organization_numeric_id} from ${organizations} where ${organizations.id} = ${usageWrite.organizationId})`,
+      userNumericId: sql<
+        number | null
+      >`(select ${kilocode_users.user_numeric_id} from ${kilocode_users} where ${kilocode_users.id} = ${usageWrite.kiloUserId})`,
       decisionId: sql<
         number | null
       >`(select ${enkrypt_usage_decision.decision_id} from ${enkrypt_usage_decision} where ${enkrypt_usage_decision.decision} = ${usageWrite.decision})`,
       guardrailId: sql<
         number | null
       >`(select ${enkrypt_usage_guardrail.guardrail_id} from ${enkrypt_usage_guardrail} where ${enkrypt_usage_guardrail.guardrail} = ${usageWrite.guardrail})`,
+      requestedModelId: sql<
+        number | null
+      >`(select ${usage_model.usage_model_id} from ${usage_model} where ${usage_model.usage_model} = ${requestedModel})`,
+      projectId: sql<
+        number | null
+      >`(select ${usage_project.usage_project_id} from ${usage_project} where ${usage_project.usage_project} = ${projectId})`,
+      sessionNumericId: sql<
+        string | number | null
+      >`(select ${usage_session.session_numeric_id} from ${usage_session} where ${usage_session.session_id} = ${sessionId})`,
     })
     .from(sql`(select 1) as usage_dictionary`);
-  const apiKindId =
-    warm?.apiKindId ??
-    (await lookupId(
-      () =>
-        tx
-          .select({ id: api_kind.api_kind_id })
-          .from(api_kind)
-          .where(eq(api_kind.api_kind, usageWrite.apiKind)),
-      () =>
-        tx
-          .insert(api_kind)
-          .values({ api_kind: usageWrite.apiKind })
-          .onConflictDoNothing({ target: api_kind.api_kind })
-          .returning({ id: api_kind.api_kind_id })
-    ));
+  // A ledger row without its organization or user could never be attributed, so the write fails
+  // and the sender retries it.
+  if (warm?.organizationNumericId == null || warm.userNumericId == null) {
+    throw new Error('Enkrypt usage organization or user not found');
+  }
   const decisionId =
-    warm?.decisionId ??
+    warm.decisionId ??
     (await lookupId(
       () =>
         tx
@@ -240,7 +293,7 @@ async function usageDictionaryIds(
           .returning({ id: enkrypt_usage_decision.decision_id })
     ));
   const guardrailId =
-    warm?.guardrailId ??
+    warm.guardrailId ??
     (await lookupId(
       () =>
         tx
@@ -254,7 +307,67 @@ async function usageDictionaryIds(
           .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
           .returning({ id: enkrypt_usage_guardrail.guardrail_id })
     ));
-  return { apiKindId, decisionId, guardrailId };
+  const requestedModelId =
+    requestedModel === null
+      ? null
+      : (warm.requestedModelId ??
+        (await lookupId(
+          () =>
+            tx
+              .select({ id: usage_model.usage_model_id })
+              .from(usage_model)
+              .where(eq(usage_model.usage_model, requestedModel)),
+          () =>
+            tx
+              .insert(usage_model)
+              .values({ usage_model: requestedModel })
+              .onConflictDoNothing({ target: usage_model.usage_model })
+              .returning({ id: usage_model.usage_model_id })
+        )));
+  const projectLookupId =
+    projectId === null
+      ? null
+      : (warm.projectId ??
+        (await lookupId(
+          () =>
+            tx
+              .select({ id: usage_project.usage_project_id })
+              .from(usage_project)
+              .where(eq(usage_project.usage_project, projectId)),
+          () =>
+            tx
+              .insert(usage_project)
+              .values({ usage_project: projectId })
+              .onConflictDoNothing({ target: usage_project.usage_project })
+              .returning({ id: usage_project.usage_project_id })
+        )));
+  const sessionNumericId =
+    sessionId === null
+      ? null
+      : warm.sessionNumericId !== null
+        ? Number(warm.sessionNumericId)
+        : await lookupId(
+            () =>
+              tx
+                .select({ id: usage_session.session_numeric_id })
+                .from(usage_session)
+                .where(eq(usage_session.session_id, sessionId)),
+            () =>
+              tx
+                .insert(usage_session)
+                .values({ session_id: sessionId })
+                .onConflictDoNothing({ target: usage_session.session_id })
+                .returning({ id: usage_session.session_numeric_id })
+          );
+  return {
+    organizationNumericId: warm.organizationNumericId,
+    userNumericId: warm.userNumericId,
+    decisionId,
+    guardrailId,
+    requestedModelId,
+    projectId: projectLookupId,
+    sessionNumericId,
+  };
 }
 
 /**
@@ -278,32 +391,32 @@ export async function recordEnkryptUsageLocally(
     : enkryptCreditsToMicrodollars(usageWrite.creditsCost);
 
   const outcome = await fromDb.transaction(async tx => {
-    const { apiKindId, decisionId, guardrailId } = await usageDictionaryIds(tx, usageWrite);
+    const ids = await usageDictionaryIds(tx, usageWrite, usageDimensions(usageWrite));
     const firedDetectorIds = usageWrite.detectorsFired?.length
       ? await detectorIds(tx, usageWrite.detectorsFired)
       : null;
 
     const [inserted] = await tx
-      .insert(enkrypt_usage)
+      .insert(enkrypt_usage_v2)
       .values({
         id,
-        organization_id: usageWrite.organizationId,
-        kilo_user_id: usageWrite.kiloUserId,
-        session_id: usageWrite.sessionId,
-        microdollar_usage_id: usageWrite.microdollarUsageId ?? null,
-        api_kind_id: apiKindId,
-        decision_id: decisionId,
+        organization_numeric_id: ids.organizationNumericId,
+        user_numeric_id: ids.userNumericId,
+        requested_model_id: ids.requestedModelId,
+        project_id: ids.projectId,
+        session_numeric_id: ids.sessionNumericId,
+        microdollar_usage_id: usageWrite.microdollarUsageId,
+        decision_id: ids.decisionId,
         enkrypt_credits_cost: usageWrite.creditsCost,
         charged_microdollars: chargedMicrodollars,
-        added_latency_ms: usageWrite.addedLatencyMs,
-        guardrail_id: guardrailId,
+        latency_ms: usageWrite.addedLatencyMs,
+        guardrail_id: ids.guardrailId,
         fired_detector_ids: firedDetectorIds,
         scanned_characters: usageWrite.scannedCharacters ?? null,
-        total_characters: usageWrite.totalCharacters ?? null,
         created_at: occurredAt,
       })
-      .onConflictDoNothing({ target: [enkrypt_usage.id, enkrypt_usage.created_at] })
-      .returning({ id: enkrypt_usage.id });
+      .onConflictDoNothing({ target: [enkrypt_usage_v2.id, enkrypt_usage_v2.created_at] })
+      .returning({ id: enkrypt_usage_v2.id });
     if (!inserted) return { status: 'duplicate' as const, organizationUsage: null };
     if (chargedMicrodollars === 0) return { status: 'recorded' as const, organizationUsage: null };
     const consumption = await recordOrganizationConsumption(tx, {

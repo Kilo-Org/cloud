@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import { enkrypt_usage } from '@kilocode/db/schema';
+import { enkrypt_usage_v2, organizations } from '@kilocode/db/schema';
 import {
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
@@ -187,9 +187,13 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
       expect(delivery.ack).toHaveBeenCalledTimes(1);
       expect(delivery.retry).not.toHaveBeenCalled();
       const rows = await db
-        .select({ id: enkrypt_usage.id, createdAt: enkrypt_usage.created_at })
-        .from(enkrypt_usage)
-        .where(eq(enkrypt_usage.organization_id, usageRecord.organizationId));
+        .select({ id: enkrypt_usage_v2.id, createdAt: enkrypt_usage_v2.created_at })
+        .from(enkrypt_usage_v2)
+        .innerJoin(
+          organizations,
+          eq(organizations.organization_numeric_id, enkrypt_usage_v2.organization_numeric_id)
+        )
+        .where(eq(organizations.id, usageRecord.organizationId));
       expect(rows).toHaveLength(1);
       expect(rows[0].id).toBe(message.record.id);
       expect(new Date(rows[0].createdAt).toISOString()).toBe(message.record.occurredAt);

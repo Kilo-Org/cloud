@@ -87,7 +87,7 @@ export async function recordEnkryptUsageRecords(
           organization_id: usageRecord.organizationId,
           kilo_user_id: usageRecord.kiloUserId,
           session_id: usageRecord.sessionId,
-          api_kind: usageRecord.apiKind,
+          microdollar_usage_id: usageRecord.microdollarUsageId,
           decision: usageRecord.decision,
           credits_cost: usageRecord.creditsCost,
           charged_microdollars: enkryptCreditsToMicrodollars(usageRecord.creditsCost),

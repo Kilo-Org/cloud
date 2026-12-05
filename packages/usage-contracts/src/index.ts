@@ -36,6 +36,7 @@ export type {
   ExaUsageWriteResponse,
 } from './exa';
 export {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,

@@ -137,7 +137,7 @@ any original, confirm its exact identity with a read-only query on the PostgreSQ
 | Kind | Ledger row to find |
 |---|---|
 | LLM | `microdollar_usage` with `id` = `core.id` and `kilo_user_id` = `core.kilo_user_id` |
-| `enkrypt_usage` | `enkrypt_usage` by primary key `(id, created_at)`, where `created_at` is `record.occurredAt` |
+| `enkrypt_usage` | `enkrypt_usage_v2` by primary key `(id, created_at)`, where `created_at` is `record.occurredAt` |
 | `exa_usage` | `exa_usage_log` by primary key `(id, created_at)`, where `created_at` is `record.occurredAt` |
 
 If the row is absent, the message is unresolved. The 23 November run relied on the log match

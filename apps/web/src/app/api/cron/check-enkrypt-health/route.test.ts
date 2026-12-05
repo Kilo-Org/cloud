@@ -325,8 +325,13 @@ describe('GET /api/cron/check-enkrypt-health', () => {
   });
 
   it('leaves monitoring external while preserving daily 04:00 UTC ingestion and six-hour catalog sync', () => {
+    // The usage ledger migration is not catalog sync or monitoring.
     expect(
-      Object.values(vercelConfig.schedules).filter(schedule => schedule.path.includes('enkrypt'))
+      Object.values(vercelConfig.schedules).filter(
+        schedule =>
+          schedule.path.includes('enkrypt') &&
+          schedule.path !== '/api/cron/enkrypt-usage-v2-migration'
+      )
     ).toEqual([{ schedule: '0 4 * * *', path: '/api/cron/sync-enkrypt', requestMethod: 'GET' }]);
     expect(vercelConfig.schedules['sync-model-stats']).toEqual({
       schedule: '0 */6 * * *',

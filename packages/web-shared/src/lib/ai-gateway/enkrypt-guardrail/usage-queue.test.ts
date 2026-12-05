@@ -158,6 +158,32 @@ describe('recordEnkryptUsage through the usage queue', () => {
     }
   );
 
+  it('publishes the client model id without NUL bytes and capped to the dictionary length', async () => {
+    enableQueue();
+    mockFetch.mockImplementation(async () => new Response(null, { status: 202 }));
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      requestedModel: `vendor/\0model-${'x'.repeat(20_000)}`,
+    });
+
+    await recordEnkryptUsage(usageRecord);
+
+    const [body] = publishedBodies();
+    const published = EnkryptUsageWriteSchema.parse(body);
+    expect(published.requestedModel).toBe(`vendor/model-${'x'.repeat(243)}`);
+    expect(published.requestedModel).toHaveLength(256);
+    expect(JSON.stringify(body).length).toBeLessThan(8_192);
+  });
+
+  it('publishes no model when the client model id is only NUL bytes', async () => {
+    enableQueue();
+    mockFetch.mockImplementation(async () => new Response(null, { status: 202 }));
+
+    await recordEnkryptUsage(await enkryptUsageRecordForNewOrganization({ requestedModel: '\0' }));
+
+    const [body] = publishedBodies();
+    expect(EnkryptUsageWriteSchema.parse(body)).not.toHaveProperty('requestedModel');
+  });
+
   it.each(regions)(
     'drops the write from %s after a failed send, with one bounded log line',
     async (_region, us) => {

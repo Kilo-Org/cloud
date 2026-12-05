@@ -599,7 +599,7 @@ const SCRIPT = `'use strict';
             untokened = false;
           } else if (ticks >= TURNSTILE_WAIT_TICKS) {
             stopWaiting();
-            status('The check did not finish. Complete it above and try again, or go back and sign in another way.');
+            status('The check did not finish. Try again, or go back and sign in another way.');
           }
         }, TURNSTILE_POLL_MS);
         return;

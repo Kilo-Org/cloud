@@ -1385,7 +1385,7 @@ describe('address form with Turnstile', () => {
     expect(page.intervals()).toBe(0);
     expect(form.buttons.every(button => !button.disabled)).toBe(true);
     expect(page.element('status').textContent).toBe(
-      'The check did not finish. Complete it above and try again, or go back and sign in another way.'
+      'The check did not finish. Try again, or go back and sign in another way.'
     );
     // Once the widget passed, the next press posts with the token.
     page.passTurnstile('email-check-form');

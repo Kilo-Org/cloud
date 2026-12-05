@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from './logger.js';
 import {
+  logRuntimeProxyRequestFailed,
   readUpstreamFailureEvidence,
   runtimeProxyRequestShape,
 } from './runtime-credential-proxy-diagnostics.js';
@@ -167,8 +169,8 @@ describe('readUpstreamFailureEvidence', () => {
   });
 
   it('does not read the body for other failure statuses', async () => {
-    const response = new Response('rate limited', {
-      status: 429,
+    const response = new Response('bad gateway', {
+      status: 502,
       headers: { 'Content-Type': 'text/plain' },
     });
 
@@ -178,10 +180,111 @@ describe('readUpstreamFailureEvidence', () => {
     expect(response.bodyUsed).toBe(false);
   });
 
+  it('names the provider error code and message from a 429 JSON body', async () => {
+    const body = { error: { code: '1302', message: 'Rate limit reached for requests' } };
+    const response = new Response(JSON.stringify(body), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    await expect(readUpstreamFailureEvidence(response)).resolves.toEqual({
+      upstreamContentType: 'application/json',
+      upstreamErrorCode: '1302',
+      upstreamErrorExcerpt: 'Rate limit reached for requests',
+    });
+    await expect(response.json()).resolves.toEqual(body);
+  });
+
+  it('reads a numeric or typed provider error code', async () => {
+    await expect(
+      readUpstreamFailureEvidence(
+        new Response(JSON.stringify({ error: { code: 1302, message: 'slow down' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    ).resolves.toMatchObject({ upstreamErrorCode: '1302' });
+
+    await expect(
+      readUpstreamFailureEvidence(
+        new Response(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    ).resolves.toMatchObject({ upstreamErrorCode: 'rate_limit_error' });
+  });
+
+  it('bounds the error code and drops a code that is not one token', async () => {
+    const longCode = Array.from({ length: 40 }, () => 'ab').join('.');
+    const bounded = await readUpstreamFailureEvidence(
+      new Response(JSON.stringify({ error: { code: longCode, message: 'slow down' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    expect(bounded.upstreamErrorCode).toHaveLength(64);
+    expect(longCode.startsWith(bounded.upstreamErrorCode ?? '')).toBe(true);
+
+    await expect(
+      readUpstreamFailureEvidence(
+        new Response(JSON.stringify({ error: { code: 'not a code', message: 'slow down' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    ).resolves.toEqual({
+      upstreamContentType: 'application/json',
+      upstreamErrorExcerpt: 'slow down',
+    });
+  });
+
   it('stops waiting for a body that does not finish', async () => {
     const stalled = new ReadableStream<Uint8Array>({ start() {} });
     const response = new Response(stalled, { status: 403 });
 
     await expect(readUpstreamFailureEvidence(response)).resolves.toEqual({});
+  });
+});
+
+describe('logRuntimeProxyRequestFailed', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('logs the provider error code and excerpt for a rate-limited upstream response', async () => {
+    const fields: Record<string, unknown>[] = [];
+    vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      fields.push(value as Record<string, unknown>);
+      return logger;
+    });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+    logRuntimeProxyRequestFailed({
+      upstreamAttempted: true,
+      upstreamStatus: 429,
+      evidence: await readUpstreamFailureEvidence(
+        new Response(
+          JSON.stringify({ error: { code: '1302', message: 'Rate limit reached for requests' } }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } }
+        )
+      ),
+      request: {
+        proxyRoute: 'provider',
+        requestMethod: 'POST',
+        pathShape: '/api/openrouter/chat/completions',
+      },
+    });
+
+    expect(warn).toHaveBeenCalledOnce();
+    expect(fields).toEqual([
+      expect.objectContaining({
+        logTag: 'runtime_proxy_request_failed',
+        upstreamAttempted: true,
+        upstreamStatus: 429,
+        upstreamErrorCode: '1302',
+        upstreamErrorExcerpt: 'Rate limit reached for requests',
+      }),
+    ]);
   });
 });

@@ -341,8 +341,8 @@ jobs:
     needs: [check-changes, deploy-workers]
     if: ${{ github.repository == 'Kilo-Org/cloud' && !cancelled() && needs.deploy-workers.result == 'success' }}
     # Ceiling for the reusable workflow's GITHUB_TOKEN (a called workflow cannot
-    # exceed the caller). The release job's tag step reads the Kilo Maintainer app
-    # key from STS, so id-token must be granted here too.
+    # exceed the caller). The release job's tag and open-pr steps mint scoped
+    # Kilo Maintainer App tokens from STS, so id-token must be granted here too.
     permissions:
       contents: write
       pull-requests: write
@@ -351,10 +351,6 @@ jobs:
     uses: ./.github/workflows/kilo-mcp-release.yml
     with:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      # The legacy tag job takes this name from its release environment.
-      KILO_MAINTAINER_APP_SECRET: ${{ vars.CLOUD_MCP_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET || '' }}
-
   record-deployment:
     needs:
       [

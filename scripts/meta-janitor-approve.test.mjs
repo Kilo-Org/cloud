@@ -173,37 +173,28 @@ test('workflow is created-comment-only, least-privilege, and never checks out PR
   });
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
   assert.match(workflow.concurrency.group, /github\.event\.issue\.number/);
-  assert.equal(steps.length, 5);
+  assert.equal(steps.length, 4);
   // A pinned checkout of the workflow commit only, for the local STS action and
   // gh; no PR code is ever checked out.
   assert.match(steps[0].uses, /^useblacksmith\/checkout@[0-9a-f]{40}$/);
   assert.equal(steps[0].with.ref, '${{ github.sha }}');
   assert.equal(steps[0].with['persist-credentials'], false);
-  const read = steps.find(step => step.uses === './.github/actions/sts-bundle');
-  assert.deepEqual(read.with, {
-    workload: 'ci-meta-janitor-approve',
-    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
-  });
-  // The key is read and the token minted only after validation: a comment that
-  // is not an eligible signal never touches either.
-  assert.equal(read.if, "steps.validate.outputs.approve == 'true'");
-  assert.ok(
-    steps.indexOf(read) > steps.indexOf(scriptStep),
-    'the STS read must follow the validation step'
+  assert.equal(
+    steps.some(step => step.uses === './.github/actions/sts-bundle'),
+    false,
+    'approve mints its token directly from STS instead of reading an App key bundle'
   );
-  // The approval token writes one endpoint and nothing else. It never leaves the
-  // job that uses it, so the action revokes it at the end of the job.
-  const mint = steps.find(step => step.uses?.startsWith('actions/create-github-app-token@'));
+  // The token is minted only after validation: a comment that is not an
+  // eligible signal never calls STS, and the token carries one permission.
+  const mint = steps.find(step => step.uses === './.github/actions/sts-github-app-token');
+  assert.ok(mint, 'approve must mint its token from STS');
   assert.equal(mint.if, "steps.validate.outputs.approve == 'true'");
-  assert.equal(mint.with.repositories, 'cloud');
-  assert.equal(mint.with['permission-pull-requests'], 'write');
-  assert.deepEqual(
-    Object.keys(mint.with).filter(key => key.startsWith('permission-')),
-    ['permission-pull-requests'],
-    'the token carries one permission'
+  assert.ok(
+    steps.indexOf(mint) > steps.indexOf(scriptStep),
+    'the STS mint must follow the validation step'
   );
-  assert.equal(mint.with['skip-token-revoke'], undefined);
-  // Every read stays on GITHUB_TOKEN; the script never writes.
+  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(mint.with.permissions.trim(), 'pull_requests: write');
   assert.match(scriptStep.uses, /^actions\/github-script@[0-9a-f]{40}$/);
   assert.equal(scriptStep.with['github-token'], undefined);
   assert.doesNotMatch(script, /createReview/);

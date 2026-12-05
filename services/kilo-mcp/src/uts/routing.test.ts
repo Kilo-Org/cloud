@@ -8,12 +8,7 @@ import { ORGANIZATION_ID_HEADER } from '../auth';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
-import {
-  mcpAuthorizationRoute,
-  readUtsRequest,
-  utsChallenge,
-  type McpUtsEnv,
-} from './runtime';
+import { mcpAuthorizationRoute, readUtsRequest, utsChallenge, type McpUtsEnv } from './runtime';
 import { createUtsTokenExchange } from './exchange';
 import { createKiloApiAuthorizer } from './delegation';
 import { MCP_ORG_PENDING_INTERACTIONS_PATH } from './paths';

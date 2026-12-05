@@ -243,6 +243,7 @@ export type SignInRefusal =
   | 'method_in_use'
   | 'no_sso_connection'
   | 'invalid_link'
+  | 'provider_refused'
   | 'code_locked'
   | 'codes_stopped'
   | 'network_limited'
@@ -296,6 +297,10 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   invalid_link: {
     status: 400,
     message: 'This sign-in link expired or was already used. Request a new email.',
+  },
+  provider_refused: {
+    status: 400,
+    message: 'The provider did not complete this sign-in. Start the sign-in again.',
   },
   code_locked: {
     status: 403,
@@ -371,15 +376,23 @@ export function rateLimitedPage(retryAfter: number, returnTo: string | null): Re
   return response;
 }
 
-/** A provider or mail service failed: 502 with `Retry-After` when a retry can succeed. */
-export function upstreamFailurePage(retryable: boolean, returnTo: string | null): Response {
+/**
+ * A provider or mail service failed: 503 with `Retry-After` when a retry can succeed, 502 for an
+ * upstream answer that cannot be trusted. `retryAfterSeconds` is the wait the failed answer asked
+ * for; without one the page asks for two seconds.
+ */
+export function upstreamFailurePage(
+  retryable: boolean,
+  returnTo: string | null,
+  retryAfterSeconds = 2
+): Response {
   const response = messagePage(
     'Sign in to Kilo',
     'The sign-in could not be completed. Try again in a moment.',
     retryable ? 503 : 502,
     returnTo
   );
-  if (retryable) response.headers.set('Retry-After', '2');
+  if (retryable) response.headers.set('Retry-After', String(retryAfterSeconds));
   return response;
 }
 
@@ -680,16 +693,15 @@ export async function finishFlow(
   const secrets = await flowSecrets(binder);
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
-    console.error(
-      JSON.stringify({
-        event: 'uts.signin.provider_failed',
-        provider,
-        kind: identity.failure.kind,
-        reason: identity.failure.reason,
-      })
-    );
+    const { kind, reason } = identity.failure;
+    console.error(JSON.stringify({ event: 'uts.signin.provider_failed', provider, kind, reason }));
+    const back = plainReturnPath(flow.returnTo);
     return withCleared(
-      upstreamFailurePage(identity.failure.kind === 'retryable', plainReturnPath(flow.returnTo))
+      kind === 'retryable'
+        ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds)
+        : kind === 'denied'
+          ? refusalPage('provider_refused', back)
+          : upstreamFailurePage(false, back)
     );
   }
   let expectedAccount: string | undefined;

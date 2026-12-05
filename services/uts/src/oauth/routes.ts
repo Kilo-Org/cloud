@@ -83,6 +83,7 @@ import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
+import { type TokenRefusals, tokenRefusalAccess } from './refusals';
 
 /**
  * The RFC 8628 device grant: its token-endpoint hook and its pages where the user-code secret is
@@ -115,6 +116,8 @@ export type SecretDeps = {
 export type OAuthDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
+  /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
+  refusals: TokenRefusals;
   sign: SignerAccess;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
@@ -160,6 +163,9 @@ const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
 const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
+
+/** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
+const tokenRefusalWindows = new Map<string, number>();
 
 /**
  * `options.signer` null uses the grant's signer object; only the development entry passes another
@@ -237,6 +243,12 @@ export function oauthService(
     deps: {
       config,
       grants: grantsAccess(binding.connectionString, ctx),
+      refusals: {
+        write: tokenRefusalAccess(binding.connectionString, ctx),
+        background: work => ctx.waitUntil(work),
+        windows: tokenRefusalWindows,
+        now: Date.now,
+      },
       sign: signer,
       scopes,
       publish,

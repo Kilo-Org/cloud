@@ -21,6 +21,7 @@ import {
   type ProofBinding,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { tokenRefusalAccess } from '../../src/oauth/refusals';
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import { firstPartyRefreshToken } from '../../src/token/credentials';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
@@ -509,6 +510,7 @@ describe('code exchange', () => {
     expect(await grants.exchangeCode({ ...grant, grantId: randomUUID() })).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', grant.grantId)],
+      deniedAudited: true,
     });
     const stored = await owner.query(
       `SELECT grant_row.status, grant_row.revoke_reason, session.status AS session_status
@@ -652,6 +654,7 @@ describe('code exchange', () => {
     expect(await grants.exchangeCode(retry)).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', first.grantId)],
+      deniedAudited: true,
     });
     const stored = await owner.query(
       'SELECT status, revoke_reason, token_hash FROM uts.refresh_grants WHERE id = $1',
@@ -686,6 +689,7 @@ describe('code exchange', () => {
     expect(await grants.exchangeCode(retry)).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', first.grantId)],
+      deniedAudited: true,
     });
     const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
       first.grantId,
@@ -703,6 +707,7 @@ describe('code exchange', () => {
     ).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('third_party_family', family.familyId)],
+      deniedAudited: true,
     });
     const stored = await owner.query(
       'SELECT status, revoke_reason FROM uts.third_party_grant_families WHERE id = $1',
@@ -791,6 +796,12 @@ describe('first-party refresh', () => {
         loginRotation: { status: 'off' },
       },
       grants: work => work(grants),
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
       scopes: utsScopeEntry,
       sign: async (_grant, claims) => ({
         status: 'signed',
@@ -1670,5 +1681,54 @@ describe('OAuth row maintenance', () => {
       outcome: 'reuse_detected',
       feedEntries: [feedEntry('third_party_family', live.familyId)],
     });
+  });
+});
+
+describe('refused grants', () => {
+  it('writes one token.denied row with no account and only the hash of a third-party client', async () => {
+    const clientId = 'https://client.example.com/oauth/metadata.json';
+    const closing: Promise<unknown>[] = [];
+    try {
+      await tokenRefusalAccess(db.url('uts_app_a'), {
+        waitUntil: promise => {
+          closing.push(promise);
+        },
+      })(environment, {
+        grantType: 'refresh_token',
+        clientKind: 'third_party',
+        reason: 'dpop_replay',
+        clientId,
+      });
+    } finally {
+      await Promise.all(closing);
+    }
+    const result = await owner.query<{
+      event_type: string;
+      account_id: string | null;
+      event: unknown;
+    }>(
+      `SELECT event_type, account_id, event FROM uts.audit_events
+       WHERE event_type = 'ai.kilo.uts.token.denied' AND account_id IS NULL
+       ORDER BY id DESC LIMIT 1`
+    );
+    const [row] = result.rows;
+    expect(row.event_type).toBe('ai.kilo.uts.token.denied');
+    expect(row.account_id).toBeNull();
+    const event = AuditEventSchema.parse(row.event);
+    expect(event.data).toMatchObject({
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'denied',
+      outcomeDetail: 'dpop_replay',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: {
+        grantType: 'refresh_token',
+        clientKind: 'third_party',
+        reason: 'dpop_replay',
+        clientId: expect.stringMatching(/^sha256:[A-Za-z0-9_-]+$/),
+      },
+    });
+    // The row never carries the client id the request named.
+    expect(JSON.stringify(event)).not.toContain(clientId);
   });
 });

@@ -105,6 +105,7 @@ jest.mock('jotai', () => ({
   useSetAtom: () => mockSetAtom,
 }));
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/cloud/chat',
   useSearchParams: () =>
     new URLSearchParams({
       ...(mockSessionId ? { sessionId: mockSessionId } : {}),

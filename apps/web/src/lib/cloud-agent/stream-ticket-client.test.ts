@@ -4,6 +4,7 @@ import {
   requestStreamTicket,
   shouldRetryStreamTicketRequest,
   StreamTicketError,
+  streamTicketRefusalStatus,
 } from './stream-ticket-client';
 
 const mockFetch = jest.fn<typeof fetch>();
@@ -95,6 +96,20 @@ describe('isTerminalStreamTicketFailure', () => {
 
   it('retries an error that carries no status', () => {
     expect(isTerminalStreamTicketFailure(new Error('network'))).toBe(false);
+  });
+});
+
+describe('streamTicketRefusalStatus', () => {
+  it.each([400, 401, 403, 404])('reports the %i status of a refusal', status => {
+    expect(streamTicketRefusalStatus(new StreamTicketError(status, 'refused'))).toBe(status);
+  });
+
+  it.each([408, 429, 500, 503])('reports no refusal for a %i failure', status => {
+    expect(streamTicketRefusalStatus(new StreamTicketError(status, 'later'))).toBeNull();
+  });
+
+  it('reports no refusal for an error that carries no status', () => {
+    expect(streamTicketRefusalStatus(new Error('network'))).toBeNull();
   });
 });
 

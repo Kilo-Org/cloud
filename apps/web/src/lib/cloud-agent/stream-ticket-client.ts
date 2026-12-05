@@ -17,9 +17,14 @@ export class StreamTicketError extends Error {
  * A 4xx answer refuses the request itself, so retrying it only repeats the
  * same answer. A timeout and a rate limit are transient and stay retryable.
  */
-export function isTerminalStreamTicketFailure(error: unknown): boolean {
+export function isTerminalStreamTicketFailure(error: unknown): error is StreamTicketError {
   if (!(error instanceof StreamTicketError)) return false;
   return error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+}
+
+/** The status of a refused ticket, or null for a failure a retry can outlast. */
+export function streamTicketRefusalStatus(error: unknown): number | null {
+  return isTerminalStreamTicketFailure(error) ? error.status : null;
 }
 
 /** The two retries a query spends on a transient failure, none on a refusal. */

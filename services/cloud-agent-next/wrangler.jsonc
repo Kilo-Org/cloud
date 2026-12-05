@@ -122,6 +122,11 @@
     "STS_ENVIRONMENT": "production",
     "CALLBACK_SENDER_AUTH_WEB": "sts",
     "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
+    // Code Review independently of the web switch: its receiver admits a dual credential and the
+    // code review orchestrator stamps every target it registers with the private attempt proof
+    // and `?attemptId=` that an STS callback must carry. Targets registered before that proof
+    // rolled out must have drained first. src/callbacks/callback-auth.ts.
+    "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
     // The two web senders (BYOC lookup, hosted-workspace pull request refresh) are fixed to STS in
     // production by `webSenderAuth` (src/web-internal-auth.ts), so they have no var here.
     "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",

@@ -33,11 +33,13 @@ export type McpUtsEnv = {
   STS?: MintBinding;
 };
 
-export function usesUts(env: McpUtsEnv): boolean {
+export function usesUts(env: Pick<McpUtsEnv, 'KILO_MCP_AUTHORIZATION_SERVER'>): boolean {
   return env.KILO_MCP_AUTHORIZATION_SERVER === 'uts';
 }
 
-export function usesOrgPendingInteractions(env: McpUtsEnv): boolean {
+export function usesOrgPendingInteractions(
+  env: Pick<McpUtsEnv, 'KILO_MCP_AUTHORIZATION_SERVER' | 'KILO_MCP_ORG_PENDING_INTERACTIONS'>
+): boolean {
   return usesUts(env) && env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
 }
 

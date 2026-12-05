@@ -455,6 +455,14 @@ repository.
 13. Superseded descriptors MUST remain unselectable. Cloudflare artifacts expire 30 days after creation or their last restore.
     EC2 workspace selection expires 30 days after capture. Snapshots preserve disk state only.
 
+### Scheduled wakeups
+
+Eligible Kilo v2 chats in registered Cloudflare workspaces can schedule one pending wakeup without approval. The workspace organization must appear in the Cloud Agent Worker's `CLOUD_WAKEUP_ORG_IDS` list. Wakeups are off by default and unavailable in personal chats. A wakeup runs in the same chat, even with the browser closed. A new user message does not cancel it. Stop in another chat does not cancel it either. The agent cannot schedule a Cloud wakeup during an active `/goal`.
+
+The pending wakeup shows its due time, prompt, mode and a Cancel action. Delays below ten minutes keep the sandbox awake. Longer waits can stop the sandbox early only after a fresh snapshot. Active sibling work and open terminals can prevent early stop. The sandbox reports **Sleeping** only after a confirmed stop. A snapshot saves files and chat history, not running processes, terminals or memory.
+
+Deleting the chat or workspace cancels its wakeup. If the organization is removed from the list, the Worker cancels its pending wakeup instead of firing it. If runtime authorization expires before the wakeup runs, the chat tells the user to send a message to continue. A failed snapshot restore offers **Start fresh** and does not run the wakeup on a clean checkout.
+
 ### Turn
 
 1. The agent MUST stream text, reasoning, and tool calls in the same chat.

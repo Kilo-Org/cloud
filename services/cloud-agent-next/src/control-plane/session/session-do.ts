@@ -20,6 +20,15 @@ import {
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
+import {
+  cloudWakeupCommandSchema,
+  cloudWakeupInstruction,
+  type CloudWakeup,
+  type CloudWakeupCommand,
+  type CloudWakeupReply,
+} from '../../shared/cloud-wakeup.js';
+import { createCloudWakeups } from './wakeups.js';
+import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import {
@@ -669,6 +678,7 @@ export type ControlPlaneSessionMetadataSummary = {
  */
 export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getAllocationState(): Promise<AllocationView>;
+  endWakeup?(sessionId: string, id: string): Promise<void>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
   deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult>;
@@ -923,6 +933,7 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 export class SandboxSessionV2 extends DurableObject<Env> {
   readonly sessionId: SessionId;
   private readonly db: DrizzleSqliteDODatabase;
+  private readonly wakeups: ReturnType<typeof createCloudWakeups>;
   private readonly eventQueries: SessionEventQueries;
   /** Streamed part text not yet in its row. Flush it before reading stored history. */
   private readonly partText: PartTextBuffer;
@@ -991,6 +1002,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.sessionId = sessionIdFromDoName(ctx.id.name ?? ctx.id.toString()) as SessionId;
     this.botRuntime = createBotSessionRuntime(ctx, env, this.sessionId);
     this.db = drizzle(ctx.storage, { logger: false });
+    this.wakeups = createCloudWakeups(this.db);
     this.eventQueries = createSessionEventQueries(this.db, ctx.storage);
     this.partText = createPartTextBuffer({
       queries: this.eventQueries,
@@ -2804,6 +2816,96 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return { type: 'ok', authorization };
   }
 
+  async getWakeup(): Promise<CloudWakeup | null> {
+    await this.initialized;
+    return this.registration === null || !this.cloudWakeupEnabled() ? null : this.wakeups.latest();
+  }
+
+  private cloudWakeupEnabled(): boolean {
+    return isCloudWakeupEnabledForOrg(this.env, this.metadata?.identity.orgId);
+  }
+
+  async changeWakeup(
+    input: CloudWakeupCommand,
+    scope?: {
+      sandboxId: string;
+      kiloSessionId: string;
+      directory: string;
+      capability: 'snapshot' | 'stay-awake';
+    }
+  ): Promise<CloudWakeupReply> {
+    await this.initialized;
+    const command = cloudWakeupCommandSchema.parse(input);
+    return this.enqueue(async () => {
+      if (this.registration === null || (scope && !this.runtimeProxyScopeMatches(scope))) {
+        logControlDiagnostic('cloud_wakeup_rejected', {
+          sessionId: this.sessionId,
+          reason: this.registration === null ? 'unregistered_chat' : 'scope_mismatch',
+        });
+        return { ok: false, error: 'Cloud wakeups require an active workspace chat.' };
+      }
+      let result: CloudWakeupReply;
+      if (command.action === 'schedule') {
+        if (!this.cloudWakeupEnabled()) {
+          logControlDiagnostic('cloud_wakeup_rejected', {
+            sessionId: this.sessionId,
+            reason: 'organization_disabled',
+          });
+          return { ok: false, error: 'Cloud wakeups are not enabled for this chat.' };
+        }
+        if (scope === undefined) {
+          logControlDiagnostic('cloud_wakeup_rejected', {
+            sessionId: this.sessionId,
+            reason: 'missing_runtime_scope',
+          });
+          return { ok: false, error: 'Schedule wakeups from the workspace chat.' };
+        }
+        result = this.wakeups.schedule(
+          command,
+          Date.now(),
+          await this.wakeupAuthorizationExpiry(),
+          scope.capability
+        );
+      } else {
+        result = this.wakeups.cancel(command.id);
+      }
+      if (result.ok) {
+        await this.armAlarm();
+        if (result.wakeup.state === 'cancelled') this.publishWakeupEnd(result.wakeup.id);
+      }
+      return result;
+    });
+  }
+
+  private async wakeupAuthorizationExpiry(): Promise<number | null> {
+    const { data: authorization } = RuntimeAuthorizationSchema.safeParse(
+      await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)
+    );
+    const expiresAt =
+      authorization?.state === 'active' ? Date.parse(authorization.delegationExpiresAt) : NaN;
+    return Number.isFinite(expiresAt) ? expiresAt : null;
+  }
+
+  private publishWakeupEnd(id: string): void {
+    const peer = this.sandboxPeer();
+    if (peer)
+      this.ctx.waitUntil(
+        withDORetry(
+          () => this.sandboxPeer() ?? peer,
+          async stub => {
+            await stub.endWakeup?.(this.sessionId, id);
+          },
+          'session.end_wakeup'
+        ).catch(() => {
+          logControlDiagnostic(
+            'cloud_wakeup_end_failed',
+            { sessionId: this.sessionId, id },
+            'warn'
+          );
+        })
+      );
+  }
+
   async send(intent: ControlPlanePromptPayload): Promise<ControlPlaneSendResult> {
     await this.initialized;
     if (this.registration === null) return { type: 'session-not-found' };
@@ -3815,6 +3917,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       // The alarm can wake an evicted instance; storage is authoritative.
       this.messages = await this.loadMessages();
+      if (this.registration === null) return;
       // Retry any report/callback obligation a previous attempt could not send.
       await this.repairOutboxes();
       if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
@@ -3860,6 +3963,45 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
         await this.recoverQueued(this.transportPass(false));
       }
+      if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
+        const pending = this.wakeups.latest();
+        if (pending?.state === 'pending') {
+          this.wakeups.cancel(pending.id);
+          logControlDiagnostic('cloud_wakeup_cancelled', {
+            sessionId: this.sessionId,
+            reason: 'organization_disabled',
+          });
+          this.publishWakeupEnd(pending.id);
+        }
+      }
+      const wakeup = await this.wakeups.fire({
+        now: Date.now(),
+        expiresAt: this.wakeups.nextAt() === null ? null : await this.wakeupAuthorizationExpiry(),
+        isAdmitted: messageId =>
+          this.db
+            .select({ id: controlPlaneMessages.message_id })
+            .from(controlPlaneMessages)
+            .where(eq(controlPlaneMessages.message_id, messageId))
+            .get() !== undefined,
+        admit: async (messageId, prompt) => {
+          const intent = this.messages.findLast(
+            message => message.intent.turn.type === 'prompt'
+          )?.intent;
+          const agent = intent?.agent;
+          if (intent === undefined || agent?.model === undefined) return false;
+          return (
+            (await this.admitMessage(
+              await this.withSessionCallbackContext({
+                messageId,
+                turn: { type: 'prompt', prompt },
+                agent: { ...agent, model: agent.model },
+                ...(intent.finalization === undefined ? {} : { finalization: intent.finalization }),
+              })
+            )) === 'ok'
+          );
+        },
+      });
+      if (wakeup) this.publishWakeupEnd(wakeup.id);
       await this.armAlarm();
     });
   }
@@ -3938,6 +4080,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       statusDueAt,
       harnessDueAt,
       await sandboxGrantRetryAt(this.ctx.storage),
+      this.wakeups.nextAt(),
     ].filter((value): value is number => value !== null);
     if (candidates.length === 0) {
       await this.ctx.storage.deleteAlarm();
@@ -4800,6 +4943,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const parentSessionId = this.metadata?.parentCloudAgentSessionId;
     const ownerId = this.metadata?.identity.userId;
+    const wakeup = this.wakeups.latest();
+    if (wakeup?.state === 'pending') {
+      this.wakeups.cancel(wakeup.id);
+      this.publishWakeupEnd(wakeup.id);
+    }
     for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Session deleted');
     // A late capture after this must not write the deleted worktree's diff.
     this.worktreeChanges.suppress();
@@ -5361,6 +5509,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     const routeContainer = this.route.state === 'unknown' ? undefined : this.route.container;
+    const wakeup = this.wakeups.latest();
+    const pendingWakeupMessageId =
+      wakeup?.state === 'pending' ? this.wakeups.pendingMessageId() : null;
+    const wakeupInstruction =
+      wakeup?.state === 'pending' && this.cloudWakeupEnabled()
+        ? cloudWakeupInstruction(wakeup)
+        : null;
     let result: ControlPlaneDeliverResult;
     try {
       result = await withDORetry(
@@ -5368,7 +5523,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         stub =>
           stub.deliver({
             sessionId: this.sessionId,
-            messages: queued.map(message => message.intent),
+            messages: queued.map(message => {
+              if (wakeup === null) return message.intent;
+              const firing = this.wakeups.isWakeupMessage(message.messageId);
+              return {
+                ...message.intent,
+                wakeup: {
+                  instruction:
+                    message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,
+                  ...(firing ? { firing: true as const } : {}),
+                },
+              };
+            }),
             ...(routeContainer?.allocationId === undefined
               ? {}
               : { allocationId: routeContainer.allocationId }),

@@ -7785,6 +7785,38 @@
     ],
     "searchBlob": "cloudAgentNext.cancelQueuedMessage Remove a message that is still waiting in a cloud agent session's queue. cloudagentnext cancelqueuedmessage sessionid messageid sessionId messageId"
   },
+  "cloudAgentNext.cancelWakeup": {
+    "path": "cloudAgentNext.cancelWakeup",
+    "kind": "mutation",
+    "summary": "Cancel a pending wakeup for a personal Cloud Agent chat. Get the wakeup ID from cloudAgentNext.getWakeup.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "sessionId",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "cancelwakeup",
+      "sessionid",
+      "id"
+    ],
+    "searchBlob": "cloudAgentNext.cancelWakeup Cancel a pending wakeup for a personal Cloud Agent chat. Get the wakeup ID from cloudAgentNext.getWakeup. cloudagentnext cancelwakeup sessionid id sessionId id"
+  },
   "cloudAgentNext.checkEligibility": {
     "path": "cloudAgentNext.checkEligibility",
     "kind": "query",
@@ -8482,6 +8514,31 @@
       "worktreeid"
     ],
     "searchBlob": "cloudAgentNext.getStackedWorkspaceSource Look up an existing workspace's branch, repository, and PR details so it can be used as the parent for creating a stacked workspace. Returns read-only source info, including whether the branch has been pushed and which provider/integration it belongs to. cloudagentnext getstackedworkspacesource worktreeid worktreeId"
+  },
+  "cloudAgentNext.getWakeup": {
+    "path": "cloudAgentNext.getWakeup",
+    "kind": "query",
+    "summary": "Read the latest wakeup for a personal Cloud Agent chat, including its due time, prompt, and state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "getwakeup",
+      "sessionid"
+    ],
+    "searchBlob": "cloudAgentNext.getWakeup Read the latest wakeup for a personal Cloud Agent chat, including its due time, prompt, and state. cloudagentnext getwakeup sessionid sessionId"
   },
   "cloudAgentNext.getWorkspaceArtifactDownloadUrl": {
     "path": "cloudAgentNext.getWorkspaceArtifactDownloadUrl",
@@ -21024,6 +21081,63 @@
     ],
     "searchBlob": "organizations.cloudAgentNext.cancelQueuedMessage Cancel a message that is queued but not yet processed in a cloud agent session. Use to drop a pending message. organizations cloudagentnext cancelqueuedmessage organizationid sessionid messageid organizationId sessionId messageId"
   },
+  "organizations.cloudAgentNext.cancelWakeup": {
+    "path": "organizations.cloudAgentNext.cancelWakeup",
+    "kind": "mutation",
+    "summary": "Cancel a pending wakeup for an organization Cloud Agent chat. Get the wakeup ID from organizations.cloudAgentNext.getWakeup.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "sessionId",
+            "organizationId",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "cancelwakeup",
+      "organizationid",
+      "sessionid",
+      "id"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.cancelWakeup Cancel a pending wakeup for an organization Cloud Agent chat. Get the wakeup ID from organizations.cloudAgentNext.getWakeup. organizations cloudagentnext cancelwakeup organizationid sessionid id organizationId sessionId id"
+  },
   "organizations.cloudAgentNext.checkEligibility": {
     "path": "organizations.cloudAgentNext.checkEligibility",
     "kind": "query",
@@ -21886,6 +22000,56 @@
       "worktreeid"
     ],
     "searchBlob": "organizations.cloudAgentNext.getStackedWorkspaceSource Look up an existing workspace to stack a new workspace on top of it, returning its repository, branch, pull request number, and whether its branch has been pushed. Use this to preview the parent source before starting a stacked Cloud Agent session. organizations cloudagentnext getstackedworkspacesource organizationid worktreeid organizationId worktreeId"
+  },
+  "organizations.cloudAgentNext.getWakeup": {
+    "path": "organizations.cloudAgentNext.getWakeup",
+    "kind": "query",
+    "summary": "Read the latest wakeup for an organization Cloud Agent chat, including its due time, prompt, and state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "sessionId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "getwakeup",
+      "organizationid",
+      "sessionid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getWakeup Read the latest wakeup for an organization Cloud Agent chat, including its due time, prompt, and state. organizations cloudagentnext getwakeup organizationid sessionid organizationId sessionId"
   },
   "organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl": {
     "path": "organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl",

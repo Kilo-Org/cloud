@@ -1623,6 +1623,18 @@ describe('shared dispatch API resolution', () => {
     };
   }
 
+  it('skips the wakeup scenario when a Kilo v2 stack has no wakeup profile', async () => {
+    const scenario = SHARED_SCENARIOS['drain-scheduled-wakeup'];
+    const result = await runSharedScenario(scenario, {
+      config,
+      conversation: scenario.defaultConversation,
+      env: { ...dispatchEnv(), ...localEnvironment(sandboxStub()), kilo2Drain: { ready: true } },
+    });
+
+    expect(result.unsupported).toBe(true);
+    expect(result.message).toContain('cloudWakeups');
+  });
+
   it('injects the callback definition surface when the API argument is omitted', async () => {
     const run = vi.fn(async (a: LifecycleArgs) =>
       passingScenarioResult('callback-completion', a.conversation)

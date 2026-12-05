@@ -118,7 +118,7 @@ export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
     html: emailHtml({
       title: 'Sign in to Kilo',
       body,
-      note: { lead: 'Security notice:', text: expiry },
+      note: { lead: 'Security Notice:', text: expiry },
       footer: [IF_NOT_ASKED],
       year: message.expiresAt.getUTCFullYear(),
     }),

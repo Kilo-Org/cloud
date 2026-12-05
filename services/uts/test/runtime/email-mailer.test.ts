@@ -362,7 +362,11 @@ describe('recipient rule', () => {
     }).mail;
     const transport = noticeEmailTransport(mail, fetcher);
     if (transport === null) throw new Error('mail settings are on');
-    const notice = { subject: 'New sign-in', text: 'A new sign-in to your account.' };
+    const notice = {
+      subject: 'New sign-in',
+      text: 'A new sign-in to your account.',
+      html: '<p>A new sign-in to your account.</p>',
+    };
     // Nothing valid left: no call.
     expect(await transport({ ...notice, to: ['x <victim@example.net>'] })).toBe('no_target');
     expect(calls).toEqual([]);
@@ -388,7 +392,11 @@ describe('recipient rule', () => {
     const mail = readSignInConfig(signInInput(MAIL_ENV), config).mail;
     const transport = noticeEmailTransport(mail, fetcher);
     if (transport === null) throw new Error('mail settings are on');
-    const notice = { subject: 'New sign-in', text: 'A new sign-in to your account.' };
+    const notice = {
+      subject: 'New sign-in',
+      text: 'A new sign-in to your account.',
+      html: '<p>A new sign-in to your account.</p>',
+    };
     expect(await transport({ ...notice, to: ['owner@example.com', 'old@gmail.com'] })).toBe('sent');
     expect(formOf(calls[0]).getAll('to')).toEqual(['owner@example.com']);
     expect(await transport({ ...notice, to: ['old@gmail.com'] })).toBe('no_target');

@@ -42,7 +42,6 @@ afterEach(() => {
 });
 
 const O11Y_GRANTS = [
-  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   'O11Y_CF_AE_API_TOKEN',
   'O11Y_SLACK_WEBHOOK_PAGE',
   'O11Y_SLACK_WEBHOOK_TICKET',
@@ -858,8 +857,9 @@ describe('empty bundle objects', () => {
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.secrets).toEqual({
       O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 },
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: { value: 'gateway-secret', version: 1 },
     });
+    // The retired grant is not delivered even though the manager still returns it.
+    expect(result.secrets).not.toHaveProperty('O11Y_KILO_GATEWAY_CLIENT_SECRET');
     expect(result.missing).toEqual([
       'O11Y_SLACK_WEBHOOK_PAGE',
       'O11Y_SLACK_WEBHOOK_TICKET',

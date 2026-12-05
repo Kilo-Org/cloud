@@ -108,7 +108,7 @@
    * A store secret itself goes only once its last consumer reads it through STS (design C.5):
    * other Workers also bind O11Y_CF_AE_API_TOKEN. The o11y admin routes stopped reading
    * O11Y_KILO_GATEWAY_CLIENT_SECRET when they became STS-only (#13678), so the STS policy no
-   * longer grants it; its binding stays as the local development read.
+   * longer grants it; its binding stays as a retired production binding until Layer-3 cleanup.
    */
   "secrets_store_secrets": [
     {

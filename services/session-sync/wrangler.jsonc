@@ -54,7 +54,8 @@
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // session-sync.yaml grants NEXTAUTH_SECRET and SESSION_SYNC_SECRET. The erasure route stopped
-    // reading INTERNAL_API_SECRET (#13653); its Secrets Store binding stays as the local read.
+    // reading INTERNAL_API_SECRET (#13653); its Secrets Store binding stays as a retired
+    // production binding until Layer-3 cleanup.
     {
       "binding": "STS",
       "service": "sts",

@@ -214,10 +214,11 @@ describe('manager reads', () => {
     expect(o11y.stale).toBe(false);
     expect(o11y.secrets).toEqual({
       O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 },
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: { value: 'gateway-secret', version: 1 },
       O11Y_SLACK_WEBHOOK_PAGE: { value: 'https://hooks.example/o11y-page', version: 1 },
       O11Y_SLACK_WEBHOOK_TICKET: { value: 'https://hooks.example/ticket', version: 1 },
     });
+    // The retired grant is not delivered even though the manager still returns it.
+    expect(o11y.secrets).not.toHaveProperty('O11Y_KILO_GATEWAY_CLIENT_SECRET');
     expect(o11y.missing).toEqual(['O11Y_CF_CONTAINERS_API_TOKEN']);
 
     const auditRelay = await getBundleStub(env, config, 'audit-relay').getBundle(
@@ -510,8 +511,8 @@ describe('manager reads', () => {
       if (entry.name === 'O11Y_CF_AE_API_TOKEN' && entry.path === '/workloads/o11y') {
         return { ...entry, value: '${shared.OTHER_TOKEN}', version: 2 };
       }
-      if (entry.name === 'O11Y_KILO_GATEWAY_CLIENT_SECRET') {
-        return { ...entry, value: 'gateway-secret-2', version: 2 };
+      if (entry.name === 'O11Y_SLACK_WEBHOOK_PAGE' && entry.path === '/workloads/o11y') {
+        return { ...entry, value: 'https://hooks.example/o11y-page-2', version: 2 };
       }
       return entry;
     });
@@ -522,8 +523,8 @@ describe('manager reads', () => {
 
     const o11y = await o11yBundle();
     expect(o11y.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'ae-token', version: 1 });
-    expect(o11y.secrets.O11Y_KILO_GATEWAY_CLIENT_SECRET).toEqual({
-      value: 'gateway-secret-2',
+    expect(o11y.secrets.O11Y_SLACK_WEBHOOK_PAGE).toEqual({
+      value: 'https://hooks.example/o11y-page-2',
       version: 2,
     });
 

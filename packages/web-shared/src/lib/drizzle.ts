@@ -873,6 +873,9 @@ const cleanupRoots = drizzleSql`
   )
 `;
 
+/** Tables `cleanupDbForTest` restores a seed row to, so their heaps keep that row's pages. */
+export const SEEDED_CLEANUP_TABLES = ['legacy_device_auth_issuance'] as const;
+
 const VACUUM_TRUNCATE_ATTEMPTS = 50;
 const VACUUM_TRUNCATE_RETRY_MS = 100;
 
@@ -898,6 +901,8 @@ async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
  * while it finishes.
  */
 async function vacuumEmptyHeaps(tables: readonly string[]): Promise<void> {
+  // The seeded tables keep a restored row, so their pages are expected and cannot reach zero.
+  const seeded = new Set(SEEDED_CLEANUP_TABLES.map(name => `public.${name}`));
   let pending = [...tables];
   for (let attempt = 0; attempt < VACUUM_TRUNCATE_ATTEMPTS && pending.length > 0; attempt++) {
     if (attempt > 0) {
@@ -906,7 +911,7 @@ async function vacuumEmptyHeaps(tables: readonly string[]): Promise<void> {
       await promise;
     }
     await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
-    pending = await untruncatedHeaps(pending);
+    pending = (await untruncatedHeaps(pending)).filter(name => !seeded.has(name));
   }
 }
 

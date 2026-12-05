@@ -154,11 +154,9 @@ const WEB_PRODUCTION_SECRETS = [
   'LINEAR_WEBHOOK_SECRET',
   'LINKEDIN_CLIENT_SECRET',
   'MAILGUN_API_KEY',
-  'MCP_CATALOG_TOKEN_SECRET',
   'MILVUS_TOKEN',
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
-  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   'OPENAI_CHATGPT_API_KEY',
   'OPENAI_CLIENT_SECRET',
   'OPENROUTER_API_KEY',
@@ -317,7 +315,6 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'AUTO_ROUTING_DECISION_SECRET',
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
-  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'BYOK_KMS_SERVICE_TOKEN',
   'CLAUDE_FEDERATION_PRIVATE_KEY',
@@ -333,7 +330,6 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'STRIPE_SECRET_KEY',
   'UPSTASH_REDIS_REST_TOKEN',
-  'USAGE_INGEST_PUBLISH_SECRET',
 ];
 
 function withGrants(grants: string): string {
@@ -1562,23 +1558,9 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants every production Web secret and only pending revocations beyond them', () => {
-    // G5-2F step 1 removed these enrollments first; the policy keeps granting them until the
-    // follow-up PR revokes the grants, so it may grant these names beyond the reader's list and
-    // nothing else. Revoking one here passes without another test edit.
-    const PENDING_REVOCATIONS: readonly string[] = [
-      'O11Y_KILO_GATEWAY_CLIENT_SECRET',
-      'MCP_CATALOG_TOKEN_SECRET',
-    ];
+  it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyFor('production', 'web')?.secrets ?? [];
-    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
-    expect(
-      granted.filter(
-        name =>
-          !PENDING_REVOCATIONS.includes(name) &&
-          !WEB_PRODUCTION_SECRET_NAMES.some(enrolled => enrolled === name)
-      )
-    ).toEqual([]);
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

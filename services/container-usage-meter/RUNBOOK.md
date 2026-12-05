@@ -143,13 +143,11 @@ An organization top-up does not restore a member's allowance. An owner or admin 
 One heartbeat per running container can exceed the remaining wallet or member allowance before compute stops.
 
 Deploy the web internal balance-alert endpoint before the meter, then deploy the native producer.
-The meter uses `KILOCODE_BACKEND_BASE_URL` and reads `INTERNAL_API_SECRET` from the source `WORKER_ENV` fixes.
-Production (`WORKER_ENV=production`) reads only the `/shared` value from the STS bundle over the `STS` binding, with no
-fallback to the `INTERNAL_API_SECRET_PROD` Secrets Store binding. A refused bundle read sends no alert and logs the
-failure below. The first non-empty read in an isolate logs one `container_usage_meter_secret_source_read` line with
-`source: "sts"`, never a value. Local development (`WORKER_ENV=development`, pinned in `.dev.vars.example`) reads the
-Secrets Store binding; any other `WORKER_ENV` refuses every read. The binding stays configured, so reverting the change
-that fixed production on STS needs no binding change.
+The meter uses `KILOCODE_BACKEND_BASE_URL` and, in production, sends a `web:compute-balance-alert.send`
+STS token over the `STS` binding instead of the shared secret. A refused mint sends no alert and logs the
+failure below. Local development (`WORKER_ENV=development`, pinned in `.dev.vars.example`, with
+`WEB_INTERNAL_AUTH=legacy`) reads the `INTERNAL_API_SECRET` Secrets Store binding instead; any other
+`WORKER_ENV` refuses every read. The binding stays configured, so a rollback needs no binding change.
 After commit, a minimum-balance crossing sends one best-effort authenticated request with a three-second HTTP timeout.
 The endpoint uses existing configured email and push recipients. Segment replay sends no additional request.
 Monitor `organization_compute_balance_alert_failed`; delivery has no durable outbox or automatic retry.

@@ -1,14 +1,19 @@
-import { createExecutionContext } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchPushInput } from '@kilocode/notifications';
 import * as dbClient from '@kilocode/db/client';
 
 import { NotificationsService } from '../index';
 import { okBundle, stsBinding } from './sts-bundle';
+import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
 const TEST_INTERNAL_SECRET = 'test-internal-api-secret';
 const DB_REQUESTED = 'database client requested';
 const PRODUCTION_DATABASE = { HYPERDRIVE: { connectionString: 'postgres://test' } };
+const PERMISSION = 'notifications:internal.call';
+const ORIGIN = 'https://example.com';
+const JWKS_URL = `${STS_ISSUERS.production}/.well-known/jwks.json`;
 
 const CLOUD_AGENT_PUSH = {
   userId: 'user-a',
@@ -61,7 +66,8 @@ function setupService(workerEnv: 'staging' | 'production', vars: Record<string, 
       }),
     },
   };
-  const service = new NotificationsService(createExecutionContext(), serviceEnv as never);
+  const ctx = createExecutionContext();
+  const service = new NotificationsService(ctx, serviceEnv as never);
   const postDispatch = (body: unknown) =>
     service.fetch(
       new Request('https://example.com/internal/v1/dispatch', {
@@ -73,11 +79,16 @@ function setupService(workerEnv: 'staging' | 'production', vars: Record<string, 
         body: JSON.stringify(body),
       })
     );
-  return { service, postDispatch, dispatched, refreshed };
+  return { service, ctx, postDispatch, dispatched, refreshed };
 }
 
 describe('push entrypoints under the staging push gate', () => {
   let dbSpy: ReturnType<typeof vi.spyOn>;
+  let signer: TestSigner;
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -88,6 +99,7 @@ describe('push entrypoints under the staging push gate', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -181,7 +193,19 @@ describe('push entrypoints under the staging push gate', () => {
   });
 
   it('keeps the database path for every entrypoint in production', async () => {
-    const { service, postDispatch, dispatched, refreshed } = setupService('production');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        return url === JWKS_URL
+          ? Response.json(signer.jwks)
+          : new Response('unexpected', { status: 599 });
+      })
+    );
+    const { service, ctx, postDispatch, dispatched, refreshed } = setupService('production', {
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: ORIGIN,
+    });
 
     await expect(service.sendCloudAgentSessionNotification(CLOUD_AGENT_PUSH)).rejects.toThrow(
       DB_REQUESTED
@@ -193,7 +217,30 @@ describe('push entrypoints under the staging push gate', () => {
     await expect(
       service.refreshGlanceableSessions({ userId: 'user-a', cliSessionIds: ['ses_1'] })
     ).rejects.toThrow(DB_REQUESTED);
-    const res = await postDispatch(LOW_BALANCE);
+
+    // No policy grants the shared secret, so the production profile admits only an STS token:
+    // the legacy header fails closed before any dispatch work.
+    expect((await postDispatch(LOW_BALANCE)).status).toBe(401);
+    expect(dbSpy).toHaveBeenCalledTimes(4);
+
+    // A scoped web token opens the dispatch path, which reads the database as before.
+    const bearer = await signToken(
+      signer,
+      serviceClaims({
+        issuer: STS_ISSUERS.production,
+        workload: 'web',
+        audience: 'notifications',
+        scope: PERMISSION,
+      })
+    );
+    const res = await service.fetch(
+      new Request(`${ORIGIN}/internal/v1/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
+        body: JSON.stringify(LOW_BALANCE),
+      })
+    );
+    await waitOnExecutionContext(ctx);
 
     expect(res.status).toBe(500);
     expect(dbSpy).toHaveBeenCalledTimes(5);

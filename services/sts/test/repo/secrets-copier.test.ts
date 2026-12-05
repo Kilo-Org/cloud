@@ -92,7 +92,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
   'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
-  'cloudflare-scim-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
 };
 
@@ -114,6 +113,11 @@ async function proveWorker<N extends string>(worker: {
    */
   rollback?: readonly { name: string; binding: string }[];
   plainBindings?: Partial<Record<N, string>>;
+  /**
+   * Bindings the manifest keeps for a retired grant: the policy no longer grants the name and the
+   * reader no longer serves it, but the Secrets Store item stays until its deletion pass.
+   */
+  retired?: readonly string[];
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
@@ -211,6 +215,7 @@ async function proveWorker<N extends string>(worker: {
   // binding the reader does not serve.
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
   for (const entry of storeEntries) {
+    if (worker.retired?.includes(entry.binding)) continue;
     expect(
       rows.map(row => row.oldBinding),
       `${worker.workload}: ${entry.binding}`
@@ -299,7 +304,8 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
-        names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID', 'INTERNAL_API_SECRET'],
+        names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID'],
+        retired: ['INTERNAL_API_SECRET'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
@@ -316,7 +322,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 1);
+    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

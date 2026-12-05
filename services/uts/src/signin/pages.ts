@@ -123,7 +123,7 @@ function render(
 <title>${escapeHtml(title)}</title>
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
 <script src="${SIGNIN_SCRIPT_URL}" defer></script>
-${turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ''}</head>
+${turnstile ? `<script src="${TURNSTILE_SCRIPT}" defer></script>\n` : ''}</head>
 <body data-page="${escapeHtml(pageName)}"${rpId}>
 <main class="auth-shell">
 ${KILO_BRAND}
@@ -258,11 +258,8 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 </form>`;
   }
   const siteKey = choices.email.turnstileSiteKey;
-  // Shown only when Cloudflare needs the visitor to interact; then as wide as the form.
-  const widget =
-    siteKey === null
-      ? ''
-      : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="flexible" data-appearance="interaction-only"></div>\n`;
+  // Shown only when Cloudflare needs the visitor to interact.
+  const widget = siteKey === null ? '' : turnstileWidget(siteKey, 'interaction-only');
   const deviceCode =
     choices.device === null
       ? ''
@@ -277,8 +274,18 @@ ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
 </div>
-${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || choices.lastUsed === 'workos')}</button>
+${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || (choices.lastUsed === 'workos' && choices.sso))}</button>
 </form>`;
+}
+
+/**
+ * Cloudflare Turnstile's widget, dark and as wide as its form. `flexible` needs 300px; the page
+ * script switches a narrower form's widget to `compact` before Cloudflare's script, which the page
+ * loads after it, renders it (src/signin/script.ts).
+ */
+function turnstileWidget(siteKey: string, appearance: 'interaction-only' | 'always'): string {
+  const shown = appearance === 'always' ? '' : ` data-appearance="${appearance}"`;
+  return `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="flexible"${shown}></div>\n`;
 }
 
 /**
@@ -317,13 +324,17 @@ export function signInPage(choices: SignInChoices): Response {
 </div>`);
   const otherMethods = parts.length > 1;
   const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;
-  // Without JavaScript the tiles and the SSO start still work; the passkey never does, and the
-  // email code does not where Turnstile guards it.
-  const noscript = !otherMethods
-    ? 'The passkey sign-in needs JavaScript.'
-    : turnstile
-      ? 'The passkey and the email code need JavaScript. The other sign-in methods work without it.'
-      : 'The passkey sign-in needs JavaScript. The other sign-in methods work without it.';
+  // Without JavaScript the provider tiles, an SSO address and an email sign-in that Turnstile does
+  // not guard still work; the passkey never does, nor does the email code where Turnstile guards it.
+  const scriptFree =
+    choices.providers.length > 0 ||
+    choices.otherProviders.length > 0 ||
+    choices.sso ||
+    (choices.email !== null && !turnstile);
+  const needs = turnstile
+    ? 'The passkey and the email code need JavaScript.'
+    : 'The passkey sign-in needs JavaScript.';
+  const noscript = scriptFree ? `${needs} The other sign-in methods work without it.` : needs;
   return render(
     'Sign in to Kilo',
     'sign-in',
@@ -371,6 +382,77 @@ export function messagePage(
   return page(title, 'message', `<p${notice}>${escapeHtml(message)}</p>${link}`, status);
 }
 
+/** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
+export const EMAIL_ROUTE_FIELD = 'route';
+export const EMAIL_ROUTE = 'email';
+
+/**
+ * The email branch's check step (src/signin/email/routes.ts): the address form posted without a
+ * Turnstile token (the widget had not finished, failed, or never loaded), or with one Cloudflare
+ * refused. The page shows the widget and posts the same address, now straight to the email
+ * sign-in, with the token. `data-turnstile="required"` tells the script this form waits for the
+ * token and never posts without it.
+ */
+export function emailCheckPage(view: {
+  email: string;
+  returnTo: string;
+  deviceCode: string | null;
+  siteKey: string;
+  refused: boolean;
+}): Response {
+  const notice = view.refused
+    ? '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>\n'
+    : '';
+  const deviceCode =
+    view.deviceCode === null
+      ? ''
+      : `<input type="hidden" name="device_code" value="${escapeHtml(view.deviceCode)}">\n`;
+  return render(
+    'Sign in to Kilo',
+    'email-check',
+    `${notice}<p>Confirm that you are a person, and we send a sign-in email to <strong>${escapeHtml(view.email)}</strong>.</p>
+<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-check-form" data-turnstile="required">
+<input type="hidden" name="return_to" value="${escapeHtml(view.returnTo)}">
+<input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
+<input type="hidden" name="email" value="${escapeHtml(view.email)}">
+${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
+</form>
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`,
+    view.refused ? 400 : 200,
+    null,
+    true,
+    null,
+    'The check needs JavaScript. Go back and sign in another way.'
+  );
+}
+
+/**
+ * A refused sign-in whose account already exists under the same address, such as an SSO sign-in
+ * of an org whose SSO is optional for an account that has only its email method. With the email
+ * sign-in offered, the page has its own email form: it posts with the email route, so the address
+ * skips the SSO-domain lookup and gets the email, with every check of that branch (Turnstile, the
+ * recipient rule, an org that requires SSO). The address is typed again, not filled in.
+ */
+export function emailRecoveryPage(message: string, returnTo: string): Response {
+  const back = escapeHtml(returnTo);
+  return page(
+    'Sign in to Kilo',
+    'email-recovery',
+    `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>
+<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
+<input type="hidden" name="return_to" value="${back}">
+<input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
+<div class="field">
+<label for="recovery-email">Email address</label>
+<input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required>
+</div>
+<button type="submit">${marked(EMAIL_MARK, 'Email me a sign-in link')}</button>
+</form>
+<p><a href="${back}" class="back-link">Back</a></p>`,
+    409
+  );
+}
+
 /**
  * The page the emailed link opens (src/signin/email/routes.ts). It holds no token: the script
  * reads the fragment and posts it, or shows the notice when the fragment is missing or malformed,
@@ -387,7 +469,7 @@ export function emailLinkLandingPage(): Response {
     null,
     false,
     null,
-    'Opening the link needs JavaScript. Enter the code from the email on the sign-in page instead.'
+    'Opening the link needs JavaScript. If the email has a code, enter it on the sign-in page; otherwise turn on JavaScript or sign in another way.'
   );
 }
 

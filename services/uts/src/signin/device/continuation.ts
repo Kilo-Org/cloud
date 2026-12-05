@@ -54,11 +54,13 @@ export function newContinuation(normalized: string): { location: string; cookie:
 
 /**
  * The continuation a device page request names (`?flow=`): its formatted code, or null when the
- * cookie is gone, repeated or malformed, and the cookie that ends it. Null without a valid id.
+ * cookie is gone, repeated or malformed, the cookie that ends it, and the page URL that names it
+ * again (only the validated id, never a code), for a way back that keeps it. Null without a valid
+ * id.
  */
 export function continuationOf(
   request: Request
-): { code: string | null; endCookie: string } | null {
+): { code: string | null; endCookie: string; location: string } | null {
   const flow = new URL(request.url).searchParams.get(FLOW_PARAM);
   if (flow === null || !FLOW_FORMAT.test(flow)) return null;
   const name = `${COOKIE_PREFIX}${flow}=`;
@@ -71,6 +73,7 @@ export function continuationOf(
   return {
     code: normalized === null ? null : formatUserCode(normalized),
     endCookie: cookie(flow, null),
+    location: `${UTS_DEVICE_VERIFICATION_PATH}?${new URLSearchParams({ [FLOW_PARAM]: flow }).toString()}`,
   };
 }
 

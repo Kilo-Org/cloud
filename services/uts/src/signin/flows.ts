@@ -19,7 +19,13 @@ import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import { type SignInChoices, continuePage, messagePage, unavailablePage } from './pages';
+import {
+  type SignInChoices,
+  continuePage,
+  emailRecoveryPage,
+  messagePage,
+  unavailablePage,
+} from './pages';
 import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
@@ -233,7 +239,6 @@ export type SignInRefusal =
   | 'code_locked'
   | 'codes_stopped'
   | 'network_limited'
-  | 'check_failed'
   | 'recipient_not_allowed'
   | 'send_limited';
 
@@ -298,10 +303,6 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
     message:
       'Too many wrong codes from your network. Use the link in the email, or try again in an hour.',
   },
-  check_failed: {
-    status: 400,
-    message: 'The check that you are a person did not pass. Go back and try again.',
-  },
   recipient_not_allowed: {
     status: 403,
     message: 'This test environment sends sign-in email only to test addresses.',
@@ -313,24 +314,28 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   },
 };
 
+/**
+ * The answer to a sign-in the lazy import refused. `emailRecovery` (the email sign-in is on and
+ * this was not an email sign-in) puts an email form on the `email_in_use` page.
+ */
 export function lazyImportRefusal(
   config: UtsConfig,
   outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
   returnTo: string,
-  email?: string | null
+  email?: string | null,
+  emailRecovery = false
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
   if (outcome === 'retry') return unavailablePage(true, back);
   if (outcome === 'sso_required') return refusalPage('sso_required', back);
   if (outcome === 'email_in_use') {
-    return messagePage(
-      'Sign in to Kilo',
+    const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
-        (address ? ` to ${maskedAddress(address)}.` : '.'),
-      409,
-      back
-    );
+      (address ? ` to ${maskedAddress(address)}.` : '.');
+    return emailRecovery
+      ? emailRecoveryPage(message, back)
+      : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);
   const origin =
@@ -557,7 +562,9 @@ export async function finishFlow(
         reason: identity.failure.reason,
       })
     );
-    return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
+    return withCleared(
+      upstreamFailurePage(identity.failure.kind === 'retryable', plainReturnPath(flow.returnTo))
+    );
   }
   let expectedAccount: string | undefined;
   const proved = identity.identity;
@@ -600,7 +607,13 @@ export async function finishFlow(
         }
         if (result.outcome !== 'ready')
           return withCleared(
-            lazyImportRefusal(methods.config, result.outcome, flow.returnTo, email)
+            lazyImportRefusal(
+              methods.config,
+              result.outcome,
+              flow.returnTo,
+              email,
+              methods.email.status === 'on'
+            )
           );
         expectedAccount = result.accountId;
       }

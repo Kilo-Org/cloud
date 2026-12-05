@@ -794,6 +794,14 @@ describe('device verification page', () => {
     );
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Set-Cookie')).toBeNull();
+    // Its Back link returns to the same continuation, which still hands the code over.
+    const back = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(await unavailable.text())?.[1];
+    expect(back).toBe(`/device?flow=${flow}`);
+    const retried = await handleDevicePage(
+      withCookies(new URL(back ?? '', location).href, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+    );
+    expect(await retried.text()).toContain('data-code="BCDF-GHJK"');
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {

@@ -6,6 +6,7 @@ import {
   consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailCheckPage,
   emailLinkLandingPage,
   messagePage,
   passkeysPage,
@@ -16,6 +17,7 @@ import {
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { PendingDevice } from '../../src/signin/store';
 import { type FlatSettings, signInInput } from '../secrets-support';
+import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
 import { config } from './test-env';
 
 const RP_ID = 'app.kilo.ai';
@@ -98,8 +100,9 @@ describe('sign-in page policy', () => {
       "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com;"
     );
     const html = await response.text();
+    // `defer` alone: the page script runs first and sizes the widget before Cloudflare renders it.
     expect(html).toContain(
-      '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
+      `<script src="${SIGNIN_SCRIPT_URL}" defer></script>\n<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" defer></script>`
     );
     expect(html).toContain(
       '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark" data-size="flexible" data-appearance="interaction-only"></div>'
@@ -411,6 +414,13 @@ describe('last used badge', () => {
       lastUsed: 'workos',
     }).text();
     expect(ssoOnly).toContain(`<span>Continue with SSO</span>${BADGE}</button>`);
+    // With SSO off, the address button cannot start SSO: a last SSO sign-in badges nothing.
+    const ssoOff = await signInPage({
+      ...choices({ email: RECORDING_EMAIL }),
+      sso: false,
+      lastUsed: 'workos',
+    }).text();
+    expect(ssoOff).not.toContain('class="badge"');
   });
 
   it('shows no badge for a method the page does not offer', async () => {
@@ -439,7 +449,15 @@ describe('noscript notices', () => {
     /<noscript><p class="notice">([^<]*)<\/p><\/noscript>/.exec(html)?.[1] ?? null;
 
   it('names what needs JavaScript on each page, and says nothing where nothing does', async () => {
+    // Only methods that work without a script earn the second sentence.
     expect(noscript(await signInPage(choices({ email: { turnstileSiteKey: 'key' } })).text())).toBe(
+      'The passkey and the email code need JavaScript.'
+    );
+    expect(
+      noscript(
+        await signInPage({ ...choices({ email: { turnstileSiteKey: 'key' } }), sso: true }).text()
+      )
+    ).toBe(
       'The passkey and the email code need JavaScript. The other sign-in methods work without it.'
     );
     expect(noscript(await signInPage(choices({ email: RECORDING_EMAIL })).text())).toBe(
@@ -449,8 +467,19 @@ describe('noscript notices', () => {
       'The passkey sign-in needs JavaScript.'
     );
     expect(noscript(await emailLinkLandingPage().text())).toBe(
-      'Opening the link needs JavaScript. Enter the code from the email on the sign-in page instead.'
+      'Opening the link needs JavaScript. If the email has a code, enter it on the sign-in page; otherwise turn on JavaScript or sign in another way.'
     );
+    expect(
+      noscript(
+        await emailCheckPage({
+          email: 'a@example.com',
+          returnTo: '/signin/done',
+          deviceCode: null,
+          siteKey: 'key',
+          refused: false,
+        }).text()
+      )
+    ).toBe('The check needs JavaScript. Go back and sign in another way.');
     expect(noscript(await passkeysPage(RP_ID).text())).toBe('Adding a passkey needs JavaScript.');
     expect(
       noscript(

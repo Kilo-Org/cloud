@@ -7,6 +7,7 @@ import {
   consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailCheckPage,
   emailLinkLandingPage,
   messagePage,
   passkeysPage,
@@ -51,6 +52,11 @@ type FakeElement = {
   submitListeners: Listener[];
   invalidListeners: Listener[];
   buttons: FakeElement[];
+  /** Listeners of every other event type (`input`, `focus`), by type. */
+  otherListeners: Map<string, Listener[]>;
+  /** What `getBoundingClientRect()` gives as the width. */
+  width: number;
+  getBoundingClientRect: () => { width: number };
   /** A form's elements, in page order. */
   children: FakeElement[];
   submits: number;
@@ -161,6 +167,9 @@ function parse(
       submitListeners: [],
       invalidListeners: [],
       buttons: [],
+      otherListeners: new Map(),
+      width: 400,
+      getBoundingClientRect: () => ({ width: element.width }),
       children: [],
       submits: 0,
       requestedSubmits: 0,
@@ -170,8 +179,9 @@ function parse(
       },
       addEventListener: (type, listener) => {
         if (type === 'click') element.listeners.push(listener);
-        if (type === 'submit') element.submitListeners.push(listener);
-        if (type === 'invalid') element.invalidListeners.push(listener);
+        else if (type === 'submit') element.submitListeners.push(listener);
+        else if (type === 'invalid') element.invalidListeners.push(listener);
+        else element.otherListeners.set(type, [...(element.otherListeners.get(type) ?? []), listener]);
       },
       removeEventListener: (type, listener) => {
         const list =
@@ -251,8 +261,10 @@ type Browser = {
   storage?: Map<string, string> | 'refused';
   capabilities: Capabilities;
   /** What `PublicKeyCredential.isConditionalMediationAvailable()` answers; absent: no method. */
-  conditional?: boolean;
+  conditional?: boolean | Promise<boolean>;
   get?: (options: { mediation?: string; signal?: AbortSignal }) => Promise<unknown>;
+  /** The width every element's `getBoundingClientRect()` gives; 400 when absent. */
+  width?: number;
   create?: () => Promise<unknown>;
   replies?: Record<string, Reply[]>;
 };
@@ -306,6 +318,15 @@ type LoadedPage = {
 async function load(response: Response, browser: Browser) {
   const appended: Created[] = [];
   const { body, elements, forms: pageForms } = parse(await response.text(), appended);
+  for (const item of elements) item.width = browser.width ?? 400;
+  // The script's clock: `Date.now()` moves only when a test calls `advance`.
+  let clock = 1_700_000_000_000;
+  class FakeDate extends Date {
+    static now() {
+      return clock;
+    }
+  }
+  let visibility = 'visible';
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
   const requests: { path: string; body: unknown }[] = [];
@@ -362,8 +383,16 @@ async function load(response: Response, browser: Browser) {
   const context: Record<string, unknown> = {
     document: {
       body,
+      get visibilityState() {
+        return visibility;
+      },
       getElementById: (id: string) => byId.get(id) ?? null,
       querySelectorAll: (selector: string) => {
+        if (selector === '.cf-turnstile') {
+          return elements.filter(element =>
+            (element.attributes.get('class') ?? '').split(' ').includes('cf-turnstile')
+          );
+        }
         if (selector === '[data-passkey]') return elements.filter(element => element.passkey);
         if (selector === 'form') return pageForms;
         if (selector === 'button') return elements.filter(element => element.tag === 'button');
@@ -395,6 +424,7 @@ async function load(response: Response, browser: Browser) {
     btoa,
     URLSearchParams,
     AbortController,
+    Date: FakeDate,
     setInterval: (callback: () => void) => {
       const id = nextInterval;
       nextInterval += 1;
@@ -460,6 +490,15 @@ async function load(response: Response, browser: Browser) {
     for (const callback of [...intervals.values()]) callback();
     await settle();
   };
+  /** An `input`, `focus` or other event at `id`. */
+  const fire = async (id: string, type: string) => {
+    for (const listener of element(id).otherListeners.get(type) ?? []) await listener();
+    await settle();
+  };
+  /** Moves the script's clock on by `ms`. */
+  const advance = (ms: number) => {
+    clock += ms;
+  };
   /** The forms the script built and appended to the body, with their fields. */
   const forms = () =>
     appended.map(form => ({
@@ -482,6 +521,11 @@ async function load(response: Response, browser: Browser) {
     gets,
     passTurnstile,
     tick,
+    fire,
+    advance,
+    hide: (hidden: boolean) => {
+      visibility = hidden ? 'hidden' : 'visible';
+    },
     intervals: () => intervals.size,
     passkeyElements: elements.filter(item => item.passkey),
     reloads: () => reloads,
@@ -1291,6 +1335,72 @@ describe('address form with Turnstile', () => {
     expect((await page.submitForm('email-form')).defaultPrevented).toBe(false);
     expect(page.intervals()).toBe(0);
   });
+
+  it('posts without the token after 12 rounds, so the server routes the address', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    for (let round = 0; round < 11; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    await page.tick();
+    expect(form.requestedSubmits).toBe(1);
+    expect(page.intervals()).toBe(0);
+    expect(page.element('status').textContent).toBe('');
+    // The untokened submit passed the hold once and is posting.
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    // A later submit of the same form waits for the token again.
+    await page.pageShow();
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(true);
+    expect(page.intervals()).toBe(1);
+  });
+
+  it('stops waiting, and says nothing, when the form is edited', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    await page.fire('email-form', 'input');
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').textContent).toBe('');
+    expect(page.intervals()).toBe(0);
+    for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+  });
+
+  it('never posts the check step without the token, and says the check did not finish', async () => {
+    const check = () =>
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      });
+    const page = await load(check(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(0);
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Complete it above and try again, or go back and sign in another way.'
+    );
+    // Once the widget passed, the next press posts with the token.
+    page.passTurnstile('email-check-form');
+    expect((await page.submitForm('email-check-form')).defaultPrevented).toBe(false);
+  });
+
+  it('gives a form narrower than 300px the compact widget', async () => {
+    for (const [width, size] of [
+      [280, 'compact'],
+      [300, 'flexible'],
+    ] as const) {
+      const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true }, width });
+      const widget = page.element('email-form').querySelector('.cf-turnstile');
+      expect(widget?.getAttribute('data-size')).toBe(size);
+    }
+  });
 });
 
 describe('passkey autofill', () => {
@@ -1391,5 +1501,52 @@ describe('passkey autofill', () => {
       expect(page.element('passkey-sign-in').hidden).toBe(false);
       expect(page.reloads()).toBe(0);
     }
+  });
+
+  it('claims the request before its first wait: a tile press during it starts no conditional get', async () => {
+    const offered = Promise.withResolvers<boolean>();
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: offered.promise,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY] },
+    });
+    expect(page.gets).toEqual([]);
+    await page.click('passkey-sign-in');
+    offered.resolve(true);
+    await page.tick();
+    expect(page.gets.map(get => get.mediation)).toEqual([undefined]);
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+  });
+
+  it('replaces a request older than four minutes while the page is visible, and on focus', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY, OPTIONS_REPLY] },
+    });
+    expect(page.gets).toHaveLength(1);
+    expect(page.intervals()).toBe(1);
+    page.advance(3 * 60 * 1000);
+    await page.tick();
+    expect(page.gets).toHaveLength(1);
+    page.advance(61 * 1000);
+    page.hide(true);
+    await page.tick();
+    expect(page.gets).toHaveLength(1);
+    page.hide(false);
+    await page.tick();
+    expect(page.gets).toHaveLength(2);
+    expect(page.gets[0].signal?.aborted).toBe(true);
+    expect(page.gets[1].signal?.aborted).toBe(false);
+    page.advance(4 * 60 * 1000);
+    await page.fire('email-address', 'focus');
+    expect(page.gets).toHaveLength(3);
+    expect(page.gets.map(get => get.mediation)).toEqual(['conditional', 'conditional', 'conditional']);
+    expect(page.intervals()).toBe(1);
+    expect(page.element('status').textContent).toBe('');
   });
 });

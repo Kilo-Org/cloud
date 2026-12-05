@@ -145,10 +145,16 @@ const SCRIPT = `'use strict';
   });
 
   // \`request\` adds to the get call: the passkey autofill passes \`mediation\` and its \`signal\`.
+  // An aborted signal stops the ceremony before each step, so no get starts after the abort.
   const assertion = async (ceremony, request = {}) => {
+    const stopIfAborted = () => {
+      if (request.signal && request.signal.aborted) throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
+    };
     await requireSupport();
+    stopIfAborted();
     const options = await post(OPTIONS, { ceremony });
     if (!options.ok) throw failure(options.data);
+    stopIfAborted();
     const publicKey = options.data.options;
     const credential = await webauthn(() => navigator.credentials.get({
       ...request,
@@ -250,24 +256,40 @@ const SCRIPT = `'use strict';
   // passkey tile does. The tile stays for browsers without conditional UI. The tile, or a page
   // restored from the history cache, aborts the pending request first: a browser runs one WebAuthn
   // request at a time. Aborting, or the user dismissing the list, changes nothing on the page.
+  // The request is claimed before its first wait, so a tile click during the wait aborts it too.
+  // Its challenge lasts five minutes: a request older than four is replaced, checked every 30
+  // seconds while one is pending and the page is visible, and when the address field gets focus.
+  const AUTOFILL_REFRESH_MS = 4 * 60 * 1000;
+  const AUTOFILL_CHECK_MS = 30 * 1000;
+  const autofillField = document.getElementById('email-address') || document.getElementById('sso-email');
   let autofill = null;
+  let armedAt = 0;
+  let refresher = null;
   const endAutofill = () => {
     if (autofill !== null) autofill.abort();
     autofill = null;
   };
-  onRestore(() => {
+  const refreshAutofill = () => {
+    if (autofill === null) {
+      clearInterval(refresher);
+      refresher = null;
+      return;
+    }
+    if (document.visibilityState === 'hidden' || Date.now() - armedAt < AUTOFILL_REFRESH_MS) return;
     endAutofill();
     startAutofill();
-  });
+  };
   const startAutofill = async () => {
-    if (PAGE !== 'sign-in' || autofill !== null) return;
-    if (!document.getElementById('email-address') && !document.getElementById('sso-email')) return;
-    if ((await support) !== 'available') return;
-    if (typeof PublicKeyCredential.isConditionalMediationAvailable !== 'function') return;
-    if (!(await PublicKeyCredential.isConditionalMediationAvailable().catch(() => false))) return;
+    if (PAGE !== 'sign-in' || !autofillField || autofill !== null) return;
     const controller = new AbortController();
     autofill = controller;
+    armedAt = Date.now();
     try {
+      if ((await support) !== 'available' || controller.signal.aborted) return;
+      if (typeof PublicKeyCredential.isConditionalMediationAvailable !== 'function') return;
+      const offered = await PublicKeyCredential.isConditionalMediationAvailable().catch(() => false);
+      if (!offered || controller.signal.aborted) return;
+      if (refresher === null) refresher = setInterval(refreshAutofill, AUTOFILL_CHECK_MS);
       await assertion('sign_in', { mediation: 'conditional', signal: controller.signal });
       status('Signed in.');
       window.location.reload();
@@ -283,6 +305,11 @@ const SCRIPT = `'use strict';
       if (autofill === controller) autofill = null;
     }
   };
+  onRestore(() => {
+    endAutofill();
+    startAutofill();
+  });
+  if (PAGE === 'sign-in' && autofillField) autofillField.addEventListener('focus', refreshAutofill);
   startAutofill();
 
   on('passkey-sign-in', async () => {
@@ -508,16 +535,22 @@ const SCRIPT = `'use strict';
   const dropChoice = choice => {
     if (choice !== null && typeof choice.remove === 'function') choice.remove();
   };
-  // A form with Turnstile's widget (the sign-in page's address form) also waits for the widget's
-  // token. The widget shows only when Cloudflare needs the visitor, so a submit before the check
-  // finished would post no token and be refused. The form locks, says it is checking, and posts
-  // itself once the token is there; without this script the form posts at once, as before.
+  // A form with Turnstile's widget also waits a moment for the widget's token: the widget shows
+  // only when Cloudflare needs the visitor, so a submit just after the page loaded would post no
+  // token. The form locks and says it is checking; it posts itself once the token is there, and
+  // after about 3 seconds posts without it, so the server routes the address: an SSO domain needs
+  // no check, and the email branch answers with its check step. The check step's form
+  // (\`data-turnstile="required"\`) never posts without the token; it stops waiting and says so.
+  // Editing the form cancels the wait. Without this script the form posts at once, as before.
   const TURNSTILE_POLL_MS = 250;
+  const TURNSTILE_WAIT_TICKS = 12;
   const lockForm = form => {
     let locked = false;
     let choice = null;
     let waiting = null;
+    let untokened = false;
     const widget = form.querySelector('.cf-turnstile');
+    const required = form.getAttribute('data-turnstile') === 'required';
     const token = () => {
       const field = form.querySelector('input[name="cf-turnstile-response"]');
       return field ? field.value : '';
@@ -536,22 +569,38 @@ const SCRIPT = `'use strict';
       form.removeAttribute('aria-busy');
       for (const button of form.querySelectorAll('button')) button.disabled = false;
     };
-    onRestore(release);
+    const stopWaiting = () => {
+      if (waiting === null) return;
+      release();
+      status('');
+    };
+    onRestore(() => {
+      if (waiting !== null) status('');
+      release();
+    });
+    form.addEventListener('input', stopWaiting);
     form.addEventListener('submit', event => {
       if (locked) {
         event.preventDefault();
         return;
       }
-      if (widget && token() === '') {
+      if (widget && token() === '' && !untokened) {
         event.preventDefault();
         const submitter = event.submitter;
         lock();
         status('Checking your browser…');
+        let ticks = 0;
         waiting = setInterval(() => {
-          if (token() === '') return;
-          release();
-          status('');
-          form.requestSubmit(submitter);
+          ticks += 1;
+          if (token() !== '' || (ticks >= TURNSTILE_WAIT_TICKS && !required)) {
+            untokened = token() === '';
+            stopWaiting();
+            form.requestSubmit(submitter);
+            untokened = false;
+          } else if (ticks >= TURNSTILE_WAIT_TICKS) {
+            stopWaiting();
+            status('The check did not finish. Complete it above and try again, or go back and sign in another way.');
+          }
         }, TURNSTILE_POLL_MS);
         return;
       }
@@ -559,6 +608,11 @@ const SCRIPT = `'use strict';
       lock();
     });
   };
+  // Turnstile's \`flexible\` widget needs 300px; a narrower form gets the \`compact\` one. This
+  // script runs before Cloudflare's, which renders the widgets as it loads.
+  for (const box of document.querySelectorAll('.cf-turnstile')) {
+    if (box.getBoundingClientRect().width < 300) box.setAttribute('data-size', 'compact');
+  }
   const consentForm = document.getElementById('consent-form');
   for (const form of document.querySelectorAll('form')) {
     if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;

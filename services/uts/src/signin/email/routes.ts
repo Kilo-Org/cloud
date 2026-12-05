@@ -19,7 +19,16 @@ import {
   rateLimitedPage,
   upstreamFailurePage,
 } from '../flows';
-import { emailLinkLandingPage, escapeHtml, messagePage, page, unavailablePage } from '../pages';
+import {
+  EMAIL_ROUTE,
+  EMAIL_ROUTE_FIELD,
+  emailCheckPage,
+  emailLinkLandingPage,
+  escapeHtml,
+  messagePage,
+  page,
+  unavailablePage,
+} from '../pages';
 import { logMisconfigured, recipientAllowed } from '../providers/config';
 import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
@@ -253,7 +262,8 @@ export async function handleEmailRequest(
       return messagePage('Sign in to Kilo', 'Enter a valid email address.', 400, returnTo);
     }
     const sso = methods.settings.sso;
-    if (sso.status === 'on') {
+    // The email route (the check step and the recovery form) has decided already: no lookup.
+    if (sso.status === 'on' && form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE) {
       // The lookup tells whether a domain has SSO, so every lookup, hit or miss, counts in the
       // SSO window first, as `POST /signin/sso/start` does; an SSO start is counted only here.
       const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_sign_in_start');
@@ -266,15 +276,18 @@ export async function handleEmailRequest(
       }
       if (connected) return await startSso(request, methods, sso, form, email, returnTo, true);
     }
+    const checkPage = (siteKey: string, refused: boolean) =>
+      emailCheckPage({ email, returnTo, deviceCode: form.get('device_code'), siteKey, refused });
+    const token = form.get(TURNSTILE_RESPONSE_FIELD);
+    // No token (the widget had not finished, failed or never loaded): the check step, which
+    // stores and sends nothing, so it counts no write.
+    if (delivery.kind === 'mailgun' && !token) return checkPage(delivery.siteKey, false);
     // The start stores an email row and sends mail before anyone is signed in.
     const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');
     if (retryAfter !== null) return rateLimitedPage(retryAfter, returnTo);
     if (delivery.kind === 'mailgun') {
-      const checked = await delivery.turnstile(
-        form.get(TURNSTILE_RESPONSE_FIELD),
-        network.clientIp
-      );
-      if (checked === 'refused') return refusalPage('check_failed', returnTo);
+      const checked = await delivery.turnstile(token, network.clientIp);
+      if (checked === 'refused') return checkPage(delivery.siteKey, true);
       if (checked === 'retryable') return upstreamFailurePage(true, returnTo);
       if (checked === 'misconfigured') {
         logMisconfigured('email', ['UTS_TURNSTILE_SECRET_KEY']);
@@ -505,6 +518,9 @@ async function completeRedeemedEmail(
       store.finishResolvedEmail({ ...session, proof, method, expectedAccount })
     );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'email_settlement') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'email_settlement') === 'retryable',
+      plainReturnPath(proof.returnTo)
+    );
   }
 }

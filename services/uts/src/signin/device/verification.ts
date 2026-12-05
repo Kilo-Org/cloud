@@ -113,9 +113,10 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     if (session === null) return signIn();
     return ended(deviceCodeEntryPage(null, handoff));
   } catch (error) {
+    // The way back keeps the continuation, whose cookie this failure leaves in place.
     return unavailablePage(
       classifyFailure(error, 'device_page') === 'retryable',
-      UTS_DEVICE_VERIFICATION_PATH
+      continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH
     );
   }
 }

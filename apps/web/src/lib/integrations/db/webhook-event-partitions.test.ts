@@ -8,7 +8,11 @@ import {
   PARTITION_DAYS_AHEAD,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
+  TUNE_PARTITIONS_PER_RUN,
+  tuneWebhookEventPartitions,
   webhookEventPartitionDay,
+  WEBHOOK_EVENT_PARTITION_RELOPTIONS,
+  WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS,
   webhookEventPartitionName,
 } from './webhook-event-partitions';
 
@@ -61,7 +65,7 @@ describe('webhook event partition names', () => {
 describe('provisionWebhookEventPartitions', () => {
   afterEach(dropTestPartitions);
 
-  test('creates today and the days ahead with UTC bounds and per-partition fillfactor', async () => {
+  test('creates today and the days ahead with UTC bounds and per-partition storage options', async () => {
     const now = new Date('2020-06-01T22:30:00.000Z');
 
     const result = await provisionWebhookEventPartitions(db, now);
@@ -71,15 +75,27 @@ describe('provisionWebhookEventPartitions', () => {
     // pg_get_expr renders bounds in the session time zone, so read them as UTC.
     const partition = await db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
-      const { rows } = await tx.execute<{ bound: string; reloptions: string[] | null }>(sql`
-        SELECT pg_get_expr(c.relpartbound, c.oid) AS bound, c.reloptions
-        FROM pg_class c WHERE c.oid = 'public.webhook_events_v2_2020_06_01'::regclass
+      const { rows } = await tx.execute<{
+        bound: string;
+        reloptions: string[] | null;
+        toast_reloptions: string[] | null;
+      }>(sql`
+        SELECT pg_get_expr(c.relpartbound, c.oid) AS bound, c.reloptions,
+          t.reloptions AS toast_reloptions
+        FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid
+        WHERE c.oid = 'public.webhook_events_v2_2020_06_01'::regclass
       `);
       return rows[0];
     });
     expect(partition).toEqual({
       bound: "FOR VALUES FROM ('2020-06-01 00:00:00+00') TO ('2020-06-02 00:00:00+00')",
-      reloptions: ['fillfactor=90'],
+      reloptions: ['fillfactor=90', 'autovacuum_freeze_min_age=0'],
+      toast_reloptions: [
+        'autovacuum_freeze_min_age=0',
+        'autovacuum_vacuum_insert_scale_factor=0',
+        'autovacuum_vacuum_insert_threshold=20000',
+        'autovacuum_vacuum_cost_delay=20',
+      ],
     });
   });
 
@@ -130,6 +146,89 @@ describe('provisionWebhookEventPartitions', () => {
     } finally {
       await db.execute(sql`DROP TABLE IF EXISTS public.webhook_events_v2_2020_07_03`);
     }
+  });
+});
+
+describe('tuneWebhookEventPartitions', () => {
+  afterEach(dropTestPartitions);
+
+  test('adds missing storage parameters to an attached partition', async () => {
+    const now = new Date('2020-11-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    await db.execute(sql`
+      ALTER TABLE public.webhook_events_v2_2020_11_03
+        RESET (autovacuum_freeze_min_age, toast.autovacuum_vacuum_cost_delay)
+    `);
+
+    const result = await tuneWebhookEventPartitions(db);
+
+    expect(result).toEqual({ tuned: ['webhook_events_v2_2020_11_03'], remaining: 0, errors: [] });
+    const { rows } = await db.execute<{ reloptions: string[]; toast_reloptions: string[] }>(sql`
+      SELECT c.reloptions, t.reloptions AS toast_reloptions
+      FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid
+      WHERE c.oid = 'public.webhook_events_v2_2020_11_03'::regclass
+    `);
+    expect(rows[0]?.reloptions).toEqual(expect.arrayContaining(WEBHOOK_EVENT_PARTITION_RELOPTIONS));
+    expect(rows[0]?.toast_reloptions).toEqual(
+      expect.arrayContaining(WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS)
+    );
+  });
+
+  test('reports a lock timeout while adding storage parameters as transient', async () => {
+    const now = new Date('2020-12-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const target = 'webhook_events_v2_2020_12_02';
+    await db.execute(sql.raw(`ALTER TABLE public.${target} RESET (autovacuum_freeze_min_age)`));
+
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let locked!: () => void;
+    const lockHeld = new Promise<void>(resolve => (locked = resolve));
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql.raw(`LOCK TABLE public.${target} IN SHARE UPDATE EXCLUSIVE MODE`));
+      locked();
+      await released;
+    });
+    try {
+      await lockHeld;
+      const result = await tuneWebhookEventPartitions(db);
+
+      expect(result.tuned).toEqual([]);
+      expect(result.errors.map(error => error.name)).toEqual([target]);
+      expect(isTransientPartitionError(result.errors[0]?.error)).toBe(true);
+    } finally {
+      release();
+      await holder;
+    }
+
+    await expect(tuneWebhookEventPartitions(db)).resolves.toEqual({
+      tuned: [target],
+      remaining: 0,
+      errors: [],
+    });
+  });
+
+  test('alters at most TUNE_PARTITIONS_PER_RUN partitions per run', async () => {
+    const start = new Date('2020-04-01T00:00:00.000Z');
+    // Three provisioning windows give more untuned partitions than one run alters.
+    const names = daysFrom(start, 3 * (PARTITION_DAYS_AHEAD + 1));
+    for (let window = 0; window < 3; window++) {
+      await provisionWebhookEventPartitions(
+        db,
+        new Date(start.getTime() + window * (PARTITION_DAYS_AHEAD + 1) * DAY_MS)
+      );
+    }
+    for (const name of names) {
+      await db.execute(sql.raw(`ALTER TABLE public.${name} RESET (autovacuum_freeze_min_age)`));
+    }
+
+    const first = await tuneWebhookEventPartitions(db);
+    const second = await tuneWebhookEventPartitions(db);
+
+    expect(first.tuned).toEqual(names.slice(0, TUNE_PARTITIONS_PER_RUN));
+    expect(first.remaining).toBe(names.length - TUNE_PARTITIONS_PER_RUN);
+    expect(second.tuned).toEqual(names.slice(TUNE_PARTITIONS_PER_RUN));
+    expect(second.remaining).toBe(0);
   });
 });
 

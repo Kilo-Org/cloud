@@ -5889,6 +5889,8 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
+// Migration 0432 throttles vacuum of its TOAST table
+// (`toast.autovacuum_vacuum_cost_delay = 20`); `schema.test.ts` asserts it.
 export const webhook_events = pgTable(
   'webhook_events',
   {
@@ -5945,7 +5947,9 @@ export const webhook_events = pgTable(
 // Replaces `webhook_events`, which keeps serving reads until its rows age out.
 // Partitioned daily on created_at in the migration; Drizzle cannot express it.
 // `apps/web/src/lib/integrations/db/webhook-event-partitions.ts` creates future
-// partitions and drops ones past retention.
+// partitions and drops ones past retention. Partitions carry vacuum storage
+// parameters that freeze their TOAST early (migration 0432 and
+// `WEBHOOK_EVENT_PARTITION_RELOPTIONS`); `schema.test.ts` asserts them.
 //
 // No foreign keys to kilocode_users or organizations: creating, detaching or
 // dropping a partition of a table with those keys locks both referenced tables,

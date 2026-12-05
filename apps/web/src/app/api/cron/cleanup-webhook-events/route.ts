@@ -16,6 +16,7 @@ import {
   isTransientPartitionError,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
+  tuneWebhookEventPartitions,
 } from '@/lib/integrations/db/webhook-event-partitions';
 
 const RETENTION_DAYS = 60;
@@ -80,12 +81,16 @@ async function maintainPartitions() {
   const provisioning = await isolate('provision', () => provisionWebhookEventPartitions(db));
   const retention = await isolate('drop', () => dropExpiredWebhookEventPartitions(db));
   const signatures = await isolate('prune', () => pruneExpiredWebhookEventSignatures(db));
+  const tuning = await isolate('tune', () => tuneWebhookEventPartitions(db));
 
   for (const { name, error } of provisioning?.errors ?? []) {
     issues.push({ step: 'provision', name, error, blocking: !isTransientPartitionError(error) });
   }
   for (const { name, error } of retention?.errors ?? []) {
     issues.push({ step: 'drop', name, error, blocking: !isTransientPartitionError(error) });
+  }
+  for (const { name, error } of tuning?.errors ?? []) {
+    issues.push({ step: 'tune', name, error, blocking: !isTransientPartitionError(error) });
   }
   // Inserts for today or tomorrow fail without these, however transient the cause.
   for (const name of provisioning?.missingSoon ?? []) {
@@ -97,7 +102,7 @@ async function maintainPartitions() {
     });
   }
 
-  return { provisioning, retention, signatures, issues };
+  return { provisioning, retention, signatures, tuning, issues };
 }
 
 export async function GET(request: Request) {
@@ -154,6 +159,8 @@ export async function GET(request: Request) {
       partitionsCreated: maintenance.provisioning?.created ?? [],
       partitionsDropped: maintenance.retention?.dropped ?? [],
       partitionsFinalized: maintenance.retention?.finalized ?? [],
+      partitionsTuned: maintenance.tuning?.tuned ?? [],
+      partitionsUntuned: maintenance.tuning?.remaining ?? 0,
       partitionErrors: blockingIssues.map(describeIssue),
       partitionWarnings: maintenance.issues.filter(issue => !issue.blocking).map(describeIssue),
       signaturesDeleted: maintenance.signatures?.deletedCount ?? 0,

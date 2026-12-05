@@ -1,0 +1,129 @@
+/**
+ * The request contract between a GitHub caller and the Kilo GitHub egress. The caller sends its
+ * GitHub request to the egress at the path below; the egress forwards it to one of the two GitHub
+ * hosts. Every name here is shared with the egress service, which p3 adds.
+ */
+
+/** Authorizes REST and GraphQL calls to `api.github.com`. */
+export const GITHUB_EGRESS_REST_AUDIENCE = 'github-egress-rest';
+/** Authorizes git smart-HTTP calls to `github.com`. */
+export const GITHUB_EGRESS_GIT_AUDIENCE = 'github-egress-git';
+
+export type GitHubEgressAudience =
+  | typeof GITHUB_EGRESS_REST_AUDIENCE
+  | typeof GITHUB_EGRESS_GIT_AUDIENCE;
+
+/** The exact hosts the egress forwards to. A host outside this list is refused. */
+export const GITHUB_EGRESS_HOSTS = ['api.github.com', 'github.com'] as const;
+
+export type GitHubEgressHost = (typeof GITHUB_EGRESS_HOSTS)[number];
+
+/** The audience for a GitHub host, or null when the egress does not serve it. */
+export function githubEgressAudience(host: string): GitHubEgressAudience | null {
+  switch (host) {
+    case 'api.github.com':
+      return GITHUB_EGRESS_REST_AUDIENCE;
+    case 'github.com':
+      return GITHUB_EGRESS_GIT_AUDIENCE;
+    default:
+      return null;
+  }
+}
+
+/** Carries the STS service token; `Authorization` carries the GitHub credential. */
+export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
+/**
+ * The Kilo organization the call acts for. v1 uses it for the egress's logging and rate limits; it
+ * does not bind the STS token to the organization yet, so a v1 egress must not refuse on it.
+ */
+export const GITHUB_EGRESS_ORGANIZATION_HEADER = 'x-kilo-org';
+/**
+ * The caller-generated id that correlates the caller's log line with the egress log line; the
+ * egress echoes this value on every response.
+ */
+export const GITHUB_EGRESS_REQUEST_ID_HEADER = 'kilo-egress-request-id';
+/** Set by the egress on a refusal, never on a forwarded GitHub response. */
+export const GITHUB_EGRESS_REFUSAL_HEADER = 'kilo-egress-refusal';
+
+/**
+ * Every reason a caller may record for a refused or failed egress call. It is closed: the egress
+ * sets one of these values in `Kilo-Egress-Refusal`, and the client logs it unchanged.
+ * `egress_org_mismatch` is reserved for a future token-to-organization binding; v1 does not
+ * produce it.
+ */
+export const GITHUB_EGRESS_REASONS = [
+  'egress_auth_rejected',
+  'egress_org_mismatch',
+  'egress_host_denied',
+  'egress_unavailable',
+  'egress_timeout',
+  'egress_tls_failed',
+  'egress_response_too_large',
+] as const;
+
+export type GitHubEgressReason = (typeof GITHUB_EGRESS_REASONS)[number];
+
+/** Whether `value` is one of the closed reasons; an unknown value is never logged as-is. */
+export function isGitHubEgressReason(value: string): value is GitHubEgressReason {
+  return (GITHUB_EGRESS_REASONS as readonly string[]).includes(value);
+}
+
+export const GITHUB_EGRESS_REQUEST_EVENT = 'github_egress_request';
+export const GITHUB_EGRESS_DENIED_EVENT = 'github_egress_denied';
+export const GITHUB_EGRESS_CLIENT_FAILED_EVENT = 'github_egress_client_failed';
+
+/**
+ * A local failure before an egress response exists. The code is stable, and the line carries no
+ * input, cause or token.
+ */
+export const GITHUB_EGRESS_CLIENT_FAILURE_CODES = [
+  'egress_invalid_configuration',
+  'egress_invalid_request',
+  'egress_token_unavailable',
+] as const;
+
+export type GitHubEgressClientFailureCode = (typeof GITHUB_EGRESS_CLIENT_FAILURE_CODES)[number];
+
+type GitHubEgressLogFields = {
+  /** Correlates this line with the egress service's line for the same call. */
+  egress_request_id: string;
+  caller: string;
+  host: string;
+  method: string;
+  /** The egress response status; null when no response arrived. */
+  status: number | null;
+  duration_ms: number;
+};
+
+/** One line per call that reaches the egress, whatever the status. */
+export type GitHubEgressRequestLog = GitHubEgressLogFields & {
+  event: typeof GITHUB_EGRESS_REQUEST_EVENT;
+};
+
+/** One line per failure, in addition to the request line when a response arrived. */
+export type GitHubEgressDeniedLog = GitHubEgressLogFields & {
+  event: typeof GITHUB_EGRESS_DENIED_EVENT;
+  reason: GitHubEgressReason;
+};
+
+/** One line per local failure: configuration, request validation or token acquisition. */
+export type GitHubEgressClientFailedLog = {
+  event: typeof GITHUB_EGRESS_CLIENT_FAILED_EVENT;
+  code: GitHubEgressClientFailureCode;
+  /** The caller slug only when it passed validation. */
+  caller?: string;
+  /** The GitHub host and method only after the request passed validation. */
+  host?: string;
+  method?: string;
+  egress_request_id?: string;
+  duration_ms: number;
+};
+
+/**
+ * A caller log line. It carries no header, token, path, query or body: the caller and the host are
+ * enough to count requests, denials and local failures per caller and destination.
+ */
+export type GitHubEgressLogLine =
+  | GitHubEgressRequestLog
+  | GitHubEgressDeniedLog
+  | GitHubEgressClientFailedLog;

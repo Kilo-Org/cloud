@@ -123,27 +123,36 @@ type OwnerAuthority = { elevated: boolean; staffAdmitted: boolean };
 const OWNER_AUTHORITY_AUDIT_ACTION = 'organization.owner_authority.elevate' as const;
 
 /**
- * Records one owner-authority elevation a resolver observed after the
- * middleware admitted the caller as a real organization member. The write goes
- * through recordAdminAction, which marks the enclosing organization audit
+ * Records one resolver-level staff admission observed after the middleware
+ * admitted the caller as a real organization member. Owner-target writes record
+ * `organization.owner_authority.elevate`; non-owner writes that elevated via
+ * late staff admission record `organization.elevated_write`. The write goes
+ * through `recordAdminAction`, which marks the enclosing organization audit
  * scope, so a staff admission the middleware already audited is never written
- * twice. A real owner never reaches the audited path.
+ * twice. Real owners and org admins acting within their role write nothing.
  */
 async function withOwnerAuthorityAudit<T>(
   ctx: OrganizationAccessContext,
   organizationId: string,
   procedure: string,
-  elevated: boolean,
+  authority: OwnerAuthority,
   metadata: Record<string, unknown>,
   run: () => Promise<T>
 ): Promise<T> {
-  if (!elevated) return run();
-  const entry = {
-    action: OWNER_AUTHORITY_AUDIT_ACTION,
-    target: organizationActionTarget(organizationId),
-    message: `Used platform-admin owner authority for ${procedure}`,
-    metadata: { procedure, ...metadata },
-  } as const;
+  if (!authority.staffAdmitted) return run();
+  const entry = authority.elevated
+    ? ({
+        action: OWNER_AUTHORITY_AUDIT_ACTION,
+        target: organizationActionTarget(organizationId),
+        message: `Used platform-admin owner authority for ${procedure}`,
+        metadata: { procedure, ...metadata },
+      } as const)
+    : ({
+        action: 'organization.elevated_write',
+        target: organizationActionTarget(organizationId),
+        message: `Elevated organization write: ${procedure}`,
+        metadata: { procedure, ...metadata },
+      } as const);
   try {
     const result = await run();
     await recordAdminAction(ctx, entry);
@@ -466,7 +475,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       // membership and rechecks the same authority against the locked role, so
       // a target promoted to owner before the plan cannot be demoted by an
       // admin who was cleared only for the former role.
-      let lockedStaffAdmitted = false;
+      let lockedHeldRoles: OrganizationRole[] | undefined;
       const authorizeLockedRole = async (
         lockedRole: OrganizationRole,
         actorRoles: { role: OrganizationRole }[]
@@ -486,7 +495,9 @@ export const organizationsMembersRouter = createTRPCRouter({
           },
           actorRoles
         );
-        if (lockedAuthority.staffAdmitted) lockedStaffAdmitted = true;
+        if (lockedAuthority.staffAdmitted) {
+          lockedHeldRoles = [...new Set(actorRoles.map(row => row.role))];
+        }
       };
 
       return runElevatedOrganizationWrite(
@@ -500,7 +511,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           action: 'organization.member.role.update',
           message: `Changed member role from ${targetMember.role} to ${role}`,
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role, role },
-          didElevate: () => lockedStaffAdmitted,
+          lateHeldRoles: () => lockedHeldRoles,
         },
         async () => {
           const updatedUser = await findUserById(memberId);
@@ -1012,7 +1023,7 @@ export const organizationsMembersRouter = createTRPCRouter({
         ctx,
         organizationId,
         'members.deleteInvite',
-        ownerAuthority.elevated,
+        ownerAuthority,
         { inviteRole: invitation.role },
         async () => {
           // Expire the invitation by setting expires_at to NOW, atomically with the audit.
@@ -1104,7 +1115,7 @@ export const organizationsMembersRouter = createTRPCRouter({
         ctx,
         organizationId,
         'members.resendInvite',
-        ownerAuthority.elevated,
+        ownerAuthority,
         { inviteRole: invitation.role },
         async () => {
           // Reset the existing outbox row rather than inserting a second one. The

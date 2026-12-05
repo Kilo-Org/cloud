@@ -404,9 +404,9 @@ export async function runElevatedOrganizationWrite<TResult>(
   // membership (e.g. self-removal) is judged by the roles it started with.
   const heldRoles = await bypassedOrganizationHeldRoles(ctx, write);
   // No bypass: an admin acting within a role they hold, or an ordinary user,
-  // writes nothing here unless `didElevate` reports that a locked in-run
+  // writes nothing here unless `lateHeldRoles` reports that a locked in-run
   // authorization check later elevated via staff authority.
-  if (heldRoles === undefined && !write.didElevate) return adminAuditScope.run(state, run);
+  if (heldRoles === undefined && !write.lateHeldRoles) return adminAuditScope.run(state, run);
 
   // This write is the audit of the enclosing scope, so an outer wrapper must
   // not also record the same staff admission.
@@ -427,9 +427,10 @@ export async function runElevatedOrganizationWrite<TResult>(
     outcome = { outcome: 'failure', errorCode: adminAuditErrorCode(error) };
     throw error;
   } finally {
-    const elevatedInRun = heldRoles === undefined && (write.didElevate?.() ?? false);
-    if ((heldRoles !== undefined || elevatedInRun) && outcome) {
-      if (elevatedInRun) noteAdminAuditRecordCall();
+    const lateRoles = heldRoles === undefined ? write.lateHeldRoles?.() : undefined;
+    const effectiveHeldRoles = heldRoles !== undefined ? heldRoles : lateRoles;
+    if (effectiveHeldRoles !== undefined && outcome) {
+      if (heldRoles === undefined) noteAdminAuditRecordCall();
       await writeAdminActions(ctx, [
         {
           ...outcome,
@@ -439,7 +440,7 @@ export async function runElevatedOrganizationWrite<TResult>(
           metadata: {
             ...write.metadata,
             ...state.metadata,
-            heldRoles: elevatedInRun ? [] : heldRoles,
+            heldRoles: effectiveHeldRoles,
           },
         },
       ]);
@@ -458,9 +459,11 @@ export type ElevatedOrganizationWrite<TResult> = {
   /**
    * Optional callback evaluated in `finally` when the pre-write role check did
    * not observe a bypass (for example, when a locked in-transaction recheck
-   * later admits staff after a concurrent demotion).
+   * later admits staff after a concurrent demotion). Returns the roles held at
+   * that admission (`null` if unavailable), or `undefined` when no late bypass
+   * occurred.
    */
-  didElevate?: () => boolean;
+  lateHeldRoles?: () => readonly OrganizationRole[] | null | undefined;
 };
 
 export type OrganizationMutationAudit = {

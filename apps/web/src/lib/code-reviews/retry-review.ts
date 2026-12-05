@@ -125,6 +125,8 @@ export type RetryCodeReviewOutcome =
   | { outcome: 'retried' }
   /** Another caller already reset this review; nothing was dispatched. */
   | { outcome: 'already_in_flight' }
+  /** Another review already holds this pull request's active publisher slot. */
+  | { outcome: 'active_review' }
   /** Reset and dispatched, but dispatch marked the new attempt failed. */
   | { outcome: 'still_failed'; errorMessage: string | null }
   /** The reviewer configuration cannot run this review, so nothing was reset. */
@@ -191,6 +193,11 @@ async function getRetryRefusal(
  * A zero-row reset can also mean a newer push superseded the review between
  * the caller's read and this write; the re-read below tells the two apart.
  *
+ * The reset can also be refused because another review already holds the pull
+ * request's one active provider-publishing slot. That is reported as
+ * `active_review`: the pull request is already being reviewed, so a person
+ * cannot start a second review over it.
+ *
  * A caller that already read the reviewer configuration for its own gate passes
  * it as `agentConfig`, so one restart reads the configuration once.
  */
@@ -219,8 +226,11 @@ export async function retryFailedCodeReview(params: {
 
   const currentAttempt = await ensureCurrentCodeReviewAttemptFromReview(review);
 
-  const resetCount = await resetCodeReviewForRetry(review.id);
-  if (resetCount === 0) {
+  const reset = await resetCodeReviewForRetry(review.id);
+  if (reset.outcome === 'active_publisher_conflict') {
+    return { outcome: 'active_review' };
+  }
+  if (reset.count === 0) {
     // A zero-row reset races either a concurrent retrigger that already reset
     // the review or a newer push that superseded it. Re-read and report which,
     // so a person is not told a superseded review is merely in flight.

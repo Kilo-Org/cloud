@@ -1950,22 +1950,26 @@ travels to the Gateway. Production's Gateway receiver is `sts-only`, so unsettin
 the switch needs a Gateway deployment that admits the HMAC again first; off
 production that receiver returns `503 admission_unavailable` on the STS arm and
 accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
-`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
-credentials for chat (`kilo-gateway:inference`), model discovery
-(`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
-`kilo-gateway:benchmark-catalog.read` for the general catalog), and the
-organization-bound custom-router list (`kilo-api:auto-routing.read`).
+production's `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` retires the single legacy
+key and mints separate credentials for chat (`kilo-gateway:inference`), model
+discovery (`kilo-api:benchmark-catalog.read` for the fixed benchmark
+organization and `kilo-gateway:benchmark-catalog.read` for the general
+catalog), and the organization-bound custom-router list
+(`kilo-api:auto-routing.read`).
 The container keeps all credentials in its per-run loopback proxy. Custom
 routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
-Split debug additionally needs `BENCHMARK_BOT_TOKEN_SOURCE=uts` (already set
-in production) and the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
-for `KILO_GATEWAY_BEARER_ACCEPT` and `KILO_API_BEARER_ACCEPT` so existing
-multi-audience tokens still work; a Vercel production deployment pins the
-separate `BENCHMARK_CATALOG_BEARER_ACCEPT` and `WATCH_CATALOG_BEARER_ACCEPT`
-selectors to `legacy-and-uts` in code, and every other deployment sets them
-explicitly. Keep the Web mint implemented until
+Split debug additionally needs `BENCHMARK_BOT_TOKEN_SOURCE=uts` and
+`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` (production sets both in
+`wrangler.jsonc`; setting only the issuer answers `503 uts-source-required`)
+and the four scopes in the benchmark UTS policy. Local development pins
+`legacy` for both switches because the local STS grant has no UTS mint scopes.
+Use `legacy-and-uts-additive` for `KILO_GATEWAY_BEARER_ACCEPT` and
+`KILO_API_BEARER_ACCEPT` so existing multi-audience tokens still work; a
+Vercel production deployment pins the separate `BENCHMARK_CATALOG_BEARER_ACCEPT`
+and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
+every other deployment sets them explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire the Web mint. To roll back, first verify or

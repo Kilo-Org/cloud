@@ -143,6 +143,8 @@ describe('linkWorkos', () => {
       source_version: 1,
     });
     mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: null });
+    const copySwitch = process.env.UTS_WEB_ACCOUNT_COPY;
+    delete process.env.UTS_WEB_ACCOUNT_COPY;
     delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     try {
@@ -154,6 +156,8 @@ describe('linkWorkos', () => {
     } finally {
       process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
       process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      if (copySwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = copySwitch;
     }
   });
 

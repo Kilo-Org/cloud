@@ -305,6 +305,7 @@ async function oidcIdentity(
   };
   if (spec.pkce) fields.code_verifier = verifier;
   if (spec.resource !== null) fields.resource = spec.resource;
+  if (spec.tokenRequestScope === true) fields.scope = spec.scope;
   const tokens = parse(
     OidcTokenSchema,
     await tokenRequest(spec.endpoints.token, spec, credentials, fields),

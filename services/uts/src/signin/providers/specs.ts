@@ -60,6 +60,10 @@ export type OidcSpec = {
   emailProof: 'google' | 'email_verified';
   /** Sent on the authorization request and the code exchange (OpenAI's API resource). */
   resource: string | null;
+  /**
+   * Repeat `scope` on the code exchange. Anaconda's token endpoint refuses the exchange without it.
+   */
+  tokenRequestScope?: boolean;
 };
 
 export type GitHubSpec = { protocol: 'github'; endpoints: GitHubEndpoints; scope: string };
@@ -138,6 +142,7 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['RS256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
+    tokenRequestScope: true,
   }),
   apple: oidc({
     endpoints: {

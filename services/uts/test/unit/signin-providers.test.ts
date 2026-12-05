@@ -31,7 +31,9 @@ const REDIRECT = 'http://localhost:8800/signin/oauth/google/callback';
 const FLOW = { state: 'state-value', challenge: 'challenge-value', nonce: 'nonce-value' };
 const secret: ClientCredentials = { kind: 'secret', clientId: 'client-1', clientSecret: 'shh' };
 
-function oidcSpec(provider: 'google' | 'openai' | 'apple' | 'anthropic' | 'linkedin'): OidcSpec {
+function oidcSpec(
+  provider: 'google' | 'openai' | 'apple' | 'anthropic' | 'linkedin' | 'anaconda'
+): OidcSpec {
   const spec = PROVIDER_SPECS[provider];
   if (spec.protocol !== 'oidc') throw new Error('not OpenID Connect');
   return spec;
@@ -397,6 +399,22 @@ describe('OpenID Connect identity', () => {
       client_id: 'client-1',
       client_secret: 'shh',
     });
+  });
+
+  it('repeats the scope for Anaconda only', async () => {
+    const cases: ['anaconda' | 'google', string | null][] = [
+      ['anaconda', 'openid profile email'],
+      ['google', null],
+    ];
+    for (const [provider, expected] of cases) {
+      const real = oidcSpec(provider);
+      const spec: OidcSpec = { ...real, endpoints: testSpec().endpoints };
+      const calls = oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }));
+      await providerIdentity(spec, secret, callback);
+      const body = new URLSearchParams(bodyOf(calls[0]));
+      expect(body.get('scope')).toBe(expected);
+      vi.restoreAllMocks();
+    }
   });
 
   it('uses HTTP Basic and repeats the resource for OpenAI', async () => {

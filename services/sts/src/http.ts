@@ -28,6 +28,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { recordDenial } from './audit/denials';
 import { serveBundle } from './broker';
+import { serveStsFavicon } from './favicon';
 import {
   BUNDLE_REQUEST_MAX_BODY_BYTES,
   DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
@@ -737,6 +738,9 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
+
+  const favicon = serveStsFavicon(request.method, pathname);
+  if (favicon !== null) return favicon;
 
   if (request.method === 'GET' && pathname === MANAGER_JWKS_PATH) {
     return await keySet(env, config);

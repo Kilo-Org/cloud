@@ -66,6 +66,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // STS grant carries only the Web scopes, so the dropped switch keeps the shared
       // capability secret.
       BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
+      // Production mints catalog bot tokens at UTS; the local STS grant has no
+      // `uts:bot-token.mint` scope, so local runs keep the Web mint (its sender above is
+      // legacy too).
+      BENCHMARK_BOT_TOKEN_SOURCE: 'legacy',
     },
   },
   'code-review-infra': {

@@ -15,7 +15,6 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
-| `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
 
@@ -143,11 +142,6 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
-
-`uts-production-migrations.yml` `migrate` follows the same split: the UTS migration launcher runs
-`pg` and `zod` from the workspace that the `build` job (no `id-token`) installs with
-`--frozen-lockfile --ignore-scripts`. The `migrate` job reads the bundle, then downloads that
-workspace and runs the launcher with a root-owned copy of the pinned Node release.
 
 **Exception, `decide-vercel-apps.yml` `verify` (M64).** The decision workflow is reusable because
 both deploy pipelines call it with their own guarded inputs, so its token carries its own

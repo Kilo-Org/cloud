@@ -50,8 +50,12 @@ import type { Context, Hono } from 'hono';
 import * as z from 'zod';
 import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
-import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
-import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import {
+  BENCHMARK_CASE_HEADER,
+  type CaseCapabilityCandidate,
+  verifyCaseInferenceCapability,
+} from './case-inference-capability';
+import { readOptionalAutoRoutingBenchmarkSecret, requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
@@ -233,8 +237,12 @@ export type CaseInferencePayerResolver = (input: {
 }) => Promise<CaseInferencePayer | CaseInferencePayerRefusal | null>;
 
 export type CaseInferenceDeps = {
-  /** The HMAC secret the case capability is derived from (shared with its issuer). */
-  capabilitySecret: string | undefined;
+  /**
+   * Candidate HMAC secrets the case capability may be signed with, in try order: the split
+   * `BENCHMARK_CASE_CAPABILITY_SECRET` first, the shared `INTERNAL_API_SECRET` as its fallback
+   * while issuance moves. Empty means case inference is not configured, so the route fails closed.
+   */
+  capabilitySecrets: readonly CaseCapabilityCandidate[];
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
   /** Present only on the STS sender lane. A null result must not fall back to legacy. */
@@ -537,14 +545,14 @@ export async function handleCaseInference(
   // None of the route's own pre-admission refusals is model output, so each carries a stop:
   // an unmarked reply is graded as a zero, which would blame a model for a case that never
   // ran. Only an `admitted` reply is a measurement.
-  if (!deps.capabilitySecret)
+  if (deps.capabilitySecrets.length === 0)
     return stopResponse(
       'infra_unavailable',
       failure('not_configured', 'Case inference is not configured.'),
       503
     );
   const invocation = await verifyCaseInferenceCapability(
-    deps.capabilitySecret,
+    deps.capabilitySecrets,
     input.request.headers,
     deps.now?.() ?? Date.now()
   );
@@ -981,9 +989,38 @@ export async function createCaseInferenceDeps(
   fetchImpl?: typeof fetch,
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
+  // Neither secret is required to build the route: a genuinely unconfigured capability must
+  // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
+  // secret is optional during rollout, and the shared fallback is only hard-required by the
+  // legacy gateway arm that signs its assignment with it.
+  const internalApiSecret = await readOptionalAutoRoutingBenchmarkSecret(
+    env,
+    'INTERNAL_API_SECRET',
+    ctx
+  );
+  const splitCapabilitySecret = await readOptionalAutoRoutingBenchmarkSecret(
+    env,
+    'BENCHMARK_CASE_CAPABILITY_SECRET',
+    ctx
+  );
   const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
-  const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
+  // The legacy gateway arm signs its assignment with the shared secret. A blank or missing one
+  // cannot sign, so payer selection stays off and the route answers its marked 503 before any
+  // store selection; it must never reach `assignmentHeaders` with an unusable key. A Worker with
+  // no capability key at all still reaches the route, which answers its marked `not_configured`.
+  const legacySecret =
+    gatewayMode === 'legacy' &&
+    internalApiSecret !== undefined &&
+    internalApiSecret.trim().length > 0
+      ? internalApiSecret
+      : undefined;
+  // A blank value is an unconfigured key, never a signing key; the original bytes stay intact.
+  const capabilitySecrets: CaseCapabilityCandidate[] = [
+    ...(splitCapabilitySecret === undefined
+      ? []
+      : [{ secret: splitCapabilitySecret, legacy: false }]),
+    ...(internalApiSecret === undefined ? [] : [{ secret: internalApiSecret, legacy: true }]),
+  ].filter(candidate => candidate.secret.trim().length > 0);
   const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
     const key = caseKeyFromInvocation(invocation);
     const run = await readPaidCaseRun(env.BENCH_DB, key);
@@ -1158,7 +1195,7 @@ export async function createCaseInferenceDeps(
   };
 
   return {
-    capabilitySecret: secret,
+    capabilitySecrets,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
     ...(gatewayMode === 'legacy'
       ? {}
@@ -1173,7 +1210,9 @@ export async function createCaseInferenceDeps(
             return credential.kind === 'sts' ? credential.token : null;
           },
         }),
-    resolvePayer: selectPayer,
+    ...(gatewayMode === 'legacy' && legacySecret === undefined
+      ? {}
+      : { resolvePayer: selectPayer }),
     refusePayer,
     reconcilePayer,
     fetchImpl,

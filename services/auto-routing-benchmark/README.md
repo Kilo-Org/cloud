@@ -1910,7 +1910,8 @@ curl -fsS -X PUT 'http://localhost:8814/admin/config?router=efficient' \
 
 Decider runs use the worker's default benchmark user (`bot-internal-benchmark`)
 and org unless `benchmarkUserId` / `benchmarkOrgId` overrides are saved in
-config. By default, each queue message mints one-hour tokens from
+config. Unless `BENCHMARK_BOT_TOKEN_SOURCE=uts` (production), each queue message
+mints one-hour tokens from
 `POST /api/internal/bot-token`, at most one per audience: `kilo-gateway` for the
 CLI container and `kilo-api` for a probe's organization catalog read. The
 endpoint only issues for internal bot users (`bot-internal-*`) that belong to
@@ -1918,20 +1919,22 @@ the org, so a non-bot override fails the run start with a clear error. Create
 the user locally from the admin **Internal Bot Users** page; it also needs
 credits.
 
-`BENCHMARK_BOT_TOKEN_SOURCE=uts` switches the split catalog reads for the default
-benchmark bot and organization. The Worker mints directly at UTS with its
+Production sets `BENCHMARK_BOT_TOKEN_SOURCE=uts` in `wrangler.jsonc`, which
+switches the split catalog reads for the default benchmark bot and organization;
+the strict local renderer pins `legacy` because the local STS grant has no
+`uts:bot-token.mint` scope. The Worker mints directly at UTS with its
 `auto-routing-benchmark` STS identity (`uts:bot-token.mint`). Its UTS policy
 must name `bot-internal-benchmark`, the default benchmark organization, both
 `kilo-gateway:benchmark-catalog.read` (the CLI proxy's two model-list aliases)
 and `kilo-api:benchmark-catalog.read` (the executable organization model list),
 and a lifetime of 600 seconds. Each mint requests just one of these scopes and
-its audience. The AI Gateway must already serve that catalog with authenticated
+its audience, and a saved `benchmarkUserId` / `benchmarkOrgId` override is
+refused. The AI Gateway must serve that catalog with authenticated
 UTS feed access and a live bot membership: a Vercel production deployment pins
 both bot catalog routes to `legacy-and-uts` in code and ignores any configured
 `BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
-non-production deployments still read those variables. Confirm both
-catalog reads and check that active runs use the default bot and organization
-before switching the Worker. A mint or admission failure does not retry
+non-production deployments still read those variables. Confirm both catalog
+reads on a production run; a mint or admission failure does not retry
 through Web.
 
 The paid case capability still authorizes inference. Production sets
@@ -1956,17 +1959,22 @@ The container keeps all credentials in its per-run loopback proxy. Custom
 routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
-Before enabling split debug, set `BENCHMARK_BOT_TOKEN_SOURCE=uts` and grant
-the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
+Split debug additionally needs `BENCHMARK_BOT_TOKEN_SOURCE=uts` (already set
+in production) and the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
 for `KILO_GATEWAY_BEARER_ACCEPT` and `KILO_API_BEARER_ACCEPT` so existing
 multi-audience tokens still work; a Vercel production deployment pins the
 separate `BENCHMARK_CATALOG_BEARER_ACCEPT` and `WATCH_CATALOG_BEARER_ACCEPT`
 selectors to `legacy-and-uts` in code, and every other deployment sets them
-explicitly. Keep Web minting available until
+explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
-successfully. Only then retire Web minting. For rollback, restore Web minting
-and verify a legacy mint and use before rolling any caller back.
+successfully. Only then retire the Web mint. To roll back, first verify or
+restore the Web `/api/internal/bot-token` endpoint, then unset
+`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER` before or together with unsetting
+`BENCHMARK_BOT_TOKEN_SOURCE`; unsetting the source alone after split debug was
+enabled makes `/admin/debug-cli` answer 503 `uts-source-required`, and it
+cannot restore a retired Web mint. Verify a legacy mint and use before rolling
+any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

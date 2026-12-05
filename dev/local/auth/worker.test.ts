@@ -31,6 +31,15 @@ void test('local Benchmark keeps the shared Gateway case-inference credential', 
   );
 });
 
+void test('local Benchmark keeps the Web bot-token mint', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
+  assert.equal(
+    config.vars?.BENCHMARK_BOT_TOKEN_SOURCE,
+    'legacy',
+    'the local STS grant has no uts:bot-token.mint scope'
+  );
+});
+
 void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
   assert.equal(

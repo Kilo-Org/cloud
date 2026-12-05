@@ -86,6 +86,8 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing-benchmark|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing-benchmark|BOT_TOKEN_MINT_SECRET': '/shared/BOT_TOKEN_MINT_SECRET',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
+  'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
+    '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
   'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
@@ -284,7 +286,12 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
-        names: ['INTERNAL_API_SECRET', 'BOT_TOKEN_MINT_SECRET', 'OPENROUTER_API_KEY'],
+        names: [
+          'INTERNAL_API_SECRET',
+          'BOT_TOKEN_MINT_SECRET',
+          'OPENROUTER_API_KEY',
+          'BENCHMARK_CASE_CAPABILITY_SECRET',
+        ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
         read: async (env, name) => {
@@ -314,7 +321,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 3 + 2 + 1);
+    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 4 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -332,6 +339,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'R2_SECRET_ACCESS_KEY',
       'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
       'CODE_REVIEW_WORKER_AUTH_TOKEN',
+      'BENCHMARK_CASE_CAPABILITY_SECRET',
       'INTERNAL_API_SECRET',
     ]);
   });

@@ -387,9 +387,9 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
 
     expect(parsed.target).toBe('app');
     expect(parsed.roleName).toMatch(/^kilo_mig_123456789_[a-z0-9]{12}$/);
-    expect(parsed.connectionUrl).toContain(`${parsed.roleName}.abcdefghijklmnopqrst:`);
+    expect(parsed.connectionUrl).toContain(`postgresql://${parsed.roleName}:`);
     expect(parsed.connectionUrl).toContain(
-      '@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full'
+      '@db.abcdefghijklmnopqrst.supabase.co:5432/postgres?sslmode=verify-full'
     );
     expect(parsed.ttlSeconds).toBe(900);
 
@@ -849,10 +849,9 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         app: {
           mode: 'hyperdrive',
           binding: 'DB_MIGRATION_LEASE_APP',
-          clientHost: 'aws-0-eu-central-1.pooler.supabase.com',
+          clientHost: 'db.abcdefghijklmnopqrst.supabase.co',
           clientPort: 5432,
           clientDatabase: 'postgres',
-          poolerProjectRef: 'abcdefghijklmnopqrst',
           sslMode: 'verify-full',
         },
       }),
@@ -905,7 +904,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
           app: {
             mode: 'hyperdrive',
             binding: 'DB_MIGRATION_LEASE_APP',
-            clientHost: 'aws-0-eu-central-1.pooler.supabase.com',
+            clientHost: 'db.abcdefghijklmnopqrst.supabase.co',
             clientPort: 5432,
             clientDatabase: 'postgres',
             sslMode: 'require',
@@ -930,6 +929,39 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         }),
       })
     ).toThrow(/sslMode must be verify-full for non-loopback hosts/);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          uts: {
+            mode: 'hyperdrive',
+            binding: 'DB_MIGRATION_LEASE_UTS',
+            clientHost: 'db.ngggrkxdmuyzmfcuopql.supabase.co',
+            clientPort: 5432,
+            clientDatabase: 'postgres',
+            poolerProjectRef: 'ngggrkxdmuyzmfcuopql',
+            sslMode: 'verify-full',
+          },
+        }),
+      })
+    ).toThrow(/Unrecognized key.*poolerProjectRef/);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          uts: {
+            mode: 'hyperdrive',
+            binding: 'DB_MIGRATION_LEASE_UTS',
+            clientHost: 'aws-0-eu-central-1.pooler.supabase.com',
+            clientPort: 5432,
+            clientDatabase: 'postgres',
+            sslMode: 'verify-full',
+          },
+        }),
+      })
+    ).toThrow(/must connect directly, not through a Supabase pooler/);
 
     expect(() =>
       readConfig({

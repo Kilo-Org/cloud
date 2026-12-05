@@ -6,18 +6,14 @@ import { z } from 'zod';
 import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../../src/crypto/aes';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
-import {
-  bundleObjectName,
-  getBundleStub,
-  getRefresherStub,
-  getSignerStub,
-} from '../../src/dos/stubs';
+import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
-import type { FillResult, PutBundleResult, VersionedWorkloadBundle } from '../../src/types';
-import {
-  LegacyBundleReceiverDO,
-  PinnedLegacyWorkloadBundleSchema,
-} from '../fixtures/legacy-bundle';
+import type {
+  BuildBundleRequest,
+  PutBundleResult,
+  VersionedFillResult,
+  VersionedWorkloadBundle,
+} from '../../src/types';
 import {
   FolderCopySchema as PreAliasFolderCopySchema,
   resolveWorkloadSecrets as preAliasResolveWorkloadSecrets,
@@ -78,6 +74,17 @@ async function o11yBundle() {
   const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
+}
+
+let nextFillId = 1;
+
+/** Builds through the v2 request with a fresh fill id, as a bundle object's cold fill does. */
+async function buildBundle(
+  target: { buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> },
+  workload: string
+): Promise<VersionedFillResult> {
+  nextFillId += 1;
+  return await target.buildBundleV2({ workload, fillId: nextFillId });
 }
 
 function withPolicy<R>(
@@ -284,28 +291,10 @@ describe('manager reads', () => {
       '"shared-1"',
       '"workloads-1"',
     ]);
-    const built = await refresher.buildBundle('o11y');
+    const built = await buildBundle(refresher, 'o11y');
     if (built.status !== 'built') throw new Error('expected a built bundle');
     expect(built.bundle.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
     expect(built.bundle.stale).toBe(false);
-  });
-
-  it('accepts old string fill callers and returns the legacy bundle shape', async () => {
-    const manager = installManager({ secrets: MANAGER });
-    const refresher = getRefresherStub(env, config);
-    const result = await refresher.buildBundle('o11y');
-    if (result.status !== 'built') throw new Error(`expected built, got ${result.status}`);
-    expect(PinnedLegacyWorkloadBundleSchema.parse(result.bundle)).toMatchObject({
-      workload: 'o11y',
-      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
-    });
-    expect(result.bundle).not.toHaveProperty('generation');
-    expect(result.provenance).toMatchObject({
-      O11Y_CF_AE_API_TOKEN: { source: 'own' },
-      O11Y_SLACK_WEBHOOK_TICKET: { source: 'shared' },
-    });
-    expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(3);
   });
 
   it('does not replay manager work for a claimed fill after an interrupted commit and reset', async () => {
@@ -390,7 +379,6 @@ describe('manager reads', () => {
         bundle: VersionedWorkloadBundle;
         status?: PutBundleResult['status'];
       }> = [];
-      const legacy = vi.fn();
       await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
         const namespace = new Proxy(env.STS_BUNDLE_DO, {
           get(target, property) {
@@ -400,7 +388,6 @@ describe('manager reads', () => {
               if (name !== 'staging:o11y') return stub;
               return new Proxy(stub, {
                 get(stub, method) {
-                  if (method === 'putBundle') return legacy;
                   if (method !== 'putBundleV2') return Reflect.get(stub, method);
                   return async (bundle: VersionedWorkloadBundle) => {
                     const attempt: (typeof attempts)[number] = { stub, bundle };
@@ -433,7 +420,6 @@ describe('manager reads', () => {
         await refresher.refreshAll();
       });
 
-      expect(legacy).not.toHaveBeenCalled();
       expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
       expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
       const newest = afterLostReply === 'newer push';
@@ -455,25 +441,6 @@ describe('manager reads', () => {
       });
     }
   );
-
-  it('stores the strict legacy build payload through the pinned one-argument receiver', async () => {
-    const name = bundleObjectName(config.environment, 'o11y');
-    await resetRefresherObject(env.COMPAT_REFRESHER_DO.getByName(config.environment));
-    await resetBundleObject(env.LEGACY_PUSH_BUNDLE_DO.getByName(name));
-    const receiver = env.LEGACY_PUSH_BUNDLE_DO.getByName(name);
-    installManager({ secrets: MANAGER });
-    await env.COMPAT_REFRESHER_DO.getByName(config.environment).pushLegacyBundle('o11y');
-
-    // Confirm the push stored a row before readBundle could fall back to a cold fill.
-    expect(
-      await runInDurableObject(receiver, (_object, state) =>
-        state.storage.sql.exec('SELECT workload FROM bundle').toArray()
-      )
-    ).toEqual([{ workload: 'o11y' }]);
-    expect(await receiver.readBundle('o11y')).toMatchObject({
-      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
-    });
-  });
 
   it('treats a folder the manager does not have as empty, not unreachable', async () => {
     const manager = installManager({ secrets: MANAGER });
@@ -783,7 +750,7 @@ describe('manager reads', () => {
 
       const base = getRefresherStub(env, config);
       const priorReads = manager.reads.length;
-      const built = await base.buildBundle('o11y');
+      const built = await buildBundle(base, 'o11y');
       if (built.status !== 'built') throw new Error('expected a fill from stored folders');
       expect(built.bundle.missing).toContain(name);
       const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {
@@ -843,7 +810,7 @@ describe('manager reads', () => {
     });
 
     await expect(readPinnedManagerSnapshots()).rejects.toThrow();
-    const fill = await withPolicy(policies, refresher => refresher.buildBundle('o11y'));
+    const fill = await withPolicy(policies, refresher => buildBundle(refresher, 'o11y'));
     expect(fill).toMatchObject({
       status: 'built',
       bundle: { stale: true, secrets: { [plain.name]: { value: plain.value } } },
@@ -1004,7 +971,7 @@ environmentGrants:
       missing: [],
     });
 
-    const fill = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+    const fill = await withCiPolicy(refresher => buildBundle(refresher, 'o11y'));
     expect(fill).toMatchObject({
       status: 'built',
       bundle: { stale: true },
@@ -1022,7 +989,7 @@ environmentGrants:
         resealed.ciphertext
       );
     });
-    const rolledForward = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+    const rolledForward = await withCiPolicy(refresher => buildBundle(refresher, 'o11y'));
     expect(rolledForward).toMatchObject({
       status: 'built',
       bundle: { stale: true, missing: expect.arrayContaining([alias.name]) },
@@ -1061,7 +1028,7 @@ environmentGrants:
 
       manager.setReadStatus(503);
       await withCiPolicy(refresher => refresher.refreshAll());
-      const current = await withCiPolicy(refresher => refresher.buildBundle('o11y'));
+      const current = await withCiPolicy(refresher => buildBundle(refresher, 'o11y'));
       expect(current).toMatchObject({
         status: 'built',
         bundle: { stale: true, missing: expect.arrayContaining([name]) },
@@ -1086,12 +1053,9 @@ environmentGrants:
       manager.setReadStatus(503);
 
       expect((await readPinnedValue()).secrets[name]?.value).toBe(restored.value);
-      const replica = await runInDurableObject(
-        getBundleStub(env, config, 'o11y'),
-        (_instance, state) => new LegacyBundleReceiverDO(state, env).readBundle('o11y')
-      );
-      expect(replica).toMatchObject({ secrets: { [name]: { value: restored.value } } });
-      expect(replica?.missing).not.toContain(name);
+      const replica = await o11yBundle();
+      expect(replica.secrets[name]?.value).toBe(restored.value);
+      expect(replica.missing).not.toContain(name);
     }
   );
 
@@ -1142,27 +1106,20 @@ environmentGrants:
         secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'shared-fixture'),
       ],
     });
-    const { built, versioned } = await withCiPolicy(async refresher => {
+    const built = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return {
-        built: await refresher.buildBundle('o11y'),
-        versioned: await refresher.buildBundleV2({ workload: 'o11y', fillId: 1 }),
-      };
+      return await buildBundle(refresher, 'o11y');
     });
     if (built.status !== 'built') throw new Error('expected a built workload bundle');
-    expect(built.bundle.secrets[alias]).toBeUndefined();
-    expect(built.bundle.missing).toContain(alias);
-    expect(built.provenance?.[alias]).toEqual({
+    expect(built.bundle.secrets[alias]).toEqual({
       value: canonical.value,
       version: 6,
       id: 'canonical-id',
       sharedTarget: 'CANONICAL',
       source: 'own',
     });
-    if (versioned.status !== 'built') throw new Error('expected a built versioned bundle');
-    expect(versioned.bundle.generation).toBeGreaterThan(0);
-    expect(versioned.bundle.secrets[alias]).toEqual(built.provenance?.[alias]);
-    expect(versioned.bundle.missing).not.toContain(alias);
+    expect(built.bundle.missing).not.toContain(alias);
+    expect(built.bundle.generation).toBeGreaterThan(0);
     const first = await policyBundle(ciPolicies, 'o11y');
     if (first.status !== 'ok') throw new Error('expected a delivered alias');
     const firstCiEtag = (await ciBundleRow()).etag;
@@ -1194,7 +1151,7 @@ environmentGrants:
     ]);
     const ci = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
 
     expect(
@@ -1212,13 +1169,6 @@ environmentGrants:
     if (ci.status !== 'built') throw new Error('expected a built CI bundle');
     expect(ci.bundle.secrets.CI_RELEASE_KEY).toBeUndefined();
     expect(ci.bundle.missing).toContain('CI_RELEASE_KEY');
-    expect(ci.provenance?.CI_RELEASE_KEY).toEqual({
-      value: 'second-fixture',
-      version: 7,
-      id: 'canonical-id',
-      sharedTarget: 'CANONICAL',
-      source: 'own',
-    });
   });
 
   it('reports duplicate memberships and reference mappings without including any values', async () => {
@@ -1379,11 +1329,11 @@ environmentGrants:
       CANONICAL: { value: 'first-ci-fixture', version: 3 },
     });
     await resetBundleObject(getBundleStub(env, config, 'ci-release'));
-    const cold = await withCiPolicy(refresher => refresher.buildBundle('ci-release'));
+    const cold = await withCiPolicy(refresher => buildBundle(refresher, 'ci-release'));
     if (cold.status !== 'built') throw new Error('expected a CI fill from the saved generation');
     expect(cold.bundle.stale).toBe(true);
     expect(cold.bundle.secrets.CANONICAL).toMatchObject(pushed.secrets.CANONICAL);
-    expect(cold.provenance?.CI_RELEASE_KEY).toMatchObject(pushed.secrets.CI_RELEASE_KEY);
+    expect(cold.bundle.secrets.CI_RELEASE_KEY).toMatchObject(pushed.secrets.CI_RELEASE_KEY);
 
     manager.setFolderStatus('/ci', 200);
     await withCiPolicy(refresher => refresher.refreshAll());
@@ -1402,7 +1352,7 @@ environmentGrants:
     manager.setFolderStatus('/ci', 403);
     const ci = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
 
     expect(ci).toEqual({ status: 'unavailable' });
@@ -1415,7 +1365,7 @@ environmentGrants:
     manager.setFolderStatus('/ci', 200);
     const filled = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
     if (filled.status !== 'built') throw new Error(`expected a built bundle, got ${filled.status}`);
     expect(filled.bundle.stale).toBe(false);
@@ -1428,9 +1378,9 @@ environmentGrants:
     manager.setFolderStatus('/ci', 403);
 
     const fills = await withCiPolicy(async refresher => {
-      const results: FillResult[] = [];
+      const results: VersionedFillResult[] = [];
       for (let request = 0; request < 5; request += 1) {
-        results.push(await refresher.buildBundle('ci-release'));
+        results.push(await buildBundle(refresher, 'ci-release'));
       }
       return results;
     });
@@ -1445,7 +1395,7 @@ environmentGrants:
         Date.now() - 4 * 60 * 1000 - 1
       );
     });
-    await withCiPolicy(refresher => refresher.buildBundle('ci-release'));
+    await withCiPolicy(refresher => buildBundle(refresher, 'ci-release'));
     expect(manager.reads.filter(read => read.folder === '/ci')).toHaveLength(2);
   });
 
@@ -1456,7 +1406,7 @@ environmentGrants:
     manager.setFolderStatus('/ci', 403);
     const filled = await withCiPolicy(async refresher => {
       await refresher.refreshAll();
-      return await refresher.buildBundle('ci-release');
+      return await buildBundle(refresher, 'ci-release');
     });
     if (filled.status !== 'built') throw new Error(`expected a built bundle, got ${filled.status}`);
     expect(filled.bundle.stale).toBe(true);

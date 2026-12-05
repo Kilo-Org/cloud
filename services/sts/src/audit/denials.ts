@@ -10,13 +10,8 @@ import {
   DEPLOY_TOKEN_LIMITED_REASONS,
   GITHUB_APP_TOKEN_DENIED_REASONS,
   GITHUB_APP_TOKEN_LIMITED_REASONS,
-  LEASE_DENIED_REASONS,
-  LEASE_LIMITED_REASONS,
-  LeaseGrantSchema,
-  LeaseIdSchema,
   MINT_DENIED_REASONS,
   ScopeSchema,
-  type LeaseGrant,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -33,19 +28,6 @@ export const TOKEN_DENIED_REASONS = [
   'environment_mismatch',
 ] as const;
 export type TokenDeniedReason = (typeof TOKEN_DENIED_REASONS)[number];
-
-/**
- * Why STS refused a lease or a revoke: the caller's answer (`denied` or `limited`), or, for a
- * revoke the caller hears as `not_found`, whether the lease is another workload's (`not_owner`) or
- * one STS never issued (`unknown_lease`).
- */
-export const LEASE_DENIAL_REASONS = [
-  ...LEASE_DENIED_REASONS,
-  ...LEASE_LIMITED_REASONS,
-  'not_owner',
-  'unknown_lease',
-] as const;
-export type LeaseDenialReason = (typeof LEASE_DENIAL_REASONS)[number];
 
 /**
  * Why STS refused a Cloudflare deploy token or its revoke: the caller's answer (`denied` or
@@ -110,14 +92,6 @@ export type TokenDenial = DenialBase & {
   scope?: string;
 };
 
-/** A refused lease or revoke from an identified caller; a revoke names the lease id it asked for. */
-export type LeaseDenial = DenialBase & {
-  kind: 'lease';
-  reason: LeaseDenialReason;
-  grant?: LeaseGrant;
-  leaseId?: string;
-};
-
 /** A refused deploy token or revoke from an identified caller; a revoke names the token id. */
 export type DeployTokenDenial = DenialBase & {
   kind: 'deploy_token';
@@ -141,7 +115,6 @@ export type DbMigrationLeaseDenial = DenialBase & {
 export type Denial =
   | BundleDenial
   | TokenDenial
-  | LeaseDenial
   | DeployTokenDenial
   | GithubAppTokenDenial
   | DbMigrationLeaseDenial;
@@ -169,13 +142,6 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     reason: z.enum(TOKEN_DENIED_REASONS),
     audience: AudienceSchema.max(DENIAL_FIELD_MAX_LENGTH).optional(),
     scope: ScopeSchema.max(DENIAL_FIELD_MAX_LENGTH).optional(),
-  }),
-  z.strictObject({
-    ...DenialBaseSchema,
-    kind: z.literal('lease'),
-    reason: z.enum(LEASE_DENIAL_REASONS),
-    grant: LeaseGrantSchema.optional(),
-    leaseId: LeaseIdSchema.optional(),
   }),
   z.strictObject({
     ...DenialBaseSchema,
@@ -210,17 +176,6 @@ export function denialKey(denial: Denial): string {
       denial.actor,
       denial.audience ?? null,
       denial.scope ?? null,
-      claims,
-    ]);
-  }
-  if (denial.kind === 'lease') {
-    return JSON.stringify([
-      'lease',
-      denial.channel,
-      denial.reason,
-      denial.actor,
-      denial.grant ?? null,
-      denial.leaseId ?? null,
       claims,
     ]);
   }
@@ -270,8 +225,6 @@ export function overflowDenial(denial: Denial): Denial {
   switch (denial.kind) {
     case 'token':
       return { ...base, kind: 'token', reason: denial.reason };
-    case 'lease':
-      return { ...base, kind: 'lease', reason: denial.reason };
     case 'deploy_token':
       return { ...base, kind: 'deploy_token', reason: denial.reason };
     case 'github_app_token':

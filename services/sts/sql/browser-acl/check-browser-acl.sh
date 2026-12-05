@@ -16,11 +16,11 @@ unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
 
 check() (
-  local order=$1 container attempt ready=false lease_dir=/leases
+  local container attempt ready=false acl_dir=/browser-acl
   container=$(docker_local run -d --rm --network none --tmpfs /var/lib/postgresql \
     --env POSTGRES_HOST_AUTH_METHOD=trust \
     --mount "type=bind,source=$root/$migrations,target=/migrations,readonly" \
-    --mount "type=bind,source=$here,target=$lease_dir,readonly" \
+    --mount "type=bind,source=$here,target=$acl_dir,readonly" \
     pgvector/pgvector:pg18)
   trap 'docker_local stop "$container" >/dev/null' EXIT
   trap 'exit 130' INT
@@ -43,21 +43,14 @@ check() (
   sql() {
     docker_local exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"
   }
-  setup_lease() {
-    sql -v replica_admin_password=browser-acl-disposable-fixture-only -f "$lease_dir/setup.sql" >/dev/null
-  }
 
-  echo "Browser ACL ($order): applying $(wc -l <<< "$tags" | tr -d ' ') journal migrations"
+  echo "Browser ACL: applying $(wc -l <<< "$tags" | tr -d ' ') journal migrations"
   sql <<'SQL'
 CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
 CREATE ROLE browser_acl_public_probe NOLOGIN;
 SQL
-  if [[ "$order" == setup-first ]]; then
-    sql -c 'CREATE ROLE uts_reader NOLOGIN'
-    setup_lease
-  fi
 
   # Keep the migrations in one session: concurrent-index migrations close the
   # open transaction and reopen it after the index build, as in Drizzle.
@@ -65,7 +58,7 @@ SQL
     echo 'BEGIN;'
     while IFS= read -r tag; do
       if [[ "$tag" == "$upgrade_tag" ]]; then
-        printf '\\i %s/browser-acl-upgrade.sql\n' "$lease_dir"
+        printf '\\i %s/browser-acl-upgrade.sql\n' "$acl_dir"
       fi
       if [[ "$tag" == *_uts_guided_subject_reservations ]]; then
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLES TO anon, authenticated, service_role;'
@@ -79,21 +72,13 @@ SQL
       if [[ "$tag" == "$upgrade_tag" ]]; then
         echo 'DO $$ BEGIN PERFORM pg_temp.assert_browser_acl_upgrade(false); END $$;'
         echo 'DROP TABLE public.browser_acl_upgrade_control;'
-        printf '\\echo PASS 0392 upgrade (%s): seeded grants removed, unrelated access retained\n' "$order"
+        printf '\\echo PASS 0392 upgrade: seeded grants removed, unrelated access retained\n'
       fi
     done <<< "$tags"
     echo 'COMMIT;'
   } | sql
 
-  if [[ "$order" == setup-last ]]; then
-    setup_lease
-    if [[ $(sql -c "SELECT has_table_privilege('kilo_lease_replica_read', 'public.kiloclaw_instances', 'SELECT')") != t ]]; then
-      echo 'FAIL browser ACL: lease reader lost ordinary table access' >&2
-      return 1
-    fi
-  fi
-  sql -v setup_order="$order" -f "$lease_dir/browser-acl-matrix.sql"
+  sql -f "$acl_dir/browser-acl-matrix.sql"
 )
 
-check setup-first
-check setup-last
+check

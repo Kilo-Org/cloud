@@ -69,8 +69,16 @@ const AUTHORITY = {
   user_id: null,
 } as BrowserAuthority;
 
+/** An ended generation whose last end was a browser start: `/start?recover=1` reconciles it. */
+const ENDED = {
+  ...AUTHORITY,
+  state: 'ended',
+  last_end_hash: 'uts-browser-start-recovery',
+} as BrowserAuthority;
+
 const prior = {
   UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
+  UTS_SSO_IDP_INITIATE: process.env.UTS_SSO_IDP_INITIATE,
   VERCEL: process.env.VERCEL,
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
@@ -78,6 +86,7 @@ const prior = {
 
 beforeAll(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_SSO_IDP_INITIATE = 'on';
   process.env.VERCEL_ENV = 'development';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
@@ -86,6 +95,8 @@ beforeAll(() => {
 afterAll(() => {
   if (prior.UTS_BROWSER_SESSIONS === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = prior.UTS_BROWSER_SESSIONS;
+  if (prior.UTS_SSO_IDP_INITIATE === undefined) delete process.env.UTS_SSO_IDP_INITIATE;
+  else process.env.UTS_SSO_IDP_INITIATE = prior.UTS_SSO_IDP_INITIATE;
   if (prior.VERCEL === '1') process.env.VERCEL = '1';
   else delete process.env.VERCEL;
   if (prior.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
@@ -171,6 +182,31 @@ describe('a signed-out browser', () => {
     const response = await GET(initiate());
     expect(response.status).toBe(503);
     expect(response.headers.get('location')).toBeNull();
+  });
+
+  test('recovers an ended start binding with an ordinary sign-in, not a signed recovery', async () => {
+    authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+    recover.mockResolvedValue({
+      authority: AUTHORITY,
+      setCookies: ['kilo-web-authority-new=credential; Path=/'],
+    });
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/authorize');
+    expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
+    // A tile click is never an explicit reauth: no recovery request rides in the transaction.
+    expect(location.searchParams.get('recovery_request')).toBeNull();
+    expect(recover).toHaveBeenCalledWith(
+      { kind: 'ended', authority: ENDED },
+      null,
+      false,
+      location.searchParams.get('state')
+    );
+    expect(store).not.toHaveBeenCalled();
+    expect(response.headers.getSetCookie()).toContain(
+      'kilo-web-authority-new=credential; Path=/'
+    );
   });
 
   test('mints a browser binding first when the browser is unbound', async () => {
@@ -259,6 +295,21 @@ describe('a signed-out browser', () => {
       expect(response.headers.getSetCookie()).toEqual([]);
     } finally {
       process.env.UTS_BROWSER_SESSIONS = 'on';
+    }
+  });
+
+  test('sends a deployment without the IdP initiate switch to the Enterprise SSO page', async () => {
+    delete process.env.UTS_SSO_IDP_INITIATE;
+    try {
+      const response = await GET(initiate());
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(`${APP_URL}/users/sign_in?sso=true`);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(state).not.toHaveBeenCalled();
+      expect(store).not.toHaveBeenCalled();
+    } finally {
+      process.env.UTS_SSO_IDP_INITIATE = 'on';
     }
   });
 });

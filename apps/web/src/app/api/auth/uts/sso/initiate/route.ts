@@ -5,7 +5,6 @@ import {
   browserSessionSetup,
   isAppOriginRequest,
   isSpeculativeRequest,
-  startBrowserRecovery,
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { normalizeConnectionId } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
@@ -76,6 +75,12 @@ export async function GET(request: NextRequest): Promise<Response> {
   const connectionId = idpConnectionId(request.nextUrl.searchParams);
   if (connectionId === null) return signInPage(setup);
 
+  // Deploy and rollback skew: an older UTS issuer ignores `connection_id` and would silently
+  // approve whatever live issuer session the browser holds. Only mint a connection-bearing start
+  // where the issuer that shows the confirmation card is live; otherwise the Enterprise SSO page
+  // signs the employee in exactly as it did before this route existed.
+  if (process.env.UTS_SSO_IDP_INITIATE !== 'on') return signInPage(setup);
+
   // A browser that already holds a Kilo session keeps it: a cross-site tile click never silently
   // overwrites or switches a signed-in session. An unanswerable check starts nothing either.
   const state = await getBrowserSessionState();
@@ -130,11 +135,10 @@ export async function GET(request: NextRequest): Promise<Response> {
     ) {
       return startUnavailable(expiryCookies);
     }
-    const started =
-      recovering === null
-        ? startBrowserSignIn(setup, null, undefined, connectionId)
-        : await startBrowserRecovery(setup, null, undefined, connectionId);
-    if (started === null) return startUnavailable(expiryCookies);
+    // A recovery here is a tile click, never an explicit reauth: the authority is reconciled to an
+    // ended generation, and the transaction is the ordinary sign-in the callback consumes. Only
+    // `/api/auth/uts/start`'s `reauth` sends a signed recovery request.
+    const started = startBrowserSignIn(setup, null, undefined, connectionId);
     const startState = new URL(started.location).searchParams.get('state');
     if (startState === null) return startUnavailable(expiryCookies);
     if (recovering !== null) {

@@ -37,6 +37,13 @@ export const UTS_SIGNIN_SCRIPT_PATH = '/signin/assets/signin.js';
 export const WorkosConnectionIdSchema = z.string().regex(/^conn_[A-Za-z0-9]{6,64}$/);
 
 /**
+ * The sign-in page's "Use another sign-in method" signal on an authorization URL: the page must
+ * show the method picker, never reuse the issuer session the browser already holds. The signal
+ * grants nothing; it only suppresses the silent reuse of a live session.
+ */
+export const UTS_SIGNIN_CHOICE_PARAM = 'choose_method';
+
+/**
  * One-time tickets: minted from a first-party grant at this path, redeemed once by their audience
  * through the mint Worker's `TicketRedeemer` entrypoint.
  */

@@ -4,6 +4,7 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_SIGNIN_CHOICE_PARAM,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -16,7 +17,11 @@ import { requestNetwork } from './network';
 import { confirmAppPage, idpSsoPage, messagePage, signInPage, unavailablePage } from './pages';
 import type { SsoConfig } from './providers/config';
 import type { SsoConnectionCard } from './providers/flow-store';
-import { authorizationFormBinding, isSameOriginPost } from './requests';
+import {
+  authorizationFormBinding,
+  idpConfirmationBinding,
+  isSameOriginPost,
+} from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
 
@@ -41,29 +46,37 @@ type IdpChoice = { card: SsoConnectionCard; binding: string; alternative: string
 
 /**
  * The connection an IdP-initiated sign-in named, with the card that offers it and the binding the
- * card's form posts back. Null when this issuer must not offer it (unknown, inactive, policy off,
- * rate-limited or a failed store): the caller then shows the ordinary sign-in page, and a live
- * issuer session is never used silently for a connection it could not validate.
+ * card's form posts back. Null when this issuer must not offer it (unknown, inactive, policy off or
+ * a failed store): the caller then shows the ordinary, selector-free sign-in page.
+ *
+ * The card is read before its anonymous lookup window is charged, so a browser that already holds
+ * the named connection's live session verifies its return without spending it (see the hand-off).
  */
 async function idpChoice(
   request: Request,
   deps: SignInDeps,
-  connectionId: string
+  connectionId: string,
+  session: BrowserSession | null
 ): Promise<IdpChoice | null> {
-  if (
-    anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'sso_connection_lookup') !== null
-  ) {
-    return null;
-  }
   try {
     const card = await deps.methods.store(store => store.ssoConnectionCard(connectionId));
     if (card === undefined) return null;
     const url = new URL(request.url);
     const alternative = new URL(url);
     alternative.searchParams.delete('connection_id');
+    // An explicit choice: the picker must show even when this browser holds an issuer session.
+    alternative.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
     return {
       card,
-      binding: await authorizationFormBinding(connectionId, request),
+      binding: await idpConfirmationBinding(
+        {
+          connectionId,
+          sessionId: session?.sessionId ?? 'anonymous',
+          organizationId: card.organizationId ?? '',
+          domains: card.domains,
+        },
+        request
+      ),
       alternative: `${alternative.pathname}${alternative.search}`,
     };
   } catch {
@@ -71,19 +84,27 @@ async function idpChoice(
   }
 }
 
-/** Whether the session signed in through the connection an IdP-initiated request named. */
+/**
+ * Whether the session signed in through the connection an IdP-initiated request named. The card's
+ * organization must be known and exact: a connection with no WorkOS organization is never a
+ * wildcard over whatever organization the browser's session signed in through.
+ */
 function sessionMatchesConnection(session: BrowserSession, card: SsoConnectionCard): boolean {
   return (
     session.amr.includes('sso') &&
     session.ssoConnectionId === card.connectionId &&
-    (card.organizationId === null || session.ssoOrganizationId === card.organizationId)
+    card.organizationId !== null &&
+    session.ssoOrganizationId === card.organizationId
   );
 }
 
 /**
  * The answer a named connection shows before anything starts: a same-origin confirmation card on
- * a GET, and on its form's POST a re-validated start of exactly that connection's SSO flow. Null
- * when the request is a POST whose confirmation does not bind (the ordinary page answers instead).
+ * a GET, and on its form's POST a re-validated start of exactly that connection's SSO flow.
+ *
+ * A POST whose confirmation does not bind re-renders the card for the state read now: the browser
+ * signed into another issuer account, or the connection's organization or domains changed, between
+ * the card and the click. Nothing starts from a stale card.
  *
  * A tile click reaches the issuer as a cross-site GET, so nothing starts without this page: a
  * third-party page cannot plant an attacker-organization session.
@@ -96,18 +117,26 @@ async function idpResponse(
   returnTo: string,
   signedIn: boolean
 ): Promise<Response | null> {
-  if (request.method === 'POST' && isSameOriginPost(request)) {
+  if (request.method === 'POST') {
+    if (!isSameOriginPost(request)) return null;
     const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
-    if (values.length !== 1 || values[0] !== choice.binding) return null;
-    return await beginConnectionFlow(
-      request,
-      deps.methods,
-      sso,
-      choice.card.connectionId,
-      returnTo,
-      'page'
-    );
+    if (values.length === 1 && values[0] === choice.binding) {
+      return await beginConnectionFlow(
+        request,
+        deps.methods,
+        sso,
+        choice.card.connectionId,
+        returnTo,
+        'page'
+      );
+    }
+    return idpSsoPage({
+      domains: choice.card.domains,
+      binding: choice.binding,
+      alternative: choice.alternative,
+      signedIn,
+    });
   }
   if (request.method !== 'GET') return null;
   return idpSsoPage({
@@ -119,6 +148,22 @@ async function idpResponse(
 }
 
 /**
+ * The answer to a request whose return target the issuer must not round-trip: the page never
+ * echoes it, so the user returns to the app and starts again.
+ */
+function tooLongSignInRequest(): { status: 'interaction'; response: Response } {
+  return {
+    status: 'interaction',
+    response: messagePage(
+      'Sign-in request too long',
+      'Return to the app and start sign-in again.',
+      400,
+      null
+    ),
+  };
+}
+
+/**
  * The authorization hand-off of the sign-in pages. Without a session the user sees the sign-in
  * page at the authorization URL, which reloads it once the user signed in. A first-party client is
  * approved for the session's account, with the organization it asked for (the identity store
@@ -127,9 +172,13 @@ async function idpResponse(
  *
  * An IdP-initiated sign-in names an enterprise connection (`connection_id`, forwarded by the app's
  * sign-in endpoint). A session is reused for it only when that session signed in through the same
- * connection and WorkOS organization; every other browser sees a one-click confirmation card that
- * starts the connection's SSO flow only from its same-origin form POST. A cross-site GET never
- * starts anything.
+ * connection and an exact, known WorkOS organization; every other browser sees a one-click
+ * confirmation card that starts the connection's SSO flow only from its same-origin form POST. A
+ * cross-site GET never starts anything. The card's alternative link names
+ * `UTS_SIGNIN_CHOICE_PARAM` on the selector-free request, and that request always shows the method
+ * picker because the employee is switching away from the session the browser holds. A connection
+ * this issuer cannot offer (unknown, inactive, policy off or a rate-limited lookup) also leaves the
+ * ordinary, selector-free page, so neither the page nor its return targets keep the hint.
  *
  * RFC 8252 section 8.6: a native client cannot be identified by its redirect. Another app can
  * claim the same private-use scheme, and any local process can listen on a loopback port and start
@@ -165,37 +214,66 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         (session.authTime.getTime() > freshAfter &&
           session.authTime.getTime() > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
     const sso = deps.methods.settings.sso;
+    const ssoOn = sso.status === 'on' ? sso : null;
+    const url = new URL(request.url);
+    // The card's "Use another sign-in method" link names this signal. Its request is the named
+    // connection's own authorization URL without the hint, and the picker must show even for a
+    // browser that holds a live issuer session: the employee is switching away from that account.
+    const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
+    const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
+    // A browser that already holds the named connection's live SSO session verifies its return
+    // without the anonymous card-GET window, so a shared egress address never blocks it. The
+    // card's own same-origin POST was counted when the card was shown.
+    const matchingSession =
+      session !== null &&
+      namedConnection !== undefined &&
+      session.amr.includes('sso') &&
+      session.ssoConnectionId === namedConnection;
     const choice =
-      pending.ssoConnectionId !== undefined && sso.status === 'on'
-        ? await idpChoice(request, deps, pending.ssoConnectionId)
+      namedConnection !== undefined &&
+      ssoOn !== null &&
+      (matchingSession ||
+        isSameOriginPost(request) ||
+        anonymousWriteRetryAfter(
+          requestNetwork(request).clientIp,
+          'sso_connection_lookup'
+        ) === null)
+        ? await idpChoice(request, deps, namedConnection, session)
         : null;
     // The named connection is authoritative: a session is reused only when it signed in through
-    // that connection and organization. A connection this issuer cannot offer leaves the ordinary
-    // page, never a silent code for whatever session the browser happens to hold.
-    const reuse =
-      pending.ssoConnectionId === undefined
+    // that exact connection and WorkOS organization. A connection this issuer cannot offer, and an
+    // explicit choice, leave the ordinary selector-free page, never a silent code for whatever
+    // session the browser happens to hold.
+    const ordinaryOnly =
+      explicitChoice || (pending.ssoConnectionId !== undefined && choice === null);
+    const reuse = ordinaryOnly
+      ? false
+      : namedConnection === undefined
         ? true
-        : choice !== null && session !== null && sessionMatchesConnection(session, choice.card);
+        : session !== null && choice !== null && sessionMatchesConnection(session, choice.card);
     if (session === null || !sessionIsFresh || !reuse) {
-      // A provider, SSO or email sign-in returns to this authorization request.
-      const { pathname, search } = new URL(request.url);
-      const requested = `${pathname}${search}`;
-      const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) {
-        return {
-          status: 'interaction',
-          response: messagePage(
-            'Sign-in request too long',
-            'Return to the app and start sign-in again.',
-            400,
-            null
-          ),
-        };
-      }
-      if (sso.status === 'on' && choice !== null) {
-        const response = await idpResponse(request, deps, sso, choice, returnTo, session !== null);
+      if (!ordinaryOnly && choice !== null && ssoOn !== null) {
+        // A provider, SSO or email sign-in returns to this authorization request.
+        const requested = `${url.pathname}${url.search}`;
+        const returnTo = returnPathOf(requested);
+        if (returnTo !== requested) return tooLongSignInRequest();
+        const response = await idpResponse(
+          request,
+          deps,
+          ssoOn,
+          choice,
+          returnTo,
+          session !== null
+        );
         if (response !== null) return { status: 'interaction', response };
       }
+      // The ordinary page's own return target is this request without the connection hint or the
+      // explicit choice, so completing a sign-in lands on a request that can be approved.
+      url.searchParams.delete('connection_id');
+      url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
+      const requested = `${url.pathname}${url.search}`;
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
       const choices = signInChoices(deps.methods, request, returnTo, pending.signInHint);
       return { status: 'interaction', response: signInPage(choices) };
     }

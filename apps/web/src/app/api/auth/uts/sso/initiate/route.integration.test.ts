@@ -1,48 +1,6 @@
 jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
-  readServerSecret: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
-  getRedisClient: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
-  const actual = jest.requireActual<typeof BrowserSessionModule>(
-    '@kilocode/web-shared/lib/uts-bff/browser-session'
-  );
-  return {
-    ...actual,
-    browserSessionSetup: () => ({
-      environment: 'production',
-      issuer: 'https://uts.example.test',
-      redirectUri: 'https://app.example.test/api/auth/uts/callback',
-      appOrigin: 'https://app.example.test',
-      cookies: { session: '__Host-kilo-web-session', transaction: '__Host-kilo-web-tx' },
-      client: { signRecoveryRequest: async () => ({ kind: 'failed' }) },
-    }),
-    completeBrowserSignIn: jest.fn(),
-  };
-});
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
-  const actual = jest.requireActual<typeof AuthorityModule>(
-    '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
-  );
-  return {
-    ...actual,
-    browserReservationIsLive: jest.fn(),
-    consumeBrowserContinuation: jest.fn(),
-    createBrowserBinding: jest.fn(),
-    publishBrowserAuthority: jest.fn(),
-    readBrowserAuthority: jest.fn(),
-    readBrowserContinuation: jest.fn(),
-    releaseBrowserAuthority: jest.fn(),
-    staleBrowserAuthorityCookies: jest.fn(),
-    storeBrowserContinuation: jest.fn(),
-  };
-});
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
   const actual = jest.requireActual<typeof RampModule>(
     '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
@@ -63,135 +21,205 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagPayload: jest.fn(async () => ({ status: 'ok', payload: null })),
 }));
 
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import { web_browser_authorities } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
-import { completeBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   readBrowserSignInStage,
   startIsAdmitted,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
-  browserReservationIsLive,
-  consumeBrowserContinuation,
-  publishBrowserAuthority,
-  readBrowserAuthority,
-  readBrowserContinuation,
-  staleBrowserAuthorityCookies,
-  storeBrowserContinuation,
-  type BrowserAuthority,
-  type BrowserContinuation,
-} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type * as BrowserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+  createFakeUts,
+  generateKiloWebTestKey,
+  type FakeUts,
+  type KiloWebTestKey,
+} from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { GET as callback } from '../../callback/route';
 import { GET as initiate } from './route';
 
-const authority = {
-  binding_hash: 'b'.repeat(64),
-  generation: '00000000-0000-4000-8000-000000000001',
-  state: 'initial',
-  user_id: null,
-  reservation_hash: null,
-  reservation_action: null,
-  reservation_rotated: false,
-  reservation_expires_at: null,
-} as BrowserAuthority;
+/**
+ * The IdP-initiated start and the real browser-session callback: the cookies the initiate route
+ * answers with are replayed into the real `completeBrowserSignIn`, and the only stand-in is UTS's
+ * `/token` and `/account/browser-sessions/read` HTTP boundary (`createFakeUts`). The browser
+ * authority, its continuation and the publication are the real database code.
+ */
 
-let stored: { proof: string; continuation: BrowserContinuation } | undefined;
+const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+const SWITCHES = [
+  'UTS_BROWSER_SESSIONS',
+  'UTS_KILO_WEB_CLIENT_KEY',
+  'UTS_SSO_IDP_INITIATE',
+  'VERCEL',
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+] as const;
+
+let key: KiloWebTestKey;
+let uts: FakeUts;
+let prior: Record<string, string | undefined>;
+
+beforeAll(async () => {
+  prior = Object.fromEntries(SWITCHES.map(name => [name, process.env[name]]));
+  key = await generateKiloWebTestKey();
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
+  process.env.UTS_SSO_IDP_INITIATE = 'on';
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_TARGET_ENV;
+  process.env.VERCEL_ENV = 'development';
+});
+
+afterAll(() => {
+  for (const name of SWITCHES) {
+    const value = prior[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 beforeEach(() => {
   jest.resetAllMocks();
-  stored = undefined;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   jest.mocked(readBrowserSignInStage).mockResolvedValue({ kind: 'complete' });
   jest.mocked(startIsAdmitted).mockResolvedValue(true);
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
-  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
-  jest.mocked(staleBrowserAuthorityCookies).mockReturnValue([]);
-  jest.mocked(browserReservationIsLive).mockReturnValue(false);
-  jest.mocked(storeBrowserContinuation).mockImplementation(async proof => {
-    stored = {
-      proof,
-      continuation: {
-        generation: authority.generation,
-        binding_hash: authority.binding_hash,
-        kind: 'uts_start',
-        facts: null,
-        user_id: null,
-      } as BrowserContinuation,
-    };
-  });
-  jest
-    .mocked(readBrowserContinuation)
-    .mockImplementation(async (proof, kind) =>
-      kind === 'uts_start' && stored?.proof === proof ? stored.continuation : undefined
-    );
-  jest
-    .mocked(consumeBrowserContinuation)
-    .mockImplementation(async (proof, _authority, kind) =>
-      kind === 'uts_start' && stored?.proof === proof ? stored.continuation : undefined
-    );
-  jest
-    .mocked(publishBrowserAuthority)
-    .mockResolvedValue(['__Host-kilo-web-authority-new=credential; Path=/']);
+  uts = createFakeUts(key);
+  jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });
 
-test('the continuation the IdP start stores is the one the callback accepts', async () => {
-  jest
-    .mocked(completeBrowserSignIn)
-    .mockImplementation(async (_setup, _request, _admit, reserve) => {
-      const reserved = await reserve?.(stored?.proof ?? '', 'synthetic-code');
-      expect(reserved?.kind).toBe('ready');
-      return {
-        kind: 'signed_in',
-        userId: 'user-1',
-        location: 'https://app.example.test/',
-        expiresAt: '2099-01-01T00:00:00Z',
-        setCookies: ['__Host-kilo-web-session=handle.none; Path=/'],
-      };
-    });
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
-  const started = await initiate(
-    new NextRequest(
-      'https://app.example.test/api/auth/uts/sso/initiate?connection_id=conn_01E4ZCR3C56J083X43JQXF3JK5',
-      { headers: { host: 'app.example.test' } }
-    )
+function setup() {
+  const value = browserSessionSetup();
+  if (value === null) throw new Error('expected a development browser-session setup');
+  return value;
+}
+
+function appRequest(url: string, cookie?: string): NextRequest {
+  return new NextRequest(url, {
+    headers: {
+      host: new URL(setup().appOrigin).host,
+      ...(cookie === undefined ? {} : { cookie }),
+    },
+  });
+}
+
+function initiateRequest(cookie?: string): NextRequest {
+  return appRequest(
+    `${setup().appOrigin}/api/auth/uts/sso/initiate?connection_id=${CONNECTION}`,
+    cookie
   );
-  expect(started.status).toBe(303);
-  const state = new URL(started.headers.get('location') ?? '').searchParams.get('state');
-  if (state === null) throw new Error('the start named no state');
-  expect(stored?.proof).toBe(state);
-  // The start stored exactly the continuation kind the callback consumes.
-  expect(storeBrowserContinuation).toHaveBeenCalledWith(
-    state,
-    authority,
-    { kind: 'uts_start' },
-    600
+}
+
+/** The `name=value` of a `Set-Cookie` value, as a browser sends it back. */
+function cookiePair(setCookie: string): string {
+  return setCookie.split(';')[0];
+}
+
+/** The PKCE verifier of the transaction cookie the start answered with. */
+function verifierOf(transactionCookie: string): string {
+  const value = transactionCookie.slice(transactionCookie.indexOf('=') + 1);
+  const transaction = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as {
+    verifier: string;
+  };
+  return transaction.verifier;
+}
+
+/** The callback the browser follows from UTS, carrying the transaction and authority cookies. */
+function callbackRequest(
+  state: string,
+  code: string,
+  cookie: string,
+  issuer = setup().issuer
+): NextRequest {
+  return appRequest(
+    `${setup().redirectUri}?${new URLSearchParams({ code, state, iss: issuer })}`,
+    cookie
   );
+}
+
+/** Issues the code for the transaction's own PKCE challenge, as UTS would after the sign-in. */
+function issueCodeFor(transactionCookie: string, subject: string): string {
+  return uts.issueCode(
+    subject,
+    setup().redirectUri,
+    createHash('sha256').update(verifierOf(transactionCookie)).digest('base64url')
+  );
+}
+
+test('a fresh unbound browser completes the IdP start and the real callback', async () => {
+  const user = await insertTestUser();
+  const first = await initiate(initiateRequest());
+  expect(first.status).toBe(303);
+  const bindingCookie = cookiePair(first.headers.getSetCookie()[0] ?? '');
+  expect(bindingCookie).toMatch(/^kilo-web-binding-[0-9a-f]{64}=/);
+
+  const second = await initiate(initiateRequest(bindingCookie));
+  expect(second.status).toBe(303);
+  const location = new URL(second.headers.get('location') ?? '');
+  expect(location.origin).toBe(setup().issuer);
+  expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
+  const state = location.searchParams.get('state') ?? '';
+  const transactionCookie = cookiePair(second.headers.getSetCookie()[0] ?? '');
+  expect(transactionCookie).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}=/);
 
   const response = await callback(
-    new NextRequest(
-      `https://app.example.test/api/auth/uts/callback?${new URLSearchParams({
-        code: 'synthetic-code',
-        state,
-      })}`,
-      { headers: { host: 'app.example.test' } }
-    )
+    callbackRequest(state, issueCodeFor(transactionCookie, user.id), `${transactionCookie}; ${bindingCookie}`)
   );
   expect(response.status).toBe(303);
-  expect(consumeBrowserContinuation).toHaveBeenCalledWith(
-    state,
-    authority,
-    'uts_start',
-    'issue',
-    expect.anything(),
-    undefined,
-    undefined
+  expect(response.headers.get('location')).toBe(`${setup().appOrigin}/`);
+  expect(
+    response.headers
+      .getSetCookie()
+      .some(value => value.startsWith('kilo-web-authority-'))
+  ).toBe(true);
+  expect(uts.calls).toContainEqual({ path: '/token', status: 200 });
+});
+
+test('a recoverable binding is reconciled and completes the real callback', async () => {
+  const user = await insertTestUser();
+  const binding = randomBytes(32).toString('base64url');
+  const bindingHash = createHash('sha256').update(binding).digest('hex');
+  const now = Date.now();
+  await db.insert(web_browser_authorities).values({
+    binding_hash: bindingHash,
+    generation: randomUUID(),
+    state: 'ended',
+    family: null,
+    user_id: null,
+    credential_hash: null,
+    expires_at: new Date(now + 60_000).toISOString(),
+    binding_expires_at: new Date(now + 600_000).toISOString(),
+    last_end_hash: 'uts-browser-start-recovery',
+  });
+  const bindingCookie = `kilo-web-binding-${bindingHash}=${binding}`;
+
+  const started = await initiate(initiateRequest(bindingCookie));
+  expect(started.status).toBe(303);
+  const location = new URL(started.headers.get('location') ?? '');
+  expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
+  // A tile click is never an explicit reauth: no recovery request rides in the transaction.
+  expect(location.searchParams.get('recovery_request')).toBeNull();
+  const state = location.searchParams.get('state') ?? '';
+  const transactionCookie = cookiePair(started.headers.getSetCookie()[0] ?? '');
+
+  const response = await callback(
+    callbackRequest(state, issueCodeFor(transactionCookie, user.id), `${transactionCookie}; ${bindingCookie}`)
   );
-  expect(publishBrowserAuthority).toHaveBeenCalled();
-  expect(response.headers.getSetCookie()).toContain(
-    '__Host-kilo-web-authority-new=credential; Path=/'
-  );
+  expect(response.status).toBe(303);
+  expect(response.headers.get('location')).toBe(`${setup().appOrigin}/`);
+  expect(
+    response.headers
+      .getSetCookie()
+      .some(value => value.startsWith('kilo-web-authority-'))
+  ).toBe(true);
+  expect(uts.calls).toContainEqual({ path: '/token', status: 200 });
 });

@@ -1,0 +1,111 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { personalAccessTokens } from '../db/tables';
+import type { Env } from '../env';
+
+/**
+ * A PAT's `last_used_at` is display metadata. The lookup answers from `uts.lookup_pat` and the
+ * touch runs after the response in `waitUntil`, so it adds no latency and cannot fail a lookup.
+ * One isolate remembers each PAT for an hour before touching it again, and the statement repeats
+ * the cutoff, so concurrent isolates also write at most once an hour.
+ */
+export const PAT_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+
+/** The most PAT ids one isolate remembers; the oldest leaves first, so memory stays bounded. */
+export const PAT_TOUCH_MEMORY = 4_096;
+
+export type PatTouches = { lastTouched: Map<string, number> };
+
+export function patTouches(): PatTouches {
+  return { lastTouched: new Map() };
+}
+
+const ISOLATE_TOUCHES = patTouches();
+
+/** The scheduler never throws and never returns a rejection to the lookup. */
+export function patTouchFailure(error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'uts.pat_lookup.touch_failed',
+      failure: error instanceof IdentityStoreError ? error.failure : 'unexpected',
+      sqlState: error instanceof IdentityStoreError ? error.sqlState : undefined,
+    })
+  );
+}
+
+/**
+ * Admits one touch per `patId` per hour and evicts the oldest remembered id at the cap. The hour
+ * is recorded before the write starts: a failed touch then retries after the hour rather than on
+ * every lookup, so a database outage cannot multiply the connections it opens.
+ */
+function admit(touches: PatTouches, patId: string, now: number): boolean {
+  const last = touches.lastTouched.get(patId);
+  if (last !== undefined && now - last < PAT_TOUCH_INTERVAL_MS) return false;
+  if (last === undefined && touches.lastTouched.size >= PAT_TOUCH_MEMORY) {
+    const oldest = touches.lastTouched.keys().next().value;
+    if (oldest !== undefined) touches.lastTouched.delete(oldest);
+  }
+  touches.lastTouched.set(patId, now);
+  return true;
+}
+
+/** One statement through the shared identity-store config; it writes nothing when the row is recent. */
+export async function touchPatLastUsed(
+  connectionString: string,
+  context: WaitUntil,
+  patId: string
+): Promise<void> {
+  await withIdentityStore(connectionString, context, store =>
+    store.drizzle(db =>
+      db
+        .update(personalAccessTokens)
+        .set({ lastUsedAt: sql`now()` })
+        .where(
+          and(
+            eq(personalAccessTokens.id, patId),
+            eq(personalAccessTokens.status, 'active'),
+            sql`(${personalAccessTokens.lastUsedAt} is null
+                 or ${personalAccessTokens.lastUsedAt} < now() - interval '1 hour')`
+          )
+        )
+    )
+  );
+}
+
+/** A scheduler over an explicit touch, with its own memory and clock, for tests. */
+export function patTouchScheduler(
+  context: Pick<WaitUntil, 'waitUntil'>,
+  touch: (patId: string) => Promise<void>,
+  touches: PatTouches,
+  now: () => number
+): (patId: string) => void {
+  return patId => {
+    try {
+      if (!admit(touches, patId, now())) return;
+      context.waitUntil(touch(patId).catch(patTouchFailure));
+    } catch (error) {
+      patTouchFailure(error);
+    }
+  };
+}
+
+/**
+ * The background `last_used_at` touch for `/internal/pat/lookup`. It is a no-op when the identity
+ * store is not bound, and returns a scheduler that never throws: the lookup's answer is already
+ * formed before it is called.
+ */
+export function patLastUsedTouch(
+  env: Pick<Env, 'IDENTITY_STORE'>,
+  context: WaitUntil,
+  touches: PatTouches = ISOLATE_TOUCHES,
+  now: () => number = Date.now
+): (patId: string) => void {
+  const binding = env.IDENTITY_STORE;
+  if (binding === undefined) return () => undefined;
+  return patTouchScheduler(
+    context,
+    patId => touchPatLastUsed(binding.connectionString, context, patId),
+    touches,
+    now
+  );
+}

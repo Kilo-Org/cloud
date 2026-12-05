@@ -8,6 +8,7 @@ import {
   lookupPatHash,
   patStoreBinding,
 } from './lookup';
+import { patLastUsedTouch } from './last-used';
 
 /**
  * The Workers that may call the PAT lookup (`UTS_PAT_LOOKUP_ENTRYPOINT`), by the deployed name
@@ -42,10 +43,12 @@ export class PatLookup extends WorkerEntrypoint<Env> {
     if (binding.kind === 'unprovisioned') {
       return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
     }
-    return await lookupPatHash(
+    const result = await lookupPatHash(
       typeof hash === 'string' ? hash : '',
       identityStorePatLookup(binding.connectionString, this.ctx),
       patLookupsInFlight(this.env)
     );
+    if (result.status === 'found') patLastUsedTouch(this.env, this.ctx)(result.record.patId);
+    return result;
   }
 }

@@ -84,7 +84,7 @@ strong { color: var(--foreground); font-weight: 600; }
 .field { display: grid; gap: 0.5rem; }
 .field label, dt { font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
 .providers, .app-list { padding: 0; list-style: none; }
-.providers { gap: 0.5rem; }
+.providers { gap: 0.75rem; }
 .providers .button { inline-size: 100%; }
 [data-page='sign-in'] .card > :is(form, [data-passkey]), .app-list > li {
   padding-block-start: 1rem;
@@ -95,21 +95,26 @@ strong { color: var(--foreground); font-weight: 600; }
 .more-providers > summary::-webkit-details-marker { display: none; }
 .more-providers > summary .icon { transition: transform 150ms ease-out; }
 .more-providers[open] > summary .icon { transform: rotate(180deg); }
-.more-providers > .providers { margin-block-start: 0.5rem; }
+.more-providers > .providers { margin-block-start: 0.75rem; }
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
 .hint .icon { inline-size: 1rem; block-size: 1rem; }
 [data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
+/* The "Last used" badge hangs off its tile's top-right corner rather than sitting in its row:
+   showing or hiding it never moves the tile's mark or label by a pixel. */
 .badge {
-  flex: none;
+  position: absolute;
+  inset-block-start: -0.5625rem;
+  inset-inline-end: 0.625rem;
   padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--secondary);
+  background: var(--card);
   color: var(--muted-foreground);
   font-size: 0.6875rem;
   font-weight: 500;
   line-height: 1.4;
+  pointer-events: none;
 }
-button:not(.button-outline) .badge { background: #1f1f1f1f; color: var(--primary-foreground); }
 .legal { font-size: 0.75rem; line-height: 1.5; }
 .legal a { color: var(--muted-foreground); text-decoration: underline; }
 .legal a:hover { color: var(--foreground); }
@@ -132,6 +137,8 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
 #device-user-code { font-size: 1.125rem; font-weight: 600; letter-spacing: 0.08em; }
 
 button, .button {
+  position: relative;
+  overflow: visible;
   display: inline-flex;
   justify-content: center;
   align-items: center;

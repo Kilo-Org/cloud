@@ -1,7 +1,6 @@
+/* eslint-disable max-lines -- one wire module: authorize, mint, profile and revoke share its claim checks */
 import {
   FirstPartyRefreshTokenSchema,
-  KILO_API_AUDIENCE,
-  KILO_API_PROFILE_READ_SCOPE,
   KILO_EXTENSION_CALLBACK_PATH,
   KILO_EXTENSION_CLIENT_ID,
   OAuthErrorSchema,
@@ -10,10 +9,13 @@ import {
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
+  audienceOfScope,
   decodeBase64Url,
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ExtensionUtsScope } from './uts-scopes';
+import { EXTENSION_UTS_SCOPE_LIST, isExtensionUtsScope } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { acceptsCallback } from './uts-target';
 
@@ -52,6 +54,12 @@ export interface AccountIdentity {
 }
 export type DeviceKeys = CryptoKeyPair;
 
+/** One minted access token and the instant it expires. */
+export interface AccessToken {
+  readonly expiresAt: number;
+  readonly token: string;
+}
+
 type GrantRequest =
   | { grant_type: 'authorization_code'; code: string; code_verifier: string; redirect_uri: string }
   | { grant_type: 'refresh_token'; refresh_token: string };
@@ -72,6 +80,20 @@ export function generateDeviceKey(): Promise<DeviceKeys> {
 
 async function publicJwk(keys: DeviceKeys) {
   return publicJwkSchema.parse(await crypto.subtle.exportKey('jwk', keys.publicKey));
+}
+
+/**
+ * The origins the requested scopes belong to. UTS refuses a request that names a resource no
+ * requested scope belongs to, so this is derived from the scopes every time, never fixed.
+ */
+export function targetResources(
+  target: UtsTarget,
+  scopes: readonly ExtensionUtsScope[]
+): readonly string[] {
+  const origins = scopes.map(scope =>
+    audienceOfScope(scope) === 'kilo-gateway' ? target.gatewayResource : target.resource
+  );
+  return [...new Set(origins)];
 }
 
 // eslint-disable-next-line max-params -- the target, callback, redirect prefix and state are separate boundary inputs
@@ -124,11 +146,13 @@ export async function authorize(
     code_challenge_method: 'S256',
     dpop_jkt: await digest(JSON.stringify(jwk)),
     redirect_uri: redirect,
-    resource: target.resource,
     response_type: 'code',
-    scope: KILO_API_PROFILE_READ_SCOPE,
+    scope: EXTENSION_UTS_SCOPE_LIST.join(' '),
     state,
   }).toString();
+  for (const resource of targetResources(target, EXTENSION_UTS_SCOPE_LIST)) {
+    url.searchParams.append('resource', resource);
+  }
   signal.throwIfAborted();
   const callback = await identity
     .launchWebAuthFlow({ interactive: true, url: url.href })
@@ -162,15 +186,21 @@ async function tokenProof(target: UtsTarget, keys: DeviceKeys): Promise<string> 
   return `${payload}.${encodeBase64Url(new Uint8Array(signature))}`;
 }
 
-// eslint-disable-next-line max-params -- the target, path, form fields and optional proof header are separate boundary inputs
 function post(
   target: UtsTarget,
   path: string,
-  fields: Record<string, string>,
-  headers?: HeadersInit
+  {
+    fields,
+    headers,
+    scopes,
+  }: { fields: Record<string, string>; headers?: HeadersInit; scopes: readonly ExtensionUtsScope[] }
 ): Promise<Response> {
+  const body = new URLSearchParams({ ...fields, client_id: KILO_EXTENSION_CLIENT_ID });
+  for (const resource of targetResources(target, scopes)) {
+    body.append('resource', resource);
+  }
   return fetch(`${target.issuer}${path}`, {
-    body: new URLSearchParams({ ...fields, client_id: KILO_EXTENSION_CLIENT_ID }),
+    body,
     cache: 'no-store',
     credentials: 'omit',
     ...(headers === undefined ? {} : { headers }),
@@ -180,9 +210,10 @@ function post(
   });
 }
 
-function accountOf(
+function claimsOf(
   target: UtsTarget,
-  accessToken: string
+  accessToken: string,
+  scope: ExtensionUtsScope
 ): AccountIdentity & { expiresAt: number } {
   // The token comes directly from the pinned issuer. The API receiver checks its signature.
   const [, encoded] = accessToken.split('.');
@@ -196,8 +227,8 @@ function accountOf(
     claims.data.iss !== target.issuer ||
     claims.data.env !== target.environment ||
     claims.data.client_id !== KILO_EXTENSION_CLIENT_ID ||
-    claims.data.aud !== KILO_API_AUDIENCE ||
-    claims.data.scope !== KILO_API_PROFILE_READ_SCOPE ||
+    claims.data.aud !== audienceOfScope(scope) ||
+    claims.data.scope !== scope ||
     claims.data.org !== undefined ||
     claims.data.act !== undefined ||
     claims.data.req !== undefined ||
@@ -210,13 +241,27 @@ function accountOf(
   return { expiresAt: claims.data.exp * 1000, grantId: claims.data.sid, subject: claims.data.sub };
 }
 
-export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fields: GrantRequest) {
-  const response = await post(
-    target,
-    UTS_TOKEN_PATH,
-    { ...fields, resource: target.resource, scope: KILO_API_PROFILE_READ_SCOPE },
-    { DPoP: await tokenProof(target, keys) }
-  );
+export interface MintedTokens {
+  readonly account: AccountIdentity & { expiresAt: number };
+  readonly refreshToken: string | undefined;
+  readonly tokens: ReadonlyMap<ExtensionUtsScope, AccessToken>;
+}
+
+/**
+ * One token request: the exchange returns the grant's refresh credential, a refresh narrows the
+ * granted scopes to the one the caller needs. Response checks hold for both: exactly the asked
+ * scopes, each on its own audience, and no foreign claim.
+ */
+export async function mintTokens(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  { fields, scopes }: { fields: GrantRequest; scopes: readonly ExtensionUtsScope[] }
+): Promise<MintedTokens> {
+  const response = await post(target, UTS_TOKEN_PATH, {
+    fields: { ...fields, scope: scopes.join(' ') },
+    headers: { DPoP: await tokenProof(target, keys) },
+    scopes,
+  });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const refusal = OAuthErrorSchema.safeParse(body);
@@ -232,7 +277,7 @@ export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fiel
   if (!result.success) {
     throw new UtsAuthError('issuer');
   }
-  const { access_token, issued_tokens, refresh_token } = result.data;
+  const { issued_tokens, refresh_token } = result.data;
   const refreshToken =
     refresh_token === undefined
       ? undefined
@@ -240,17 +285,35 @@ export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fiel
   if (refresh_token !== undefined && refreshToken === undefined) {
     throw new UtsAuthError('issuer');
   }
+  const tokens = new Map<ExtensionUtsScope, AccessToken>();
   try {
     if (
-      issued_tokens.length !== 1 ||
-      issued_tokens[0]?.audience !== KILO_API_AUDIENCE ||
-      result.data.scope !== KILO_API_PROFILE_READ_SCOPE ||
-      (fields.grant_type === 'authorization_code') !== (refreshToken !== undefined)
+      issued_tokens.length !== scopes.length ||
+      (fields.grant_type === 'authorization_code' && refreshToken === undefined)
     ) {
       throw new UtsAuthError('issuer');
     }
-    const { expiresAt, ...account } = accountOf(target, access_token);
-    return { accessToken: access_token, account, expiresAt, refreshToken };
+    for (const issued of issued_tokens) {
+      if (!isExtensionUtsScope(issued.scope) || !scopes.includes(issued.scope)) {
+        throw new UtsAuthError('issuer');
+      }
+      if (issued.audience !== audienceOfScope(issued.scope) || tokens.has(issued.scope)) {
+        throw new UtsAuthError('issuer');
+      }
+      const { expiresAt } = claimsOf(target, issued.access_token, issued.scope);
+      tokens.set(issued.scope, { expiresAt, token: issued.access_token });
+    }
+    const [first] = issued_tokens;
+    if (first === undefined) {
+      throw new UtsAuthError('issuer');
+    }
+    const firstScope = first.scope;
+    if (!isExtensionUtsScope(firstScope)) {
+      throw new UtsAuthError('issuer');
+    }
+    // The grant is the same on every token; the profile scope only adds the account's email read.
+    const account = claimsOf(target, first.access_token, firstScope);
+    return { account, refreshToken, tokens };
   } catch (error) {
     if (fields.grant_type === 'authorization_code' && refreshToken !== undefined) {
       await revokeGrant(target, refreshToken);
@@ -286,8 +349,8 @@ export async function readProfile(
 
 export async function revokeGrant(target: UtsTarget, refreshToken: string): Promise<void> {
   const response = await post(target, UTS_REVOKE_PATH, {
-    token: refreshToken,
-    token_type_hint: 'refresh_token',
+    fields: { token: refreshToken, token_type_hint: 'refresh_token' },
+    scopes: EXTENSION_UTS_SCOPE_LIST,
   });
   if (response.status !== 200) {
     throw new UtsAuthError('issuer');

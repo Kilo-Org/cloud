@@ -1,6 +1,5 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single-purpose new-session form; splitting would scatter form state */
-import { storage } from '#imports';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -28,7 +27,7 @@ import {
 import type { CreateRemoteSessionInput } from '@kilocode/cloud-agent-sdk';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { CONVERSATION_CREATED_EVENT, captureEvent } from '@/src/shared/analytics';
-import { getKiloApiBaseUrl, loadStoredAuth } from '@/src/shared/auth';
+import { getKiloApiBaseUrl } from '@/src/shared/auth';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { fetchModelPreferences } from '@/src/shared/model-preferences-client';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
@@ -43,6 +42,7 @@ import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { useExtensionAgents } from './agents-provider';
+import { useAccountCredential } from './account-credential-context';
 import { ModelPicker } from './model-picker';
 import { useGatewayModels } from './use-gateway-models';
 
@@ -65,19 +65,6 @@ const CLI_DEFAULT_MODEL_OPTION: KiloGatewayModelOption = {
 
 export { PROMPT_MAX_LENGTH, PROMPT_MIN_LENGTH, MODE };
 // Exported for focused test coverage.
-
-const storedAuthQueryKey = ['side-panel', 'stored-auth'] as const;
-
-const useStoredAuth = () => {
-  const query = useQuery({
-    queryFn: async () => (await loadStoredAuth(storage)) ?? null,
-    queryKey: storedAuthQueryKey,
-    select: data => data ?? undefined,
-    staleTime: Infinity,
-  });
-
-  return { auth: query.data ?? undefined, isLoading: query.isLoading };
-};
 
 interface RepoOption {
   readonly id: number;
@@ -238,8 +225,12 @@ export const AgentsNewSession = ({
 }): JSX.Element => {
   const { manager, organizationId, token, trpcClient, userWebConnection } = useExtensionAgents();
   const queryClient = useQueryClient();
+  const credential = useAccountCredential();
 
-  const { auth, isLoading: isAuthLoading } = useStoredAuth();
+  const auth = useMemo(
+    () => ({ token: credential.identity, userEmail: undefined }),
+    [credential.identity]
+  );
 
   const {
     isLoading: isModelsLoading,
@@ -255,17 +246,17 @@ export const AgentsNewSession = ({
   // So favorites and lastSelected arrive on one request.
   const { data: modelPrefsData } = useQuery({
     enabled: auth !== undefined && auth.token !== '',
-    queryFn: ({ signal }) =>
+    queryFn: async ({ signal }) =>
       fetchModelPreferences({
-        apiBaseUrl: getKiloApiBaseUrl(),
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: (input, init) => fetch(input, init),
         organizationId: organizationId ?? undefined,
         signal,
-        token: auth?.token ?? '',
+        token: await credential.tokenFor('kilo-api:model-preferences.read'),
       }),
     queryKey: getModelPreferencesQueryKey({
       organizationId: organizationId ?? undefined,
-      token: auth?.token ?? '',
+      token: auth.token,
     }),
   });
 
@@ -679,14 +670,6 @@ export const AgentsNewSession = ({
       document.removeEventListener('keydown', handler);
     };
   }, [onCancel]);
-
-  if (isAuthLoading) {
-    return (
-      <div className="flex flex-1 items-center justify-center px-4 py-6">
-        <Loader2 className="size-5 animate-spin text-foreground-muted" />
-      </div>
-    );
-  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">

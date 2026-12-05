@@ -1,6 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import {
   KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
   UTS_ENDPOINTS,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
@@ -9,9 +10,10 @@ import {
 import { isUtsTargetSelector } from './uts-target-selector';
 import type { UtsTargetSelector } from './uts-target-selector';
 
-/** The issuer, resource and callback family one build-time selector pins. */
+/** The issuer, resources and callback family one build-time selector pins. */
 export interface UtsTarget {
   readonly environment: UtsEnvironment;
+  readonly gatewayResource: string;
   readonly issuer: string;
   readonly resource: string;
   readonly selector: UtsTargetSelector;
@@ -19,10 +21,17 @@ export interface UtsTarget {
 
 function pinnedTarget(selector: UtsTargetSelector, environment: UtsEnvironment): UtsTarget {
   const resource = resourceOriginOf(environment, KILO_API_AUDIENCE);
-  if (resource === null) {
-    throw new Error(`No Kilo API resource origin is registered in ${environment}.`);
+  const gatewayResource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (resource === null || gatewayResource === null) {
+    throw new Error(`No Kilo API or gateway resource origin is registered in ${environment}.`);
   }
-  return { environment, issuer: UTS_ENDPOINTS[environment].issuer, resource, selector };
+  return {
+    environment,
+    gatewayResource,
+    issuer: UTS_ENDPOINTS[environment].issuer,
+    resource,
+    selector,
+  };
 }
 
 /** The exact target each selector names; neither can reach the other's issuer or resource. */
@@ -31,18 +40,37 @@ export const UTS_TARGETS = {
   production: pinnedTarget('production', 'production'),
 } satisfies Readonly<Record<UtsTargetSelector, UtsTarget>>;
 
-/** The selector's target, or null when the build has not selected one (the default). */
+/** The selector's target, or null when the build has not selected one. */
 export function resolveUtsTarget(selector: string | undefined): UtsTarget | null {
   return isUtsTargetSelector(selector) ? UTS_TARGETS[selector] : null;
 }
 
-/** The enabled target of this build. Only the UTS side-panel entrypoint calls it. */
-export function extensionUtsTarget(): UtsTarget {
-  const target = resolveUtsTarget(import.meta.env.VITE_EXTENSION_UTS_TARGET);
-  if (target === null) {
-    throw new Error('UTS sign-in is not enabled in this build.');
+/**
+ * A release build (`wxt build`/`wxt zip`, or any build with mode `production`) signs in with
+ * production UTS. A local build (`wxt serve`, or a build with another mode such as the e2e
+ * suite's) keeps the selector so it can pin a non-production target.
+ */
+export function isReleaseBuild(): boolean {
+  return import.meta.env.MODE === 'production';
+}
+
+/** The test suite's build: legacy fixtures, whatever selector the shell happens to export. */
+export function isE2eBuild(): boolean {
+  return import.meta.env.MODE === 'e2e';
+}
+
+/**
+ * The UTS target this build signs in with, or null when this local build left the legacy
+ * device-code sign-in in place.
+ */
+export function extensionUtsTarget(): UtsTarget | null {
+  if (isReleaseBuild()) {
+    return UTS_TARGETS.production;
   }
-  return target;
+  if (isE2eBuild()) {
+    return null;
+  }
+  return resolveUtsTarget(import.meta.env.VITE_EXTENSION_UTS_TARGET);
 }
 
 /**

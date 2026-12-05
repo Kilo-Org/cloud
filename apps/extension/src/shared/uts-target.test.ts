@@ -1,7 +1,14 @@
 import { KILO_EXTENSION_RELEASE_REDIRECT_URIS } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { UTS_TARGET_SELECTORS, isUtsTargetSelector } from './uts-target-selector';
-import { UTS_TARGETS, acceptsCallback, extensionUtsTarget, resolveUtsTarget } from './uts-target';
+import {
+  UTS_TARGETS,
+  acceptsCallback,
+  extensionUtsTarget,
+  isE2eBuild,
+  isReleaseBuild,
+  resolveUtsTarget,
+} from './uts-target';
 
 const devCallback = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
 const firefoxCallback =
@@ -33,12 +40,14 @@ describe('build-time selector', () => {
   it('picks exactly the pinned issuer and resource for each selector', () => {
     expect(UTS_TARGETS.dev).toStrictEqual({
       environment: 'development',
+      gatewayResource: 'http://localhost:3010',
       issuer: 'http://localhost:8800',
       resource: 'http://localhost:3000',
       selector: 'dev',
     });
     expect(UTS_TARGETS.production).toStrictEqual({
       environment: 'production',
+      gatewayResource: 'https://ai-gateway.kilo.ai',
       issuer: 'https://uts.kiloapps.io',
       resource: 'https://app.kilo.ai',
       selector: 'production',
@@ -47,15 +56,45 @@ describe('build-time selector', () => {
     expect(resolveUtsTarget('production')).toBe(UTS_TARGETS.production);
   });
 
-  it('reads the selector from the build environment only', () => {
+  it('reads the selector in a local build only', () => {
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'dev');
     expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'production');
     expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'staging');
-    expect(() => extensionUtsTarget()).toThrow(/not enabled/u);
+    expect(extensionUtsTarget()).toBeNull();
     vi.stubEnv('VITE_EXTENSION_UTS_TARGET', '');
-    expect(() => extensionUtsTarget()).toThrow(/not enabled/u);
+    expect(extensionUtsTarget()).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it('always signs in with production in a release build', () => {
+    vi.stubEnv('MODE', 'production');
+    for (const selector of ['', 'dev', 'staging', 'production']) {
+      vi.stubEnv('VITE_EXTENSION_UTS_TARGET', selector);
+      expect(isReleaseBuild()).toBe(true);
+      expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
+    }
+    vi.unstubAllEnvs();
+  });
+
+  it('honours the selector in a local build', () => {
+    vi.stubEnv('MODE', 'development');
+    expect(isReleaseBuild()).toBe(false);
+    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'dev');
+    expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
+    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', '');
+    expect(extensionUtsTarget()).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it('keeps the e2e fixtures legacy whatever selector the shell exports', () => {
+    vi.stubEnv('MODE', 'e2e');
+    for (const selector of ['', 'dev', 'production']) {
+      vi.stubEnv('VITE_EXTENSION_UTS_TARGET', selector);
+      expect(isE2eBuild()).toBe(true);
+      expect(extensionUtsTarget()).toBeNull();
+    }
     vi.unstubAllEnvs();
   });
 });

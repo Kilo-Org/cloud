@@ -54,9 +54,10 @@ const main = () => {
     ...process.env,
     ...resolveE2ePorts(payload, process.env),
     EXTENSION_LOCAL_BACKEND_E2E: '1',
+    NODE_ENV: 'production',
   };
 
-  run('pnpm', ['run', 'build'], env);
+  run('./node_modules/.bin/wxt', ['build', '--mode', 'e2e'], env);
   run(
     'pnpm',
     ['exec', 'playwright', 'test', '-c', 'playwright.config.ts', ...PLAYWRIGHT_TESTS],

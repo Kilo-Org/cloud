@@ -15,7 +15,7 @@ import {
 } from './posthog-fixture';
 import type { NormalizedPosthogEvent } from './posthog-fixture';
 
-export const extensionPath = resolvePath(import.meta.dirname, '../../.output/chrome-mv3');
+export const extensionPath = resolvePath(import.meta.dirname, '../../.output-e2e/chrome-mv3-e2e');
 
 /** A running fixture HTTP server: its base URL and a teardown that force-closes connections. */
 export interface FixtureServer {

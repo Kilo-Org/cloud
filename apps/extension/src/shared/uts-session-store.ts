@@ -24,7 +24,11 @@ const schemas = z.discriminatedUnion('kind', [
     kind: z.literal('active'),
     refreshToken: FirstPartyRefreshTokenSchema,
   }),
-  z.object({ kind: z.literal('revoking'), refreshToken: FirstPartyRefreshTokenSchema }),
+  z.object({
+    grantId: z.uuid().nullable().optional(),
+    kind: z.literal('revoking'),
+    refreshToken: FirstPartyRefreshTokenSchema,
+  }),
 ]);
 type StoredRecord = z.infer<typeof schemas>;
 type SessionRecord =

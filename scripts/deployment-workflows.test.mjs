@@ -3718,6 +3718,26 @@ test('runtime publication shares one queue and waits for the STS slot without ch
   assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
 });
 
+test('runtime publication keeps the environment, admission and exact-SHA contract STS verifies', () => {
+  const publish = runtimePublish.jobs['publish-sts'];
+  // STS verifies the GitHub environment at mint time; a mismatch is refused.
+  assert.equal(publish.environment, 'cloud-agent-runtime-publication');
+  assert.equal(publish.needs, 'admit');
+  assert.equal(
+    publish.if,
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')"
+  );
+  const handoff = publish.steps.find(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  assert.equal(handoff['working-directory'], 'services/cloud-agent-next');
+  assert.equal(handoff.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.equal(
+    handoff.run,
+    'pnpm runtime:publish --bucket "$RUNTIME_R2_BUCKET" --source-sha "$SOURCE_SHA"'
+  );
+});
+
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
   const check = workers.jobs['deploy-manual-sts'].steps[0];
   assert.equal(check.name, 'Check DEPLOY_TOKEN_SOURCE');

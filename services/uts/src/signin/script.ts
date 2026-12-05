@@ -150,6 +150,20 @@ const SCRIPT = `'use strict';
   // aborts before a pick never claims, so its abort cannot release a claim the tile holds.
   let signInOwner = null;
   const passkeyTile = document.getElementById('passkey-sign-in');
+  // Where a completed passkey sign-in goes: the page's own selector-free return path (the
+  // authorization request, or the device page), never the page that showed the picker, so a
+  // picker reached from "Use another sign-in method" cannot come back after the sign-in. Only a
+  // same-origin relative path is navigated to: another origin, a scheme, a backslash or a control
+  // character a browser folds into one reloads the page instead.
+  const SAFE_RETURN = /^\\/(?![\\/\\\\])[^\\x00-\\x20\\\\]*$/;
+  const finishSignIn = () => {
+    const returnTo = passkeyTile === null ? null : passkeyTile.dataset.returnTo;
+    if (typeof returnTo === 'string' && SAFE_RETURN.test(returnTo)) {
+      window.location.assign(returnTo);
+      return;
+    }
+    window.location.reload();
+  };
   const claimSignIn = owner => {
     if (signInOwner !== null) return signInOwner === owner;
     signInOwner = owner;
@@ -318,7 +332,7 @@ const SCRIPT = `'use strict';
       if (refresher === null) refresher = setInterval(refreshAutofill, AUTOFILL_CHECK_MS);
       await assertion('sign_in', { mediation: 'conditional', signal: controller.signal }, controller);
       status('Signed in.');
-      window.location.reload();
+      finishSignIn();
     } catch (error) {
       // A pick owns the sign-in until its verification settles; a failure hands the tile back.
       releaseSignIn(controller);
@@ -351,7 +365,7 @@ const SCRIPT = `'use strict';
       status('Waiting for your passkey.');
       await assertion('sign_in', {}, TILE);
       status('Signed in.');
-      window.location.reload();
+      finishSignIn();
     } catch (error) {
       releaseSignIn(TILE);
       throw error;

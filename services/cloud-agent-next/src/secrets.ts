@@ -7,16 +7,17 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET` and
- * `NEXTAUTH_SECRET` resolve from `/shared`; services/sts/policy/cloud-agent-next.yaml grants
- * them. The rest live in `/workloads/cloud-agent-next`.
+ * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
+ * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the two secrets that live
+ * in `/workloads/cloud-agent-next`.
  *
- * `INTERNAL_API_SECRET` has two storage forms in the deployed Worker: inbound
+ * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
  * `x-internal-api-key` checks read the plain Worker secret of that name, and outbound requests
- * present the Secrets Store copy `INTERNAL_API_SECRET_PROD`. Each family keeps reading its own
- * legacy binding under the `secrets-store` source, so the default deployment is byte-exact; only
- * the `sts` source unifies both on the one bundle value. `readCloudAgentNextStoreSecret` serves the
- * second family.
+ * present the Secrets Store copy `INTERNAL_API_SECRET_PROD`. Production pins every one of those
+ * arms to STS (`INTERNAL_CREDENTIAL_ACCEPT`, the `/internal/*` route acceptance,
+ * `SESSION_INGEST_CALLER_AUTH` and both web senders), so the policy no longer grants the name and
+ * no production read asks for it; both bindings stay until their deletion pass.
+ * `readCloudAgentNextStoreSecret` serves the second family.
  *
  * `CLOUD_AGENT_SENTRY_DSN` stays outside this module: it is a client-side public key whose
  * consumers are synchronous (the Sentry SDK's `withSentry` /

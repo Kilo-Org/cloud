@@ -40,6 +40,15 @@ void test('local Benchmark keeps the Web bot-token mint', () => {
   );
 });
 
+void test('local Benchmark keeps the legacy unsplit debug key', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
+  assert.equal(
+    config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER,
+    'legacy',
+    'the local STS grant has no UTS mint scopes, so /admin/debug-cli keeps the Web credential'
+  );
+});
+
 void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
   assert.equal(

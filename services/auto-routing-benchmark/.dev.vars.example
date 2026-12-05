@@ -19,6 +19,11 @@ BENCHMARK_CASE_GATEWAY_AUTH=legacy
 # scope; keep this override for a plain `wrangler dev` too.
 BENCHMARK_BOT_TOKEN_SOURCE=legacy
 
+# Production also retires the single unsplit `/admin/debug-cli` key (`wrangler.jsonc`). The
+# strict local renderer pins the legacy unsplit Web mint because the local STS grant has no
+# UTS mint scopes; keep this override for a plain `wrangler dev` too, beside the source above.
+BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=legacy
+
 # The case-inference capability's own signing secret has no entry here: under pnpm dev the
 # local STS serves it from dev/local/auth/workloads.json like every other runtime secret, and
 # production resolves it from /workloads/auto-routing-benchmark over the STS binding.

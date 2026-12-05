@@ -223,6 +223,16 @@ describe('startBrowserSignIn', () => {
     expect(pending.state).not.toBe(pending.verifier);
   });
 
+  test("carries an IdP-initiated sign-in's connection as connection_id", () => {
+    const connection = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    const pending = startBrowserSignIn(setup, null, undefined, connection);
+    expect(new URL(pending.location).searchParams.get('connection_id')).toBe(connection);
+    // Every other start names no connection, so UTS selects as it always does.
+    expect(
+      new URL(startBrowserSignIn(setup, null).location).searchParams.has('connection_id')
+    ).toBe(false);
+  });
+
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
     const { setCookie, location } = startBrowserSignIn(setup, '/profile');
     expect(parseSetCookie(setCookie)).toMatchObject({

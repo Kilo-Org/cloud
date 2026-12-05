@@ -86,10 +86,18 @@ strong { color: var(--foreground); font-weight: 600; }
 .providers, .app-list { padding: 0; list-style: none; }
 .providers { gap: 0.5rem; }
 .providers .button { inline-size: 100%; }
-[data-page='sign-in'] .card > form, .app-list > li {
+[data-page='sign-in'] .card > :is(form, [data-passkey]), .app-list > li {
   padding-block-start: 1rem;
   border-block-start: 1px solid var(--border);
 }
+.icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
+.more-providers > summary { list-style: none; inline-size: 100%; }
+.more-providers > summary::-webkit-details-marker { display: none; }
+.more-providers > summary .icon { transition: transform 150ms ease-out; }
+.more-providers[open] > summary .icon { transform: rotate(180deg); }
+.more-providers > .providers { margin-block-start: 0.5rem; }
+.hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
+.hint .icon { inline-size: 1rem; block-size: 1rem; }
 
 input:not([type='checkbox'], [type='hidden']) {
   inline-size: 100%;
@@ -112,6 +120,7 @@ button, .button {
   display: inline-flex;
   justify-content: center;
   align-items: center;
+  gap: 0.5rem;
   min-block-size: var(--control-height);
   padding: 0.5rem 0.875rem;
   border: 1px solid transparent;
@@ -160,7 +169,7 @@ a:hover { color: var(--link-hover); }
   min-inline-size: var(--control-size-touch);
   min-block-size: var(--control-size-touch);
 }
-:is(a, button, input):focus-visible {
+:is(a, button, input, summary):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -203,6 +212,9 @@ a:hover { color: var(--link-hover); }
 .app-list ul { padding-inline-start: 1rem; }
 .app-list button { justify-self: start; }
 
+@media (prefers-reduced-motion: reduce) {
+  .more-providers > summary .icon { transition: none; }
+}
 @media (max-width: 30rem) {
   .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']) { font-size: 1rem; }

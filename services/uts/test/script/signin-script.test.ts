@@ -435,6 +435,7 @@ const signIn = () =>
     clientOrigin: null,
     rpId: RP_ID,
     providers: [],
+    otherProviders: [],
     email: { turnstileSiteKey: null },
     sso: false,
     device: null,
@@ -533,6 +534,7 @@ describe('passkey sign-in on the issuer host', () => {
         clientOrigin: null,
         rpId: 'localhost',
         providers: [],
+        otherProviders: [],
         email: { turnstileSiteKey: null },
         sso: false,
         device: null,
@@ -766,21 +768,23 @@ const consent = (state: 'ask' | 'gate'): Response =>
   });
 
 describe('one decision per form', () => {
-  const bothMethods = () =>
+  const addressPage = (email: { turnstileSiteKey: null } | null) =>
     signInPage({
       returnTo: '/signin/done',
       clientOrigin: null,
       rpId: RP_ID,
       providers: [],
-      email: { turnstileSiteKey: null },
+      otherProviders: [],
+      email,
       sso: true,
       device: null,
     });
+  const bothMethods = () => addressPage({ turnstileSiteKey: null });
 
   it('locks every button of a page form while it posts, and refuses a second submit', async () => {
     const pages: [string, Response][] = [
       ['email-form', bothMethods()],
-      ['sso-form', bothMethods()],
+      ['sso-form', addressPage(null)],
       ['device-code-form', deviceCodeEntryPage(null, null)],
       ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
@@ -1001,6 +1005,7 @@ describe('device code kept per tab', () => {
       clientOrigin: null,
       rpId: RP_ID,
       providers: [],
+      otherProviders: [],
       email: { turnstileSiteKey: null },
       sso: false,
       device: { handoff },

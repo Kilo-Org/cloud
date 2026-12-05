@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { type SignInMethods, signInChoices } from '../../src/signin/flows';
 import {
   confirmAppPage,
   deviceApprovalPage,
@@ -8,7 +9,10 @@ import {
   signInPage,
   type SignInChoices,
 } from '../../src/signin/pages';
+import { readSignInConfig } from '../../src/signin/providers/config';
 import type { PendingDevice } from '../../src/signin/store';
+import { type FlatSettings, signInInput } from '../secrets-support';
+import { config } from './test-env';
 
 const RP_ID = 'app.kilo.ai';
 const PASSKEY_CONNECT = "connect-src 'self' https://app.kilo.ai/.well-known/webauthn;";
@@ -36,6 +40,7 @@ function choices(
     clientOrigin,
     rpId: RP_ID,
     providers: [],
+    otherProviders: [],
     email: methods.email,
     sso: false,
     device: null,
@@ -92,7 +97,7 @@ describe('sign-in page policy', () => {
       '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
     );
     expect(html).toContain(
-      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark" data-size="compact"></div>'
+      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="email-sign-in" data-response-field-name="cf-turnstile-response" data-theme="dark" data-size="flexible" data-appearance="interaction-only"></div>'
     );
     for (const page of [
       signInPage(choices({ email: RECORDING_EMAIL })),
@@ -195,5 +200,155 @@ describe('device sign-in markup', () => {
     const other = await signInPage(choices({ email: RECORDING_EMAIL })).text();
     expect(other).not.toContain('device_code');
     expect(other).not.toContain('device-code-handoff');
+  });
+});
+
+/** Every provider configured, with synthetic values. */
+const EVERY_PROVIDER: FlatSettings = {
+  SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+  SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+  SIGNIN_OPENAI_CLIENT_ID: 'openai-client',
+  SIGNIN_OPENAI_CLIENT_SECRET: 'openai-secret',
+  SIGNIN_ANACONDA_CLIENT_ID: 'anaconda-client',
+  SIGNIN_ANACONDA_CLIENT_SECRET: 'anaconda-secret',
+  SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+  SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
+  SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
+  SIGNIN_GITLAB_CLIENT_SECRET: 'gitlab-secret',
+  SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
+  SIGNIN_DISCORD_CLIENT_SECRET: 'discord-secret',
+  SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
+  SIGNIN_LINKEDIN_CLIENT_SECRET: 'linkedin-secret',
+  SIGNIN_APPLE_ENABLED: 'true',
+  SIGNIN_APPLE_CLIENT_ID: 'apple-client',
+  SIGNIN_APPLE_TEAM_ID: 'TEAM',
+  SIGNIN_APPLE_KEY_ID: 'KEY',
+  SIGNIN_APPLE_PRIVATE_KEY: 'apple-key',
+  SIGNIN_ANTHROPIC_CLIENT_ID: 'claude-client',
+  SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE: 'audience',
+  SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'issuer',
+  SIGNIN_ANTHROPIC_ASSERTION_SUBJECT: 'subject',
+  SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'KEY',
+  SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'claude-key',
+};
+
+/** The page `signInChoices` builds from `vars`, with the email sign-in on and SSO as `vars` set it. */
+async function configuredPage(vars: FlatSettings): Promise<string> {
+  const methods: SignInMethods = {
+    config,
+    settings: readSignInConfig(signInInput(vars), config),
+    store: async () => {
+      throw new Error('the sign-in page reads no store');
+    },
+    email: {
+      status: 'on',
+      hashKey: new Uint8Array(32),
+      delivery: { kind: 'recording', mailer: async () => 'sent' },
+    },
+  };
+  return await signInPage(signInChoices(methods, '/signin/done')).text();
+}
+
+const tileLabels = (html: string) =>
+  [...html.matchAll(/<span>(Continue with [^<]+)<\/span>/g)].map(match => match[1]);
+
+describe('sign-in page tiles', () => {
+  it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
+    const html = await configuredPage(EVERY_PROVIDER);
+    const [main, disclosure] = html.split('<details class="more-providers">');
+    expect(tileLabels(main)).toEqual([
+      'Continue with Anaconda',
+      'Continue with Google',
+      'Continue with GitHub',
+      'Continue with ChatGPT',
+      'Continue with Claude',
+    ]);
+    expect(tileLabels(disclosure.split('</details>')[0])).toEqual([
+      'Continue with Apple',
+      'Continue with GitLab',
+      'Continue with Discord',
+      'Continue with LinkedIn',
+    ]);
+    // Each tile still starts its own provider flow, returning to the page's request.
+    for (const provider of ['anaconda', 'google', 'github', 'openai', 'anthropic']) {
+      expect(main).toContain(
+        `href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`
+      );
+    }
+    for (const provider of ['apple', 'gitlab', 'discord', 'linkedin']) {
+      expect(disclosure).toContain(
+        `href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`
+      );
+    }
+  });
+
+  it('shows only configured providers, and no disclosure without another provider', async () => {
+    const some = await configuredPage({
+      SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+      SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
+      SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+      SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+    });
+    expect(tileLabels(some)).toEqual(['Continue with Google', 'Continue with GitHub']);
+    expect(some).not.toContain('<details');
+    const otherOnly = await configuredPage({
+      SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
+      SIGNIN_DISCORD_CLIENT_SECRET: 'discord-secret',
+    });
+    expect(tileLabels(otherOnly.split('<details class="more-providers">')[1])).toEqual([
+      'Continue with Discord',
+    ]);
+    expect(tileLabels(otherOnly.split('<details class="more-providers">')[0])).toEqual([]);
+    expect(await configuredPage({})).not.toContain('class="providers"');
+  });
+
+  it('has one address field that posts to the email start while SSO is on too', async () => {
+    const html = await configuredPage({
+      SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+      SIGNIN_WORKOS_API_KEY: 'sk_test',
+    });
+    expect(html.match(/type="email"/g)).toHaveLength(1);
+    expect(html).toContain('<form method="post" action="/signin/email/start" id="email-form">');
+    expect(html).not.toContain('/signin/sso/start');
+    expect(html).toContain('aria-describedby="email-sso-note"');
+    expect(html).toContain('<p class="hint" id="email-sso-note">');
+    const ssoOnly = await signInPage({ ...choices({ email: null }), sso: true }).text();
+    expect(ssoOnly.match(/type="email"/g)).toHaveLength(1);
+    expect(ssoOnly).toContain('<form method="post" action="/signin/sso/start" id="sso-form">');
+    expect(ssoOnly).not.toContain('email-sso-note');
+  });
+
+  it('puts the address form first for a Web SSO hint', async () => {
+    const html = await signInPage({
+      ...choices({ email: RECORDING_EMAIL }),
+      providers: [{ provider: 'google', name: 'Google' }],
+      sso: true,
+      ssoHint: { domain: 'corp.example' },
+    }).text();
+    expect(html.indexOf('id="email-form"')).toBeLessThan(html.indexOf('Continue with Google'));
+    expect(html).toContain('placeholder="you@corp.example"');
+  });
+
+  it('keeps the marks decorative, the disclosure native, and every field labelled', async () => {
+    const html = await configuredPage({
+      ...EVERY_PROVIDER,
+      SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+      SIGNIN_WORKOS_API_KEY: 'sk_test',
+    });
+    const marks = html.match(/<svg\b[^>]*>/g) ?? [];
+    // The Kilo brand mark, nine providers, the chevron, the SSO note, the email and the passkey.
+    expect(marks).toHaveLength(14);
+    for (const mark of marks) expect(mark).toMatch(/ aria-hidden="true" focusable="false"/);
+    // The page's style-src 'self' would block an inline style; the marks use attributes only.
+    expect(html).not.toMatch(/\sstyle=/);
+    expect(html).toContain(
+      '<details class="more-providers">\n<summary class="button button-outline"><span>Other sign-in options</span>'
+    );
+    expect(html).not.toMatch(/<details[^>]* open/);
+    for (const [, id] of html.matchAll(/<input id="([^"]+)"/g)) {
+      expect(html).toContain(`<label for="${id}">`);
+    }
+    expect(html).toContain('<span>Sign in with a passkey</span>');
+    expect(html).toContain('<span>Continue with email</span>');
   });
 });

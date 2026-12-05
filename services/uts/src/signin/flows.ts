@@ -38,17 +38,23 @@ export type SignInMethods = {
   resolve?: SignInResolver;
 };
 
-const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
-  google: 'Google',
-  openai: 'ChatGPT',
-  anthropic: 'Claude',
-  anaconda: 'Anaconda',
-  apple: 'Apple',
-  github: 'GitHub',
-  gitlab: 'GitLab',
-  discord: 'Discord',
-  linkedin: 'LinkedIn',
+/**
+ * Each provider's tile name and its place on the sign-in page: the first `MAIN_TILES` places sit
+ * on the page in this order, the rest under "Other sign-in options". A record, so a new provider
+ * cannot be left without a place.
+ */
+const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
+  anaconda: { name: 'Anaconda', place: 0 },
+  google: { name: 'Google', place: 1 },
+  github: { name: 'GitHub', place: 2 },
+  openai: { name: 'ChatGPT', place: 3 },
+  anthropic: { name: 'Claude', place: 4 },
+  apple: { name: 'Apple', place: 5 },
+  gitlab: { name: 'GitLab', place: 6 },
+  discord: { name: 'Discord', place: 7 },
+  linkedin: { name: 'LinkedIn', place: 8 },
 };
+const MAIN_TILES = 5;
 
 /** What the sign-in page offers: every configured method, returning to `returnTo`. */
 export function signInChoices(
@@ -58,13 +64,15 @@ export function signInChoices(
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
+  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => settings.providers[provider].status === 'on')
+    .sort((left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place)
+    .map(provider => ({ provider, name: PROVIDER_TILES[provider].name }));
   return {
     returnTo,
     clientOrigin: clientReturnOrigin(returnTo, config.environment),
     rpId: config.relyingParty.rpId,
-    providers: UTS_OAUTH_PROVIDERS.filter(
-      provider => settings.providers[provider].status === 'on'
-    ).map(provider => ({ provider, name: PROVIDER_NAMES[provider] })),
+    providers: tiles.filter(({ provider }) => PROVIDER_TILES[provider].place < MAIN_TILES),
+    otherProviders: tiles.filter(({ provider }) => PROVIDER_TILES[provider].place >= MAIN_TILES),
     email:
       methods.email.status !== 'on'
         ? null
@@ -248,7 +256,8 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   },
   sso_required: {
     status: 403,
-    message: 'Your organization requires single sign-on. Choose "Sign in with SSO".',
+    message:
+      'Your organization requires single sign-on. Go back and continue with your work email address.',
   },
   sso_refused: {
     status: 403,

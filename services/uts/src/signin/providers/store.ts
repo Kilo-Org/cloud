@@ -10,7 +10,7 @@ import {
   verifyEmailCode,
 } from '../email/store';
 import type { NetworkContext } from '../store';
-import { completeFlow, readFlow, startFlow } from './flow-store';
+import { completeFlow, readFlow, ssoConnectionOf, startFlow } from './flow-store';
 
 /** Persistence for provider callbacks and email sign-in. */
 
@@ -179,6 +179,8 @@ export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: s
 
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
+  /** Whether `domain` has the one active SSO connection an SSO start needs. Reads only. */
+  hasSsoConnection(domain: string): Promise<boolean>;
   readFlow(
     stateHash: Uint8Array,
     binderHash: Uint8Array,
@@ -217,6 +219,8 @@ export function providerSignInAccess(
 export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
   return {
     startFlow: input => store.transaction(tx => startFlow(tx, input)),
+    hasSsoConnection: domain =>
+      store.drizzle(async db => (await ssoConnectionOf(db, domain)) !== undefined),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),

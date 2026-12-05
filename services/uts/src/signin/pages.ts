@@ -8,6 +8,7 @@ import {
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
+import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_STYLE_URL } from './style';
@@ -153,6 +154,9 @@ export function page(
   return render(title, pageName, body, status, null, false, clientOrigin);
 }
 
+/** One provider tile of the sign-in page. */
+export type ProviderTile = { provider: UtsOAuthProvider; name: string };
+
 /** The sign-in methods the page offers besides the passkey (`signInChoices`, src/signin/flows.ts). */
 export type SignInChoices = {
   /** The path the sign-in returns to: the authorization URL that showed the page, or another. */
@@ -164,15 +168,22 @@ export type SignInChoices = {
   clientOrigin: string | null;
   /** The relying-party id of the passkey sign-in (`WEBAUTHN_RP_ID`). */
   rpId: string;
-  providers: readonly { provider: UtsOAuthProvider; name: string }[];
+  /** The tiles on the page, in page order. */
+  providers: readonly ProviderTile[];
+  /** The tiles under "Other sign-in options", in page order; no disclosure without one. */
+  otherProviders: readonly ProviderTile[];
   /**
    * The email sign-in, or null when it is not offered. `turnstileSiteKey` puts Cloudflare's
    * Turnstile widget in the form; it is null only for the development entry's recording port.
    */
   email: { turnstileSiteKey: string | null } | null;
-  /** Whether the page offers SSO, which starts with the user's work address. */
+  /**
+   * Whether the environment offers SSO. With the email sign-in, its one address field starts SSO
+   * for an address of an SSO domain (src/signin/email/routes.ts); without it, the page has the
+   * SSO form alone.
+   */
   sso: boolean;
-  /** The Web sign-in's validated routing hint: show the company form first. */
+  /** The Web sign-in's validated routing hint: show the address form first. */
   ssoHint?: { domain: string | null };
   /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
@@ -192,77 +203,98 @@ function deviceCodeHandoff(code: string | null): string {
     : `\n<div id="device-code-handoff" data-code="${escapeHtml(code)}" hidden></div>`;
 }
 
-function ssoForm(
-  hint: { domain: string | null } | undefined,
-  returnTo: string,
-  outlined: boolean
-): string {
-  const domain = hint?.domain ?? null;
+/** A tile's label beside its mark; the mark is hidden from screen readers. */
+function marked(mark: string, label: string): string {
+  return `${mark}<span>${escapeHtml(label)}</span>`;
+}
+
+function providerTiles(tiles: readonly ProviderTile[], returnQuery: string): string {
+  return tiles
+    .map(
+      ({ provider, name }) =>
+        `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">${marked(PROVIDER_MARKS[provider], `Continue with ${name}`)}</a></li>`
+    )
+    .join('');
+}
+
+/**
+ * The page's one address form. With the email sign-in it posts to the email start, which starts
+ * SSO for an address whose domain has an SSO connection and sends the email otherwise; without
+ * it, the form is the SSO start's. A validated Web SSO hint names the domain above the field and
+ * in its placeholder.
+ */
+function addressForm(choices: SignInChoices, returnTo: string): string {
+  const domain = choices.ssoHint?.domain ?? null;
   const intro =
     domain === null
       ? ''
-      : `<p class="hint">Continue with your company account at ${escapeHtml(domain)}.</p>`;
+      : `<p class="hint">Continue with your company account at ${escapeHtml(domain)}.</p>\n`;
   const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
-  return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
+  if (choices.email === null) {
+    return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
 <input type="hidden" name="return_to" value="${returnTo}">
 <div class="field">
 <label for="sso-email">Work email address</label>
 <input id="sso-email" name="email" type="email" autocomplete="email" maxlength="320"${placeholder} required>
 </div>
-<button type="submit"${outlined ? ' class="button-outline"' : ''}>Sign in with SSO</button>
+<button type="submit">${marked(SSO_MARK, 'Continue with SSO')}</button>
+</form>`;
+  }
+  const siteKey = choices.email.turnstileSiteKey;
+  // Shown only when Cloudflare needs the visitor to interact; then as wide as the form.
+  const widget =
+    siteKey === null
+      ? ''
+      : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="flexible" data-appearance="interaction-only"></div>\n`;
+  const deviceCode =
+    choices.device === null
+      ? ''
+      : '<input type="hidden" id="email-device-code" name="device_code" value="">\n';
+  const ssoNote = choices.sso
+    ? `\n<p class="hint" id="email-sso-note">${marked(SSO_MARK, 'A work address with single sign-on continues at your organization.')}</p>`
+    : '';
+  const describedBy = choices.sso ? ' aria-describedby="email-sso-note"' : '';
+  return `${intro}<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-form">
+<input type="hidden" name="return_to" value="${returnTo}">
+${deviceCode}<div class="field">
+<label for="email-address">Email address</label>
+<input id="email-address" name="email" type="email" autocomplete="email" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+</div>
+${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email')}</button>
 </form>`;
 }
 
 /**
- * The sign-in page an interaction shows. After a passkey sign-in the script reloads the same URL;
- * a provider, SSO or email sign-in returns to `returnTo`. A browser that cannot use the relying
+ * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
+ * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script), the one
+ * address form, and the passkey. After a passkey sign-in the script reloads the same URL; a
+ * provider, SSO or email sign-in returns to `returnTo`. A browser that cannot use the relying
  * party's passkeys here sees the other methods only (design 5.14). A validated Web SSO hint puts
- * the company form first, with the hinted domain as the address placeholder.
+ * the address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
   const returnQuery = escapeHtml(new URLSearchParams({ return_to: choices.returnTo }).toString());
-  const passkeyStyle = choices.email !== null || choices.sso ? ' class="button-outline"' : '';
-  const companyForm = choices.sso
-    ? ssoForm(choices.ssoHint, returnTo, choices.email !== null)
-    : null;
+  const form = choices.email !== null || choices.sso ? addressForm(choices, returnTo) : null;
   const parts: string[] = [];
-  if (companyForm !== null && choices.ssoHint !== undefined) parts.push(companyForm);
-  parts.push(`<div class="stack" data-passkey>
-<p>Use a passkey saved for your Kilo account.</p>
-<button type="button" id="passkey-sign-in"${passkeyStyle}>Sign in with a passkey</button>
-</div>`);
-  if (choices.providers.length > 0) {
+  if (form !== null && choices.ssoHint !== undefined) parts.push(form);
+  const other =
+    choices.otherProviders.length === 0
+      ? ''
+      : `<li><details class="more-providers">
+<summary class="button button-outline"><span>Other sign-in options</span>${CHEVRON_MARK}</summary>
+<ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery)}</ul>
+</details></li>`;
+  if (choices.providers.length > 0 || other !== '') {
     parts.push(
-      `<ul class="providers" role="list">${choices.providers
-        .map(
-          ({ provider, name }) =>
-            `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">Continue with ${escapeHtml(name)}</a></li>`
-        )
-        .join('')}</ul>`
+      `<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery)}${other}</ul>`
     );
   }
-  if (choices.email !== null) {
-    const siteKey = choices.email.turnstileSiteKey;
-    const widget =
-      siteKey === null
-        ? ''
-        : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="compact"></div>\n`;
-    const deviceCode =
-      choices.device === null
-        ? ''
-        : '<input type="hidden" id="email-device-code" name="device_code" value="">\n';
-    parts.push(`<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-form">
-<input type="hidden" name="return_to" value="${returnTo}">
-${deviceCode}<div class="field">
-<label for="email-address">Email address</label>
-<input id="email-address" name="email" type="email" autocomplete="email" maxlength="320" required>
-</div>
-${widget}<button type="submit">Email me a sign-in link and code</button>
-</form>`);
-  }
-  if (companyForm !== null && choices.ssoHint === undefined) parts.push(companyForm);
-  const otherMethods = choices.providers.length > 0 || choices.email !== null || choices.sso;
+  if (form !== null && choices.ssoHint === undefined) parts.push(form);
+  parts.push(`<div class="stack" data-passkey>
+<button type="button" id="passkey-sign-in"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey')}</button>
+</div>`);
+  const otherMethods = parts.length > 1;
   return render(
     'Sign in to Kilo',
     'sign-in',

@@ -23,6 +23,7 @@ import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { handleSsoRequest } from '../../src/signin/sso/routes';
 import { sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
+import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
 
 /**
@@ -80,6 +81,8 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
+    // Not recorded: every email start asks it while SSO is on; a test that checks it passes one.
+    hasSsoConnection: implementation.hasSsoConnection ?? (async () => false),
     readFlow:
       implementation.readFlow ??
       (async () => {
@@ -558,6 +561,136 @@ describe('SSO routes', () => {
       methods
     );
     expect(response?.status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('one address field', () => {
+  /** The sign-in page's address form: one post to the email start, without a Turnstile token. */
+  const post = (email: string, clientIp: string) =>
+    new Request(`${ISSUER}/signin/email/start`, {
+      method: 'POST',
+      headers: {
+        Origin: ISSUER,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'CF-Connecting-IP': clientIp,
+      },
+      body: new URLSearchParams({ email, return_to: '/signin/done' }),
+    });
+  const stored = async () => ({
+    outcome: 'stored' as const,
+    withCode: true,
+    expiresAt: new Date(Date.now() + 600_000),
+  });
+
+  it('starts SSO for an address whose domain has an SSO connection, and sends no email', async () => {
+    const mail: SignInEmail[] = [];
+    const looked: string[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        hasSsoConnection: async domain => {
+          looked.push(domain);
+          return true;
+        },
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+        startEmail: stored,
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('Person@Corp.Example', '203.0.113.1'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(setCookies(response ?? new Response())[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    const html = (await response?.text()) ?? '';
+    const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
+    const location = new URL(target.replaceAll('&amp;', '&'));
+    expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
+    expect(location.searchParams.get('connection')).toBe('conn_1');
+    expect(looked).toEqual(['corp.example']);
+    expect(calls).toMatchObject([
+      {
+        method: 'startFlow',
+        input: { provider: 'workos', ssoDomain: 'corp.example', returnTo: '/signin/done' },
+      },
+    ]);
+    expect(mail).toEqual([]);
+  });
+
+  it('sends the email code for an address without an SSO connection', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      { hasSsoConnection: async () => false, startEmail: stored },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@example.com', '203.0.113.2'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.text()).toContain('id="email-code-form"');
+    expect(calls.map(call => call.method)).toEqual(['startEmail']);
+    expect(mail.map(message => message.to)).toEqual(['person@example.com']);
+  });
+
+  it('answers a retryable 503 when the SSO lookup fails, and starts nothing', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        hasSsoConnection: async () => {
+          throw storeFailure('retryable');
+        },
+        startEmail: stored,
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@example.com', '203.0.113.3'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    expect(await response?.text()).toContain('Try again in a moment.');
+    expect(calls).toEqual([]);
+    expect(mail).toEqual([]);
+  });
+
+  it('refuses an address whose org requires SSO but has no usable connection', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods } = methodsWith(
+      {
+        hasSsoConnection: async () => false,
+        startEmail: async () => ({ outcome: 'sso_required' }),
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@required.example', '203.0.113.4'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(403);
+    expect(await response?.text()).toContain('Your organization requires single sign-on.');
+    expect(mail).toEqual([]);
+  });
+
+  it('asks for an address when the field is empty, before any lookup', async () => {
+    const { methods, calls } = methodsWith({
+      hasSsoConnection: async () => {
+        throw new Error('unexpected lookup');
+      },
+    });
+    const response = await handleEmailRequest(
+      post('', '203.0.113.5'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(400);
+    expect(await response?.text()).toContain('Enter a valid email address.');
     expect(calls).toEqual([]);
   });
 });
@@ -1223,6 +1356,7 @@ describe('sign-in page', () => {
       clientOrigin: null,
       rpId: 'app.kilo.ai',
       providers: [{ provider: 'google', name: 'Google' }],
+      otherProviders: [],
       email: { turnstileSiteKey: null },
       sso: true,
       device: null,
@@ -1232,7 +1366,9 @@ describe('sign-in page', () => {
       'href="/signin/oauth/google/start?return_to=%2Fauthorize%3Fclient_id%3Dkilo-cli%26state%3Da%22b"'
     );
     expect(html).toContain('value="/authorize?client_id=kilo-cli&amp;state=a&quot;b"');
-    expect(html).toContain('action="/signin/sso/start"');
+    // With the email sign-in, SSO starts from the one address form's email start.
+    expect(html).toContain('action="/signin/email/start"');
+    expect(html).not.toContain('action="/signin/sso/start"');
     expect(response.headers.get('Content-Security-Policy')).toContain("form-action 'self';");
   });
 });

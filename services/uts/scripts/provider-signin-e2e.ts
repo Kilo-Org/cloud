@@ -87,6 +87,8 @@ const MOBILE_SELECTED = MOBILE_MODE === 'on' || MOBILE_MODE === 'off';
 const MCP_SELECTED = process.env.UTS_E2E_MCP_SELECTED === 'on';
 const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
 const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
+/** The marker of the sign-in page (src/signin/pages.ts), which a refused authorization shows. */
+const SIGN_IN_PAGE = '<body data-page="sign-in"';
 /** Scopes the registry gives the CLI. */
 const SCOPES = 'session-sync:grants.exchange event-service:events.subscribe';
 const SSO_DOMAIN = `e2e-${randomBytes(3).toString('hex')}.example.org`;
@@ -841,7 +843,7 @@ async function runMobileSelected(admin: pg.Client) {
   const wrongOrg = await mobileAuthorization(scope, otherOrganizationId);
   const wrongOrgPage = await (await browse(wrongOrg.url)).text();
   check(
-    wrongOrgPage.includes('Sign in with SSO') && !wrongOrgPage.includes('Continue to the app'),
+    wrongOrgPage.includes(SIGN_IN_PAGE) && !wrongOrgPage.includes('Continue to the app'),
     'wrong target SSO refused despite membership'
   );
   const savedProof = await admin.query<{ selected_sso_activation: string }>(
@@ -853,7 +855,7 @@ async function runMobileSelected(admin: pg.Client) {
     [browserSessionId]
   );
   check(
-    (await (await browse(selected.url)).text()).includes('Sign in with SSO'),
+    (await (await browse(selected.url)).text()).includes(SIGN_IN_PAGE),
     'SSO AMR without recorded activation is refused'
   );
   await admin.query('UPDATE uts.browser_sessions SET selected_sso_activation = $2 WHERE id = $1', [
@@ -1057,7 +1059,7 @@ async function runMobileSelected(admin: pg.Client) {
     'reactivation does not revive the old code'
   );
   check(
-    (await (await browse(selected.url)).text()).includes('Sign in with SSO'),
+    (await (await browse(selected.url)).text()).includes(SIGN_IN_PAGE),
     'reactivation requires fresh SSO'
   );
   await signInWithSso(selected.url);
@@ -1190,7 +1192,7 @@ async function runMcpSelected(
   };
   const olderGrant = await authorizeAndRedeem(KILO_MCP_CATALOG_INVOKE_SCOPE);
   const wrongOrg = await browse(authorize(consent, otherOrganizationId).url);
-  check((await wrongOrg.text()).includes('Sign in with SSO'), 'wrong target organization refused');
+  check((await wrongOrg.text()).includes(SIGN_IN_PAGE), 'wrong target organization refused');
   const mixed = await browse(
     authorize(`${consent} ${KILO_MCP_CATALOG_INVOKE_SCOPE}`, organizationId).url
   );
@@ -1405,7 +1407,7 @@ async function run(admin: pg.Client) {
     const page = await (await browse(cli.url)).text();
     const returnTo =
       /name="return_to" value="([^"]+)"/.exec(page)?.[1]?.replaceAll('&amp;', '&') ?? '';
-    check(page.includes('Sign in with SSO'), 'sign-in page offers SSO');
+    check(/id="(?:sso-form|email-sso-note)"/.test(page), 'sign-in page offers SSO');
     queued.push({
       subject: `prof_${randomBytes(6).toString('hex')}`,
       email: ssoEmail,

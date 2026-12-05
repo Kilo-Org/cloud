@@ -63,6 +63,7 @@ function storeRecording(withCode = true) {
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
+    hasSsoConnection: unexpected,
     readFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,
@@ -197,6 +198,36 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(stored).toEqual([]);
     expect(calls.filter(call => call.url === MESSAGES)).toEqual([]);
     expect(calls.length).toBe(answer === undefined ? 0 : 1);
+  });
+
+  it('starts SSO for an SSO-domain address without a token, and still refuses any other', async () => {
+    const { calls, fetcher } = standIns();
+    const { calls: stored, store } = storeRecording();
+    const signIn = methods(
+      fetcher,
+      {
+        ...store,
+        hasSsoConnection: async domain => domain === 'corp.example',
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+      },
+      { ...MAIL_ENV, SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }
+    );
+    const sso = await handleEmailRequest(
+      start({ email: 'person@corp.example' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(sso?.status).toBe(200);
+    expect(await sso?.text()).toContain('https://api.workos.com/sso/authorize');
+    const email = await handleEmailRequest(
+      start({ email: 'person@example.com' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(email?.status).toBe(400);
+    expect(await email?.text()).toContain('did not pass');
+    expect(stored).toEqual([]);
+    expect(calls).toEqual([]);
   });
 
   it.each([

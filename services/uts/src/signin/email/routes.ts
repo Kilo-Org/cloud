@@ -29,17 +29,23 @@ import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/cont
 import { mailAddress, maskedAddress } from './address';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
+import { startSso } from '../sso/routes';
 
 /**
  * Email sign-in (design 5.1, 5.3): one email carries a link and, unless codes are stopped for the
  * address, a six-digit code; both live 10 minutes.
  *
- * * `POST /signin/email/start` (a form of the sign-in page) stores the email's hashes in one
- *   statement, then hands the message to the mail port, and shows the code entry. It takes only a
- *   plain addr-spec (`mailAddress`), so one mailbox has one spelling and one set of limits. With
- *   the Mailgun sender it first refuses a request whose Turnstile token does not pass, then an
- *   address the environment's recipient rule does not allow, so nothing is stored or sent for
- *   them, and nobody learns the allow-list without passing Turnstile.
+ * * `POST /signin/email/start` (the sign-in page's one address form) first asks the identity
+ *   store whether the address's domain has an SSO connection (`hasSsoConnection`) while SSO is
+ *   on; such an address starts SSO (`startSso`, src/signin/sso/routes.ts), which sends nothing
+ *   and so needs no Turnstile check, and a failed lookup answers 503 so the user can retry. Any
+ *   other address gets the email: the start stores the email's hashes in one statement, then
+ *   hands the message to the mail port, and shows the code entry. An address of a
+ *   domain whose org requires SSO but has no usable connection is refused (`sso_required`). It
+ *   takes only a plain addr-spec (`mailAddress`), so one mailbox has one spelling and one set of
+ *   limits. With the Mailgun sender it first refuses a request whose Turnstile token does not
+ *   pass, then an address the environment's recipient rule does not allow, so nothing is stored or
+ *   sent for them, and nobody learns the allow-list without passing Turnstile.
  * * `POST /signin/email/code` checks the newest code sent to the address. The fifth wrong entry
  *   exhausts the code; the email's link still works, so wrong entries by someone else cannot lock
  *   the address's owner out (design 5.3). A client network (IPv4 /24, IPv6 /48) may enter 30
@@ -241,6 +247,16 @@ export async function handleEmailRequest(
     const email = mailAddress(form.get('email'));
     if (email === null) {
       return messagePage('Sign in to Kilo', 'Enter a valid email address.', 400, returnTo);
+    }
+    const sso = methods.settings.sso;
+    if (sso.status === 'on') {
+      let connected: boolean;
+      try {
+        connected = await methods.store(store => store.hasSsoConnection(email.split('@')[1]));
+      } catch (error) {
+        return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable');
+      }
+      if (connected) return await startSso(request, methods, sso, form, email, returnTo);
     }
     // The start stores an email row and sends mail before anyone is signed in.
     const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');

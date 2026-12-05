@@ -478,6 +478,24 @@ describe('WorkOS SSO', () => {
     await ssoFlow();
   });
 
+  it('tells the address dispatch which domains have one active connection', async () => {
+    // The sign-in page's one address field starts SSO for these, whatever the org's policy.
+    expect(await store.hasSsoConnection(domain)).toBe(true);
+    expect(await store.hasSsoConnection(optionalDomain)).toBe(true);
+    expect(await store.hasSsoConnection('unverified.example.org')).toBe(false);
+    const pendingOrg = randomUUID();
+    const pendingDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
+      [pendingOrg, `conn_${randomBytes(6).toString('hex')}`]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash) VALUES ($1, $2, 'pending', $3)`,
+      [pendingOrg, pendingDomain, randomBytes(32)]
+    );
+    expect(await store.hasSsoConnection(pendingDomain)).toBe(false);
+  });
+
   it('does not enroll a WorkOS method when its organization is held after flow start', async () => {
     const email = `link-${randomUUID()}@${domain}`;
     const accountId = await accountWithEmail(email);

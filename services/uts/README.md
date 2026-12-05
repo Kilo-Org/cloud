@@ -1147,7 +1147,12 @@ so an older mint Worker rejects it before exchange rather than issuing a browser
 ## Sign-in providers, SSO and email
 
 The sign-in page of an authorization request (and of `/device`, `/signin/passkeys` and
-`/signin/done`) offers the passkey, every configured provider, SSO and the email sign-in. Each
+`/signin/done`) offers every configured provider, one address field for SSO and the email
+sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Google, GitHub,
+ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
+options", a `<details>` disclosure that needs no script. With the email sign-in, the address
+field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
+active SSO connection and sends the email otherwise; without it, the field is the SSO form. Each
 provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
@@ -1178,7 +1183,7 @@ for the related-origin check.
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
 | `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
+| `POST /signin/email/start` | While the environment offers SSO, an address whose domain has one active SSO connection starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); a failed lookup answers 503 with `Retry-After`. Any other address, with Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
@@ -1319,8 +1324,9 @@ is not a plain addr-spec (in any letter case), logs only how many it dropped
 (`src/signin/email/delivery.ts`):
 
 - Mailgun, where `SIGNIN_EMAIL_HASH_KEY` and every mail setting are set (Configuration below). The
-  sign-in page then carries Cloudflare Turnstile's widget in the email form (its CSP adds
-  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the start, in this
+  sign-in page then carries Cloudflare Turnstile's widget in the address form, dark, full width,
+  and shown only when Cloudflare needs the visitor to interact (`interaction-only`; its CSP adds
+  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the email start, in this
   order: takes one anonymous-write slot; checks the form's `cf-turnstile-response` once with
   siteverify (`src/signin/email/turnstile.ts`: the token must pass for action `email-sign-in` on
   the issuer's host; a refused token answers 400, a siteverify that fails or does not answer within

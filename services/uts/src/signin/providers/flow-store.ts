@@ -43,20 +43,28 @@ function linkPass(id: string, accountId: string, sessionId: string) {
   );
 }
 
+/**
+ * The one active connection of the org that verified `domain`, or undefined when there is none or
+ * more than one. The SSO start and the sign-in page's address dispatch both read it.
+ */
+export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
+  const matches = await db
+    .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+    .from(ssoDomains)
+    .innerJoin(
+      ssoConnections,
+      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+    )
+    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
+    .limit(2);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
-    const matches = await tx
-      .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
-      .from(ssoDomains)
-      .innerJoin(
-        ssoConnections,
-        and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
-      )
-      .where(and(eq(ssoDomains.domain, sql`${input.ssoDomain}`), eq(ssoDomains.status, 'verified')))
-      .limit(2);
-    if (matches.length !== 1) return { outcome: 'no_sso_connection' };
-    connection = matches[0];
+    connection = await ssoConnectionOf(tx, input.ssoDomain);
+    if (connection === undefined) return { outcome: 'no_sso_connection' };
   }
   let sessionId: string | null = null;
   let gatePassId: string | null = null;

@@ -23,10 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/server-secret';
 
 /** Ends a pinned reader, destroying the client when the rollback itself fails. */
-async function endPinnedReader(
-  reader: PoolClient,
-  ended: boolean
-): Promise<'ended' | 'destroyed'> {
+async function endPinnedReader(reader: PoolClient, ended: boolean): Promise<'ended' | 'destroyed'> {
   if (ended) return 'ended';
   try {
     await reader.query('ROLLBACK');

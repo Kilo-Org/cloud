@@ -3,20 +3,12 @@ name: Stage Vercel Deployment
 on:
   workflow_call:
     inputs:
-      use_sts:
-        description: 'Read the Vercel project token from STS instead of the caller secret'
-        required: true
-        type: boolean
       target_environment:
         description: 'Vercel environment to deploy to: production or staging'
         required: true
         type: string
       vercel_project:
         description: 'Vercel project to deploy: app, ai-gateway or ai-gateway-secure-proxy (production only)'
-        required: true
-        type: string
-      vercel_project_id_var:
-        description: 'Legacy source: name of the GitHub variable containing the Vercel project ID to deploy'
         required: true
         type: string
       vercel_cli_artifact:
@@ -36,18 +28,13 @@ on:
       deployment_url:
         description: 'Staged Vercel deployment URL'
         value: ${{ jobs.stage.outputs.deployment_url }}
-    secrets:
-      VERCEL_PROJECT_TOKEN:
-        description: 'Legacy source: Vercel token scoped to the project being deployed'
-        required: false
 
 permissions:
   contents: read
 
 jobs:
-  # The caller selects the credential source before passing any secrets. The
-  # STS arm also checks main here and has no fallback. Both arms use the checked
-  # CLI handoff from install-vercel-cli.yml and neither installs packages here.
+  # The job reads the project token from STS and has no fallback. It uses the
+  # checked CLI handoff from install-vercel-cli.yml and installs no packages.
   # ci-vercel-stage-<environment>-<project>, one per Vercel environment and
   # project, each bound to GitHub environment <environment>-vercel-<project> and
   # holding only that project's token, so this job's OIDC token opens no other
@@ -61,8 +48,7 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     # The STS policy names this environment; its branch policy keeps it to main.
-    # The legacy arm keeps the environment it always ran in.
-    environment: ${{ inputs.use_sts && github.ref == 'refs/heads/main' && format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) || inputs.target_environment }}
+    environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}
     permissions:
       contents: read
       id-token: write
@@ -93,7 +79,6 @@ jobs:
       # project without a policy in this environment stops here.
       - name: Resolve the Vercel project
         id: project
-        if: inputs.use_sts && github.ref == 'refs/heads/main'
         env:
           VERCEL_PROJECT: ${{ inputs.vercel_project }}
         run: |
@@ -113,7 +98,6 @@ jobs:
       # any error, so a refused or failed read stops the stage job.
       - name: Read the Vercel project token from STS
         id: sts
-        if: inputs.use_sts && github.ref == 'refs/heads/main'
         uses: ./sts-action/.github/actions/sts-bundle
         with:
           workload: ${{ format('ci-vercel-stage-{0}-{1}', inputs.target_environment, inputs.vercel_project) }}
@@ -180,8 +164,8 @@ jobs:
         id: deploy
         env:
           VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
-          VERCEL_PROJECT_ID: ${{ inputs.use_sts && vars[steps.project.outputs.project_id_var] || !inputs.use_sts && vars[inputs.vercel_project_id_var] || '' }}
-          VERCEL_PROJECT_TOKEN: ${{ inputs.use_sts && steps.sts.outputs[steps.project.outputs.token_key] || !inputs.use_sts && secrets.VERCEL_PROJECT_TOKEN || '' }}
+          VERCEL_PROJECT_ID: ${{ vars[steps.project.outputs.project_id_var] }}
+          VERCEL_PROJECT_TOKEN: ${{ steps.sts.outputs[steps.project.outputs.token_key] }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
         run: |

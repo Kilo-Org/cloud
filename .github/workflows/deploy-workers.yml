@@ -85,9 +85,6 @@ on:
       CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY:
         description: 'Rollback Cloud Agent runtime bucket access key'
         required: false
-      SENTRY_AUTH_TOKEN:
-        description: 'Rollback Cloud Agent source map upload token'
-        required: false
     outputs:
       matrix:
         value: ${{ jobs.detect-changes.outputs.matrix }}
@@ -458,18 +455,9 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: (vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] != 'sts' || github.ref != 'refs/heads/main') && inputs.worker == 'services/cloud-agent-next'
-        continue-on-error: true
-        working-directory: ${{ inputs.worker }}
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: |
-          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
-
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
-        if: vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main' && inputs.worker == 'services/cloud-agent-next'
+        if: github.ref == 'refs/heads/main' && inputs.worker == 'services/cloud-agent-next'
         continue-on-error: true
         working-directory: ${{ inputs.worker }}
         env:
@@ -871,18 +859,9 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: (vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] != 'sts' || github.ref != 'refs/heads/main') && matrix.worker == 'services/cloud-agent-next'
-        continue-on-error: true
-        working-directory: ${{ matrix.worker }}
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: |
-          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
-
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
-        if: vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main' && matrix.worker == 'services/cloud-agent-next'
+        if: github.ref == 'refs/heads/main' && matrix.worker == 'services/cloud-agent-next'
         continue-on-error: true
         working-directory: ${{ matrix.worker }}
         env:
@@ -919,7 +898,7 @@ jobs:
     if: >-
       !cancelled() &&
       github.repository == 'Kilo-Org/cloud' &&
-      vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/main' &&
       (
         inputs.worker == 'services/cloud-agent-next' ||
         contains(inputs.worker_matrix, '"services/cloud-agent-next"') ||
@@ -1221,18 +1200,9 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: (vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] != 'sts' || github.ref != 'refs/heads/main') && inputs.worker == 'services/cloud-agent-next'
-        continue-on-error: true
-        working-directory: ${{ inputs.worker }}
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: |
-          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
-
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
-        if: vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main' && inputs.worker == 'services/cloud-agent-next'
+        if: github.ref == 'refs/heads/main' && inputs.worker == 'services/cloud-agent-next'
         continue-on-error: true
         working-directory: ${{ inputs.worker }}
         env:
@@ -1520,18 +1490,9 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: (vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] != 'sts' || github.ref != 'refs/heads/main') && matrix.worker == 'services/cloud-agent-next'
-        continue-on-error: true
-        working-directory: ${{ matrix.worker }}
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: |
-          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
-
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
-        if: vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main' && matrix.worker == 'services/cloud-agent-next'
+        if: github.ref == 'refs/heads/main' && matrix.worker == 'services/cloud-agent-next'
         continue-on-error: true
         working-directory: ${{ matrix.worker }}
         env:
@@ -2012,18 +1973,9 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: (vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] != 'sts' || github.ref != 'refs/heads/main')
-        continue-on-error: true
-        working-directory: services/cloud-agent-next
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: |
-          pnpm run sentry:sourcemaps || { echo '::warning::Cloud Agent Sentry source map upload failed'; exit 1; }
-
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
-        if: vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE'] == 'sts' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         working-directory: services/cloud-agent-next
         env:

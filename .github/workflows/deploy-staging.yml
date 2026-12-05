@@ -52,12 +52,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
-      use_sts: ${{ vars.VERCEL_DECISION_SECRET_SOURCE == 'sts' }}
       target_environment: staging
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_APP_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_APP || '' }}
-      VERCEL_AI_GATEWAY_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   # The database gate: the direct staging credential, the startup probe, then drizzle migrate. It
   # holds no OIDC token; the Worker deploy and the release record below wait for it.
@@ -139,22 +135,17 @@ jobs:
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.app != 'false'
-    # Ceiling for the called workflow: its stage job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
+    # Ceiling for the called workflow: its stage job reads the STS bundle.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE_STAGING == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: staging
       vercel_project: app
-      vercel_project_id_var: VERCEL_PROJECT_ID_APP
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_APP || '' }}
 
   deploy-ai-gateway:
     needs: [check-changes, decide-apps, vercel-cli]
@@ -164,22 +155,17 @@ jobs:
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.ai_gateway != 'false'
-    # Ceiling for the called workflow: its stage job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
+    # Ceiling for the called workflow: its stage job reads the STS bundle.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE_STAGING == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: staging
       vercel_project: ai-gateway
-      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   # Worker change detection reads only the SHAs check-changes publishes, so this
   # call runs beside the Vercel staging deploys instead of after them: the matrix
@@ -241,10 +227,6 @@ jobs:
       CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
         ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
         contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
-      SENTRY_AUTH_TOKEN: >-
-        ${{ (vars.SENTRY_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') &&
-        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') ||
-        needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync == 'true') && secrets.SENTRY_AUTH_TOKEN || '' }}
 
   record-deployment:
     needs: [check-changes, decide-apps, db-gate, deploy-app, deploy-ai-gateway, deploy-workers]

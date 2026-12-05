@@ -59,7 +59,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
-      use_sts: true
       target_environment: production
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -138,10 +137,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: true
       target_environment: production
       vercel_project: app
-      vercel_project_id_var: VERCEL_PROJECT_ID_APP
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
@@ -160,10 +157,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: true
       target_environment: production
       vercel_project: ai-gateway
-      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
@@ -188,7 +183,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: true
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
@@ -204,7 +198,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: true
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
       # The gateway has no dedicated Axiom dataset. Its logs reach Axiom through
       # the Axiom Vercel integration's drain, which feeds the shared `vercel`
@@ -328,12 +321,6 @@ jobs:
         ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
         contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') &&
         secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
-      SENTRY_AUTH_TOKEN: >-
-        ${{ (vars.SENTRY_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') &&
-        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') ||
-        needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true' ||
-        needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync == 'true') &&
-        secrets.SENTRY_AUTH_TOKEN || '' }}
 
   # The kilo-mcp changelog, GitHub Release and SBOM. It runs after every
   # successful worker deploy and releases only when the kilo-mcp bundle changed.

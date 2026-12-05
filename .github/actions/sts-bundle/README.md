@@ -56,12 +56,10 @@ The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/mai
 `production-vercel-decision` and the three events its callers run on. Both values resolve from the
 production manager's `/shared` folder; D115 forbids a duplicate `/ci` copy.
 
-**Opt-in, per target.** The Vercel stage and promote jobs read their bundle only when the repository
-variable `VERCEL_CI_SECRET_SOURCE` (production; staging uses `VERCEL_CI_SECRET_SOURCE_STAGING`) is
-`sts` and the run is on `refs/heads/main`. Unset or any other value keeps the legacy GitHub secret,
-so production and staging switch on their own variable and either can be rolled back alone. The flag
-selects the source before the action runs; the action itself never falls back, and when the STS arm
-is selected a failed read fails the job even though the legacy secret is still configured.
+**Vercel and Cloud Agent Sentry read STS only.** The decision, stage, promote and Cloud Agent
+Sentry upload jobs read their bundle on every run, on `refs/heads/main`. None keeps a legacy secret
+arm: their policies pin `refs/heads/main`, so a run off main is refused rather than falling back,
+and a refused or failed read fails the job.
 
 The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main`, the environment
 `release-kilo-mcp` and the events `workflow_run`, `schedule` and `workflow_dispatch`. Its key lives
@@ -136,9 +134,10 @@ requests it. Outputs of keys the job did not request are empty strings.
 - A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
   that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
   the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
-  The stage and promotion workflows also have explicit caller lists. A caller passes the legacy
-  secret for rollback and grants `id-token: write` as the ceiling of the called reader job;
-  the reader reads no bundle unless its family variable is `sts`.
+  The stage and promotion workflows also have explicit caller lists. A caller grants
+  `id-token: write` as the ceiling of the called reader job. The Vercel and Cloud Agent Sentry
+  readers read their bundle unconditionally; the release workflows select theirs with a repository
+  variable.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.

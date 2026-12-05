@@ -22,6 +22,7 @@ import {
   cancelCodeReview,
   cancelSupersededReviewsForPR,
   createCodeReview,
+  createCodeReviewIfAbsent,
   createVerifiedGitLabWebhookReview,
   createCodeReviewIfAbsentInTransaction,
   createCodeReviewAttempt,
@@ -261,6 +262,54 @@ describe('review identity', () => {
     );
 
     expect(result).toEqual({ reviewId: existingReviewId, created: false });
+  });
+
+  it('resolves two concurrent creates at the same head SHA to one review', async () => {
+    const repoFullName = `${REPO}-concurrent-idempotent-create`;
+    const headSha = 'concurrent-idempotent-create-head-sha';
+    const owner = { type: 'user' as const, id: firstUser.id, userId: firstUser.id };
+    const scope = {
+      owner,
+      platform: 'github' as const,
+      repoFullName,
+      prNumber: 21,
+      platformIntegrationId: firstIntegrationId,
+    };
+    const params = {
+      owner,
+      platformIntegrationId: firstIntegrationId,
+      repoFullName,
+      prNumber: 21,
+      prUrl: `https://github.com/${repoFullName}/pull/21`,
+      prTitle: 'concurrent idempotent create',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/concurrent-idempotent-create',
+      headSha,
+      platform: 'github' as const,
+      triggerSource: 'webhook' as const,
+    };
+
+    const [first, second] = await Promise.all([
+      createCodeReviewIfAbsent(scope, params),
+      createCodeReviewIfAbsent(scope, params),
+    ]);
+
+    expect(first.reviewId).toBe(second.reviewId);
+    expect([first.created, second.created].sort()).toEqual([false, true]);
+
+    const rows = await db
+      .select({ id: cloud_agent_code_reviews.id })
+      .from(cloud_agent_code_reviews)
+      .where(
+        and(
+          eq(cloud_agent_code_reviews.repo_full_name, repoFullName),
+          eq(cloud_agent_code_reviews.head_sha, headSha)
+        )
+      );
+    expect(rows).toHaveLength(1);
+
+    createdReviewIds.push(first.reviewId);
   });
 
   it('resolves the conflict winner only within the requesting review scope', async () => {

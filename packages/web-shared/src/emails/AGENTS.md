@@ -41,6 +41,8 @@ All templates use a light-mode design system aligned with the Customer.io market
 
 One element can need several classes (e.g. `class="kc-divider kc-muted"`). Keep the inline styles unchanged — they are the light theme; the classes let dark clients override them. Never set `background-color`/`background` to `#ffffff` or `#fff`; leave the page background unset so the client's own (light or dark) background shows through, with `kc-page` only supplying the dark override. Any new inline palette value requires a corresponding class and dark rule.
 
+The dark stylesheet and `escapeHtml` live in `@kilocode/app-shared/email-theme`, shared with the UTS Worker, whose emails (`services/uts/src/notices/email-layout.ts`) follow this layout. A change to the palette or the layout here must be made there too.
+
 ## Content Guidelines
 
 All templates in this directory are **transactional** emails sent via `app.kilocode.ai`. Keep content factual and account-status focused:

@@ -1326,10 +1326,10 @@ is not a plain addr-spec (in any letter case), logs only how many it dropped
   the issuer's host; a refused token answers 400, a siteverify that fails or does not answer within
   3 s 503, a refused secret 500); outside production refuses an address that
   `UTS_MAIL_ALLOWED_RECIPIENTS` does not list (403, no row, no message; after Turnstile, so the
-  allow-list cannot be probed without passing it); stores the email; and sends one plain-text
-  message (link, code, expiry; tracking off; Mailgun gets 10 s). A Mailgun 429 or 5xx answers 503,
-  any other refusal 502. Log lines carry outcomes, Cloudflare's error codes and setting names,
-  never the token, the key, the secret or the address.
+  allow-list cannot be probed without passing it); stores the email; and sends one message with a
+  plain-text and an HTML part (link, code, expiry; tracking off; Mailgun gets 10 s). A Mailgun 429
+  or 5xx answers 503, any other refusal 502. Log lines carry outcomes, Cloudflare's error codes
+  and setting names, never the token, the key, the secret or the address.
 - The development entry's recording port (`GET /__dev/mail?to=`), when no mail setting is set. It
   sends nothing, so it needs no Turnstile check.
 
@@ -1475,8 +1475,16 @@ label, a platform string or an app name is the attacker's own words when the eve
 (a phone number, an instruction). The text names the event, the time, the approximate place from
 the network (`placeName`: letters only), and the kind of device from a closed list (a web browser,
 a desktop client such as the Kilo CLI, a mobile device), and points to the security page.
-`plainText` refuses anything a mail client or a phone could open as a link. Email is plain text
-with Mailgun tracking off.
+`plainText` refuses anything a mail client or a phone could open as a link. Email has a plain-text
+part and an HTML part with the same words and no anchor, with Mailgun tracking off.
+
+**Email layout.** Every UTS email's HTML part (`src/notices/email-layout.ts`) uses the layout of
+Web's transactional emails (`packages/web-shared/src/emails`, design table in its `AGENTS.md`):
+heading, body, boxed security note, divided footer and Kilo's branding footer, inline light colors
+with the `kc-*` classes, system fonts, no image, script or external resource. The dark palette and
+the HTML escaping are shared code (`@kilocode/app-shared/email-theme`), so both apps render the
+same dark theme. A block takes text and escapes it; only the sign-in email uses the `link` block
+(Web's button plus the URL to copy) and the `code` block (Web's code box).
 
 **Delivery.** One delivery round is three steps, each its own statement or call, and the
 identity-store connection is not held while a provider answers:
@@ -1526,7 +1534,7 @@ delivers the notice.
 | Channel | Provider | Adapter |
 |---|---|---|
 | Push | Expo push through the `notifications` Worker, which holds the users' Expo push tokens and the Expo access token: its named entrypoint `SecurityNotices`, bound with the mint Worker's deployed name (`UTS_MINT_DEPLOYMENTS` in `@kilocode/uts-contracts`) as `props.caller`; RPC `dispatchSecurityNotice` `{ userId, idempotencyKey, kind, title, body }` with no presence, preference or rate-limit suppression | `notificationsServicePush` |
-| Email | Mailgun messages API, plain text, tracking off, one message per address | `mailgunEmail` |
+| Email | Mailgun messages API, a plain-text and an HTML part, tracking off, one message per address | `mailgunEmail` |
 
 Locally both channels use `fakeTransports` (`src/notices/fake-transports.ts`), which send nothing.
 

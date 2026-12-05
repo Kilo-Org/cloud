@@ -1152,10 +1152,12 @@ sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Go
 ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
 options", a `<details>` disclosure that needs no script. With the email sign-in, the address
 field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
-active SSO connection and sends the email otherwise; without it, the field is the SSO form. Each
-provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and
-returns to the page that offered it, so an authorization request then issues its code
-(`src/signin/handoff.ts`).
+active SSO connection and sends the email otherwise; without it, the field is the SSO form. An
+address of an org whose SSO is optional goes to SSO too: the field has one answer per address,
+and with no separate SSO form, routing only required domains would leave that org's staff no
+way to start SSO; they keep the provider tiles and the passkey. Each provider, SSO or email
+sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and returns to the page
+that offered it, so an authorization request then issues its code (`src/signin/handoff.ts`).
 
 The page also:
 
@@ -1166,8 +1168,9 @@ The page also:
 - offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
   browser supports conditional mediation and can use the relying party's passkeys on this host,
   the script keeps one conditional WebAuthn request pending from page load. That request asks
-  `POST /signin/passkey/options` once per page load, an anonymous write. The passkey tile aborts
-  it and stays for other browsers.
+  `POST /signin/passkey/options` once per page load, an anonymous write in the passkey window, so
+  page views never use up an email or provider start. The passkey tile aborts it and stays for
+  other browsers.
 - holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
   then posts it. Without JavaScript the form posts at once.
 - ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and
@@ -1372,10 +1375,13 @@ section 3 hot path.
 Open items before deploy:
 
 - The provider, SSO and email sign-in starts are anonymous sign-in writes (`src/signin/limits.ts`):
-  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with passkey challenges and device
-  authorizations, and SSO starts 60 a minute in their own window, because an org's staff often
-  share one egress address. A refused start answers the sign-in page's message page with 429 and
-  `Retry-After`.
+  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with device authorizations; SSO
+  starts 60 a minute in their own window, because an org's staff often share one egress address;
+  and passkey sign-in challenges 60 a minute in their own window, because the page's passkey
+  autofill asks for one on every page view. The email start counts one SSO-window write before
+  its SSO-domain lookup, hit or miss, and an SSO start from there is not counted again; the email
+  path then counts its shared write before Turnstile. A refused start answers the sign-in page's
+  message page with 429 and `Retry-After`.
 - Past the code cap every sign-in email carries only the link, and at most 5 such link-only emails
   go to an address in its hour (migration 0020); the Turnstile check and the anonymous-write limit
   bound the rest. The code emails themselves have no total cap, because anyone could then spend

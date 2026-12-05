@@ -95,16 +95,16 @@ describe('anonymous sign-in write limit', () => {
     const start = 3_000_000;
     for (let write = 0; write < 5; write++) {
       expect(anonymousWriteRefusal('198.51.3.1', 'device_authorization', start)).toBeNull();
-      expect(anonymousWriteRefusal('198.51.3.1', 'passkey_sign_in_challenge', start)).toBeNull();
+      expect(anonymousWriteRefusal('198.51.3.1', 'email_sign_in_start', start)).toBeNull();
     }
-    expect(anonymousWriteRefusal('198.51.3.1', 'passkey_sign_in_challenge', start)).not.toBeNull();
-    expect(anonymousWriteRefusal('198.51.4.1', 'passkey_sign_in_challenge', start)).toBeNull();
+    expect(anonymousWriteRefusal('198.51.3.1', 'email_sign_in_start', start)).not.toBeNull();
+    expect(anonymousWriteRefusal('198.51.4.1', 'email_sign_in_start', start)).toBeNull();
   });
 
   it('shares one window among requests without an address', () => {
     const start = 4_000_000;
     spend(null, start);
-    expect(anonymousWriteRefusal(null, 'passkey_sign_in_challenge', start + 1)).not.toBeNull();
+    expect(anonymousWriteRefusal(null, 'email_sign_in_start', start + 1)).not.toBeNull();
   });
 
   it('logs a refusal as an auth action that stored nothing, and a write it allows not at all', () => {
@@ -112,11 +112,11 @@ describe('anonymous sign-in write limit', () => {
     const start = 5_000_000;
     spend('198.51.5.1', start);
     expect(log).not.toHaveBeenCalled();
-    anonymousWriteRefusal('198.51.5.1', 'passkey_sign_in_challenge', start + 1);
+    anonymousWriteRefusal('198.51.5.1', 'email_sign_in_start', start + 1);
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(log.mock.calls[0][0]))).toEqual({
       event: 'auth_action',
-      action: 'passkey_sign_in_challenge',
+      action: 'email_sign_in_start',
       outcome: 'rate_limited',
       stored: false,
     });
@@ -155,5 +155,19 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start + 15_000)).toBe(45);
     // Client lookups never use up a sign-in of the same network.
     expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start + 100)).toBeNull();
+  });
+
+  it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {
+    const start = 5_500_000;
+    const office = '198.51.11.11';
+    // The page's passkey autofill asks for one challenge on every sign-in page view.
+    for (let view = 0; view < 60; view++) {
+      expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + view)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
+    for (let write = 0; write < 10; write++) {
+      expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + write)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + 100)).toBe(60);
   });
 });

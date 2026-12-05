@@ -35,13 +35,17 @@ import { startSso } from '../sso/routes';
  * Email sign-in (design 5.1, 5.3): one email carries a link and, unless codes are stopped for the
  * address, a six-digit code; both live 10 minutes.
  *
- * * `POST /signin/email/start` (the sign-in page's one address form) first asks the identity
- *   store whether the address's domain has an SSO connection (`hasSsoConnection`) while SSO is
- *   on; such an address starts SSO (`startSso`, src/signin/sso/routes.ts), which sends nothing
- *   and so needs no Turnstile check, and a failed lookup answers 503 so the user can retry. Any
- *   other address gets the email: the start stores the email's hashes in one statement, then
- *   hands the message to the mail port, and shows the code entry. An address of a
- *   domain whose org requires SSO but has no usable connection is refused (`sso_required`). It
+ * * `POST /signin/email/start` (the sign-in page's one address form) first counts one write in
+ *   the SSO window and asks the identity store whether the address's domain has an SSO
+ *   connection (`hasSsoConnection`) while SSO is on; such an address starts SSO (`startSso`,
+ *   src/signin/sso/routes.ts), which sends nothing and so needs no Turnstile check, and a failed
+ *   lookup answers 503 so the user can retry. This holds for an org whose SSO is optional too:
+ *   the field has one answer per address, and the page has no separate SSO form beside the email
+ *   sign-in, so sending only required domains to SSO would leave an optional org's staff no way
+ *   to start SSO here; they keep the provider tiles and the passkey. Any other address gets the
+ *   email: the start counts one write in the shared window, stores the email's hashes in one
+ *   statement, then hands the message to the mail port, and shows the code entry. An address of
+ *   a domain whose org requires SSO but has no usable connection is refused (`sso_required`). It
  *   takes only a plain addr-spec (`mailAddress`), so one mailbox has one spelling and one set of
  *   limits. With the Mailgun sender it first refuses a request whose Turnstile token does not
  *   pass, then an address the environment's recipient rule does not allow, so nothing is stored or
@@ -250,13 +254,17 @@ export async function handleEmailRequest(
     }
     const sso = methods.settings.sso;
     if (sso.status === 'on') {
+      // The lookup tells whether a domain has SSO, so every lookup, hit or miss, counts in the
+      // SSO window first, as `POST /signin/sso/start` does; an SSO start is counted only here.
+      const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_sign_in_start');
+      if (ssoRetryAfter !== null) return rateLimitedPage(ssoRetryAfter, returnTo);
       let connected: boolean;
       try {
         connected = await methods.store(store => store.hasSsoConnection(email.split('@')[1]));
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }
-      if (connected) return await startSso(request, methods, sso, form, email, returnTo);
+      if (connected) return await startSso(request, methods, sso, form, email, returnTo, true);
     }
     // The start stores an email row and sends mail before anyone is signed in.
     const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');

@@ -16,7 +16,8 @@ import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../provi
 /**
  * The SSO start of `email`, from `POST /signin/sso/start` or from the sign-in page's one address
  * field (`POST /signin/email/start`): the flow records the org's one active connection, and the
- * answer is a page that navigates to WorkOS.
+ * answer is a page that navigates to WorkOS. `counted`: the caller already counted the start in
+ * the SSO window (the email start does, before its domain lookup).
  */
 export async function startSso(
   request: Request,
@@ -24,7 +25,8 @@ export async function startSso(
   sso: Extract<SsoConfig, { status: 'on' }>,
   form: URLSearchParams,
   email: string,
-  returnTo: string
+  returnTo: string,
+  counted: boolean
 ): Promise<Response> {
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   return await beginFlow(
@@ -37,6 +39,7 @@ export async function startSso(
       gatePass: form.get('gate_pass'),
       ssoDomain: email.split('@')[1],
       answer: 'page',
+      counted,
     },
     ({ state }, connection) =>
       connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
@@ -82,7 +85,7 @@ export async function handleSsoRequest(
     if (form === null || email === null) {
       return messagePage('Sign in to Kilo', 'Enter your work email address.', 400, returnTo);
     }
-    return await startSso(request, methods, sso, form, email, returnTo);
+    return await startSso(request, methods, sso, form, email, returnTo, false);
   }
 
   if (request.method !== 'GET') {

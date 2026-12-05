@@ -703,6 +703,66 @@ describe('one address field', () => {
     expect(await response?.text()).toContain('Enter a valid email address.');
     expect(calls).toEqual([]);
   });
+
+  it('counts an SSO start once, in the SSO window, before the lookup', async () => {
+    let lookups = 0;
+    const { methods, calls } = methodsWith({
+      hasSsoConnection: async () => {
+        lookups += 1;
+        return true;
+      },
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    // One office network: its 60 SSO starts a minute all pass, so none is counted twice.
+    for (let start = 0; start < 60; start++) {
+      const response = await handleEmailRequest(
+        post('person@corp.example', '203.0.113.60'),
+        '/signin/email/start',
+        methods
+      );
+      expect(response?.status).toBe(200);
+    }
+    const limited = await handleEmailRequest(
+      post('person@corp.example', '203.0.113.60'),
+      '/signin/email/start',
+      methods
+    );
+    expect(limited?.status).toBe(429);
+    expect(limited?.headers.get('Retry-After')).toMatch(/^\d+$/);
+    expect(lookups).toBe(60);
+    expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(60);
+  });
+
+  it('throttles lookups that miss: the email window first, then the SSO window before the lookup', async () => {
+    const mail: SignInEmail[] = [];
+    let lookups = 0;
+    const { methods, calls } = methodsWith(
+      {
+        hasSsoConnection: async () => {
+          lookups += 1;
+          return false;
+        },
+        startEmail: stored,
+      },
+      mail
+    );
+    const statuses: number[] = [];
+    for (let start = 0; start < 62; start++) {
+      const response = await handleEmailRequest(
+        post(`person${start}@example.com`, '203.0.113.61'),
+        '/signin/email/start',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    // 10 emails, then the shared window answers 429 after the lookup; from the 61st request on,
+    // the SSO window answers 429 before any lookup runs.
+    expect(statuses.slice(0, 10).every(status => status === 200)).toBe(true);
+    expect(statuses.slice(10).every(status => status === 429)).toBe(true);
+    expect(lookups).toBe(60);
+    expect(mail).toHaveLength(10);
+    expect(calls.filter(call => call.method === 'startEmail')).toHaveLength(10);
+  });
 });
 
 describe('email routes', () => {

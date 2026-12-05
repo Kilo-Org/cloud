@@ -24,6 +24,7 @@ import {
   acquireUtsImportDrain,
   claimUtsImportBatch,
   enqueueUtsAccountImport,
+  releaseUtsImportDrain,
   scrubUtsAccountImport,
   settleUtsImport,
   UTS_IMPORT_SPACING_MS,
@@ -1216,7 +1217,7 @@ it('settles accepted deliveries when a sibling settlement fails', async () => {
   // The paused row settles first, so its failed settlement is the only writer of its cooldown.
   await makeDueInOrder([paused, accepted]);
   await db.execute(
-    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_settlement CHECK (user_id <> 'settle-paused')`
+    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_settlement CHECK (NOT (user_id = 'settle-paused' AND last_outcome IS NOT NULL))`
   );
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()

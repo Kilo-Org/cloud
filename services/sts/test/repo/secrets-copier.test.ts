@@ -71,7 +71,6 @@ function shippedPolicies(): Map<string, Policy> {
 const PUBLISHED_PATHS: Record<string, string> = {
   'session-sync|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'session-sync|SESSION_SYNC_SECRET': '/workloads/session-sync/SESSION_SYNC_SECRET',
-  'user-data-export|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
@@ -236,12 +235,9 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'user-data-export',
         configPath: 'services/user-data-export/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'NEXTAUTH_SECRET',
-          'R2_ACCESS_KEY_ID',
-          'R2_SECRET_ACCESS_KEY',
-        ],
+        // Production pins admission and discovery to STS, so it reads no shared internal
+        // secret; the reader keeps the name for its non-production arm.
+        names: ['NEXTAUTH_SECRET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
         read: async (env, name) => {
           const value = env[exportBindings[name]];
           if (value === undefined) throw new Error('No matching manifest binding');
@@ -318,7 +314,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 2 + 2 + 4 + 3 + 2 + 1);
+    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 3 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -331,7 +327,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
     // The plain-Worker-secret rows and the store rows both appear: the table's second column must
     // not claim a store item for a name the manifest does not bind one to.
     expect(rows.filter(row => row.storeSecretName === '—').map(row => row.policyEntry)).toEqual([
-      'INTERNAL_API_SECRET',
       'NEXTAUTH_SECRET',
       'R2_ACCESS_KEY_ID',
       'R2_SECRET_ACCESS_KEY',

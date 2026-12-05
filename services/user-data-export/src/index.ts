@@ -108,8 +108,9 @@ function userBearerEnv(env: ExportEnv): UserBearerEnv {
 
 /**
  * Production requires the STS service token without a selector, so no deployment mode can admit
- * the shared key there; staging keeps its own switch. Mirrors notifications' `webReceiverEnv`;
- * rollback is a redeploy of the previous version.
+ * the shared key there; the switch governs non-production deployments. Mirrors notifications'
+ * `webReceiverEnv`. A shared-key rollback must restore the INTERNAL_API_SECRET grant in
+ * services/sts/policy/user-data-export.yaml and deploy it first, because every read goes over STS.
  */
 function productionReceiverEnv(env: ExportEnv): ExportEnv {
   const mode = env.INTERNAL_CREDENTIAL_ACCEPT;

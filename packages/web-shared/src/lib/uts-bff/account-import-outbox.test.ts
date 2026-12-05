@@ -1196,6 +1196,33 @@ it('still settles the wave when the upfront cooldown write fails', async () => {
   }
 });
 
+it('preserves a rejection reason that is undefined', async () => {
+  const ids = ['undefined-reject-a', 'undefined-reject-b'];
+  await seedAccounts(ids);
+  await seedContinuityProofs([ids[0]]);
+  const restoreEnvironment = stageContinuityEnvironment();
+  const read = jest.spyOn(utsAccountOperator, 'readImportContinuity').mockRejectedValue(undefined);
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  try {
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    const outcome = await drainUtsAccounts(all, send, deadline()).then(
+      () => 'resolved',
+      reason => reason
+    );
+    expect(outcome).toBeUndefined();
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, ids[1])))[0]).toMatchObject({
+      status: 'completed',
+    });
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
+});
+
 it('keeps the upfront longest cooldown when the long row fails to settle', async () => {
   const [long, short] = ['cooldown-long', 'cooldown-short'];
   await seedAccounts([long, short]);

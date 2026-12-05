@@ -1807,13 +1807,15 @@ not the legacy sender is on. The snapshot's `source_version` is
 snapshot included, and only falls back to the Web `updated_at` in epoch milliseconds when it does
 not. A live mirror scan submits every row of each page for queue admission without loading a
 snapshot: admission rechecks under a share lock and preserves deletion fences and completed mirror
-entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and
-validates it before sending, including freshness against the claim and the answer's
-`source_version`. The legacy sender counts as on only with `UTS_WEB_AUTHORITY_SCRUB=on` and
-`UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on, imports are still mirror
-snapshots, and only the `all` drain's readiness bypass goes away. The on-demand copy never checks
-readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import route writes those snapshots
-through `importSubjects` (`src/subjects/routes.ts`), which carries no
+entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and,
+before sending, checks the work budget and that the snapshot is not older than the claim. After the
+response it compares a mirror success's `source_version` with the sent snapshot; a mismatch marks
+the claim pending with `unexpected_reply` and records an invariant failure, without preventing or
+rolling back the UTS request. The legacy sender counts as on only with
+`UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
+imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
+on-demand copy never checks readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import
+route writes those snapshots through `importSubjects` (`src/subjects/routes.ts`), which carries no
 `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row; provider continuity
 admission and every mirror check still run, including stale versions, prepared holds, mailbox
 conflicts, the SSO authority match and deletion revocation. Turning

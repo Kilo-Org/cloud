@@ -96,6 +96,15 @@ describe('deployed e2e Worker fence', () => {
     );
   });
 
+  it('does not inherit the production Session Ingest caller switch without its binding', () => {
+    expect(source.vars?.SESSION_INGEST_CALLER_AUTH).toBe('binding');
+    const config = render(PROBE_HOST);
+    expect(config.vars).not.toHaveProperty('SESSION_INGEST_CALLER_AUTH');
+    expect(config.services ?? []).not.toContainEqual(
+      expect.objectContaining({ binding: 'SESSION_INGEST' })
+    );
+  });
+
   it('sends model traffic and validation only to the fake-LLM Access hostname', () => {
     expect(render(PROBE_HOST).vars).toMatchObject({
       E2E_FAKE_LLM_URL: `https://${FAKE_HOST}`,

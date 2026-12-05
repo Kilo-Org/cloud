@@ -15,6 +15,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { identityStoreTickets } from '../../src/tickets/store';
 import { revokedWidgetGrants } from '../../src/widget-grant-status';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
 
@@ -520,13 +521,21 @@ describe('the home-widget exchange', () => {
   it('refuses a ticket from a widget grant, which the app grant still mints', async () => {
     const parent = await appGrant();
     const widget = await issuedWidget(parent);
+    const tickets = identityStoreTickets(new IdentityStore(app));
     const ticket = (grantId: string, token: string) =>
-      app.query<{ outcome: string }>(
-        `SELECT outcome FROM uts.issue_ticket($1, $2, $3, 'kilo-mobile', $4, $5, $6, 'stream', 'kilo-api', NULL)`,
-        [environment, sha256(token), grantId, parent.jkt, randomUUID(), randomBytes(32)]
-      );
-    expect((await ticket(widget.grantId, widget.token)).rows[0].outcome).toBe('invalid_grant');
-    expect((await ticket(parent.grantId, parent.token)).rows[0].outcome).toBe('issued');
+      tickets.issue({
+        environment,
+        tokenHash: sha256(token),
+        grantId,
+        clientId: 'kilo-mobile',
+        proof: { jkt: parent.jkt, jti: randomUUID() },
+        ticketHash: randomBytes(32),
+        purpose: 'stream',
+        audience: 'kilo-api',
+        resource: null,
+      });
+    expect((await ticket(widget.grantId, widget.token)).outcome).toBe('invalid_grant');
+    expect((await ticket(parent.grantId, parent.token)).outcome).toBe('issued');
   });
 
   it('keeps every stored widget grant to the widget scope on a mobile grant', async () => {

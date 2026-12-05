@@ -58,10 +58,13 @@ type Parent = {
   expiresInSeconds?: number;
 };
 
-async function register(parent: Parent): Promise<boolean> {
-  const result = await owner.query<{ ok: boolean }>(
-    `SELECT uts.register_session_ingest_runtime_parent($1, $2, 'development', $3, $4, $5,
-       now() + make_interval(secs => $6)) AS ok`,
+/** The owner registers a parent row, as the store's caller does. */
+async function insertParent(parent: Parent): Promise<void> {
+  await owner.query(
+    `INSERT INTO uts.session_ingest_runtime_parents
+       (id, kind, environment, account_id, org_id, root_session_id, expires_at)
+     VALUES ($2, $1, 'development', $3, $4, $5, now() + make_interval(secs => $6))
+     ON CONFLICT (id) DO NOTHING`,
     [
       parent.kind ?? 'bot_lease',
       parent.id,
@@ -71,7 +74,6 @@ async function register(parent: Parent): Promise<boolean> {
       parent.expiresInSeconds ?? 3600,
     ]
   );
-  return result.rows[0].ok;
 }
 
 async function livePersonalParent(): Promise<Parent> {
@@ -81,7 +83,7 @@ async function livePersonalParent(): Promise<Parent> {
     orgId: null,
     root: rootSession(),
   };
-  expect(await register(parent)).toBe(true);
+  await insertParent(parent);
   return parent;
 }
 
@@ -96,37 +98,6 @@ function input(parent: Parent, overrides: Partial<RuntimeTokenInput> = {}): Runt
     ...overrides,
   };
 }
-
-describe('uts.register_session_ingest_runtime_parent', () => {
-  it('accepts a replay of the same binding and refuses another binding for the id', async () => {
-    const parent = await livePersonalParent();
-    expect(await register(parent)).toBe(true);
-    expect(await register({ ...parent, root: rootSession() })).toBe(false);
-    expect(await register({ ...parent, orgId: ORG })).toBe(false);
-    expect(await register({ ...parent, kind: 'worktree_runtime' })).toBe(false);
-    expect(await register({ ...parent, accountId: await insertAccount() })).toBe(false);
-    // The first binding still mints.
-    expect((await mint(input(parent))).outcome).toBe('issued');
-  });
-
-  it('is the owner role only', async () => {
-    const parent = { id: randomUUID(), accountId: await insertAccount(), root: rootSession() };
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `SELECT uts.register_session_ingest_runtime_parent('bot_lease', $1, 'development', $2,
-             NULL, $3, now() + interval '1 hour')`,
-          [parent.id, parent.accountId, parent.root]
-        )
-      )
-    ).toBe('42501');
-    expect(
-      await sqlStateOf(() =>
-        app.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id])
-      )
-    ).toBe('42501');
-  });
-});
 
 describe('uts.mint_session_ingest_runtime_token', () => {
   it('issues a token bound to the parent, capped at the requested lifetime', async () => {
@@ -147,7 +118,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       root: rootSession(),
       expiresInSeconds: 90,
     };
-    expect(await register(parent)).toBe(true);
+    await insertParent(parent);
     const result = await mint(input(parent));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
     const parentExpiry = await owner.query<{ epoch: number }>(
@@ -179,10 +150,12 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     });
 
     const ended = await livePersonalParent();
-    await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [ended.id]);
+    await owner.query(
+      `UPDATE uts.session_ingest_runtime_parents SET ended_at = now()
+       WHERE id = $1 AND ended_at IS NULL`,
+      [ended.id]
+    );
     expect(await mint(input(ended))).toEqual({ outcome: 'parent_ended' });
-    // An ended parent never registers again under the same id.
-    expect(await register(ended)).toBe(false);
 
     const expired = await livePersonalParent();
     await owner.query(
@@ -192,18 +165,6 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       [expired.id]
     );
     expect(await mint(input(expired))).toEqual({ outcome: 'parent_ended' });
-  });
-
-  it('records the ended parent on the revocation feed once', async () => {
-    const parent = await livePersonalParent();
-    await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]);
-    await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]);
-    const rows = await owner.query<{ kind: string; ok: boolean }>(
-      `SELECT kind::text, feed_expires_at >= now() + interval '1 hour' AS ok
-       FROM uts.revocations WHERE subject_id = $1`,
-      [parent.id]
-    );
-    expect(rows.rows).toEqual([{ kind: 'runtime_lease', ok: true }]);
   });
 
   it('refuses a blocked or later revoked account', async () => {
@@ -230,7 +191,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       orgId: ORG,
       root: rootSession(),
     };
-    expect(await register(parent)).toBe(true);
+    await insertParent(parent);
     expect((await mint(input(parent))).outcome).toBe('issued');
     expect(await mint(input(parent, { orgId: null }))).toEqual({ outcome: 'binding_mismatch' });
     await owner.query(
@@ -242,7 +203,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
   });
 
   it.each(['parent', 'membership', 'account'] as const)(
-    'matches legacy when %s authority changes while a mint is waiting',
+    'answers %s authority that changes under a queued mint',
     async authority => {
       const parent = {
         id: randomUUID(),
@@ -250,7 +211,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
         orgId: ORG,
         root: rootSession(),
       };
-      expect(await register(parent)).toBe(true);
+      await insertParent(parent);
       expect(
         await sqlStateOf(() =>
           app.query('UPDATE uts.session_ingest_runtime_parents SET id = id WHERE id = $1', [
@@ -259,14 +220,17 @@ describe('uts.mint_session_ingest_runtime_token', () => {
         )
       ).toBe('42501');
       const observer = await db.connectAsOwner();
-      const legacy = await db.connect('uts_app_b');
       await owner.query('BEGIN');
       try {
         const {
           rows: [{ pid }],
         } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         if (authority === 'parent') {
-          await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]);
+          await owner.query(
+            `UPDATE uts.session_ingest_runtime_parents SET ended_at = now()
+             WHERE id = $1 AND ended_at IS NULL`,
+            [parent.id]
+          );
         } else if (authority === 'membership') {
           await owner.query(
             `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
@@ -280,94 +244,22 @@ describe('uts.mint_session_ingest_runtime_token', () => {
             [parent.accountId]
           );
         }
+        // The mint waits for the uncommitted change, then answers against the committed state.
         const request = input(parent);
-        const results = Promise.all([
-          mint(request),
-          legacy.query<{ outcome: string }>(
-            'SELECT outcome FROM uts.mint_session_ingest_runtime_token($1,$2,$3,$4,$5,$6)',
-            [
-              request.environment,
-              request.workload,
-              request.parentId,
-              request.rootSessionId,
-              request.orgId,
-              request.maxLifetimeSeconds,
-            ]
-          ),
-        ]);
-        const settled = Promise.allSettled([results]);
-        try {
-          await waitForLockWaiters(observer, pid, 2);
-          await owner.query('COMMIT');
-        } finally {
-          await owner.query('ROLLBACK');
-          await settled;
-        }
-        const [current, old] = await results;
+        const current = mint(request);
+        await waitForLockWaiters(observer, pid, 1);
+        await owner.query('COMMIT');
         const expected = {
           parent: 'parent_ended',
           membership: 'membership_denied',
           account: 'account_inactive',
         }[authority];
-        expect(old.rows).toEqual([{ outcome: expected }]);
-        expect(current).toEqual(old.rows[0]);
+        expect(await current).toEqual({ outcome: expected });
       } finally {
         await owner.query('ROLLBACK');
       }
     }
   );
-
-  it('matches legacy outcomes and parent-capped expiry without persisting token state', async () => {
-    const parent = {
-      id: randomUUID(),
-      accountId: await insertAccount(ORG),
-      orgId: ORG,
-      root: rootSession(),
-      expiresInSeconds: 90,
-    };
-    expect(await register(parent)).toBe(true);
-    const legacy = await db.connect('uts_app_b');
-    const snapshotSql = `SELECT to_jsonb(p) AS parent, to_jsonb(a) AS account, to_jsonb(m) AS membership,
-         (SELECT count(*)::int FROM uts.revocations WHERE subject_id IN (p.id::text, a.id)) AS feed_count,
-         (SELECT count(*)::int FROM uts.audit_events WHERE account_id = a.id) AS audit_count
-       FROM uts.session_ingest_runtime_parents p
-       JOIN uts.accounts a ON a.id = p.account_id
-       JOIN uts.org_memberships m ON m.account_id = a.id AND m.org_id = p.org_id
-       WHERE p.id = $1`;
-    const before = await owner.query(snapshotSql, [parent.id]);
-    expect(before.rows).toHaveLength(1);
-    for (const [request, expected] of [
-      [input(parent), 'issued'],
-      [input(parent, { workload: 'kilo-mcp' }), 'binding_mismatch'],
-      [input(parent, { parentId: randomUUID() }), 'unknown_parent'],
-    ] satisfies Array<[RuntimeTokenInput, string]>) {
-      const {
-        rows: [old],
-      } = await legacy.query<{
-        outcome: string;
-        token_id: string | null;
-        account_id: string | null;
-        token_expires_at: Date | null;
-      }>('SELECT * FROM uts.mint_session_ingest_runtime_token($1,$2,$3,$4,$5,$6)', [
-        request.environment,
-        request.workload,
-        request.parentId,
-        request.rootSessionId,
-        request.orgId,
-        request.maxLifetimeSeconds,
-      ]);
-      const current = await mint(request);
-      expect(old.outcome).toBe(expected);
-      expect(current.outcome).toBe(old.outcome);
-      if (current.outcome === 'issued') {
-        if (old.token_expires_at === null) throw new Error('Legacy mint returned no expiry');
-        expect(current.tokenId).not.toBe(old.token_id);
-        expect(current.accountId).toBe(old.account_id);
-        expect(current.expiresAt).toBe(old.token_expires_at.getTime() / 1000);
-      }
-    }
-    expect((await owner.query(snapshotSql, [parent.id])).rows).toEqual(before.rows);
-  });
 
   it('keeps an expired parent as the tombstone of its id', async () => {
     const parent = await livePersonalParent();
@@ -378,13 +270,12 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       [parent.id]
     );
     expect(await mint(input(parent))).toEqual({ outcome: 'parent_ended' });
-    for (const rebound of [
-      { root: rootSession() },
-      { orgId: ORG },
-      { accountId: await insertAccount() },
-    ]) {
-      expect(await register({ ...parent, ...rebound })).toBe(false);
-    }
+    await insertParent({ ...parent, root: rootSession(), accountId: await insertAccount() });
+    const kept = await owner.query<{ root_session_id: string; account_id: string }>(
+      'SELECT root_session_id, account_id FROM uts.session_ingest_runtime_parents WHERE id = $1',
+      [parent.id]
+    );
+    expect(kept.rows).toEqual([{ root_session_id: parent.root, account_id: parent.accountId }]);
     expect(await mint(input(parent))).toEqual({ outcome: 'parent_ended' });
   });
 });

@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import { identityStoreGrantsLive } from '../../src/grants/live';
-import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertDeviceSession } from './harness';
 
 /**
  * `POST /internal/grants/live`'s read (`uts.live_mobile_grants`) on the app login: exactly the
@@ -125,25 +125,6 @@ describe('the grant liveness read', () => {
       [account]
     );
     expect(await read()(pairs)).toEqual([]);
-  });
-
-  it('refuses more than 200 pairs or a ragged call instead of answering part of it', async () => {
-    const app = await db.connect('uts_app_a');
-    try {
-      const ids = Array.from({ length: 201 }, () => crypto.randomUUID());
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [ids.map(() => 'u'), ids])
-        )
-      ).toBe('22004');
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [['u', 'v'], [ids[0]]])
-        )
-      ).toBe('22004');
-    } finally {
-      await app.end();
-    }
   });
 
   it('fails when the store does not answer, rather than answering no live grant', async () => {

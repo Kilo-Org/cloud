@@ -110,7 +110,10 @@ export function signInResolver(
         stage: 'request',
         reason: 'failed',
         elapsedMs: elapsed(),
-        error: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network',
+        error:
+          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+            ? 'timeout'
+            : 'network',
       });
       return { outcome: 'retry' };
     }
@@ -123,9 +126,24 @@ export function signInResolver(
       });
       return { outcome: 'retry' };
     }
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      logLazyImportFailed({
+        stage: 'request',
+        reason: 'body',
+        elapsedMs: elapsed(),
+        error:
+          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+            ? 'timeout'
+            : 'network',
+      });
+      return { outcome: 'retry' };
+    }
     let body: unknown;
     try {
-      body = await response.json();
+      body = JSON.parse(text);
     } catch {
       logLazyImportFailed({
         stage: 'response',

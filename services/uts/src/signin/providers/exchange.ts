@@ -145,32 +145,37 @@ type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: strin
 /** The longest delay a sign-in page asks a browser to wait. */
 const MAX_RETRY_AFTER_SECONDS = 300;
 
+/** Seconds a `Retry-After` header names: a plain number, or an HTTP date (RFC 9110). */
+function retryAfterHeaderSeconds(header: string): number | undefined {
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const date = Date.parse(header);
+  return Number.isFinite(date) ? (date - Date.now()) / 1000 : undefined;
+}
+
 /**
- * Seconds a retryable answer asks the user to wait: its `Retry-After`, else the time until
- * GitHub's `x-ratelimit-reset`, clamped to one second and five minutes. Undefined when the answer
- * names no valid delay, so the page asks for its default of two seconds.
+ * Seconds a retryable answer asks the user to wait: its `Retry-After` (seconds or an HTTP date),
+ * else the time until GitHub's `x-ratelimit-reset`, clamped to one second and five minutes.
+ * Undefined when the answer names no valid delay, so the page asks for two seconds.
  */
 function retryAfterSeconds(response: Response): number | undefined {
   const header = response.headers.get('Retry-After');
-  const retryAfter = header === null ? Number.NaN : Number(header);
   const resetHeader = response.headers.get('x-ratelimit-reset');
   const reset = resetHeader === null ? Number.NaN : Number(resetHeader);
-  const seconds = Number.isFinite(retryAfter)
-    ? retryAfter
-    : Number.isFinite(reset)
-      ? reset - Date.now() / 1000
-      : Number.NaN;
-  if (!Number.isFinite(seconds)) return undefined;
+  const fromHeader = header === null ? undefined : retryAfterHeaderSeconds(header);
+  const fromReset = Number.isFinite(reset) ? reset - Date.now() / 1000 : undefined;
+  const seconds = fromHeader ?? fromReset;
+  if (seconds === undefined || !Number.isFinite(seconds)) return undefined;
   return Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS);
 }
 
 /**
- * One outbound call; a network failure, a timeout, a 5xx, a 429 or a 403 with no rate-limit
- * budget left is retryable, carrying the answer's own delay. The failure reason is
- * `<step>_<status>`, followed by `_<code>` when the body carries an OAuth error code. A redirect
- * (never followed), a 401 and a client-authentication error are refusals: our configuration or a
- * broken upstream, never the user's sign-in. Any other OAuth error code (even with status 200, as
- * GitHub answers a refused code) and any other 4xx are denials: the provider refused the sign-in.
+ * One outbound call; a network failure, a timeout, a 5xx, a 429 or a throttling 403 is retryable,
+ * carrying the answer's own delay. The failure reason is `<step>_<status>`, followed by `_<code>`
+ * when the body carries an OAuth error code. A redirect (never followed), a 401 and a
+ * client-authentication error are refusals: our configuration or a broken upstream, never the
+ * user's sign-in. Any other OAuth error code (even with status 200, as GitHub answers a refused
+ * code) and any other 4xx are denials: the provider refused the sign-in.
  */
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
@@ -190,11 +195,15 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
   // A redirect is never followed: the upstream breaks its contract whatever the body says.
   if (response.status >= 300 && response.status < 400) throw new ProviderError('refused', reason);
+  // A 403 is a rate limit when the budget is spent, or when GitHub's secondary throttling names a
+  // Retry-After even with budget left.
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const retryDelay = retryAfterSeconds(response);
   const rateLimited =
     response.status === 429 ||
-    (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0');
+    (response.status === 403 && (remaining === '0' || retryDelay !== undefined));
   if (response.status >= 500 || rateLimited)
-    throw new ProviderError('retryable', reason, retryAfterSeconds(response));
+    throw new ProviderError('retryable', reason, retryDelay);
   if (
     response.status === 401 ||
     code === 'invalid_client' ||

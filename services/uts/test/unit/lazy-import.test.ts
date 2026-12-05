@@ -152,6 +152,40 @@ describe('lazy import failures', () => {
     });
   });
 
+  it('logs an aborted body read as a timeout', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(
+                Object.assign(new Error('The operation was aborted due to timeout'), {
+                  name: 'TimeoutError',
+                })
+              );
+            },
+          })
+        )
+    );
+    const expiresAt = futureSeconds();
+    clockAt(1_000_000, 7_500);
+    const resolve = signInResolver(
+      sts(issued('sts-token-value', expiresAt)),
+      config,
+      createExecutionContext()
+    );
+    expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    const [line] = logged(errors);
+    expect(line).toEqual({
+      event: 'uts.signin.lazy_import_failed',
+      stage: 'request',
+      reason: 'body',
+      elapsedMs: 7_500,
+      error: 'timeout',
+    });
+  });
+
   it('logs another failed request as the network category', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     standIn(() => {

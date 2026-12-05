@@ -579,6 +579,8 @@ describe('OpenID Connect identity', () => {
     const spec = testSpec();
     const cases: [Record<string, string>, number | undefined][] = [
       [{ 'x-ratelimit-remaining': '0', 'Retry-After': '30' }, 30],
+      // Secondary throttling: budget left, but the answer still asks for a wait.
+      [{ 'x-ratelimit-remaining': '10', 'Retry-After': '45' }, 45],
       [{ 'x-ratelimit-remaining': '0', 'Retry-After': '9999' }, 300],
       [{ 'x-ratelimit-remaining': '0', 'Retry-After': 'soon' }, undefined],
     ];
@@ -602,20 +604,37 @@ describe('OpenID Connect identity', () => {
     }
   });
 
+  it('reads an HTTP-date Retry-After', async () => {
+    const spec = testSpec();
+    const inNinety = new Date((Math.floor(Date.now() / 1000) + 90) * 1000).toUTCString();
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response('', { status: 429, headers: { 'Retry-After': inNinety } }),
+    });
+    const result = await providerIdentity(spec, secret, callback);
+    if (result.status !== 'failed') throw new Error('expected a refusal');
+    expect(result.failure).toMatchObject({ kind: 'retryable', reason: 'token_429' });
+    expect(result.failure.retryAfterSeconds).toBeGreaterThanOrEqual(85);
+    expect(result.failure.retryAfterSeconds).toBeLessThanOrEqual(90);
+  });
+
   it('reads the rate-limit reset when the answer names no Retry-After', async () => {
     const spec = testSpec();
-    vi.spyOn(Date, 'now').mockReturnValue(1_000_000_000_000);
     standIn({
       [spec.endpoints.token]: () =>
         new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
           status: 403,
-          headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1000060' },
+          headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+          },
         }),
     });
-    expect(await providerIdentity(spec, secret, callback)).toEqual({
-      status: 'failed',
-      failure: { kind: 'retryable', reason: 'token_403', retryAfterSeconds: 60 },
-    });
+    const result = await providerIdentity(spec, secret, callback);
+    if (result.status !== 'failed') throw new Error('expected a refusal');
+    expect(result.failure).toMatchObject({ kind: 'retryable', reason: 'token_403' });
+    expect(result.failure.retryAfterSeconds).toBeGreaterThanOrEqual(55);
+    expect(result.failure.retryAfterSeconds).toBeLessThanOrEqual(61);
   });
 
   it("names the provider's OAuth error code, never its description", async () => {

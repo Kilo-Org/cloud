@@ -6,7 +6,8 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
+import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
@@ -133,17 +134,23 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
     ])
   ).rejects.toMatchObject({ code: '23514' });
   expect(await workingPat(hash)).toBe(false);
-  const attempt = await owner.query(
-    `SELECT outcome FROM uts.sign_in_with_method('development', 'google', $1, $2, true, NULL, 'oauth',
-      $3, NULL, NULL, NULL, NULL, NULL, $4)`,
-    [
-      fixture.verified_identities[0].provider_subject,
-      fixture.primary_email,
-      randomBytes(32),
-      `uts_${'b'.repeat(26)}`,
-    ]
-  );
-  expect(attempt.rows).toEqual([{ outcome: 'account_blocked' }]);
+  expect(
+    await signInWithMethod(
+      createUtsDb(app),
+      {
+        environment: 'development',
+        network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+        sessionTokenHash: randomBytes(32),
+      },
+      {
+        provider: 'google',
+        subject: fixture.verified_identities[0].provider_subject,
+        email: fixture.primary_email,
+        connectionId: null,
+      },
+      'oauth'
+    )
+  ).toEqual({ outcome: 'account_blocked' });
   await expect(
     importer.importAccount({ ...caller, rpId: 'localhost', request: fixture })
   ).rejects.toMatchObject({ sqlState: '40001' });

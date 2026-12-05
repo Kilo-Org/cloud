@@ -1,6 +1,10 @@
 import { parseGitHubCapabilityRequest, decodePathnameIteratively } from './github-legacy-policy.js';
 import { redeemLegacyGitHubCapability } from './github-legacy-authorization.js';
-import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
+import {
+  createGitHubEgressRoutes,
+  resolveGitHubCapabilityEgressRoute,
+  type GitHubEgressRoutes,
+} from './github-egress.js';
 import {
   GitHubIdentityPreconditionSchema,
   GitHubIdentityConflictError,
@@ -29,6 +33,7 @@ import {
   type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
 } from '@kilocode/worker-utils/github-authorization';
+import type { GitHubEgressResolution } from '@kilocode/worker-utils/github-egress-route';
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   GIT_TOKEN_REQUEST_MAX_BYTES,
@@ -267,6 +272,12 @@ export type RedeemGitHubSessionCapabilitySuccess = {
   installationId: string;
   source: 'user' | 'installation';
   appType: GitHubAppType;
+  /**
+   * Where the caller must send the request: direct, or the shared egress with the enrolled
+   * organization. Computed from the verified capability claims; a capability without an
+   * organization is always direct.
+   */
+  egress: GitHubEgressResolution;
 };
 export type RedeemGitHubSessionCapabilityFailureReason =
   | GitHubSessionCapabilityFailureReason
@@ -1189,6 +1200,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               : this.githubUserAuthorizationService.selectUserAuthorization(params),
           matchesIdentity: (identity, auth) => this.matchesSessionIdentity(identity, auth),
           formatAuthorization: (url, token) => this.formatUpstreamAuthorization(url, token),
+          egressFor: source =>
+            resolveGitHubCapabilityEgressRoute(
+              { source, organizationId: claims.orgId },
+              this.env.GITHUB_EGRESS_ORG_IDS
+            ),
         });
       }
 
@@ -1273,6 +1289,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         installationId: auth.installationId,
         source: auth.source,
         appType: auth.appType,
+        egress: resolveGitHubCapabilityEgressRoute(
+          { source: auth.source, organizationId: claims.orgId },
+          this.env.GITHUB_EGRESS_ORG_IDS
+        ),
       };
     });
   }

@@ -5,6 +5,7 @@ import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-b
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
 import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
+import type * as GitHubEgressModule from './github-egress.js';
 
 const serviceMocks = vi.hoisted(() => ({
   findInstallationId: vi.fn(),
@@ -34,7 +35,8 @@ const egressMocks = vi.hoisted(() => ({
   forInstallation: vi.fn(),
 }));
 
-vi.mock('./github-egress.js', () => ({
+vi.mock('./github-egress.js', async importOriginal => ({
+  ...(await importOriginal<typeof GitHubEgressModule>()),
   createGitHubEgressRoutes: () => ({ forInstallation: egressMocks.forInstallation }),
 }));
 
@@ -2439,6 +2441,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         installationId: '123',
         source: 'installation',
         appType: 'standard',
+        egress: { route: 'direct', organizationId: null },
       });
       expect(redemption).not.toHaveProperty('githubToken');
       expect(redemption).not.toHaveProperty('token');
@@ -2538,6 +2541,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         installationId: '123',
         source: 'user',
         appType: 'standard',
+        egress: { route: 'direct', organizationId: null },
       });
       expect(redemption).not.toHaveProperty('githubToken');
       expect(redemption).not.toHaveProperty('token');
@@ -2570,6 +2574,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       installationId: '123',
       source: 'user',
       appType: 'standard',
+      egress: { route: 'direct', organizationId: null },
     });
     expect(serviceMocks.selectUserAuthorization).toHaveBeenCalledOnce();
   });
@@ -2698,6 +2703,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       installationId: '123',
       source: 'user',
       appType: 'standard',
+      egress: { route: 'direct', organizationId: null },
     });
     expect(serviceMocks.selectUserAuthorization).toHaveBeenCalledOnce();
     expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
@@ -2730,6 +2736,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       installationId: '123',
       source: 'installation',
       appType: 'standard',
+      egress: { route: 'direct', organizationId: null },
     });
     expect(serviceMocks.getTokenForRepo).toHaveBeenCalledOnce();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
@@ -2834,9 +2841,121 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       installationId: '123',
       source: 'installation',
       appType: 'standard',
+      egress: { route: 'direct', organizationId: null },
     });
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(serviceMocks.getTokenForRepo).toHaveBeenCalledOnce();
+  });
+
+  describe('capability egress route', () => {
+    const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+    const OTHER_ORGANIZATION = '22222222-2222-4222-8222-222222222222';
+
+    async function issue(
+      service: ReturnType<typeof createService>,
+      options: {
+        orgId?: string;
+        allowUserAuthorization?: boolean;
+        taskScope?: typeof taskScope;
+      } = {}
+    ) {
+      const issued = await service.issueGitHubSessionCapability({
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        outboundContainerId,
+        ...(options.orgId === undefined ? {} : { orgId: options.orgId }),
+        ...(options.allowUserAuthorization === undefined
+          ? {}
+          : { allowUserAuthorization: options.allowUserAuthorization }),
+        ...(options.taskScope === undefined ? {} : { taskScope: options.taskScope }),
+      });
+      if (!issued.success) throw new Error('Expected successful issuance');
+      return issued;
+    }
+
+    async function redeem(service: ReturnType<typeof createService>, capability: string) {
+      return service.redeemGitHubSessionCapability({
+        capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/repo',
+      });
+    }
+
+    it('carries the shared route with the enrolled organization', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
+
+      await expect(redeem(service, issued.capability)).resolves.toMatchObject({
+        success: true,
+        source: 'installation',
+        egress: { route: 'shared', organizationId: ORGANIZATION },
+      });
+    });
+
+    it('keeps an unenrolled organization direct', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: OTHER_ORGANIZATION });
+      const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
+
+      await expect(redeem(service, issued.capability)).resolves.toMatchObject({
+        success: true,
+        egress: { route: 'direct', organizationId: null },
+      });
+    });
+
+    it('never selects the shared route for a capability without an organization', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      const issued = await issue(service, { taskScope });
+
+      await expect(redeem(service, issued.capability)).resolves.toMatchObject({
+        success: true,
+        egress: { route: 'direct', organizationId: null },
+      });
+    });
+
+    it('keeps a user-source capability direct even with an enrolled organization', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      const issued = await issue(service, {
+        orgId: ORGANIZATION,
+        allowUserAuthorization: true,
+        taskScope,
+      });
+      expect(issued.source).toBe('user');
+
+      await expect(redeem(service, issued.capability)).resolves.toMatchObject({
+        success: true,
+        source: 'user',
+        egress: { route: 'direct', organizationId: null },
+      });
+    });
+
+    it('carries the shared route through a legacy bound capability', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      const issued = await issue(service, { orgId: ORGANIZATION });
+
+      await expect(
+        service.redeemGitHubSessionCapability({
+          capability: issued.capability,
+          outboundContainerId,
+          requestMethod: 'GET',
+          requestUrl: 'https://github.com/acme/repo.git/info/refs?service=git-upload-pack',
+        })
+      ).resolves.toMatchObject({
+        success: true,
+        source: 'installation',
+        egress: { route: 'shared', organizationId: ORGANIZATION },
+      });
+    });
+
+    it('keeps every capability direct without an enrollment', async () => {
+      const service = createService();
+      const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
+
+      await expect(redeem(service, issued.capability)).resolves.toMatchObject({
+        success: true,
+        egress: { route: 'direct', organizationId: null },
+      });
+    });
   });
 
   it.each([

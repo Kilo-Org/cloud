@@ -11,7 +11,9 @@ import {
 } from '@kilocode/service-token-client';
 import {
   resolveGitHubEgressInstallationRoute,
+  resolveGitHubEgressRouteForOrganization,
   type GitHubEgressInstallationDb,
+  type GitHubEgressResolution,
 } from '@kilocode/worker-utils/github-egress-route';
 
 /** The caller slug the egress path prefix and the STS scope use. */
@@ -73,6 +75,33 @@ export type GitHubEgressRoutesOptions = {
 
 function isBlank(value: string | undefined): boolean {
   return value === undefined || value.trim() === '';
+}
+
+/** The verified provenance of a capability redeem: its source and, when present, its organization. */
+export type GitHubCapabilityEgressProvenance = {
+  source: 'user' | 'installation';
+  organizationId: string | undefined;
+};
+
+/**
+ * The egress route a capability redeem carries to its caller. Only an installation-source
+ * capability with a verified organization can select the shared egress; a user token stays direct
+ * because GitHub App IP inheritance does not cover user-to-server tokens. A capability without an
+ * organization never selects the shared route.
+ */
+export function resolveGitHubCapabilityEgressRoute(
+  provenance: GitHubCapabilityEgressProvenance,
+  organizationIds: string | null | undefined
+): GitHubEgressResolution {
+  if (provenance.source !== 'installation' || provenance.organizationId === undefined) {
+    return { route: 'direct', organizationId: null };
+  }
+  return resolveGitHubEgressRouteForOrganization({
+    organizationId: provenance.organizationId,
+    organizationIds,
+  }) === 'shared'
+    ? { route: 'shared', organizationId: provenance.organizationId }
+    : { route: 'direct', organizationId: null };
 }
 
 /**

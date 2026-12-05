@@ -6,7 +6,7 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { ScreenHeader } from '@/components/screen-header';
 import { UsageContent } from '@/components/usage/usage-content';
-import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -36,7 +36,7 @@ export function OrganizationUsageScreen({
     orgs,
     isOrgListLoading: isLoading,
   });
-  const orgWide = isMoneyRole(role);
+  const orgWide = role === 'owner' || role === 'billing_manager';
   const scope = useMemo<UsageScope | null>(
     () => (organizationId == null ? null : { kind: 'organization', organizationId, orgWide }),
     [organizationId, orgWide]

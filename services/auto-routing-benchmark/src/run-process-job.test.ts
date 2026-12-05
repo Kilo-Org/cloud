@@ -868,7 +868,9 @@ describe('processJob — scheduler-owned execution', () => {
           : [{ ...frozen, audience: KILO_GATEWAY_AUDIENCE }]
       );
       expect(legacyGet).not.toHaveBeenCalled();
-      expect(mintTokens).toHaveBeenCalledTimes(frozenApproved ? 2 : 1);
+      // The STS service token is held after its first mint, so both launch mints share one
+      // broker call.
+      expect(mintTokens).toHaveBeenCalledTimes(1);
       if (frozenApproved) {
         expect(warmUpCliContainer).toHaveBeenCalledWith(
           queueEnv,
@@ -2330,6 +2332,30 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
       reason: 'catalog_load',
       errorCategory: 'catalog_cli_http_404',
+    });
+  });
+
+  it('classifies a CLI catalog 503 as a catalog wait rather than a provider throttle', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail:
+        `Model not found: kilo/${model}. Failed to load the Kilo model catalog (HTTP 503). ` +
+        'Check your connection and credentials.',
+    });
+
+    await processJob(env, deciderMessage());
+
+    // A 5xx diagnostic matches both the catalog and the transient-provider matcher; the
+    // catalog failure owns the wait and keeps its safe detail code.
+    expect(deferCatalogChunk).toHaveBeenCalled();
+    expect(deferThrottledChunk).not.toHaveBeenCalled();
+    expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
+      reason: 'catalog_load',
+      errorCategory: 'catalog_cli_http_503',
     });
   });
 

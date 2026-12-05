@@ -34,6 +34,24 @@ const CATALOG_READ_PATHS = new Set(['/api/openrouter/models', '/api/gateway/v1/m
 const CATALOG_READ_QUERY = new Set(['output_modalities']);
 // One path segment in the organization catalog route: no slash, encoding or traversal.
 const SAFE_ORGANIZATION_ID = /^[A-Za-z0-9._-]+$/;
+const ORGANIZATION_CATALOG_ROUTE = /^\/api\/gateway\/v1\/organizations\/[^/]+\/models$/;
+// Refusal logs never echo the request target: an absolute-form target can carry userinfo or
+// credential-bearing path segments. Only a standard method and this fixed reason vocabulary
+// leave the proxy.
+const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
+
+function refusalReason({ hasFragment, method, rawPathname, allowedCatalogQuery }) {
+  if (hasFragment) return 'fragment';
+  const catalogPath =
+    CATALOG_READ_PATHS.has(rawPathname) || ORGANIZATION_CATALOG_ROUTE.test(rawPathname);
+  if (catalogPath && !allowedCatalogQuery) return 'query';
+  if (catalogPath && method !== 'GET') return 'method';
+  if (ORGANIZATION_CATALOG_ROUTE.test(rawPathname)) return 'org_catalog_unconfigured';
+  if (INFERENCE_GATEWAY_API.has(rawPathname) && method !== 'POST') return 'method';
+  if (method !== 'GET' && method !== 'POST') return 'method';
+  return 'route_not_allowed';
+}
+
 // A case capability is valid for 15 minutes from the signed `startedAt`; the worker is the
 // authority, this only keeps a stale local grant from being used at all.
 const CASE_CAPABILITY_WINDOW_MS = 15 * 60_000;
@@ -189,13 +207,17 @@ async function proxyRequest(req, res, proxy) {
     allowedCatalogQuery;
   if (api === undefined && !gatewayCatalogRead && !organizationCatalogRead) {
     // Unknown route or method: refuse locally. An alternate spelling of an inference path,
-    // a setup call or a redirect target can never borrow a credential here. Only the method
-    // and the raw path are logged; the query string, headers and tokens never are.
+    // a setup call or a redirect target can never borrow a credential here.
     console.warn(
       JSON.stringify({
         event: 'benchmark_case_proxy_route_refused',
-        method: req.method,
-        pathname: rawPathname,
+        method: LOGGED_METHODS.has(req.method) ? req.method : 'other',
+        reason: refusalReason({
+          hasFragment,
+          method: req.method,
+          rawPathname,
+          allowedCatalogQuery,
+        }),
       })
     );
     sendJson(res, 404, { error: 'benchmark proxy route not allowed' });
@@ -255,11 +277,11 @@ async function proxyRequest(req, res, proxy) {
   }
   if ((gatewayCatalogRead || organizationCatalogRead) && !response.ok) {
     // A failed catalog read is what a setup call reports as an unloadable catalog; keep the
-    // route and status only, never the response headers or body.
+    // route class and status only, never the request target, headers or body.
     console.warn(
       JSON.stringify({
         event: 'benchmark_case_proxy_catalog_error',
-        pathname: rawPathname,
+        route: organizationCatalogRead ? 'organization_catalog' : 'gateway_catalog',
         status: response.status,
       })
     );

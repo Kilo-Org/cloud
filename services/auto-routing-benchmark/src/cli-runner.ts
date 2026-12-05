@@ -195,9 +195,7 @@ export function isCatalogLoadFailureResult(
 ): boolean {
   if (result.text.length > 0 || (result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
-  return (
-    CATALOG_LOAD_DIAGNOSTIC.test(diagnostic) || EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic)
-  );
+  return CATALOG_LOAD_DIAGNOSTIC.test(diagnostic) || EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic);
 }
 
 /**

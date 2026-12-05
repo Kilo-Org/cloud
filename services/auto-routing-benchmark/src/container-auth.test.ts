@@ -1620,10 +1620,7 @@ it('forwards the exact organization catalog read with the organization credentia
   const fetch = vi.fn(async () => new Response('{"data":[]}', { status: 200 }));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
-  const running = request('/run', {
-    ...runBody,
-    inferenceProxy: caseOrganizationCatalogProxy,
-  });
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
   await flushServer();
 
   const catalog = proxyRequest('GET', `${organizationCatalogPath}?output_modalities=text`);
@@ -1652,10 +1649,7 @@ it('keeps the gateway catalog read on the gateway credential with an organizatio
   const fetch = vi.fn(async () => new Response('{"data":[]}', { status: 200 }));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
-  const running = request('/run', {
-    ...runBody,
-    inferenceProxy: caseOrganizationCatalogProxy,
-  });
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
   await flushServer();
 
   const catalog = proxyRequest('GET', '/api/gateway/v1/models');
@@ -1674,10 +1668,7 @@ it('refuses every organization catalog spelling it did not authorize', async () 
   const fetch = vi.fn(async () => new Response('{}'));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
-  const running = request('/run', {
-    ...runBody,
-    inferenceProxy: caseOrganizationCatalogProxy,
-  });
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
   await flushServer();
 
   for (const [method, path] of [
@@ -1693,27 +1684,33 @@ it('refuses every organization catalog spelling it did not authorize', async () 
   }
   expect(fetch).not.toHaveBeenCalled();
   const refusals = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
-  expect(refusals).toContainEqual({
-    event: 'benchmark_case_proxy_route_refused',
-    method: 'GET',
-    pathname: organizationCatalogPath,
-  });
-  // The warning names only the method and path: no query string and no credential.
-  expect(JSON.stringify(refusals)).not.toContain('foo=bar');
-  expect(JSON.stringify(refusals)).not.toContain('organization-token');
+  for (const entry of refusals) {
+    expect(Object.keys(entry).sort()).toEqual(['event', 'method', 'reason']);
+  }
+  // Each refusal is classified by a fixed reason, never by echoing the request target.
+  expect(refusals.map(entry => entry.reason)).toEqual([
+    'org_catalog_unconfigured',
+    'route_not_allowed',
+    'fragment',
+    'query',
+    'route_not_allowed',
+    'method',
+  ]);
+  const logged = JSON.stringify(refusals);
+  expect(logged).not.toContain('other-org');
+  expect(logged).not.toContain('foo=bar');
+  expect(logged).not.toContain('organization-token');
+  expect(logged).not.toContain(organizationCatalogPath);
   mocks.children[0].emit('close', 0);
   await running.done;
 });
 
-it('logs a failed catalog read with its route and status only', async () => {
+it('logs a failed catalog read with its route class and status only', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const fetch = vi.fn(async () => new Response('{"error":"upstream"}', { status: 503 }));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
-  const running = request('/run', {
-    ...runBody,
-    inferenceProxy: caseOrganizationCatalogProxy,
-  });
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
   await flushServer();
 
   expect(await proxyRequest('GET', organizationCatalogPath)).toEqual({
@@ -1722,10 +1719,44 @@ it('logs a failed catalog read with its route and status only', async () => {
   });
   expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
     event: 'benchmark_case_proxy_catalog_error',
-    pathname: organizationCatalogPath,
+    route: 'organization_catalog',
     status: 503,
   });
-  expect(JSON.stringify(warn.mock.calls)).not.toContain('organization-token');
+  const logged = JSON.stringify(warn.mock.calls);
+  expect(logged).not.toContain('organization-token');
+  expect(logged).not.toContain(organizationCatalogPath);
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('never logs an untrusted request target in a refusal', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.fn(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const userinfo = 'http://user:secret-value@attacker.test/api/gateway/v1/models';
+  expect((await proxyRequest('GET', userinfo)).status).toBe(404);
+  expect((await proxyRequest('BREW', '/api/gateway/v1/models')).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
+
+  const refusals = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+  expect(refusals).toContainEqual({
+    event: 'benchmark_case_proxy_route_refused',
+    method: 'GET',
+    reason: 'route_not_allowed',
+  });
+  expect(refusals).toContainEqual({
+    event: 'benchmark_case_proxy_route_refused',
+    method: 'other',
+    reason: 'method',
+  });
+  const logged = JSON.stringify(refusals);
+  expect(logged).not.toContain('secret-value');
+  expect(logged).not.toContain('attacker.test');
+  expect(logged).not.toContain(userinfo);
   mocks.children[0].emit('close', 0);
   await running.done;
 });

@@ -4146,18 +4146,25 @@ async function processDeciderJob(
           if (pending && (await getPaidCaseStartedAt(env.BENCH_DB, unbilled)) === null) {
             await deletePendingDeciderOutput(env.BENCH_DB, pendingKey);
           }
+          // A catalog load failure can also carry a 429 or 5xx diagnostic, which the
+          // throttle matcher would otherwise claim first. The catalog failure keeps its own
+          // category and safe detail code so the scheduler wait names it exactly.
+          if (catalogFailure) {
+            throw new BenchmarkCatalogLoadError(
+              catalogDetail === null
+                ? 'Benchmark model catalog could not be loaded.'
+                : `Benchmark model catalog could not be loaded (cli:${catalogDetail}).`,
+              'catalog_load'
+            );
+          }
           if (throttled) {
             throw new BenchmarkThrottleError(
               'Provider throttled or failed an unbilled benchmark request'
             );
           }
           throw new BenchmarkCatalogLoadError(
-            unsupported
-              ? 'Gateway rejected the exact model for an unbilled call.'
-              : catalogDetail === null
-                ? 'Benchmark model catalog could not be loaded.'
-                : `Benchmark model catalog could not be loaded (cli:${catalogDetail}).`,
-            unsupported ? 'model_resolution' : 'catalog_load'
+            'Gateway rejected the exact model for an unbilled call.',
+            'model_resolution'
           );
         }
         if (!pending) {

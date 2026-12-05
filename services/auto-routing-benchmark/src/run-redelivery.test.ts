@@ -339,6 +339,14 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     await processJob(env, delivery);
   }
 
+  /**
+   * A CLI case mints one short-lived token per audience before its paid start; replays and
+   * output recoveries reuse them, so the total stays at two.
+   */
+  function expectInitialLaunchMints() {
+    expect(fetch).toHaveBeenCalledTimes(2);
+  }
+
   function expectQuarantined(delaySeconds: number) {
     expect(laneFailures()).toEqual([]);
     expect(storedChunk(claim.id)).toEqual({
@@ -389,7 +397,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     expect(laneFailures()).toEqual([]);
     expect(storedChunk(claim.id)).toEqual({ status: 'completed', token: claim.token, slot: null });
     expect(runRequests).toHaveLength(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expectInitialLaunchMints();
     expect(sent).toEqual([
       { body: expect.objectContaining({ runId: RUN_ID, claimId: expect.any(String) }) },
     ]);
@@ -428,7 +436,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     ]);
     expect(storedChunk(claim.id)).toEqual({ status: 'failed', token: claim.token, slot: null });
     expect(runRequests).toHaveLength(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expectInitialLaunchMints();
   });
 
   it.each(['completed', 'failed'])(
@@ -456,7 +464,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       ).toEqual({ status, completed_at: completedAt });
       expect(laneFailures()).toEqual([]);
       expect(runRequests).toHaveLength(1);
-      expect(fetch).toHaveBeenCalledTimes(1);
+      expectInitialLaunchMints();
     }
   );
 
@@ -501,7 +509,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     ]);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM pending_decider_outputs').get()?.n).toBe(0);
     expect(runRequests).toHaveLength(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expectInitialLaunchMints();
   });
 
   it('rejects the first attempt callback after an empty-output retry advances the execution generation', async () => {
@@ -548,7 +556,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     expect(laneFailures()).toEqual([]);
     expect(storedChunk(claim.id)).toEqual({ status: 'completed', token: claim.token, slot: null });
     expect(runRequests).toHaveLength(2);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expectInitialLaunchMints();
   });
 
   it('fails the lane only once the output deadline passes with nothing posted', async () => {
@@ -596,7 +604,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM pending_decider_outputs').get()?.n).toBe(0);
     expect(sent).toEqual([]);
     expect(runRequests).toHaveLength(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expectInitialLaunchMints();
   });
 
   it.each([

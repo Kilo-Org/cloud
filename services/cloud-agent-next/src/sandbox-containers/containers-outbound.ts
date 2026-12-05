@@ -8,6 +8,10 @@ import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.j
 import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
 import { resolveOutboundCredential } from '../sandbox-control/resolve-outbound-credential.js';
 import type { CloudAgentNextSecretsEnv } from '../secrets.js';
+import {
+  isWebSocketUpgrade,
+  logContainerEgressWebSocketAttempt,
+} from './containers-outbound-diagnostics.js';
 
 type SentryEnv = Parameters<typeof getSentryConfig>[0];
 
@@ -39,6 +43,28 @@ export class ContainersOutbound extends WorkerEntrypoint<
   ContainersOutboundProps
 > {
   async fetch(request: Request): Promise<Response> {
+    if (!isWebSocketUpgrade(request)) return this.handleRequest(request);
+    const startedAt = Date.now();
+    let status = 0;
+    let threw = false;
+    try {
+      const response = await this.handleRequest(request);
+      status = response.status;
+      return response;
+    } catch (error) {
+      threw = true;
+      throw error;
+    } finally {
+      logContainerEgressWebSocketAttempt({
+        request,
+        status,
+        durationMs: Date.now() - startedAt,
+        threw,
+      });
+    }
+  }
+
+  private async handleRequest(request: Request): Promise<Response> {
     const { containerId, egressAllowlist, egressAudit, allocationRef } = this.ctx.props;
     if (
       (egressAudit !== undefined && typeof egressAudit !== 'boolean') ||

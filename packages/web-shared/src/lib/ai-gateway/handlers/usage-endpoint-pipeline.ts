@@ -4,6 +4,7 @@ import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -202,7 +203,7 @@ export async function handleUsageEndpointRequest<Body>(
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
 

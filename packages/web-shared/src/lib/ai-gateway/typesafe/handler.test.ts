@@ -10,6 +10,10 @@ import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-t
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  utsEnvironmentTransport,
+  utsEnvironmentTransportFor,
+} from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -100,6 +104,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/uts-environment-transport'
+  ),
+  utsEnvironmentTransport: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
@@ -716,6 +726,34 @@ describe('handleSystemOneRequest', () => {
     expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
     expect(mockedFetch).not.toHaveBeenCalled();
     expect(deferredUsageCallbacks()).toHaveLength(0);
+  });
+
+  it('keeps its 401 free of the OAuth discovery that inference routes advertise', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      // Discovery is live for this process: a route that advertised it would get a challenge.
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValue(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const authFailedResponse = NextResponse.json(
+        { success: false as const, error: 'Unauthorized' },
+        { status: 401 }
+      );
+      jest.mocked(getUserFromAuth).mockResolvedValue({ user: null, authFailedResponse });
+
+      const response = await handleSystemOneRequest(makeRequest());
+
+      // System One is legacy-only: `getUserFromAuth` never admits a UTS token, so pointing a
+      // client at UTS here would only hand it a token this route refuses.
+      expect(response).toBe(authFailedResponse);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
   });
 
   it('answers a rejected credential with INVALID_TOKEN', async () => {

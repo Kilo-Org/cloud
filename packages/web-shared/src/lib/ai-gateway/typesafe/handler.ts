@@ -157,6 +157,9 @@ export async function handleSystemOneRequest(request: NextRequest) {
     await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
     { allowAnonymous: false, passThroughAuthFailure: true }
   );
+  // System One is legacy-only: it authenticates with `getUserFromAuth` and never verifies a UTS
+  // token, so its 401 must not advertise UTS discovery: a token a client obtained from that
+  // challenge would be refused here.
   if (caller.kind === 'rejected') return caller.response;
   const { user, organizationId } = caller;
 

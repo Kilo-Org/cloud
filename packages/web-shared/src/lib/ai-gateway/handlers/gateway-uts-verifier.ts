@@ -2,13 +2,9 @@ import 'server-only';
 import { waitUntil } from '@vercel/functions';
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
-import {
-  KILO_GATEWAY_AUDIENCE,
-  UTS_FEED_HTTPS_WORKLOADS,
-  resourceOriginOf,
-} from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 import { utsPatLookupPort } from '@kilocode/web-shared/lib/user/uts-pat-verification';
@@ -21,13 +17,9 @@ import { verifyRuntimeProxyAttestation } from '@kilocode/worker-utils/runtime-pr
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 function configureVerifier(): Verifier<true> | null {
-  const config = utsEnvironmentTransport();
-  if (config.status === 'unconfigured') return null;
-  const transport = config.transport;
-  const resource = resourceOriginOf(transport.environment, KILO_GATEWAY_AUDIENCE);
-  if (!resource || !UTS_FEED_HTTPS_WORKLOADS[transport.environment].includes('ai-gateway')) {
-    return null;
-  }
+  const deployment = gatewayUtsDeployment();
+  if (deployment === null) return null;
+  const { resource, transport } = deployment;
   const { environment, issuer } = transport;
   const pat =
     process.env.UTS_PAT_ACCEPT === 'on' && environment !== 'development'

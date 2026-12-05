@@ -19,7 +19,7 @@
 	}
 }
 
-github-relay.kiloapps.io {
+github-app-relay.kiloapps.io {
 	tls {
 		issuer acme {
 			disable_http_challenge

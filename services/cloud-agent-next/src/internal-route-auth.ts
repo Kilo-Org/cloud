@@ -1,4 +1,5 @@
 import {
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -96,6 +97,13 @@ export const INTERNAL_ROUTES = {
     family: 'byoc',
     label: 'byoc_snapshot_build_cleanup',
   },
+  /** `POST /internal/byoc/aws/setup` */
+  byocAwsSetup: {
+    scope: STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
+    workloads: ['web'],
+    family: 'byoc',
+    label: 'byoc_aws_setup',
+  },
   /** `POST /internal/streams/close` */
   streamsClose: {
     scope: STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
@@ -165,10 +173,18 @@ async function stsCheck(
   return null;
 }
 
-function internalRoutesAcceptance(env: Env) {
-  return credentialAcceptance(
-    env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT
-  );
+/**
+ * Cloud Agent routes whose Web sender still sends the legacy shared secret. Production admits both
+ * credentials for them until the sender switches to STS; every other route takes STS only. Remove
+ * a route here in the same change that switches its Web sender.
+ */
+const LEGACY_SENDER_ROUTES: Partial<Record<InternalRoute, true>> = { byocAwsSetup: true };
+
+function internalRoutesAcceptance(env: Env, route: InternalRoute) {
+  if (env.ENVIRONMENT !== 'production') {
+    return credentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT);
+  }
+  return credentialAcceptance(LEGACY_SENDER_ROUTES[route] ? 'legacy-and-sts' : 'sts-only');
 }
 
 /**
@@ -179,7 +195,7 @@ export async function requireInternalApi(
   c: Context<HonoContext>,
   route: InternalRoute
 ): Promise<Response | null> {
-  const acceptance = internalRoutesAcceptance(c.env);
+  const acceptance = internalRoutesAcceptance(c.env, route);
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
@@ -205,8 +221,8 @@ export async function requireInternalApi(
  */
 export function internalResourceMetadata(env: Env): Response | null {
   const scopes = new Set<string>();
-  if (internalRoutesAcceptance(env)?.sts) {
-    for (const route of Object.values(INTERNAL_ROUTES)) scopes.add(route.scope);
+  for (const route of Object.keys(INTERNAL_ROUTES) as InternalRoute[]) {
+    if (internalRoutesAcceptance(env, route)?.sts) scopes.add(INTERNAL_ROUTES[route].scope);
   }
   if (credentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts) {
     for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);

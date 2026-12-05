@@ -1,6 +1,15 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { GithubAppTokenResultSchema, type GithubAppTokenResult } from '@kilocode/sts-contracts';
-import { decodeJwt, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
+import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+  GithubAppTokenResultSchema,
+  STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_INTERNAL_WORKLOAD,
+  githubAppTokenResultHttpStatus,
+  type GithubAppTokenResult,
+} from '@kilocode/sts-contracts';
+import { createLocalJWKSet, decodeJwt, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import {
@@ -9,8 +18,9 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   MINTING_FOLDER,
 } from '../../src/constants';
-import type { GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
-import { getDenialStub, getGithubAppTokenStub } from '../../src/dos/stubs';
+import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
+import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
+import { RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import { githubAppTokenGrant } from '../../src/policy/schema';
@@ -131,16 +141,22 @@ const JOB_CLAIMS = {
 
 type Recorded = {
   method: string;
+  origin: string;
   path: string;
   authorization: string | null;
+  relayAuthorization: string | null;
   userAgent: string | null;
   body: unknown;
 };
 
 type Faults = {
   installationStatus: number;
+  installationMessage: string | null;
+  installationHeaders: Record<string, string>;
   installationBody: unknown;
   createStatus: number;
+  createMessage: string | null;
+  createHeaders: Record<string, string>;
   /** Edits the answer a created token carries; `null` leaves it as the request made it. */
   editAnswer: ((answer: Record<string, unknown>) => void) | null;
   /** Moves the expiry GitHub returns from the one-hour default. */
@@ -149,6 +165,8 @@ type Faults = {
   dropPermission: string | null;
   omitKey: boolean;
   deleteStatus: number;
+  omitRelayUpstreamHeader: boolean;
+  rawInstallationBody: unknown;
 };
 
 type FakeGithub = {
@@ -172,13 +190,19 @@ function installFakes(
   let serial = 0;
   const faults: Faults = {
     installationStatus: 200,
+    installationMessage: null,
+    installationHeaders: {},
     installationBody: null,
     createStatus: 200,
+    createMessage: null,
+    createHeaders: {},
     editAnswer: null,
     expirySkewMs: 0,
     dropPermission: null,
     omitKey: false,
     deleteStatus: 204,
+    omitRelayUpstreamHeader: false,
+    rawInstallationBody: null,
   };
   const issuer = providerFetch([github]).fetch;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -211,22 +235,58 @@ function installFakes(
       }
       return new Response('not found', { status: 404 });
     }
-    if (url.origin !== 'https://api.github.com') return await issuer(input, init);
+    const isGithubDirect = url.origin === 'https://api.github.com';
+    const isGithubRelay =
+      url.origin === 'https://github-app-relay.sts-test.invalid' &&
+      url.pathname.startsWith('/sts-github-app/');
+    if (!isGithubDirect && !isGithubRelay) return await issuer(input, init);
     const method = init?.method ?? 'GET';
     const raw = init?.body;
     const body: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
     const headers = new Headers(init?.headers);
     const authorization = headers.get('authorization');
+    const relayAuthorization = headers.get(RELAY_AUTHORIZATION_HEADER);
     const userAgent = headers.get('user-agent');
-    const path = url.pathname;
-    calls.push({ method, path, authorization, userAgent, body });
+    const path = isGithubRelay ? url.pathname.slice('/sts-github-app'.length) : url.pathname;
+    calls.push({
+      method,
+      origin: url.origin,
+      path,
+      authorization,
+      relayAuthorization,
+      userAgent,
+      body,
+    });
+
+    const relayUpstreamHeaders: Record<string, string> =
+      isGithubRelay && !faults.omitRelayUpstreamHeader
+        ? { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE }
+        : {};
 
     if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
       if (faults.installationStatus !== 200) {
-        return new Response('refused', { status: faults.installationStatus });
+        const responseHeaders = {
+          ...relayUpstreamHeaders,
+          ...faults.installationHeaders,
+        };
+        if (faults.rawInstallationBody !== null) {
+          return Response.json(faults.rawInstallationBody, {
+            status: faults.installationStatus,
+            headers: responseHeaders,
+          });
+        }
+        return faults.installationMessage !== null
+          ? Response.json(
+              { message: faults.installationMessage },
+              { status: faults.installationStatus, headers: responseHeaders }
+            )
+          : new Response('refused', {
+              status: faults.installationStatus,
+              headers: responseHeaders,
+            });
       }
       if (authorization === null || publicKey === null) {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
         await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
@@ -234,25 +294,36 @@ function installFakes(
           algorithms: ['RS256'],
         });
       } catch {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       return Response.json(
         faults.installationBody ?? {
           id: INSTALLATION_ID,
           app_slug: 'kilo-maintainer',
           account: { login: 'Kilo-Org' },
-        }
+        },
+        { headers: relayUpstreamHeaders }
       );
     }
     if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
       if (faults.createStatus !== 200) {
-        return new Response('refused', {
-          status: faults.createStatus,
-          ...(faults.createStatus === 429 ? { headers: { 'retry-after': '90' } } : {}),
-        });
+        const responseHeaders = {
+          ...relayUpstreamHeaders,
+          ...(faults.createStatus === 429 ? { 'retry-after': '90' } : {}),
+          ...faults.createHeaders,
+        };
+        return faults.createMessage !== null
+          ? Response.json(
+              { message: faults.createMessage },
+              { status: faults.createStatus, headers: responseHeaders }
+            )
+          : new Response('refused', {
+              status: faults.createStatus,
+              headers: responseHeaders,
+            });
       }
       if (authorization === null || publicKey === null) {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
         await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
@@ -260,7 +331,7 @@ function installFakes(
           algorithms: ['RS256'],
         });
       } catch {
-        return new Response('unauthorized', { status: 401 });
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       const request = body as {
         repositories: string[];
@@ -268,7 +339,10 @@ function installFakes(
       };
       // As GitHub: the body names bare repository names; an owner prefix is not accessible.
       if (request.repositories.some(name => name.includes('/'))) {
-        return new Response('not accessible to the installation', { status: 422 });
+        return new Response('not accessible to the installation', {
+          status: 422,
+          headers: relayUpstreamHeaders,
+        });
       }
       serial += 1;
       const permissions: Record<string, string> = { ...request.permissions };
@@ -287,10 +361,10 @@ function installFakes(
         repository_selection: 'selected',
       };
       faults.editAnswer?.(answer);
-      return Response.json(answer);
+      return Response.json(answer, { headers: relayUpstreamHeaders });
     }
     if (path === '/installation/token' && method === 'DELETE') {
-      return new Response(null, { status: faults.deleteStatus });
+      return new Response(null, { status: faults.deleteStatus, headers: relayUpstreamHeaders });
     }
     return new Response('not found', { status: 404 });
   };
@@ -580,6 +654,206 @@ describe('mint', () => {
     expect(status).toBe(503);
     expect(result).toMatchObject({ status: 'unavailable' });
     expect(response.headers.get('retry-after')).toBe(String(GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS));
+  });
+
+  it('classifies a 403 IP allow list on installation lookup, logs status and cause, and audits mint_failed', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 403;
+    installed.faults.installationMessage =
+      'Although you appear to have the correct authorization credentials, the Kilo-Org organization has an IP allow list enabled.';
+    const error = vi.spyOn(console, 'error');
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"ip_allow_list"');
+    expect(logs).not.toContain('Although you appear');
+    const [row] = await objectEvents();
+    expect(row).toMatchObject({
+      type: 'ai.kilo.sts.github_app_token.mint_failed',
+      data: {
+        outcome: 'failure',
+        attributes: { outcome: 'refused', httpStatus: 403, problem: 'ip_allow_list' },
+      },
+    });
+  });
+
+  it('logs status and cause instead of silently returning 503 on transient installation and mint failures', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 503;
+    const error = vi.spyOn(console, 'error');
+    const first = await mint();
+    expect(first.status).toBe(503);
+    expect(JSON.stringify(error.mock.calls)).toContain('"status":503');
+    expect(JSON.stringify(error.mock.calls)).toContain('"cause":"other"');
+
+    error.mockClear();
+    installed.faults.installationStatus = 200;
+    installed.faults.createStatus = 403;
+    installed.faults.createMessage = 'You have exceeded a secondary rate limit.';
+    installed.faults.createHeaders = { 'retry-after': '42' };
+    const second = await mint();
+    expect(second.status).toBe(503);
+    expect(second.response.headers.get('retry-after')).toBe('42');
+    const secondLogs = JSON.stringify(error.mock.calls);
+    expect(secondLogs).toContain('"status":403');
+    expect(secondLogs).toContain('"cause":"secondary_rate_limit"');
+    expect(secondLogs).not.toContain('exceeded a secondary');
+  });
+
+  it('classifies a 403 IP allow list on access_tokens, logs cause, and audits mint_failed', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 403;
+    installed.faults.createMessage = 'The Kilo-Org organization has an IP allow list enabled.';
+    const error = vi.spyOn(console, 'error');
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"ip_allow_list"');
+    const [row] = await objectEvents();
+    expect(row).toMatchObject({
+      type: 'ai.kilo.sts.github_app_token.mint_failed',
+      data: {
+        outcome: 'failure',
+        attributes: { outcome: 'refused', httpStatus: 403, problem: 'ip_allow_list' },
+      },
+    });
+  });
+
+  it('routes installation, mint and revoke through GITHUB_APP_RELAY_URL with a signed STS token and evicts on relay 401', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
+    };
+    const mintRequest = (runId: string): GithubAppTokenMintRequest => ({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId },
+      },
+      grant,
+      repositories: ['Kilo-Org/widgets'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) => {
+        const relayObject = new GithubAppTokenDO(state, relayEnv);
+        const minted = await relayObject.mint(mintRequest('9001'));
+        // Trigger an unverified answer to exercise relayed DELETE /installation/token too.
+        installed.faults.editAnswer = answer => {
+          answer.repository_selection = 'all';
+        };
+        const revoked = await relayObject.mint(mintRequest('9002'));
+        // Simulate a relay 401: must evict the cached relay token and answer unavailable, not refused.
+        installed.faults.editAnswer = null;
+        installed.faults.createStatus = 401;
+        installed.faults.createHeaders = { [GITHUB_RELAY_ERROR_HEADER]: 'expired' };
+        const authFailed = await relayObject.mint(mintRequest('9003'));
+        // Next call must mint a fresh relay token (different jti).
+        installed.faults.createStatus = 200;
+        installed.faults.createHeaders = {};
+        const recovered = await relayObject.mint(mintRequest('9004'));
+        return { minted, revoked, authFailed, recovered };
+      }
+    );
+
+    expect(result.minted.status).toBe('minted');
+    expect(result.revoked).toMatchObject({ status: 'unavailable' });
+    expect(result.authFailed).toMatchObject({ status: 'unavailable' });
+    expect(result.recovered.status).toBe('minted');
+    expect(
+      installed.calls.every(call => call.origin === 'https://github-app-relay.sts-test.invalid')
+    ).toBe(true);
+    expect(installed.calls.map(call => `${call.method} ${call.path}`)).toEqual([
+      'GET /orgs/Kilo-Org/installation',
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+      'DELETE /installation/token',
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+    ]);
+
+    // Verify the STS tokens sent in Kilo-Relay-Authorization against TokenKeySetDO's real JWKS.
+    const keySet = await getTokenKeySetStub(env, config).read([]);
+    if (keySet.status !== 'ok') throw new Error('expected key set');
+    const verifyKey = createLocalJWKSet({ keys: keySet.keys });
+    const verifiedTokens = await Promise.all(
+      installed.calls.map(async call => {
+        expect(call.relayAuthorization).toMatch(/^Bearer /);
+        const token = (call.relayAuthorization ?? '').slice('Bearer '.length);
+        const { payload } = await jwtVerify(token, verifyKey, {
+          issuer: config.issuer,
+          audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+        });
+        expect(payload).toMatchObject({
+          sub: `service:${STS_INTERNAL_WORKLOAD}`,
+          client_id: STS_INTERNAL_WORKLOAD,
+          req: STS_INTERNAL_WORKLOAD,
+          env: config.environment,
+          scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
+        });
+        return payload.jti;
+      })
+    );
+    // Calls 0..4 reused the cached relay token; call 5 minted a fresh one after the relay 401.
+    expect(new Set(verifiedTokens.slice(0, 5)).size).toBe(1);
+    expect(verifiedTokens[5]).not.toBe(verifiedTokens[0]);
+  });
+
+  it('fails closed to retryable 503 with zero mint_failed or denied audit rows when an old relay returns 403 not_allowed without provenance header', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 403;
+    installed.faults.rawInstallationBody = { error: 'not_allowed' };
+    installed.faults.omitRelayUpstreamHeader = true;
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
+    };
+    const error = vi.spyOn(console, 'error');
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) =>
+        await new GithubAppTokenDO(state, relayEnv).mint({
+          environment: config.environment,
+          caller: {
+            workload: 'ci-app-token',
+            identity: 'github',
+            channel: 'http',
+            run: { jobWorkflowRef: WORKFLOW, runId: '9100' },
+          },
+          grant,
+          repositories: ['Kilo-Org/widgets'],
+          permissions: { contents: 'read' },
+          requestedAt: Date.now(),
+        })
+    );
+    expect(result).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    if (result.status !== 'unavailable')
+      throw new Error(`expected unavailable, got ${result.status}`);
+    expect(githubAppTokenResultHttpStatus(result)).toBe(503);
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"relay_refused"');
+    expect(await objectEvents()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
   });
 
   it.each([

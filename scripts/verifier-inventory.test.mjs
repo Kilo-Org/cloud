@@ -105,13 +105,13 @@ const SURFACES = [
     evidence: [['services/git-token-service/src/index.ts', 'helper-call']],
   },
   {
-    entry: 'services/github-relay',
-    dir: 'services/github-relay',
-    // Verifies the STS service token of the github-relay audience; it holds no
-    // GitHub credential of its own.
+    entry: 'services/github-app-relay',
+    dir: 'services/github-app-relay',
+    // Verifies production STS's service token for the github-app-relay audience
+    // (its only caller); it holds no GitHub credential of its own.
     evidence: [
-      ['services/github-relay/src/main.ts', 'verify-library'],
-      ['services/github-relay/src/relay.ts', 'verify-library'],
+      ['services/github-app-relay/src/main.ts', 'verify-library'],
+      ['services/github-app-relay/src/relay.ts', 'verify-library'],
     ],
   },
   {

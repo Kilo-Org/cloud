@@ -2,8 +2,7 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_ENVIRONMENTS,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
@@ -254,6 +253,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:byoc-runtime-identity.read',
   'cloud-agent-next:byoc-snapshot-build.start',
   'cloud-agent-next:byoc-snapshot-build.cleanup',
+  'cloud-agent-next:byoc.aws-setup',
   'cloud-agent-next:streams.close',
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
@@ -1420,7 +1420,6 @@ secrets: [APP_TWO_SECRET]
     const o11y = policyFor('production', 'o11y');
     expect(o11y?.identity.kind).toBe('worker-binding');
     const o11ySharedSecrets = [
-      'O11Y_KILO_GATEWAY_CLIENT_SECRET',
       'O11Y_SLACK_WEBHOOK_PAGE',
       'O11Y_SLACK_WEBHOOK_TICKET',
       'O11Y_CF_CONTAINERS_API_TOKEN',
@@ -1440,9 +1439,8 @@ secrets: [APP_TWO_SECRET]
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The three runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
+    // The two runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
     expect(policyFor('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual([
-      'INTERNAL_API_SECRET',
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
     ]);
@@ -1677,6 +1675,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:byoc-runtime-identity.read': ['web'],
     'cloud-agent-next:byoc-snapshot-build.start': ['web'],
     'cloud-agent-next:byoc-snapshot-build.cleanup': ['web'],
+    'cloud-agent-next:byoc.aws-setup': ['web'],
     'cloud-agent-next:streams.close': ['web'],
     'cloud-agent-next:widget-approval-key.read': ['web'],
     'code-review:review.dispatch': ['web'],
@@ -1784,6 +1783,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
+    [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
+      'STS internal relay mint; never granted to external policies',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
@@ -1791,11 +1792,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-    'github-relay:migration-proxy.read': 'migration proxy retired; relay routes removed next',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]:
-      'migration proxy retired; relay routes removed next',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]:
-      'migration proxy retired; relay routes removed next',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
@@ -2142,12 +2138,12 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
   });
 });
 
-describe('GitHub relay mint proof', () => {
-  it.each(STS_ENVIRONMENTS)('is not granted by any effective policy in %s', environment => {
+describe('GitHub App relay STS mint', () => {
+  it.each(STS_ENVIRONMENTS)('is not granted by any shipped policy in %s', environment => {
     expect(
       policyIndex
         .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope))
+        .filter(policy => policy.scopes.includes(STS_GITHUB_APP_RELAY_STS_MINT.scope))
     ).toEqual([]);
   });
 });

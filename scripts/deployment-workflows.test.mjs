@@ -1324,13 +1324,17 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   // Neither pipeline's Workers read anything the Vercel deploys produce, so both
   // start with the gate and the matrix lookup rather than with those deploys.
   // record-deployment below still requires the Vercel legs and the Worker deploy.
-  for (const [name, deployment] of [
-    ['production', production],
-    ['staging', staging],
+  for (const [name, deployment, expectedNeeds] of [
+    [
+      'production',
+      production,
+      ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
+    ],
+    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
   ]) {
     assert.deepEqual(
       [...deployment.jobs['deploy-workers'].needs].sort(),
-      ['check-changes', 'db-gate', 'detect-workers'],
+      expectedNeeds,
       `${name} Worker deploy waits only for its own inputs`
     );
     assert.doesNotMatch(
@@ -1752,6 +1756,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
       'stage-ai-gateway': 'skipped',
       'promote-ai-gateway': 'skipped',
     },
+    { 'deploy-github-app-relay': 'skipped' },
   ]) {
     assert.equal(
       run(productionRecord, skipped),
@@ -1765,6 +1770,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'stage-ai-gateway': 'failure' },
     { 'promote-ai-gateway': 'failure' },
     { 'deploy-workers': 'failure' },
+    { 'deploy-github-app-relay': 'failure' },
     { 'db-gate': 'failure' },
     { should_deploy: 'false' },
   ]) {
@@ -2072,6 +2078,11 @@ test('staging and production Worker changes use independent deployment baselines
   assert.match(workers.jobs['detect-changes'].if, /inputs\.worker_matrix == ''/);
   const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix');
   assert.match(detect.run, /has_named_environment "\$dir\/wrangler\.jsonc"/);
+  assert.deepEqual(detect.env, {
+    BASE_SHA: '${{ inputs.base_sha }}',
+    TARGET_ENVIRONMENT: '${{ inputs.target_environment }}',
+  });
+  assert.ok(!detect.run.includes('${{'), 'detect-changes must pass inputs through env');
   for (const [name, deployment] of [
     ['production', production],
     ['staging', staging],
@@ -2270,6 +2281,11 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
       `a skipped ${dependency} must block the Worker deploy`
     );
   }
+  assert.equal(
+    deployRuns({ 'deploy-github-app-relay': 'skipped' }),
+    true,
+    'an unchanged GitHub relay must not block the Worker deploy'
+  );
   // A failed lookup skips detection, and a skipped detection skips the deploy.
   assert.equal(deployRuns({ 'check-changes': 'failure', 'detect-workers': 'skipped' }), false);
   assert.equal(deployRuns({ should_deploy: 'false' }), false);
@@ -2486,6 +2502,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       base_sha: deployedSha,
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
+      github_app_relay_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
@@ -3437,7 +3454,12 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
               ['detect-workers', 'write'],
             ]
           : []),
-        ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
+        ...(name === 'production'
+          ? [
+              ['deploy-github-app-relay', 'write'],
+              ['kilo-mcp-release', 'write'],
+            ]
+          : []),
       ].sort(),
       `${name} jobs with id-token`
     );
@@ -4829,4 +4851,530 @@ test('Cloud Agent deploy requires every selected prerequisite to succeed', () =>
   const upload = workers.jobs['upload-cloud-agent-sentry'];
   assert.ok(upload.needs.includes('deploy-cloud-agent-after-dependencies-sts'));
   assert.match(upload.if, /inputs\.deploy_cloud_agent_after_session_sync == 'true'/);
+});
+
+test('deploy-github-app-relay deploys only on relay changes, keyless via WIF, before STS', () => {
+  assert.equal(
+    gate.on.workflow_call.outputs.github_app_relay_changed.value,
+    '${{ jobs.check.outputs.github_app_relay_changed }}'
+  );
+  assert.equal(
+    gate.jobs.check.outputs.github_app_relay_changed,
+    '${{ steps.changes.outputs.github_app_relay_changed }}'
+  );
+
+  const relayJob = production.jobs['deploy-github-app-relay'];
+  assert.ok(relayJob, 'production workflow defines deploy-github-app-relay');
+  assert.equal(relayJob.needs, 'check-changes');
+  assert.equal(relayJob.environment, 'production-github-app-relay');
+  assert.deepEqual(relayJob.permissions, {
+    contents: 'read',
+    'id-token': 'write',
+  });
+  assert.match(relayJob.if, /github\.repository == 'Kilo-Org\/cloud'/);
+  assert.match(relayJob.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.should_deploy == 'true'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.github_app_relay_changed == 'true'/);
+
+  const authStep = relayJob.steps.find(step =>
+    step.uses?.startsWith('google-github-actions/auth@')
+  );
+  assert.ok(authStep, 'deploy-github-app-relay uses google-github-actions/auth');
+  assert.match(authStep.uses, /^google-github-actions\/auth@[0-9a-f]{40}$/);
+  assert.equal(
+    authStep.with.workload_identity_provider,
+    '${{ vars.GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER }}'
+  );
+  assert.equal(
+    authStep.with.service_account,
+    '${{ vars.GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT }}'
+  );
+  assert.equal(authStep.with.credentials_json, undefined, 'no JSON keys');
+
+  const gcloudStep = relayJob.steps.find(step =>
+    step.uses?.startsWith('google-github-actions/setup-gcloud@')
+  );
+  assert.ok(gcloudStep, 'deploy-github-app-relay uses google-github-actions/setup-gcloud');
+  assert.match(gcloudStep.uses, /^google-github-actions\/setup-gcloud@[0-9a-f]{40}$/);
+
+  const installStep = relayJob.steps.find(step => step.name === 'Install relay dependencies');
+  assert.ok(installStep);
+  assert.match(installStep.run, /--ignore-scripts/);
+
+  const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub App relay');
+  assert.ok(deployStep);
+  assert.equal(deployStep.run, 'bash services/github-app-relay/deploy/deploy.sh');
+
+  assert.ok(
+    production.jobs['deploy-workers'].needs.includes('deploy-github-app-relay'),
+    'deploy-workers (including STS) waits for deploy-github-app-relay'
+  );
+  assert.ok(
+    production.jobs['record-deployment'].needs.includes('deploy-github-app-relay'),
+    'record-deployment waits for deploy-github-app-relay'
+  );
+});
+
+test('check-deployment-changes sets github_app_relay_changed only for relay sources, deploy files, or its workspace deps', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'relay-gate-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runGate = baseSha => {
+    const outputPath = join(directory, '.git', 'test-output');
+    const summaryPath = join(directory, '.git', 'test-summary');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    const head = git('rev-parse', 'HEAD');
+    const ciRuns = JSON.stringify({
+      workflow_runs: [
+        {
+          head_sha: head,
+          head_branch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          created_at: '2026-12-05T00:00:00Z',
+        },
+      ],
+    });
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `gh() {
+          if [[ "$2" == *workflows/ci.yml/runs* ]]; then
+            printf '%s\\n' "$CI_RUNS"
+          elif [[ "$2" == */statuses* ]]; then
+            echo success
+          else
+            printf '123\\t%s\\n' "$BASE_SHA"
+          fi
+        }\n${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GITHUB_REPOSITORY: 'example/repo',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          BASE_SHA: baseSha,
+          CI_RUNS: ciRuns,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => line.split('='))
+    );
+  };
+
+  try {
+    git('init', '-q');
+    for (const dir of [
+      'apps/web',
+      'services/github-app-relay/src',
+      'services/github-app-relay/deploy',
+      'services/github-app-relay/test',
+      'packages/sts-contracts/src',
+      'packages/verify/src',
+    ]) {
+      mkdirSync(join(directory, dir), { recursive: true });
+    }
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 1;\n');
+    writeFileSync(
+      join(directory, 'services/github-app-relay/src/main.ts'),
+      'export const b = 1;\n'
+    );
+    writeFileSync(join(directory, 'services/github-app-relay/deploy/deploy.sh'), 'echo hi\n');
+    writeFileSync(join(directory, 'services/github-app-relay/README.md'), '# Relay\n');
+    writeFileSync(join(directory, 'services/github-app-relay/test/relay.test.ts'), 'test\n');
+    writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 1;\n');
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 1;\n');
+    const base = commit('initial');
+
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 2;\n');
+    const webOnly = commit('web change');
+    assert.equal(runGate(base).should_deploy, 'true');
+    assert.equal(runGate(base).github_app_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-app-relay/README.md'), '# Relay v2\n');
+    const docsOnly = commit('relay docs');
+    assert.equal(runGate(webOnly).github_app_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-app-relay/test/relay.test.ts'), 'test v2\n');
+    const testOnly = commit('relay test');
+    assert.equal(runGate(docsOnly).github_app_relay_changed, 'false');
+
+    writeFileSync(
+      join(directory, 'services/github-app-relay/src/main.ts'),
+      'export const b = 2;\n'
+    );
+    const relaySrc = commit('relay src');
+    assert.equal(runGate(testOnly).should_deploy, 'true');
+    assert.equal(runGate(testOnly).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'services/github-app-relay/deploy/deploy.sh'), 'echo hi2\n');
+    const relayDeploy = commit('relay deploy');
+    assert.equal(runGate(relaySrc).should_deploy, 'true');
+    assert.equal(runGate(relaySrc).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 2;\n');
+    const contracts = commit('sts-contracts');
+    assert.equal(runGate(relayDeploy).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 2;\n');
+    const verifyChange = commit('verify');
+    assert.equal(runGate(contracts).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    const lockfileOnly = commit('lockfile only');
+    assert.equal(runGate(verifyChange).should_deploy, 'true');
+    assert.equal(runGate(verifyChange).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'pnpm-workspace.yaml'), 'packages:\n  - services/*\n');
+    const catalogOnly = commit('catalog only');
+    assert.equal(runGate(lockfileOnly).should_deploy, 'true');
+    assert.equal(runGate(lockfileOnly).github_app_relay_changed, 'true');
+
+    mkdirSync(join(directory, 'patches'), { recursive: true });
+    writeFileSync(join(directory, 'patches', 'jose.patch'), 'diff --git a/x b/x\n');
+    commit('patch only');
+    assert.equal(runGate(catalogOnly).should_deploy, 'true');
+    assert.equal(runGate(catalogOnly).github_app_relay_changed, 'true');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires legacy unit after health check, and rolls back on failure', () => {
+  const scriptPath = fileURLToPath(
+    new URL('../services/github-app-relay/deploy/deploy.sh', import.meta.url)
+  );
+  const syntax = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+
+  const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
+  try {
+    const relayDir = join(fixture, 'services', 'github-app-relay');
+    mkdirSync(join(relayDir, 'dist'), { recursive: true });
+    mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
+    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'github-app-relay.service'),
+      '[Unit]\nDescription=relay\n'
+    );
+    const copiedScript = join(relayDir, 'deploy', 'deploy.sh');
+    writeFileSync(copiedScript, readFileSync(scriptPath, 'utf8'), { mode: 0o755 });
+
+    const bin = join(fixture, 'bin');
+    mkdirSync(bin);
+    const logFile = join(fixture, 'calls.log');
+    writeFileSync(
+      join(bin, 'gcloud'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf 'gcloud %s\\n' "$*" >> "$CALLS_LOG"
+if [[ "$2" == "ssh" ]]; then
+  if [[ "$*" == *"server.mjs.rollback"* && "$*" != *"sha256sum --check"* ]]; then
+    printf 'ROLLBACK_EXECUTED\\n' >> "$CALLS_LOG"
+  fi
+  if [[ "$*" == *"Removed retired legacy github-relay.service unit."* ]]; then
+    printf 'LEGACY_FINALIZED\\n' >> "$CALLS_LOG"
+  fi
+  cat > /dev/null
+fi
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"/healthz"* ]]; then
+  printf '%s' "$FAKE_HEALTH"
+else
+  printf '%s' "$FAKE_REFUSAL"
+fi
+`,
+      { mode: 0o755 }
+    );
+    const fakeKey = join(fixture, 'fake-key');
+    writeFileSync(fakeKey, 'fake', { mode: 0o600 });
+
+    const runDeploy = (health, refusal) => {
+      writeFileSync(logFile, '');
+      const result = spawnSync('bash', [copiedScript], {
+        cwd: fixture,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CALLS_LOG: logFile,
+          FAKE_HEALTH: health,
+          FAKE_REFUSAL: refusal,
+          GCLOUD_BIN: join(bin, 'gcloud'),
+          CURL_BIN: join(bin, 'curl'),
+          RELAY_SKIP_BUILD: 'true',
+          RELAY_SSH_KEY_FILE: fakeKey,
+          RELAY_HEALTH_ATTEMPTS: '2',
+          RELAY_HEALTH_SLEEP_SECONDS: '0',
+          RELAY_EXTERNAL_HEALTH_ATTEMPTS: '2',
+          RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS: '0',
+        },
+      });
+      return { result, log: readFileSync(logFile, 'utf8') };
+    };
+
+    const ok = runDeploy('ok', '403');
+    assert.equal(ok.result.status, 0, ok.result.stderr);
+    assert.match(ok.result.stdout, /GitHub App relay deployed and verified/);
+    assert.match(ok.log, /gcloud compute scp .*--tunnel-through-iap/);
+    assert.match(ok.log, /LEGACY_FINALIZED/);
+    assert.doesNotMatch(ok.log, /ROLLBACK_EXECUTED/);
+
+    const badHealth = runDeploy('502', '403');
+    assert.equal(badHealth.result.status, 1);
+    assert.match(badHealth.log, /ROLLBACK_EXECUTED/);
+    assert.doesNotMatch(badHealth.log, /LEGACY_FINALIZED/);
+
+    const badRefusal = runDeploy('ok', '500');
+    assert.equal(badRefusal.result.status, 1);
+    assert.match(badRefusal.log, /ROLLBACK_EXECUTED/);
+    assert.doesNotMatch(badRefusal.log, /LEGACY_FINALIZED/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.service across failed first cutover and failed retry', () => {
+  const scriptPath = fileURLToPath(
+    new URL('../services/github-app-relay/deploy/deploy.sh', import.meta.url)
+  );
+  const fixture = mkdtempSync(join(tmpdir(), 'relay-cutover-harness-'));
+  try {
+    const relayDir = join(fixture, 'services', 'github-app-relay');
+    mkdirSync(join(relayDir, 'dist'), { recursive: true });
+    mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
+    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'github-app-relay.service'),
+      '[Unit]\nDescription=github-app-relay\n'
+    );
+    const copiedScript = join(relayDir, 'deploy', 'deploy.sh');
+    writeFileSync(copiedScript, readFileSync(scriptPath, 'utf8'), { mode: 0o755 });
+
+    const vmRoot = join(fixture, 'vm');
+    const vmHome = join(vmRoot, 'home');
+    const optDir = join(vmRoot, 'opt', 'github-app-relay');
+    const systemdDir = join(vmRoot, 'etc', 'systemd', 'system');
+    const caddyDir = join(vmRoot, 'etc', 'caddy');
+    const stateDir = join(vmRoot, 'state');
+    for (const dir of [vmHome, systemdDir, caddyDir, stateDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(systemdDir, 'github-relay.service'), '[Unit]\nDescription=legacy\n');
+    writeFileSync(join(caddyDir, 'Caddyfile'), 'github-relay.kiloapps.io {}\n');
+    writeFileSync(join(stateDir, 'active-github-relay'), '1');
+    writeFileSync(join(stateDir, 'enabled-github-relay'), '1');
+    writeFileSync(join(stateDir, 'active-caddy'), '1');
+
+    const bin = join(fixture, 'bin');
+    mkdirSync(bin);
+    // Fake sudo executes the command directly in the sandboxed VM environment.
+    writeFileSync(join(bin, 'sudo'), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'journalctl'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'caddy'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    // Stateful fake systemctl tracks active/enabled unit state on disk.
+    writeFileSync(
+      join(bin, 'systemctl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+cmd="$1"; shift
+case "$cmd" in
+  daemon-reload) exit 0 ;;
+  is-active)
+    [[ "$1" == "--quiet" ]] && shift
+    test -f "$VM_STATE_DIR/active-$1"
+    ;;
+  enable)
+    now=false
+    if [[ "\${1:-}" == "--now" ]]; then now=true; shift; fi
+    touch "$VM_STATE_DIR/enabled-$1"
+    if [[ "$now" == "true" ]]; then touch "$VM_STATE_DIR/active-$1"; fi
+    ;;
+  disable)
+    now=false
+    if [[ "\${1:-}" == "--now" ]]; then now=true; shift; fi
+    rm -f "$VM_STATE_DIR/enabled-$1"
+    if [[ "$now" == "true" ]]; then rm -f "$VM_STATE_DIR/active-$1"; fi
+    ;;
+  restart|reload)
+    touch "$VM_STATE_DIR/active-$1"
+    ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    // Fake curl handles both remote loopback /healthz and runner external HTTPS checks.
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"http://127.0.0.1:8080/healthz"* ]]; then
+  if [[ -f "$VM_STATE_DIR/active-github-app-relay" ]]; then
+    printf '%s' "$FAKE_LOOPBACK_NEW"
+  elif [[ -f "$VM_STATE_DIR/active-github-relay" ]]; then
+    printf 'ok'
+  else
+    printf 'down'
+  fi
+elif [[ "$*" == *"/healthz"* ]]; then
+  printf '%s' "$FAKE_EXTERNAL_HEALTH"
+else
+  printf '%s' "$FAKE_EXTERNAL_REFUSAL"
+fi
+`,
+      { mode: 0o755 }
+    );
+    // Fake gcloud executes scp into VM_HOME and runs ssh commands locally in the fake VM.
+    writeFileSync(
+      join(bin, 'gcloud'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+sub="$2"
+if [[ "$sub" == "scp" ]]; then
+  args=("$@")
+  dest="\${args[\${#args[@]}-1]}"
+  rel="\${dest#*:}"
+  mkdir -p "$VM_HOME/$rel"
+  for ((i=0; i<\${#args[@]}-1; i++)); do
+    if [[ -f "\${args[$i]}" ]]; then
+      cp "\${args[$i]}" "$VM_HOME/$rel/"
+    fi
+  done
+elif [[ "$sub" == "ssh" ]]; then
+  cmd=""
+  for arg in "$@"; do
+    case "$arg" in
+      --command=*) cmd="\${arg#--command=}" ;;
+    esac
+  done
+  HOME="$VM_HOME" PATH="$FAKE_BIN:$PATH" bash -c "$cmd"
+fi
+`,
+      { mode: 0o755 }
+    );
+    const fakeKey = join(fixture, 'fake-key');
+    writeFileSync(fakeKey, 'fake', { mode: 0o600 });
+
+    const runHarness = (loopbackNew, externalHealth, externalRefusal) =>
+      spawnSync('bash', [copiedScript], {
+        cwd: fixture,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          FAKE_BIN: bin,
+          VM_HOME: vmHome,
+          VM_STATE_DIR: stateDir,
+          FAKE_LOOPBACK_NEW: loopbackNew,
+          FAKE_EXTERNAL_HEALTH: externalHealth,
+          FAKE_EXTERNAL_REFUSAL: externalRefusal,
+          GCLOUD_BIN: join(bin, 'gcloud'),
+          CURL_BIN: join(bin, 'curl'),
+          RELAY_OPT_DIR: optDir,
+          RELAY_SYSTEMD_DIR: systemdDir,
+          RELAY_CADDY_DIR: caddyDir,
+          RELAY_SKIP_BUILD: 'true',
+          RELAY_SSH_KEY_FILE: fakeKey,
+          RELAY_HEALTH_ATTEMPTS: '1',
+          RELAY_HEALTH_SLEEP_SECONDS: '0',
+          RELAY_EXTERNAL_HEALTH_ATTEMPTS: '1',
+          RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS: '0',
+        },
+      });
+
+    // 1. Fail first cutover during remote loopback verification.
+    const failLoopback1 = runHarness('500', 'ok', '403');
+    assert.equal(failLoopback1.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
+    assert.equal(existsSync(join(stateDir, 'enabled-github-relay')), true);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), false);
+    assert.equal(existsSync(join(systemdDir, 'github-app-relay.service')), false);
+    assert.equal(existsSync(join(optDir, 'server.mjs')), false);
+    assert.equal(
+      readFileSync(join(caddyDir, 'Caddyfile'), 'utf8'),
+      'github-relay.kiloapps.io {}\n'
+    );
+
+    // 2. Fail retry on external HTTPS check (e.g. ACME timeout) after first failed cutover.
+    const failExternalRetry = runHarness('ok', '502', '403');
+    assert.equal(failExternalRetry.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
+    assert.equal(existsSync(join(stateDir, 'enabled-github-relay')), true);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), false);
+    assert.equal(existsSync(join(systemdDir, 'github-app-relay.service')), false);
+    assert.equal(existsSync(join(optDir, 'server.mjs')), false);
+    assert.equal(existsSync(join(optDir, 'server.mjs.previous')), false);
+    assert.equal(
+      readFileSync(join(caddyDir, 'Caddyfile'), 'utf8'),
+      'github-relay.kiloapps.io {}\n'
+    );
+
+    // 3. Third attempt fails again after external rollback — legacy relay must still stay active.
+    const failThirdRetry = runHarness('ok', '502', '403');
+    assert.equal(failThirdRetry.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
+    assert.equal(existsSync(join(optDir, 'server.mjs')), false);
+
+    // 4. Successful cutover retires legacy unit and activates github-app-relay.
+    const cutoverOk = runHarness('ok', 'ok', '403');
+    assert.equal(cutoverOk.status, 0, cutoverOk.stderr);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), true);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), false);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), false);
+    assert.equal(
+      readFileSync(join(optDir, 'server.mjs'), 'utf8'),
+      'console.log("app-relay-v1");\n'
+    );
+
+    // 5. Post-cutover failed update rolls back to previous github-app-relay server.mjs.
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v2-bad");\n');
+    const postCutoverFail = runHarness('ok', '502', '403');
+    assert.equal(postCutoverFail.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), true);
+    assert.equal(
+      readFileSync(join(optDir, 'server.mjs'), 'utf8'),
+      'console.log("app-relay-v1");\n'
+    );
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });

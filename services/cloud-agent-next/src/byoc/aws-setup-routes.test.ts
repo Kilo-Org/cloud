@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
+import {
+  serviceToken,
+  stubKeySet,
+  testSigner,
+  type TestSigner,
+} from '../internal-service-auth.test-fixture.js';
+import { INTERNAL_API_KEY_HEADER } from '../internal-service-auth.js';
 import { registerAwsSetupRoutes } from './aws-setup-routes.js';
 
 const hash = 'a'.repeat(64);
@@ -26,18 +34,21 @@ const env = {
     customerAccounts: ['999999999999'],
   }),
 } as Env;
-function request(body: unknown, authorized = true) {
+function appRequest(body: unknown, headers: Record<string, string>, requestEnv: Env) {
   const app = new Hono<HonoContext>();
   registerAwsSetupRoutes(app);
   return app.request(
     '/internal/byoc/aws/setup',
     {
       method: 'POST',
-      headers: authorized ? { 'x-internal-api-key': internalKey } : {},
+      headers,
       body: typeof body === 'string' ? body : JSON.stringify(body),
     },
-    env
+    requestEnv
   );
+}
+function request(body: unknown, authorized = true, requestEnv: Env = env) {
+  return appRequest(body, authorized ? { 'x-internal-api-key': internalKey } : {}, requestEnv);
 }
 describe('internal AWS setup authority boundary', () => {
   it('requires internal authorization before parsing or generating setup', async () => {
@@ -86,5 +97,81 @@ describe('internal AWS setup authority boundary', () => {
       envelope: { providerSecret: 'must-not-return' },
     });
     expect(await badEnvelope.json()).toEqual({ error: 'byoc_aws_setup_changed' });
+  });
+});
+
+describe('internal AWS setup STS admission', () => {
+  let signer: TestSigner;
+  const STS_ENV = {
+    ...env,
+    ENVIRONMENT: 'production',
+    STS_ENVIRONMENT: 'production',
+    STS: {
+      getBundle: async () => ({
+        status: 'ok' as const,
+        workload: 'cloud-agent-next',
+        environment: 'production' as const,
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-04T00:00:00.000Z',
+        secrets: { INTERNAL_API_SECRET: { value: internalKey, version: 1 } },
+        missing: [],
+      }),
+      mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
+    },
+  } as Env;
+  const prepare = { action: 'prepare', ...setupRequest, accountId: '999999999999' };
+  const headers = async (overrides: Parameters<typeof serviceToken>[1] = {}) => ({
+    [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await serviceToken(signer, {
+      scope: 'cloud-agent-next:byoc.aws-setup',
+      ...overrides,
+    }),
+  });
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('admits a web token of the AWS setup scope without reading the shared secret', async () => {
+    stubKeySet(signer);
+    const response = await appRequest(prepare, await headers(), {
+      ...STS_ENV,
+      INTERNAL_API_SECRET: undefined,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it('keeps admitting the shared secret alone while the Web sender is still legacy', async () => {
+    const response = await request(prepare, true, STS_ENV);
+    expect(response.status).toBe(200);
+  });
+
+  it('never falls back to the shared secret after an STS refusal', async () => {
+    stubKeySet(signer);
+    for (const overrides of [
+      { scope: 'cloud-agent-next:streams.close' },
+      { workload: 'kilo-code-review-worker' },
+      { aud: 'o11y', scope: 'o11y:alerting.read' },
+    ]) {
+      const response = await appRequest(prepare, await headers(overrides), STS_ENV);
+      expect(response.status).toBe(403);
+    }
+    const expired = await appRequest(prepare, await headers({ expired: true }), STS_ENV);
+    expect(expired.status).toBe(401);
+  });
+
+  it('refuses both credentials together', async () => {
+    stubKeySet(signer);
+    const response = await appRequest(
+      prepare,
+      { ...(await headers()), [INTERNAL_API_KEY_HEADER]: internalKey },
+      STS_ENV
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Invalid or missing internal API key');
   });
 });

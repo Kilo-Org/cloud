@@ -71,7 +71,6 @@ function shippedPolicies(): Map<string, Policy> {
 const PUBLISHED_PATHS: Record<string, string> = {
   'session-sync|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'session-sync|SESSION_SYNC_SECRET': '/workloads/session-sync/SESSION_SYNC_SECRET',
-  'session-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'user-data-export|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
@@ -231,8 +230,9 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'],
-        // The previous deployment still reads the shared internal secret for its erasure check.
-        rollback: [{ name: 'INTERNAL_API_SECRET', binding: 'INTERNAL_API_SECRET_PROD' }],
+        // The erasure route stopped reading the shared internal secret (#13653); its Secrets
+        // Store binding stays until the separate deletion pass.
+        retired: ['INTERNAL_API_SECRET_PROD'],
         read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
@@ -322,7 +322,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 2 + 1);
+    expect(rows).toHaveLength(2 + 4 + 3 + 2 + 5 + 3 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

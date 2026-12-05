@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { EMAIL_DARK_MODE_STYLES, escapeHtml } from '@kilocode/app-shared/email-theme';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { replaceQuoteMarks } from '@kilocode/notifications/schemas';
 import type { Organization } from '@kilocode/db/schema';
@@ -91,15 +92,6 @@ export const subjects = {
 
 export type TemplateName = keyof typeof subjects;
 
-export function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
 // Variables wrapped in RawHtml are interpolated without HTML escaping.
 // Use only for values that are already trusted HTML (e.g. credits_section).
 export class RawHtml {
@@ -116,27 +108,6 @@ export function renderNonAutolinkedText(str: string): RawHtml {
 // working directory, locally and on Vercel. Each app's next.config.mjs traces
 // these templates into its functions with outputFileTracingIncludes.
 const EMAIL_TEMPLATES_DIR = path.join(process.cwd(), '..', '..', 'packages', 'web-shared', 'src');
-
-// Transactional emails carry a light-mode design system with inline colors, so
-// clients that transform colors for dark mode would end up with unreadable
-// text. Declaring both schemes here plus a matching dark palette lets clients
-// that honor prefers-color-scheme render our own dark theme instead.
-const EMAIL_DARK_MODE_STYLES = `<meta name="color-scheme" content="light dark" />
-<meta name="supported-color-schemes" content="light dark" />
-<style>
-  :root { color-scheme: light dark; supported-color-schemes: light dark; }
-  @media (prefers-color-scheme: dark) {
-    .kc-page { background-color: #121212 !important; }
-    .kc-strong { color: #f2f2f2 !important; }
-    .kc-text { color: #e0e0e0 !important; }
-    .kc-muted { color: #b3b3b3 !important; }
-    .kc-faint { color: #7a7a7a !important; }
-    .kc-box { background-color: #1e1e1e !important; border-color: #333333 !important; }
-    .kc-divider { border-top-color: #333333 !important; }
-    .kc-btn { background-color: #f2f2f2 !important; color: #121212 !important; }
-  }
-</style>
-`;
 
 function injectDarkModeStyles(html: string, name: string): string {
   if (html.includes('</head>')) {

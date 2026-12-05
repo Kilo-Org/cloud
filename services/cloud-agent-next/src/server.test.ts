@@ -2558,6 +2558,7 @@ describe('server /internal/* credential mode', () => {
         'cloud-agent-next:byoc-runtime-identity.read',
         'cloud-agent-next:byoc-snapshot-build.start',
         'cloud-agent-next:byoc-snapshot-build.cleanup',
+        'cloud-agent-next:byoc.aws-setup',
         'cloud-agent-next:streams.close',
         'cloud-agent-next:widget-approval-key.read',
       ],
@@ -2568,7 +2569,7 @@ describe('server /internal/* credential mode', () => {
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     });
     const body = (await both.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).toHaveLength(12);
+    expect(body.scopes_supported).toHaveLength(13);
     expect(body.scopes_supported).toEqual(
       expect.arrayContaining([
         'cloud-agent-next:session.prepare',

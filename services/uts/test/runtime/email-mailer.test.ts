@@ -120,7 +120,7 @@ function formOf(call: StandInCall | undefined): FormData {
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
-  it('checks the token once, stores the email, then sends one plain-text message', async () => {
+  it('checks the token once, stores the email, then sends one text and HTML message', async () => {
     const { calls, fetcher } = standIns();
     const { calls: stored, store } = storeRecording();
     const response = await handleEmailRequest(
@@ -153,6 +153,13 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
+    // The HTML part carries the same link (as the button and as text) and the same code.
+    const html = String(message.get('html'));
+    const link = /signin\/email\/link#t=[A-Za-z0-9_-]{43}/.exec(text)?.[0];
+    expect(link).toBeDefined();
+    expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
+    expect(html).toContain(`>${/sign-in page: (\d{6})/.exec(text)?.[1]}</span>`);
+    expect(html).toContain('until 12:10 UTC');
   });
 
   it('sends the link alone while codes are stopped', async () => {
@@ -355,7 +362,11 @@ describe('recipient rule', () => {
     }).mail;
     const transport = noticeEmailTransport(mail, fetcher);
     if (transport === null) throw new Error('mail settings are on');
-    const notice = { subject: 'New sign-in', text: 'A new sign-in to your account.' };
+    const notice = {
+      subject: 'New sign-in',
+      text: 'A new sign-in to your account.',
+      html: '<p>A new sign-in to your account.</p>',
+    };
     // Nothing valid left: no call.
     expect(await transport({ ...notice, to: ['x <victim@example.net>'] })).toBe('no_target');
     expect(calls).toEqual([]);
@@ -381,7 +392,11 @@ describe('recipient rule', () => {
     const mail = readSignInConfig(signInInput(MAIL_ENV), config).mail;
     const transport = noticeEmailTransport(mail, fetcher);
     if (transport === null) throw new Error('mail settings are on');
-    const notice = { subject: 'New sign-in', text: 'A new sign-in to your account.' };
+    const notice = {
+      subject: 'New sign-in',
+      text: 'A new sign-in to your account.',
+      html: '<p>A new sign-in to your account.</p>',
+    };
     expect(await transport({ ...notice, to: ['owner@example.com', 'old@gmail.com'] })).toBe('sent');
     expect(formOf(calls[0]).getAll('to')).toEqual(['owner@example.com']);
     expect(await transport({ ...notice, to: ['old@gmail.com'] })).toBe('no_target');

@@ -436,6 +436,7 @@ at the start of each entry.
 | `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the mint objects log in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
+| `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in staging, local dev, and tests (`https://api.github.com` directly). |
 | `LEASE_REPLICA_SWEEP_BINDINGS` | Comma list of the Hyperdrive bindings (`LEASE_SWEEP_<NAME>`) of the read replicas the lease object sweeps once a minute ([Replica sessions](#database-leases)); empty sweeps none. Each name must be a `hyperdrive` binding of the same block (repo check); the binding holds the sweeper login, at Cloudflare, not here. |
 | `CF_DEPLOY_ACCOUNT_ID` | The Cloudflare account STS mints CI deploy tokens in (32 hexadecimal characters). Empty: this environment mints none, and every deploy-token request answers `unavailable` ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). Not a credential. |
 
@@ -604,7 +605,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
-| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
+| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
 | `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), `uts:grants.live.read` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
@@ -1721,22 +1722,47 @@ Request and answer:
   and `expires_at` within one hour. A token that fails a check is revoked
   (`DELETE /installation/token`) and never returned; `github_app_token.mint_failed` records the
   problem without the token.
-- GitHub 401 or 404 answers `not_configured`; 422 (the installation does not cover a repository or
-  permission) answers `grant_not_allowed`; 429, 5xx and transport failures answer `unavailable`.
-  A token is returned only with its `github_app_token.minted` row committed; a failed append
-  revokes it and answers `unavailable`.
+- GitHub 401, 404, or non-rate-limit 403 (`ip_allow_list`, `installation_suspended`, `forbidden`)
+  answers `not_configured` (403) and audits `github_app_token.mint_failed` with status and cause;
+  422 (the installation does not cover a repository or permission) answers `grant_not_allowed` and
+  audits `mint_failed`; 429, rate-limit 403 (`rate_limit`, `secondary_rate_limit`), relay refusals
+  (`relay_refused`), 5xx, and transport failures log status and cause with `console.error` (no
+  secrets) and answer `unavailable` (503, `Retry-After`). A token is returned only with its
+  `github_app_token.minted` row committed; a failed append revokes it and answers `unavailable`.
+- **Egress via `services/github-app-relay`:** Cloudflare Workers egress IPs are not on the `Kilo-Org`
+  enterprise GitHub IP allow list. When `GITHUB_APP_RELAY_URL` is set (production:
+  `https://github-app-relay.kiloapps.io/sts-github-app`; staging/local/tests: empty),
+  `GithubAppTokenDO` routes `GET /orgs/Kilo-Org/installation`,
+  `POST /app/installations/109297838/access_tokens`, and `DELETE /installation/token` through
+  `services/github-app-relay`, authenticating with a short-lived production STS service token signed by
+  `TokenSignerDO` (`workload: sts`, `audience: github-app-relay`,
+  `scope: github-app-relay:sts.github-app-mint`) in `Kilo-Relay-Authorization`. The relay pins
+  `/sts-github-app/*` to the production STS verifier alone and stamps every GitHub-forwarded
+  response with `x-kilo-relay-upstream: github`. Any relayed response carrying `x-kilo-relay-error`
+  or lacking `x-kilo-relay-upstream: github` (including an older relay build's 403 `not_allowed`)
+  fails closed to retryable HTTP 503 (`relay_refused`, logged without `mint_failed`/`denied`
+  audit rows); a relay 401 also evicts the cached relay token.
 - `GithubAppTokenDO`, one per environment, holds the hour's mint rows and the
   `sts:<environment>:github-app-tokens` stream; denials are `github_app_token.denied` rows.
 
-Setup and migration (callers switch first, then the key leaves the bundles):
+Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
 
 1. Store the Kilo Maintainer App's PEM private key at
    `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, readable by the `minting` identity. It is
-   the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 4.
-2. Add the grant to a workload's policy and deploy STS.
-3. A follow-up PR moves each caller to this route (and to the subset it needs). No caller uses it
-   yet in this change.
-4. Once every caller holds an installation token, remove `KILOCODE_MAINTAINER_APP_KEY` from the
+   the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6.
+2. On merge to `main`, `deploy-production.yml` runs `deploy-github-app-relay` strictly before
+   `deploy-workers` (which deploys `services/sts`), verifying `/healthz` and an unlisted `403`
+   refusal over HTTPS (`https://github-app-relay.kiloapps.io`) before STS rolls out. During any
+   gap or rollback, STS fails closed to retryable HTTP 503 (`relay_refused`).
+3. Confirm `services/sts` deployed on `main` with production
+   `GITHUB_APP_RELAY_URL=https://github-app-relay.kiloapps.io/sts-github-app` (staging stays `""`).
+4. Probe end-to-end: once the `Kilo-Org/kilocode` caller switch returns, run
+   `gh workflow run nix-hashes.yml -R Kilo-Org/kilocode --ref main -f sts_check=true` (or trigger a
+   `Kilo-Org/cloud` workflow on `main` holding a `github-app-token` grant). Verify HTTP 200,
+   `github-app-relay` journald logs (`caller: "sts"`, `environment: "production"`, no tokens), and
+   `ai.kilo.sts.github_app_token.minted` in `kilo-audit`.
+5. Migrate remaining callers to `POST /v1/ci/github-app-token`.
+6. Once every caller holds an installation token, remove `KILOCODE_MAINTAINER_APP_KEY` from the
    policies and bundles, then delete the `/shared` secret.
 
 ## Cloudflare deploy tokens

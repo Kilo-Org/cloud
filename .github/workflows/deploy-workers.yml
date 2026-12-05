@@ -549,15 +549,15 @@ jobs:
 
       - name: Find changed workers
         id: set-matrix
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
         run: |
           # Auto-discover all deployable workers (folders containing wrangler.jsonc)
           # and exclude workers outside the automatic deployment pipeline.
           #
           # Diff from the last complete deployment so failed runs do not lose
           # Worker changes. Staging requires an explicitly configured environment.
-          BASE_SHA="${{ inputs.base_sha }}"
-          TARGET_ENVIRONMENT="${{ inputs.target_environment }}"
-
           has_named_environment() {
             node scripts/has-named-environment.mjs "$1" "$TARGET_ENVIRONMENT"
           }

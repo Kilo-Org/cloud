@@ -30,7 +30,11 @@ import {
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import type { UtsAuthMethodObservation } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import type {
+  UtsAuthMethodObservation,
+  UtsAuthMethodProof,
+} from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -210,7 +214,11 @@ import {
   generateOpenRouterUpstreamSafetyIdentifier,
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  getDeliveredEmailAddress,
+  getLowerDomainFromEmail,
+  normalizeEmail,
+} from '@kilocode/web-shared/lib/email-address';
 import {
   bouncerEnabledForDeployment,
   normalizeJa4,
@@ -280,10 +288,7 @@ async function checkNormalizedEmailUnique(
 
   if (!existing) return successResult();
 
-  console.warn('[auth] Signup rejected: normalized_email already in use', {
-    normalized_email: normalizedEmail,
-    existing_user_id: existing,
-  });
+  console.warn('[auth] Signup rejected: normalized_email already in use');
 
   return failureResult('EMAIL-ALREADY-USED');
 }
@@ -327,8 +332,28 @@ export type CreateOrUpdateUserOptions = {
    */
   resolveEmailProof?: () => Promise<boolean>;
   newAccountOnly?: true;
+  /**
+   * The provider callback observation to store on the new method row, so the UTS mirror can
+   * carry the mailbox the credential proved. The SSO signup proof takes precedence.
+   */
+  utsImportProof?: UtsAuthMethodProof;
+  /**
+   * Rechecks the primary address's domain SSO policy inside the signup transaction, so a policy
+   * that becomes required between the caller's pre-check and the insert cannot create an account
+   * SSO forbids. Throws {@link SsoRequiredDomainError}; a misconfigured policy still creates
+   * nothing and answers `SIGNUP-UNAVAILABLE`.
+   */
+  forbidSsoRequiredDomain?: true;
   ssoSignup?: { organizationId: string; domain: string; proof: UtsAuthMethodObservation };
 };
+
+/** A signup was refused because its primary domain became SSO-required inside the write. */
+export class SsoRequiredDomainError extends Error {
+  constructor() {
+    super('Signup domain requires SSO');
+    this.name = 'SsoRequiredDomainError';
+  }
+}
 
 /**
  * A user settlement error other than a signup step-up or a DIFFERENT-OAUTH
@@ -1052,6 +1077,20 @@ export async function createOrUpdateUser(
         )
           return failureResult('SYSTEM_ERROR');
       }
+      if (options.forbidSsoRequiredDomain) {
+        const domain = getLowerDomainFromEmail(args.google_user_email);
+        if (!domain) return failureResult('SYSTEM_ERROR');
+        // The exact advisory lock every SSO domain writer takes, held through the insert.
+        await lockSsoDomainAuthorities(tx, [domain]);
+        let authority;
+        try {
+          authority = await resolveSsoAuthorityForDomain(domain, tx);
+        } catch {
+          return failureResult('SIGNUP-UNAVAILABLE');
+        }
+        if (authority.status === 'required') throw new SsoRequiredDomainError();
+        if (authority.status !== 'not_required') return failureResult('SIGNUP-UNAVAILABLE');
+      }
       const dedupResult = await checkNormalizedEmailUnique(
         args.google_user_email,
         newUser.normalized_email,
@@ -1071,6 +1110,7 @@ export async function createOrUpdateUser(
       const [inserted] = await tx.insert(kilocode_users).values(newUser).returning();
       assert(inserted, 'Failed to save new user');
 
+      const importProof = sso ? sso.proof : options.utsImportProof;
       await tx.insert(user_auth_provider).values({
         kilo_user_id: inserted.id,
         provider: args.provider,
@@ -1079,7 +1119,7 @@ export async function createOrUpdateUser(
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
-        ...(sso ? { uts_import_proof: sso.proof } : {}),
+        ...(importProof ? { uts_import_proof: importProof } : {}),
       });
       if (
         sso &&
@@ -1121,7 +1161,6 @@ export async function createOrUpdateUser(
   console.info('[auth] Signup creation outcome', {
     operationId,
     outcome: 'created',
-    userId: savedUser.id,
   });
 
   await recordSignupImpactTracking({

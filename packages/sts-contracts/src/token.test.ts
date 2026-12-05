@@ -261,6 +261,7 @@ describe('STS scope registry', () => {
           'web:cloud-agent-automation.authorize',
           'web:bot-link.validate',
           'web:uts-sign-in.resolve',
+          'web:uts-sign-in.create',
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',

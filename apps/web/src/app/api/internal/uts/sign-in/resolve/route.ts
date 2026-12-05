@@ -6,26 +6,22 @@ import {
 import { recordUtsSignInObservation } from '@/lib/auth/uts-account-import';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { createOrUpdateUser } from '@/lib/user';
-import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
+import { deliverSnapshot, pendingAuthority, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
   passkey_credentials as passkeys,
   user_auth_provider as methods,
-  organization_memberships,
   uts_mailbox_proof_corrections,
-  uts_web_authority_intents,
-  uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import {
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInResolveRequestSchema,
-  providerSubjectKeys,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -54,7 +50,7 @@ import {
   readUserAuthorityVersion,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, eq, ne, or, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -71,13 +67,6 @@ function primaryMailboxIndex(email: string) {
   );
 }
 
-function exactKey(input: Exclude<UtsSignInResolveRequest, { provider: 'email' | 'passkey' }>) {
-  const provider: AuthProviderId = input.provider === 'anthropic' ? 'claude' : input.provider;
-  const [bare, qualified] = providerSubjectKeys(input.provider, input.subject, CLAUDE_OIDC_ISSUER);
-  const subject = qualified ?? bare;
-  return and(eq(methods.provider, provider), eq(methods.provider_account_id, subject));
-}
-
 async function collisionOutcome(email: string) {
   const existing = await db.query.kilocode_users.findFirst({
     where: primaryMailboxIndex(getDeliveredEmailAddress(email)),
@@ -85,34 +74,6 @@ async function collisionOutcome(email: string) {
   });
   if (!existing) return missing;
   return (await ssoRequiredFor(existing.id)) ? ssoRequired : emailInUse;
-}
-
-/** Whether the organization that claims the account's primary email domain requires SSO. */
-async function ssoRequiredFor(userId: string) {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, userId),
-    columns: { google_user_email: true },
-  });
-  const domain = user && getLowerDomainFromEmail(getDeliveredEmailAddress(user.google_user_email));
-  return !!domain && (await resolveSsoAuthorityForDomain(domain)).status === 'required';
-}
-
-async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
-  const intent = await tx.query.uts_web_authority_intents.findFirst({
-    where: eq(uts_web_authority_intents.subject, subject),
-    columns: { intent_id: true },
-  });
-  if (intent) return true;
-  const effects = uts_web_authority_outbox;
-  const pending = await tx.query.uts_web_authority_outbox.findFirst({
-    where: and(
-      eq(effects.stream, 'user'),
-      eq(effects.subject, subject),
-      ne(effects.kind, 'membership')
-    ),
-    columns: { operation_id: true },
-  });
-  return pending !== undefined;
 }
 
 async function enrollMailbox(
@@ -247,7 +208,7 @@ async function provisionWorkos(input: WorkosSignIn, environment: WebStsDeploymen
   if (result.success) return { id: result.user.id };
   if (result.error === 'EMAIL-ALREADY-USED') {
     const raced = await db.query.user_auth_provider.findFirst({
-      where: exactKey(input),
+      where: exactProviderKey(input.provider, input.subject),
       columns: { kilo_user_id: true },
     });
     return raced ? { id: raced.kilo_user_id } : emailInUse;
@@ -274,7 +235,7 @@ async function resolve(
   } else {
     // Provider e-mail is only a collision hint when the exact key is absent. It never names an owner.
     const method = await db.query.user_auth_provider.findFirst({
-      where: exactKey(input),
+      where: exactProviderKey(input.provider, input.subject),
       columns: { kilo_user_id: true },
     });
     if (!method && input.provider !== 'workos' && input.emailHint) {
@@ -365,60 +326,10 @@ async function resolve(
         return refuse('sso_authority_mismatch');
     } else if (sso !== null) return refuse('sso_required', ssoRequired);
   }
-  const ready = () =>
-    db.transaction(
-      async tx => {
-        const user = await tx.query.kilocode_users.findFirst({
-          where: and(eq(users.id, subject), webCopySubject(users.id, users.is_bot)),
-          columns: {
-            blocked_at: true,
-            blocked_reason: true,
-            updated_at: true,
-            account_deletion_requested_at: true,
-          },
-        });
-        if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return false;
-        const version = await readUserAuthorityVersion(tx, subject);
-        if (
-          version?.deleted ||
-          version?.mailboxUnconfirmed ||
-          (version?.version ?? Date.parse(user.updated_at)) !== snapshot.source_version ||
-          (await pendingAuthority(tx, subject))
-        )
-          return false;
-        const domain = getLowerDomainFromEmail(snapshot.primary_email);
-        if (domain === null) return false;
-        const policy = await resolveSsoAuthorityForDomain(domain, tx);
-        if (snapshot.sso_authority === null) return policy.status === 'not_required';
-        const sso = snapshot.sso_authority;
-        if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
-          return false;
-        const members = organization_memberships;
-        const membership = await tx.query.organization_memberships.findFirst({
-          where: and(
-            eq(members.organization_id, sso.app_organization_id),
-            eq(members.kilo_user_id, subject)
-          ),
-          columns: { role: true },
-        });
-        return membership?.role === sso.role;
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' }
-    );
-  if (!(await ready())) return retry;
-  const operator = webMirrorAccountOperator();
-  if (!operator) return retry;
-  const { result } = await operator.deliverAccountImport(snapshot);
-  if (
-    result.outcome === 'unavailable' ||
-    result.outcome === 'budget_exhausted' ||
-    result.outcome === 'retry_later' ||
-    (result.outcome === 'refused' && result.error === 'stale')
-  )
-    return retry;
-  if (result.outcome !== 'imported' && result.outcome !== 'already_imported')
-    return refuse(result.outcome === 'refused' ? result.error : result.outcome);
-  return (await ready()) ? { outcome: 'ready', accountId: subject } : retry;
+  const delivered = await deliverSnapshot(subject, snapshot);
+  if (delivered.outcome === 'retry') return retry;
+  if (delivered.outcome === 'refused') return refuse(delivered.reason);
+  return { outcome: 'ready', accountId: delivered.accountId };
 }
 
 export async function POST(request: Request): Promise<Response> {

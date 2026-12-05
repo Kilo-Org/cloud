@@ -30,6 +30,7 @@ environmentGrants:
       - web
     scopes:
       - web:uts-sign-in.resolve
+      - web:uts-sign-in.create
   production:
     audiences:
       - web
@@ -38,5 +39,6 @@ environmentGrants:
       - web:work-grant-link.validate
       - web:bot-link.validate
       - web:uts-sign-in.resolve
+      - web:uts-sign-in.create
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER

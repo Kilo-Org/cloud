@@ -89,8 +89,9 @@ describe('the uts policy', () => {
               'web:work-grant-link.validate',
               'web:bot-link.validate',
               'web:uts-sign-in.resolve',
+              'web:uts-sign-in.create',
             ]
-          : ['web:uts-sign-in.resolve'],
+          : ['web:uts-sign-in.resolve', 'web:uts-sign-in.create'],
         dynamic: [],
         environmentGrants: {},
       });

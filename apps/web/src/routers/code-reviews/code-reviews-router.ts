@@ -680,6 +680,13 @@ export const codeReviewRouter = createTRPCRouter({
           });
         }
 
+        if (retry.outcome === 'active_review') {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A code review is already in progress for this pull request.',
+          });
+        }
+
         if (retry.outcome === 'still_failed') {
           return failureResult(retry.errorMessage ?? 'The code review retry did not start');
         }

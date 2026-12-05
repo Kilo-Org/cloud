@@ -6,17 +6,16 @@ import {
 } from '@kilocode/secrets-client';
 
 /**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding the raw local profile reads. `NEXTAUTH_SECRET` and
- * `INTERNAL_API_SECRET` resolve from `/shared`; the R2 media credentials resolve from
- * `/workloads/kilo-chat`. services/sts/policy/kilo-chat.yaml grants them all.
+ * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
+ * no environment suffix) mapped to the binding the raw local profile reads. `NEXTAUTH_SECRET`
+ * resolves from `/shared`; the R2 media credentials resolve from `/workloads/kilo-chat`.
+ * services/sts/policy/kilo-chat.yaml grants them all.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   GATEWAY_TOKEN_SECRET: 'GATEWAY_TOKEN_SECRET',
   R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
   R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
 } as const;
 
 export type KiloChatSecretName = keyof typeof BINDINGS;
@@ -24,6 +23,8 @@ export type KiloChatSecretName = keyof typeof BINDINGS;
 type LocalSecretBinding = string | { get(): Promise<string> };
 
 export type KiloChatSecretsEnv = Partial<Record<KiloChatSecretName, LocalSecretBinding>> & {
+  /** The pre-STS shared secret of the legacy internal profile; no STS bundle grants it. */
+  INTERNAL_API_SECRET?: LocalSecretBinding;
   KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
   STS?: BundleBinding;
 };
@@ -57,4 +58,18 @@ export async function readKiloChatSecret(
     stsClients.set(binding, client);
   }
   return client.get(name, ctx);
+}
+
+/**
+ * The legacy shared secret of `POST /internal/v1/post-message-as-user`. Production pins the route
+ * to STS, so no STS bundle grants it (services/sts/policy/kilo-chat.yaml); only the raw local
+ * profile serves it, and every other profile refuses the read.
+ */
+export async function readKiloChatInternalApiSecret(env: KiloChatSecretsEnv): Promise<string> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS !== 'true') {
+    throw new Error('INTERNAL_API_SECRET is only served by the local secret profile');
+  }
+  const value = env.INTERNAL_API_SECRET;
+  if (value === undefined) throw new Error('INTERNAL_API_SECRET is not configured');
+  return typeof value === 'string' ? value : value.get();
 }

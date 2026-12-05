@@ -317,22 +317,12 @@ describe('cross-policy resolution', () => {
     });
   });
 
-  it('keeps the Landing review-bot identity apart from the Landing review secret bundle', async () => {
+  it('admits the Landing review-bot identity alone', async () => {
     const bot = CASES.find(c => c.workload === 'ci-kilocode-landing-review-bot');
     if (bot === undefined) throw new Error('landing bot case missing');
     expect(await verify(production, claims(bot))).toMatchObject({
       status: 'verified',
       workload: 'ci-kilocode-landing-review-bot',
-    });
-    const [owner, name] = bot.repository.split('/');
-    const productionReview = {
-      ...claims(bot),
-      environment: 'production',
-      sub: `repo:${owner}@${OWNER_ID}/${name}@${bot.repositoryId}:environment:production`,
-    };
-    expect(await verify(production, productionReview)).toMatchObject({
-      status: 'verified',
-      workload: 'ci-kilocode-landing-review',
     });
   });
 });

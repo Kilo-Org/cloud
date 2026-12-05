@@ -118,8 +118,7 @@ app.use('/bot/v1/sandboxes/:sandboxId/*', botAuthMiddleware);
 registerBotRoutes(app);
 
 // Internal HTTP routes, called server-to-server by trusted callers (e.g. the Next.js cloud web
-// app). `registerInternalRoutes` mounts their auth: post-message-as-user's own guard on that
-// operation, then the `x-internal-api-key` shared-secret middleware on the rest of `/internal/*`.
+// app). `registerInternalRoutes` mounts post-message-as-user's own guard on that operation.
 registerInternalRoutes(app);
 
 export class KiloChatService extends WorkerEntrypoint<Env> {

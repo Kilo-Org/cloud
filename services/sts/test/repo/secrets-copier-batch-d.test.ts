@@ -47,6 +47,11 @@ type WorkerUnderTest<N extends string> = {
    * them and the table does not carry them.
    */
   identifierStoreBindings?: readonly string[];
+  /**
+   * Bindings the manifest keeps for a retired grant: the policy no longer grants the name and the
+   * reader no longer serves it, but the Secrets Store item stays until its deletion pass.
+   */
+  retired?: readonly string[];
 };
 
 /**
@@ -139,6 +144,7 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
   const identifierBindings = worker.identifierStoreBindings ?? [];
   for (const entry of storeEntries) {
+    if (worker.retired?.includes(entry.binding)) continue;
     expect(
       [...rows.map(row => row.oldBinding), ...identifierBindings],
       `${worker.workload}: ${entry.binding}`
@@ -180,8 +186,10 @@ describe('the secrets copier table for batch D', () => {
         'GATEWAY_TOKEN_SECRET',
         'R2_ACCESS_KEY_ID',
         'R2_SECRET_ACCESS_KEY',
-        'INTERNAL_API_SECRET',
       ],
+      // Production pins the internal route to STS; the retained store entry serves the local
+      // profile only.
+      retired: ['INTERNAL_API_SECRET'],
       reader: { source: 'sts', read: readKiloChatSecret },
     });
     const gitTokenService = await proveWorker({
@@ -219,7 +227,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 5 + 10);
+    expect(rows).toHaveLength(3 + 4 + 10);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

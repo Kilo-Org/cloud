@@ -557,8 +557,8 @@ jobs:
     # status function and the per-gate conditions are required. The expression
     # is wrapped because a bare condition that starts with `!` is a YAML tag.
     if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.preflight.result == 'success' && needs.app-workspace.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && ((needs.reuse.result == 'success' && needs.reuse.outputs.suite == 'passed' && needs.validate.result == 'skipped') || (needs.validate.result == 'success' && needs.reuse.outputs.suite != 'passed')) && github.repository == 'Kilo-Org/cloud' }}
-    # The main-only release environment holds the STS OIDC binding for EXPO_TOKEN
-    # and the scoped GitHub App installation-token mints.
+    # The main-only release environment keeps the App key for rollback. The
+    # selected STS bundle holds both credentials this job needs.
     environment: release
     permissions:
       contents: write
@@ -590,7 +590,10 @@ jobs:
         uses: ./.github/actions/sts-bundle
         with:
           workload: ci-kilo-app-release
-          secrets: EXPO_TOKEN
+          secrets: |
+            EXPO_TOKEN
+            KILOCODE_MAINTAINER_APP_KEY
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ needs.app-workspace.outputs.artifact }}
@@ -706,23 +709,28 @@ jobs:
           printf '%s\n' "$IDENTITY"
           printf '%s\n' "$IDENTITY" | sed -n 's/^\(ios_build\|android_build\)=/\1=/p' >> "$GITHUB_OUTPUT"
 
-      # Both tag pushes use a kilo-maintainer GitHub App token minted by STS
-      # (POST /v1/ci/github-app-token) with Contents: write and Workflows: write:
-      # GitHub refuses a GITHUB_TOKEN tag push when the tagged commit's
-      # .github/workflows differs from every branch tip, which happens whenever a
-      # workflow change merges while this job runs. The App private key stays in
-      # STS. A token never reaches .git/config or a later step's environment, but
-      # it stays valid until revoked, so the marker step revokes its token before
-      # eas submit runs. That revoked token cannot serve Tag release, so the
-      # release tag push mints a second one after both submissions.
+      # Both tag pushes use a kilo-maintainer GitHub App token with Contents:
+      # write and Workflows: write: GitHub refuses a GITHUB_TOKEN tag push when
+      # the tagged commit's .github/workflows differs from every branch tip,
+      # which happens whenever a workflow change merges while this job runs.
+      # The app key is a secret of the release environment, available only to
+      # main. A token never reaches .git/config or a later step's environment,
+      # but it stays valid until revoked, so the marker step revokes its token
+      # before eas submit runs. That revoked token cannot serve Tag release, so
+      # the release tag push mints a second one after both submissions.
       - name: Mint the iOS upload marker token
         id: marker-token
-        uses: ./.github/actions/sts-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repositories: Kilo-Org/cloud
-          permissions: |
-            contents: write
-            workflows: write
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
+          repositories: cloud
+          permission-contents: write
+          permission-workflows: write
+          # The marker step revokes the token itself; the end-of-job revocation
+          # would only fail on the revoked token.
+          skip-token-revoke: true
+
       # The cap ledger must never under-count, so the marker is pushed BEFORE
       # the submission, not after it succeeds. App Store Connect can accept the
       # IPA and the run can then be interrupted, or its push can fail, and
@@ -778,12 +786,14 @@ jobs:
 
       - name: Mint the release tag token
         id: release-token
-        uses: ./.github/actions/sts-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repositories: Kilo-Org/cloud
-          permissions: |
-            contents: write
-            workflows: write
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
+          repositories: cloud
+          permission-contents: write
+          permission-workflows: write
+
       # Release detection only: the next run reads this to find the last release.
       # The upload cap never counts it (a partial run writes no release tag).
       - name: Tag release
@@ -1041,16 +1051,26 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Read the App key from STS
+        id: sts-open-pr
+        if: vars.EXPO_CI_SECRET_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-kilo-app-release
+          secrets: KILOCODE_MAINTAINER_APP_KEY
+
       # Contents: read is what gh needs to resolve the head branch; Pull
       # requests: write is the create and the refresh. Nothing else.
       - name: Mint the PR token
         id: token
-        uses: ./.github/actions/sts-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repositories: Kilo-Org/cloud
-          permissions: |
-            contents: read
-            pull_requests: write
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts-open-pr.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
+          repositories: cloud
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open or refresh the version-bump PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

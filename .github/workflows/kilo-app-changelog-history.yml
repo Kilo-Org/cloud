@@ -130,17 +130,27 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      # No legacy arm: this workflow never held the App key, so the policy's
+      # bundle is its only source and a failed read fails the job.
+      - name: Read the App key from STS
+        id: sts
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-kilo-app-changelog-pr
+          secrets: KILOCODE_MAINTAINER_APP_KEY
+
       # Contents: read is what gh needs to resolve the head branch; Pull
-      # requests: write is the create and the refresh. Nothing else. STS mints
-      # the installation token directly; the App private key never reaches the job.
+      # requests: write is the create and the refresh. Nothing else.
       - name: Mint the PR token
         id: token
-        uses: ./.github/actions/sts-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repositories: Kilo-Org/cloud
-          permissions: |
-            contents: read
-            pull_requests: write
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY }}
+          repositories: cloud
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open or refresh the changelog PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

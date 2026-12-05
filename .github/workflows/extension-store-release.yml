@@ -199,7 +199,7 @@ jobs:
     # A branch dispatch must not tag: the version it built is main's, and the
     # tag pins that commit. Same canonical-repo guard as bump-version.
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    # Release is main-only; STS mints the scoped GitHub App token from this environment.
+    # Release is main-only and keeps the environment App key for rollback.
     environment: release
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
@@ -272,20 +272,30 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # A kilo-maintainer GitHub App token minted by STS (POST /v1/ci/github-app-token),
-      # as for the kilo-app and kilo-mcp release tags: GitHub refuses a GITHUB_TOKEN tag
-      # push when the tagged commit's .github/workflows differs from every branch tip, so
-      # the token needs Workflows: write as well as Contents: write. The token reaches
-      # only the tag step, never .git/config.
+      # A kilo-maintainer GitHub App token, as for the kilo-app and kilo-mcp
+      # release tags: GitHub refuses a GITHUB_TOKEN tag push when the tagged
+      # commit's .github/workflows differs from every branch tip, so the token
+      # needs Workflows: write as well as Contents: write. The token reaches only
+      # the tag step, never .git/config.
+      - name: Read release App key from STS
+        id: sts-release-key
+        if: vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE == 'sts' && steps.tag.outputs.exists != 'true'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-cloud-extension-release
+          secrets: KILOCODE_MAINTAINER_APP_KEY
+
       - name: Mint the release tag token
         id: release-token
         if: steps.tag.outputs.exists != 'true'
-        uses: ./.github/actions/sts-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repositories: Kilo-Org/cloud
-          permissions: |
-            contents: write
-            workflows: write
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts-release-key.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
+          repositories: cloud
+          permission-contents: write
+          permission-workflows: write
+
       - name: Tag the release
         if: steps.tag.outputs.exists != 'true'
         env:
@@ -427,10 +437,11 @@ jobs:
             | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
           jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
 
-  # The pull-request create. It runs no repository code: a pinned checkout of the
-  # workflow commit (for the STS action and for gh's repository context), the STS
-  # mint, and gh. The token is minted here because a job output drops a masked
-  # value: the action masks it, so handing it to another job yields an empty string.
+  # The pull-request create, and the only other job that holds the App key. It
+  # runs no repository code: a pinned checkout of the workflow commit (for the
+  # STS action and for gh's repository context), the STS read, the token, and
+  # gh. The token is minted here because a job output drops a masked value: the
+  # action masks it, so handing it to another job yields an empty string.
   open-pr:
     needs: [release, bump-version]
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
@@ -450,16 +461,26 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Read the App key from STS
+        id: sts
+        if: vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-cloud-extension-release
+          secrets: KILOCODE_MAINTAINER_APP_KEY
+
       # Contents: read is what gh needs to resolve the head branch; Pull
       # requests: write is the create and the reviewer request. Nothing else.
       - name: Mint the PR token
         id: token
-        uses: ./.github/actions/sts-github-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repositories: Kilo-Org/cloud
-          permissions: |
-            contents: read
-            pull_requests: write
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
+          repositories: cloud
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open bump PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

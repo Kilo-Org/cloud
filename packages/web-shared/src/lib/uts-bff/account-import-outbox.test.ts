@@ -1226,9 +1226,11 @@ it('keeps settling the wave when the first settlement fails', async () => {
     sql`CREATE TRIGGER fixture_settle_failure BEFORE UPDATE ON ${outbox} FOR EACH ROW EXECUTE FUNCTION fixture_settle_failure()`
   );
   try {
-    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
-      'fixture first settlement failure'
-    );
+    const failure = await drainUtsAccounts(all, send, deadline()).catch(error => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.cause).toMatchObject({
+      message: expect.stringContaining('fixture first settlement failure'),
+    });
     expect(
       await db.select({ status: outbox.status }).from(outbox).where(inArray(outbox.user_id, ids))
     ).toEqual(

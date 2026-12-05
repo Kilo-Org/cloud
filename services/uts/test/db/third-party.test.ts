@@ -4,14 +4,13 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
-  UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { writeAuditEvent } from '../../src/audit/write';
 import { createUtsDb, IdentityStore } from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
+import { maintainThirdPartyClients } from '../../src/grants/maintenance';
 import {
   type DelegatedExchangeInput,
   type ExchangeCodeInput,

@@ -13,6 +13,17 @@ import {
   STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
+  STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+  STS_WEB_COMPUTE_BALANCE_ALERT,
+  STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+  STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
+  STS_WEB_SCIM_SYNC,
+  STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  STS_WEB_USAGE_RECEIPTS_READ,
+  STS_WEB_USER_DATA_EXPORT_READY,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -245,27 +256,6 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   };
 }
 
-// --- Scopes pending registration in `@kilocode/sts-contracts`. ------------------------------
-// Each is registered and granted on `igor/sts-c1-registry` (p2). Until that lands, the verifier
-// refuses them as `scope_unknown` (403) and STS mints none of them. Once registered, import each
-// from `@kilocode/sts-contracts` and delete it here.
-const WEB_AUTO_ROUTING_POOL_PINS_WRITE = 'web:auto-routing.pool-pins.write';
-const WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ = 'web:auto-routing.production-profile.read';
-const WEB_USAGE_RECEIPTS_READ = 'web:usage.receipts.read';
-const WEB_CLAUDE_BILLING_PAYER_STATE_READ = 'web:claude-billing.payer-state.read';
-const WEB_BYOC_CREDENTIALS_READ = 'web:byoc-credentials.read';
-const WEB_BYOC_CREDENTIALS_WRITE = 'web:byoc-credentials.write';
-const WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH = 'web:hosted-workspace-pull-requests.refresh';
-const WEB_GLANCEABLE_SNAPSHOT_READ = 'web:glanceable-snapshot.read';
-const WEB_COMPUTE_BALANCE_ALERT_SEND = 'web:compute-balance-alert.send';
-const WEB_SCIM_SYNC = 'web:scim.sync';
-const WEB_USER_DATA_EXPORTS_READY = 'web:user-data-exports.ready';
-const WEB_SECURITY_NOTIFICATIONS_LIFECYCLE = 'web:security-notifications.lifecycle';
-export const WEB_USAGE_CLASSIFIER_RECORD = 'web:usage.classifier.record';
-export const WEB_USAGE_BENCHMARK_GRADER_RECORD = 'web:usage.benchmark-grader.record';
-export const WEB_USAGE_REGION_HANDOFF_RECORD = 'web:usage.region-handoff.record';
-// --- End of scopes pending registration. -----------------------------------------------------
-
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
 
 /**
@@ -306,17 +296,17 @@ const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-ne
 
 const RECEIVER_EDGES = {
   bot_session_callback: {
-    switch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+    nonProductionSwitch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
     legacyHeaders: ['x-bot-callback-token'],
     grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   security_analysis_callback: {
-    switch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+    nonProductionSwitch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
     legacyHeaders: ['x-callback-token'],
     grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   code_review_status: {
-    switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+    nonProductionSwitch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
     legacyHeaders: ['x-callback-token'],
     grants: [
       {
@@ -367,45 +357,43 @@ const RECEIVER_EDGES = {
   auto_routing_pool_pins: {
     nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_AUTO_ROUTING_POOL_PINS_WRITE, ...BENCHMARK }],
+    grants: [{ scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope, ...BENCHMARK }],
   },
   auto_routing_production_profile: {
     nonProductionSwitch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
-    grants: [{ scope: WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ, ...BENCHMARK }],
+    grants: [{ scope: STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope, ...BENCHMARK }],
   },
   usage_receipts: {
     nonProductionSwitch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
-  },
-  claude_billing_payer_state: {
-    legacyHeaders: [],
-    grants: [
-      { scope: WEB_CLAUDE_BILLING_PAYER_STATE_READ, workload: 'ai-gateway', caller: 'ai-gateway' },
-    ],
+    grants: [{ scope: STS_WEB_USAGE_RECEIPTS_READ.scope, ...BENCHMARK }],
   },
   byoc_credentials_read: {
     nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: WEB_BYOC_CREDENTIALS_READ, ...CLOUD_AGENT_NEXT }],
+    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_READ.scope, ...CLOUD_AGENT_NEXT }],
   },
   byoc_credentials_write: {
     nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: WEB_BYOC_CREDENTIALS_WRITE, ...CLOUD_AGENT_NEXT }],
+    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_WRITE.scope, ...CLOUD_AGENT_NEXT }],
   },
   hosted_workspace_refresh: {
     nonProductionSwitch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH, ...CLOUD_AGENT_NEXT }],
+    grants: [{ scope: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope, ...CLOUD_AGENT_NEXT }],
   },
   glanceable_snapshot: {
     nonProductionSwitch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-secret'],
     grants: [
-      { scope: WEB_GLANCEABLE_SNAPSHOT_READ, workload: 'notifications', caller: 'notifications' },
+      {
+        scope: STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope,
+        workload: 'notifications',
+        caller: 'notifications',
+      },
     ],
   },
   compute_balance_alert: {
@@ -413,7 +401,7 @@ const RECEIVER_EDGES = {
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
-        scope: WEB_COMPUTE_BALANCE_ALERT_SEND,
+        scope: STS_WEB_COMPUTE_BALANCE_ALERT.scope,
         workload: 'container-usage-meter',
         caller: 'container-usage-meter',
       },
@@ -422,14 +410,16 @@ const RECEIVER_EDGES = {
   scim_sync: {
     nonProductionSwitch: 'SCIM_SYNC_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_SCIM_SYNC, workload: 'cloudflare-scim-sync', caller: 'scim-sync' }],
+    grants: [
+      { scope: STS_WEB_SCIM_SYNC.scope, workload: 'cloudflare-scim-sync', caller: 'scim-sync' },
+    ],
   },
   user_data_exports_ready: {
     nonProductionSwitch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
-        scope: WEB_USER_DATA_EXPORTS_READY,
+        scope: STS_WEB_USER_DATA_EXPORT_READY.scope,
         workload: 'user-data-export',
         caller: 'user-data-export',
       },
@@ -457,7 +447,7 @@ const RECEIVER_EDGES = {
         caller: 'security-sync',
       },
       {
-        scope: WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+        scope: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
         workload: 'security-auto-analysis',
         caller: 'security-auto-analysis',
       },
@@ -470,7 +460,7 @@ export type InternalServiceEdge = keyof typeof RECEIVER_EDGES;
 /** The two scopes of the security notifications route; the route binds each to its body. */
 export const SECURITY_NOTIFICATIONS_SCOPES = {
   dispatch: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
-  lifecycle: WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  lifecycle: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
 } as const;
 
 /** How an admitted request authenticated: the route's legacy check, or an STS token's scope. */

@@ -20,6 +20,7 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
     expect(production.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(production.vars?.INTERNAL_CREDENTIAL_ACCEPT).toBe('sts-only');
     expect(production.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBeUndefined();
     expect(production.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
     expect(production.routes).toEqual([

@@ -55,7 +55,7 @@ jobs:
       target_environment: staging
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
-  # The database gate: the direct staging credential, the startup probe, then drizzle migrate. It
+  # The database gate: the STS migration lease, the startup probe, then drizzle migrate. It
   # holds no OIDC token; the Worker deploy and the release record below wait for it.
   db-gate:
     needs: check-changes
@@ -237,7 +237,7 @@ jobs:
   # requires every one of the legs, the identity-store gate included.
   deploy-workers:
     needs: [check-changes, db-gate, detect-workers, uts-migrations]
-    # Guard: only the canonical repo may run this deploy or use its rollback token. Every needed
+    # Guard: only the canonical repo may run this deploy. Every needed
     # result is named, as production already does.
     if: >-
       ${{
@@ -262,17 +262,6 @@ jobs:
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      CLOUDFLARE_API_TOKEN: >-
-        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        needs.detect-workers.outputs.matrix != '' && needs.detect-workers.outputs.matrix != '[]' &&
-        secrets.CLOUDFLARE_API_TOKEN || '' }}
-      CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: >-
-        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID || '' }}
-      CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
-        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
 
   record-deployment:
     needs:

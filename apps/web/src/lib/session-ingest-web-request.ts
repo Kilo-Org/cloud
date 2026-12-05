@@ -34,8 +34,11 @@ const stsOrigin =
   SESSION_INGEST_WORKER_URL === `${SESSION_INGEST_PRODUCTION_ORIGIN}/`
     ? SESSION_INGEST_PRODUCTION_ORIGIN
     : '';
+// Confirmed Vercel production always sends only an STS token, whatever either switch says.
+const confirmedProduction =
+  process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
 const sender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
+  auth: confirmedProduction ? 'sts' : SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
   url: stsOrigin,
   runtime: process.env,
 });
@@ -44,7 +47,7 @@ const sender = resolveServiceSenderAuth({
 const renameSender = resolveServiceSenderAuth({
   // Read directly rather than through config.server: the rename switch is only meaningful to
   // this module, and unrelated config mocks must not need to grow for it.
-  auth: process.env.SESSION_INGEST_RENAME_SENDER_AUTH,
+  auth: confirmedProduction ? 'sts' : process.env.SESSION_INGEST_RENAME_SENDER_AUTH,
   url: stsOrigin,
   runtime: process.env,
 });

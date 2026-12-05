@@ -60,7 +60,7 @@ const GATEWAY_BASE_SCOPES = [
 const GATEWAY_STAGING_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
   'web:usage.region-handoff.record',
-  'web:claude-billing.payer-state.read',
+  'web:bot-link.validate',
   'uts-feed:revocation.read',
   'uts:pats.lookup',
 ];
@@ -300,7 +300,6 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'bouncer:decide',
   'bouncer:usage.write',
   'web:usage.region-handoff.record',
-  'web:claude-billing.payer-state.read',
   'web:bot-link.validate',
   'auto-routing:decide',
   'auto-routing-benchmark:routing-tables.read',
@@ -1686,7 +1685,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:usage.benchmark-grader.record': ['auto-routing-benchmark'],
     'web:usage.classifier.record': ['auto-routing'],
     'web:usage.region-handoff.record': ['ai-gateway'],
-    'web:claude-billing.payer-state.read': ['ai-gateway'],
     'web:glanceable-snapshot.read': ['notifications'],
     'web:byoc-credentials.read': ['cloud-agent-next'],
     'web:byoc-credentials.write': ['cloud-agent-next'],
@@ -1894,7 +1892,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       for (const policy of policyIndex.forEnvironment(environment)) {
         expect(policy.scopes.filter(scope => Object.hasOwn(SENDERS, scope))).toEqual(
           environment === 'staging' && policy.workload === 'ai-gateway'
-            ? ['web:usage.region-handoff.record', 'web:claude-billing.payer-state.read']
+            ? ['web:usage.region-handoff.record']
             : []
         );
       }

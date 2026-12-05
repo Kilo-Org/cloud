@@ -1166,6 +1166,63 @@ describe('IdP-initiated SSO', () => {
     expect(await shown.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
   });
 
+  it('charges every card POST its window, even for a matching session', async () => {
+    const ip = '203.0.113.37';
+    for (let post = 0; post < 60; post++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_confirm')).toBeNull();
+    }
+    let lookups = 0;
+    const matching = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['sso'] as const,
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => {
+          lookups += 1;
+          return card;
+        },
+      },
+      () => ({ ...matching, amr: [...matching.amr] })
+    );
+    // A matching session never exempts the POST: the POST could still start a flow, and it is the
+    // window's subject, so an exhausted window answers the ordinary page without reading the card.
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': ip,
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+        },
+        body: new URLSearchParams({ confirmation: 'B'.repeat(43) }).toString(),
+      }),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('Sign in');
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+    // The matching GET is the one request the windows exempt: it reuses the session's return.
+    const passive = await handoff(
+      new Request(authorizeUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+          'CF-Connecting-IP': ip,
+        },
+      }),
+      webPending()
+    );
+    expect(passive).toMatchObject({ status: 'approved' });
+    expect(lookups).toBe(1);
+  });
+
   it('re-renders the card for a stale POST when another tab signed into the connection', async () => {
     // The card was opened while signed out; another tab then signed into the same connection and
     // its exact organization. The old POST must not approve that newer session unconfirmed.

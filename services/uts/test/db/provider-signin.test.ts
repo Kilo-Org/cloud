@@ -10,6 +10,7 @@ import {
   type FlowProvider,
   type ProviderIdentity,
   type ProviderSignInStore,
+  type StartFlowResult,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
 import type { NetworkContext } from '../../src/signin/store';
@@ -117,6 +118,7 @@ async function browserSession(accountId: string): Promise<{ id: string; token: s
 }
 
 type Flow = { state: string; binder: string; provider: FlowProvider };
+type StartAttempt = { flow: Flow; result: StartFlowResult };
 
 async function startFlow(
   provider: FlowProvider,
@@ -127,7 +129,7 @@ async function startFlow(
     ssoConfirmed?: { organizationId: string; domains: readonly string[] };
     returnTo?: string;
   } = {}
-) {
+): Promise<StartAttempt> {
   const flow: Flow = { state: token(), binder: token(), provider };
   const result = await store.startFlow({
     environment,
@@ -629,6 +631,73 @@ describe('WorkOS SSO', () => {
       outcome: 'started',
       workosConnectionId: connection,
     });
+  });
+
+  it('holds the organization lock so a sync cannot change the confirmed authority before the start', async () => {
+    const {
+      rows: [{ pid: startPid }],
+    } = await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    for (const change of ['organization', 'disable'] as const) {
+      const org = randomUUID();
+      const workosOrganization = `org_${randomUUID()}`;
+      const namedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+      const namedConnection = `conn_${randomBytes(6).toString('hex')}`;
+      await owner.query(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [org, namedConnection, workosOrganization]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+         VALUES ($1, $2, 'verified', $3, now())`,
+        [org, namedDomain, randomBytes(32)]
+      );
+      await owner.query(
+        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+        [org]
+      );
+      const writer = await db.connect('uts_app_a');
+      const {
+        rows: [{ pid: writerPid }],
+      } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      let start: Promise<StartAttempt> | undefined;
+      try {
+        await writer.query('BEGIN');
+        // Authority sync's own order: the exclusive organization lock, then its writes. The start
+        // must wait here, then read the committed authority it has to refuse.
+        await writer.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended('uts.organization:' || $1::uuid::text, 0))`,
+          [org]
+        );
+        await writer.query(
+          change === 'organization'
+            ? `UPDATE uts.sso_connections SET workos_organization_id = $2 WHERE org_id = $1`
+            : `UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`,
+          change === 'organization' ? [org, `org_${randomUUID()}`] : [org]
+        );
+        start = startFlow('workos', {
+          ssoConnectionId: namedConnection,
+          ssoConfirmed: { organizationId: workosOrganization, domains: [namedDomain] },
+        });
+        void start.catch(() => undefined);
+        await vi.waitFor(
+          async () => {
+            const { rows } = await owner.query<{ blockers: number[] }>(
+              'SELECT pg_blocking_pids($1) AS blockers',
+              [startPid]
+            );
+            expect(rows[0]?.blockers ?? []).toContain(writerPid);
+          },
+          { timeout: 2000, interval: 20 }
+        );
+        await writer.query('COMMIT');
+      } finally {
+        await writer.query('ROLLBACK').catch(() => undefined);
+        await writer.end();
+      }
+      if (start === undefined) throw new Error('the confirmed start did not run');
+      expect((await start).result).toEqual({ outcome: 'sso_changed' });
+    }
   });
 
   it('tells the address dispatch how each domain takes SSO', async () => {

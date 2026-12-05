@@ -231,25 +231,24 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // browser that holds a live issuer session: the employee is switching away from that account.
     const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
-    // A browser that already holds the named connection's live SSO session verifies its return
-    // without an anonymous lookup window, so a shared egress address never blocks it.
+    // A browser that already holds the named connection's live SSO session verifies its GET return
+    // without an anonymous lookup window, so a shared egress address never blocks a completed
+    // WorkOS return. Only that GET is exempt: every request that could read the card is charged.
     const matchingSession =
       session !== null &&
       namedConnection !== undefined &&
       session.amr.includes('sso') &&
       session.ssoConnectionId === namedConnection;
-    // A card's same-origin POST is its confirmation: it carries its own anonymous lookup window,
-    // charged before the card's read, so a bogus or oversized POST cannot read PostgreSQL
-    // unthrottled and never uses up the GETs, which keep their own window.
+    // A card's same-origin POST is its confirmation: it always carries its own anonymous lookup
+    // window, charged before the card's read even for a matching session, so a bogus or oversized
+    // POST cannot read PostgreSQL unthrottled and never uses up the GETs, which keep their window.
     const cardPost = isSameOriginPost(request);
+    const address = requestNetwork(request).clientIp;
+    const lookupCharged = cardPost
+      ? anonymousWriteRetryAfter(address, 'sso_connection_confirm') === null
+      : matchingSession || anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null;
     const choice =
-      namedConnection !== undefined &&
-      ssoOn !== null &&
-      (matchingSession ||
-        anonymousWriteRetryAfter(
-          requestNetwork(request).clientIp,
-          cardPost ? 'sso_connection_confirm' : 'sso_connection_lookup'
-        ) === null)
+      namedConnection !== undefined && ssoOn !== null && lookupCharged
         ? await idpChoice(request, deps, namedConnection, session)
         : null;
     // The named connection is authoritative: a session is reused only when it signed in through

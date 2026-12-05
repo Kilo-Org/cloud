@@ -10,6 +10,7 @@ import {
   ssoConnections,
   ssoDomains,
 } from '../../db/schema';
+import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
 import {
   addSignInMethod,
   bytes,
@@ -51,7 +52,11 @@ function linkPass(id: string, accountId: string, sessionId: string) {
  */
 export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
   const matches = await db
-    .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+    .select({
+      id: ssoConnections.id,
+      orgId: ssoConnections.orgId,
+      externalId: ssoConnections.workosConnectionId,
+    })
     .from(ssoDomains)
     .innerJoin(
       ssoConnections,
@@ -72,7 +77,11 @@ export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
  */
 export async function ssoConnectionById(db: UtsDb, connectionId: string) {
   const matches = await db
-    .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+    .select({
+      id: ssoConnections.id,
+      orgId: ssoConnections.orgId,
+      externalId: ssoConnections.workosConnectionId,
+    })
     .from(ssoConnections)
     .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
     .where(
@@ -166,8 +175,9 @@ export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispa
 
 /**
  * Whether the connection still shows exactly the organization and verified domains the
- * confirmation card named, read inside the start's own statement. A connection that lost either,
- * or gained another, is no longer the authority the employee confirmed.
+ * confirmation card named, with an active connection and an enforced policy, read under the
+ * organization's shared authority lock. A connection that lost either, gained another, was
+ * disabled, or whose policy was turned off is no longer the authority the employee confirmed.
  */
 async function stillConfirmed(
   tx: UtsDb,
@@ -180,11 +190,18 @@ async function stillConfirmed(
       domains: sql<string[]>`array_agg(${ssoDomains.domain} order by ${ssoDomains.domain})`,
     })
     .from(ssoConnections)
+    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
     .innerJoin(
       ssoDomains,
       and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
     )
-    .where(eq(ssoConnections.id, sql`${connection.id}`))
+    .where(
+      and(
+        eq(ssoConnections.id, sql`${connection.id}`),
+        eq(ssoConnections.status, 'active'),
+        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`
+      )
+    )
     .groupBy(ssoConnections.workosOrganizationId);
   return (
     current !== undefined &&
@@ -195,18 +212,23 @@ async function stillConfirmed(
 }
 
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
-  let connection: { id: string; externalId: string } | undefined;
+  let connection: { id: string; orgId: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
     connection =
       input.ssoConnectionId === null
         ? await ssoConnectionOf(tx, input.ssoDomain)
         : await ssoConnectionById(tx, input.ssoConnectionId);
     if (connection === undefined) return { outcome: 'no_sso_connection' };
-    // The confirmation card named the authority the employee saw. Authority sync may have changed
-    // the connection between the card and this statement, and a flow for the new authority would
-    // sign in for an organization or domains the employee never confirmed.
-    if (input.ssoConfirmed !== null && !(await stillConfirmed(tx, connection, input.ssoConfirmed)))
-      return { outcome: 'sso_changed' };
+    // The confirmation card named the authority the employee saw. The shared organization lock
+    // serializes with authority sync (which holds the exclusive lock over the same key before it
+    // writes), so the check and the flow insert below are one window: a sync or a disable either
+    // committed before it and is seen as `sso_changed`, or waits until this flow has started for
+    // exactly the authority the card showed.
+    if (input.ssoConfirmed !== null) {
+      await lockOrganizationAuthorityShared(tx, connection.orgId);
+      if (!(await stillConfirmed(tx, connection, input.ssoConfirmed)))
+        return { outcome: 'sso_changed' };
+    }
   }
   let sessionId: string | null = null;
   let gatePassId: string | null = null;

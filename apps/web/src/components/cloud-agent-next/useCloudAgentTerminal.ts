@@ -568,36 +568,46 @@ export function useCloudAgentTerminal({
       }
     }
 
-    async function createAndConnect(term: Terminal, fitAddon: FitAddon) {
-      if (reconnectAttemptsRef.current === 0 && !sleepingRef.current) {
-        updateStatus('connecting', 'Connecting terminal');
-      }
-      const dims = fitAddon.proposeDimensions();
-      try {
-        const result = await createTerminal({
-          cloudAgentSessionId: capturedSessionId,
-          cols: dims?.cols,
-          rows: dims?.rows,
-        });
-        if (disposed) {
-          closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId: result.ptyId });
-          return;
-        }
+    // A wake snapshot can arrive while a manual reconnect already asked for a
+    // terminal. The first request owns the shell; the later one joins it.
+    let createPending = false;
 
-        setPtyId(result.ptyId);
-        connectWs(term, fitAddon, result.wsUrl);
-      } catch (error) {
-        if (disposed) return;
-        const decision = classifyTerminalCreateError(error);
-        if (decision.kind === 'sleeping') {
-          enterSleeping(term);
-          return;
+    async function createAndConnect(term: Terminal, fitAddon: FitAddon) {
+      if (createPending) return;
+      createPending = true;
+      try {
+        if (reconnectAttemptsRef.current === 0 && !sleepingRef.current) {
+          updateStatus('connecting', 'Connecting terminal');
         }
-        if (decision.kind === 'retry') {
-          scheduleReconnect(term, fitAddon, decision.statusText);
-          return;
+        const dims = fitAddon.proposeDimensions();
+        try {
+          const result = await createTerminal({
+            cloudAgentSessionId: capturedSessionId,
+            cols: dims?.cols,
+            rows: dims?.rows,
+          });
+          if (disposed) {
+            closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId: result.ptyId });
+            return;
+          }
+
+          setPtyId(result.ptyId);
+          connectWs(term, fitAddon, result.wsUrl);
+        } catch (error) {
+          if (disposed) return;
+          const decision = classifyTerminalCreateError(error);
+          if (decision.kind === 'sleeping') {
+            enterSleeping(term);
+            return;
+          }
+          if (decision.kind === 'retry') {
+            scheduleReconnect(term, fitAddon, decision.statusText);
+            return;
+          }
+          updateStatus('error', decision.statusText);
         }
-        updateStatus('error', decision.statusText);
+      } finally {
+        createPending = false;
       }
     }
 

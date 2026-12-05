@@ -209,6 +209,30 @@ describe('sandbox status subscription', () => {
     dispose();
   });
 
+  it.each([401, 403])(
+    'reports a %i refusal from a ticket refresh on a live connection',
+    async status => {
+      const dispose = subscribe();
+      await Promise.resolve();
+      config.onEvent(frame());
+      expect(onSnapshot).toHaveBeenCalledWith(snapshot);
+
+      const refused = Object.assign(new Error('refused'), { retryable: false, status });
+      getTicket.mockRejectedValueOnce(refused);
+      config.onStateChange({ status: 'refreshing_ticket' });
+      await expect(config.onRefreshTicket?.()).rejects.toBe(refused);
+      expect(onDisconnected).toHaveBeenLastCalledWith({ kind: 'refused', status });
+
+      config.onStateChange({
+        status: 'error',
+        error: 'Failed to refresh authentication ticket',
+        retryable: false,
+      });
+      expect(onDisconnected).toHaveBeenLastCalledWith({ kind: 'refused', status });
+      dispose();
+    }
+  );
+
   it('connects a fresh observation after a refusal', async () => {
     getTicket.mockRejectedValueOnce(
       Object.assign(new Error('Unauthorized'), { retryable: false, status: 401 })

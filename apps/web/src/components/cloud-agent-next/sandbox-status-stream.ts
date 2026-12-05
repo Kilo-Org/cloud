@@ -36,6 +36,9 @@ export function subscribeSandboxStatus({
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryDelayMs = 1_000;
   const reportedFailures = new Set<WebSocketFailureCode>();
+  // A refused refresh is reported through the manager's generic error state
+  // afterwards; keep the refusal so that error does not replace it.
+  let refreshRefusalStatus: number | null = null;
   const connect = () => {
     void getTicket()
       .then(ticket => {
@@ -47,7 +50,20 @@ export function subscribeSandboxStatus({
           url: url.toString(),
           ticket: ticket.ticket,
           singleUseTicket: true,
-          onRefreshTicket: async () => (await (refreshTicket ?? getTicket)()).ticket,
+          onRefreshTicket: async () => {
+            try {
+              const refreshed = await (refreshTicket ?? getTicket)();
+              refreshRefusalStatus = null;
+              return refreshed.ticket;
+            } catch (error) {
+              const refusalStatus = sandboxStatusTicketRefusalStatus(error);
+              if (refusalStatus !== null) {
+                refreshRefusalStatus = refusalStatus;
+                if (!disposed) onDisconnected({ kind: 'refused', status: refusalStatus });
+              }
+              throw error;
+            }
+          },
           onStateChange: state => {
             if (disposed) return;
             if (state.status === 'error' && state.code !== undefined) {
@@ -56,6 +72,9 @@ export function subscribeSandboxStatus({
                 onStreamFailure?.(state.code);
               }
             }
+            // The manager turns a failed refresh into one generic error. A
+            // refusal it already reported must not be replaced by that reason.
+            if (state.status === 'error' && refreshRefusalStatus !== null) return;
             if (state.status !== 'connected') onDisconnected({ kind: 'transient' });
           },
           onError: () => {

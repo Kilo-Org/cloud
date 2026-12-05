@@ -265,5 +265,4 @@ describe('uts.mint_bot_token', () => {
     ]);
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
   });
-
 });

@@ -70,43 +70,36 @@ async function entry() {
 }
 
 it('inspects without consuming and issues only once', async () => {
-    const { userId, browserId, ticket, resource, binding } = await entry();
-    const cookieHash = randomHash();
-    const store = new IdentityStore(app);
-    const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource));
-    const mint = (hash: Buffer, input: typeof binding) =>
-      store.transaction(tx =>
-        issuePreviewSession(
-          tx,
-          'development',
-          ticket,
-          hash,
-          PreviewSessionBindingSchema.parse(input)
-        )
-      );
-    const read = (host: string) => store.drizzle(db => verifyPreviewSession(db, cookieHash, host));
-    expect(await inspect()).toEqual({ userId });
-    expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
-    expect(await inspect()).toEqual({ userId });
-    const deadline = await mint(cookieHash, binding);
-    expect(deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    expect(deadline).toBeLessThan(Math.floor(Date.now() / 1000) + 3600);
-    expect(await mint(randomHash(), binding)).toBeNull();
-    expect(await inspect()).toBeNull();
-    expect(await read(binding.host)).toEqual({
-      ...binding,
-      userId,
-      expiresAt: deadline,
-    });
-    expect(await read('app.preview.example')).toBeNull();
-    expect(await read('other.preview.example:8443')).toBeNull();
-    await owner.query(
-      "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
-      [browserId]
+  const { userId, browserId, ticket, resource, binding } = await entry();
+  const cookieHash = randomHash();
+  const store = new IdentityStore(app);
+  const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource));
+  const mint = (hash: Buffer, input: typeof binding) =>
+    store.transaction(tx =>
+      issuePreviewSession(tx, 'development', ticket, hash, PreviewSessionBindingSchema.parse(input))
     );
-    expect(await read(binding.host)).toBeNull();
-  }
-);
+  const read = (host: string) => store.drizzle(db => verifyPreviewSession(db, cookieHash, host));
+  expect(await inspect()).toEqual({ userId });
+  expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
+  expect(await inspect()).toEqual({ userId });
+  const deadline = await mint(cookieHash, binding);
+  expect(deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
+  expect(deadline).toBeLessThan(Math.floor(Date.now() / 1000) + 3600);
+  expect(await mint(randomHash(), binding)).toBeNull();
+  expect(await inspect()).toBeNull();
+  expect(await read(binding.host)).toEqual({
+    ...binding,
+    userId,
+    expiresAt: deadline,
+  });
+  expect(await read('app.preview.example')).toBeNull();
+  expect(await read('other.preview.example:8443')).toBeNull();
+  await owner.query(
+    "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
+    [browserId]
+  );
+  expect(await read(binding.host)).toBeNull();
+});
 
 it('redeems the ticket once and bounds the deadline at the parent session and one hour', async () => {
   const { ticket, binding, browserId } = await entry();

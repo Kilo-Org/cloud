@@ -647,9 +647,9 @@ describe('the relay watermark advance', () => {
     // Past two rows numbered as one: the skipped row would never be sent.
     expect(await advanceState(shard, 0, second, 1)).toBe(INVALID_PARAMETER);
     // A row that does not exist in the shard.
-    expect(
-      await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)
-    ).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)).toBe(
+      INVALID_PARAMETER
+    );
     // More than one batch.
     expect(await advanceState(shard, 0, third, 501)).toBe(INVALID_PARAMETER);
 

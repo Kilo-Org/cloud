@@ -386,7 +386,6 @@ describe('sign-in recording and new-device-and-network detection', () => {
       )
     ).toBe('42501');
   });
-
 });
 
 describe('notice delivery statements', () => {

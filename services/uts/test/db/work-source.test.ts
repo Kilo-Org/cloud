@@ -92,7 +92,8 @@ async function enrolled(hash: Buffer, source = review) {
 /** The exchange rule the registry publishes for `actor`, `kind` and `targetScope`. */
 function ruleOf(actor: string, kind: 'installation' | 'run' | 'sandbox', targetScope: string) {
   const rule = UTS_EXCHANGE_POLICY[actor]?.find(
-    entry => entry.source !== 'access_token' && entry.source === kind && entry.targetScope === targetScope
+    entry =>
+      entry.source !== 'access_token' && entry.source === kind && entry.targetScope === targetScope
   );
   if (rule === undefined || rule.source === 'access_token')
     throw new Error(`Missing exchange rule for ${actor} ${kind} ${targetScope}`);
@@ -104,11 +105,7 @@ async function exchange(
   source = review,
   subject: string | null = null,
   validated = false,
-  rule = ruleOf(
-    source.actor,
-    source.kind === 'root' ? 'installation' : source.kind,
-    source.scope
-  )
+  rule = ruleOf(source.actor, source.kind === 'root' ? 'installation' : source.kind, source.scope)
 ) {
   return workSources(db.url('uts_app_a'), { waitUntil: () => undefined }).exchange({
     environment,
@@ -141,7 +138,11 @@ it('retires only the personal GitHub workflow grant and keeps its revocation on 
   const created = await identityStoreWorkflowGrants(new IdentityStore(app)).create({
     environment,
     handleHash: hash,
-    assertion: { jti: randomUUID(), jkt: randomBytes(32), expiresAt: new Date(Date.now() + 120_000) },
+    assertion: {
+      jti: randomUUID(),
+      jkt: randomBytes(32),
+      expiresAt: new Date(Date.now() + 120_000),
+    },
     purpose: 'git-forge',
     requestingWorkload: 'web',
     scopes: [scope],
@@ -217,7 +218,11 @@ it('refuses the retired GitLab credential target and scope', async () => {
   const created = await identityStoreWorkflowGrants(new IdentityStore(app)).create({
     environment,
     handleHash: hash,
-    assertion: { jti: randomUUID(), jkt: randomBytes(32), expiresAt: new Date(Date.now() + 120_000) },
+    assertion: {
+      jti: randomUUID(),
+      jkt: randomBytes(32),
+      expiresAt: new Date(Date.now() + 120_000),
+    },
     purpose: 'git-forge',
     requestingWorkload: 'web',
     scopes: [gitlabScope],
@@ -664,7 +669,10 @@ it('binds bot exchange and revocation to each consenting member and the exact in
       target,
     });
   expect(await revoke(wrong.target)).toMatchObject({ outcome: 'not_found' });
-  for (const result of await Promise.all([revoke(installation.target), revoke(installation.target)])) {
+  for (const result of await Promise.all([
+    revoke(installation.target),
+    revoke(installation.target),
+  ])) {
     expect(result).toMatchObject({
       outcome: 'revoked',
       feed_entries: [{ kind: 'workflow_grant', id: ownerGrant }],

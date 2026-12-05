@@ -518,9 +518,10 @@ describe('sandbox grant issue and mint', () => {
     const ender = await db.connect('uts_app_a');
     try {
       await ender.query('BEGIN');
-      await ender.query('SELECT 1 FROM uts.sandbox_grants WHERE sandbox_session_id = $1 FOR UPDATE', [
-        binding.sessionId,
-      ]);
+      await ender.query(
+        'SELECT 1 FROM uts.sandbox_grants WHERE sandbox_session_id = $1 FOR UPDATE',
+        [binding.sessionId]
+      );
       const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
       const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
       await untilBlocked(1, minted);

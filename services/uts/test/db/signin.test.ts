@@ -1512,7 +1512,9 @@ describe('sign-in row maintenance', () => {
     }
     const app = await db.connect('uts_app_b');
     expect(
-      await sqlStateOf(() => app.query('DELETE FROM uts.tickets WHERE ticket_hash = $1', [freshTicket]))
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.tickets WHERE ticket_hash = $1', [freshTicket])
+      )
     ).toBe('23514');
     const counts = await clean(app);
     expect(Object.fromEntries(counts.map(row => [row.kind, row.deleted]))).toMatchObject({

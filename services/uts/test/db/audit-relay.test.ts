@@ -9,7 +9,12 @@ import {
   unrelayedAges,
 } from '../../src/audit/outbox';
 import { auditStreamName, relayShard, type AuditOutbox } from '../../src/audit/relay';
-import { IdentityStore, IdentityStoreError, type IdentityStore as IdentityStoreType, withIdentityStore } from '../../src/db/client';
+import {
+  IdentityStore,
+  IdentityStoreError,
+  type IdentityStore as IdentityStoreType,
+  withIdentityStore,
+} from '../../src/db/client';
 import { TestDatabase, auditEvent, insertAudit } from './harness';
 
 const INVALID_PARAMETER = '22023';
@@ -222,7 +227,6 @@ describe('audit outbox relay against the identity store', () => {
 });
 
 describe('the relay watermark advance', () => {
-
   /**
    * Every row of `shard` past its watermark, oldest first, once all of them are below the horizon.
    * Earlier tests leave rows in every shard, so the count is read, not assumed.
@@ -286,9 +290,9 @@ describe('the relay watermark advance', () => {
     // Past two rows numbered as one: the skipped row would never be sent.
     expect(await advanceState(shard, 0, second, 1)).toBe(INVALID_PARAMETER);
     // A row that does not exist in the shard.
-    expect(
-      await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)
-    ).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)).toBe(
+      INVALID_PARAMETER
+    );
     // More than one batch.
     expect(await advanceState(shard, 0, third, 501)).toBe(INVALID_PARAMETER);
 
@@ -333,9 +337,7 @@ describe('the relay watermark advance', () => {
       const fromSeq = Number(target.last_seq);
       const toSeq = fromSeq + pending.rows.length;
 
-      expect(await advanceState(shard, fromSeq, target, toSeq)).toBe(
-        INVALID_PARAMETER
-      );
+      expect(await advanceState(shard, fromSeq, target, toSeq)).toBe(INVALID_PARAMETER);
 
       await older.query('COMMIT');
       // Other test files' transactions can hold the server-wide horizon a little longer.

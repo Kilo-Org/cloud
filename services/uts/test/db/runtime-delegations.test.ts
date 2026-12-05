@@ -1070,47 +1070,49 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 });
 
 it.each(
-  ([
-    {
-      actor: 'security-auto-analysis',
-      scope: 'cloud-agent-next:security-analysis.control',
-      purpose: 'security-auto-analysis',
-      audience: 'security-auto-analysis',
-      kind: 'run',
-      principal: 'security_actor',
-      root: true,
-      organization: false,
-    },
-    {
-      actor: 'kilo-code-review-worker',
-      scope: 'cloud-agent-next:review-session.start',
-      purpose: 'code-review',
-      audience: 'code-review',
-      kind: 'installation',
-      principal: 'session',
-      root: true,
-      organization: true,
-    },
-    {
-      actor: 'cloudflare-webhook-agent-ingest',
-      scope: 'cloud-agent-next:webhook.personal.execute',
-      purpose: 'webhook-trigger',
-      audience: 'webhook-agent-ingest',
-      kind: 'installation',
-      principal: 'session',
-      root: false,
-      organization: false,
-    },
-  ] as const satisfies readonly {
-    actor: string;
-    scope: string;
-    purpose: string;
-    audience: string;
-    kind: 'run' | 'installation';
-    principal: 'security_actor' | 'session';
-    root: boolean;
-    organization: boolean;
-  }[]).flatMap(job => [
+  (
+    [
+      {
+        actor: 'security-auto-analysis',
+        scope: 'cloud-agent-next:security-analysis.control',
+        purpose: 'security-auto-analysis',
+        audience: 'security-auto-analysis',
+        kind: 'run',
+        principal: 'security_actor',
+        root: true,
+        organization: false,
+      },
+      {
+        actor: 'kilo-code-review-worker',
+        scope: 'cloud-agent-next:review-session.start',
+        purpose: 'code-review',
+        audience: 'code-review',
+        kind: 'installation',
+        principal: 'session',
+        root: true,
+        organization: true,
+      },
+      {
+        actor: 'cloudflare-webhook-agent-ingest',
+        scope: 'cloud-agent-next:webhook.personal.execute',
+        purpose: 'webhook-trigger',
+        audience: 'webhook-agent-ingest',
+        kind: 'installation',
+        principal: 'session',
+        root: false,
+        organization: false,
+      },
+    ] as const satisfies readonly {
+      actor: string;
+      scope: string;
+      purpose: string;
+      audience: string;
+      kind: 'run' | 'installation';
+      principal: 'security_actor' | 'session';
+      root: boolean;
+      organization: boolean;
+    }[]
+  ).flatMap(job => [
     { ...job, stopDuringIssue: false },
     { ...job, stopDuringIssue: true },
   ])
@@ -1702,7 +1704,9 @@ describe('Cloud Agent runtime delegation', () => {
     );
     await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
     await invalidGrant(await act(id));
-    await withIdentityStore(db.url('uts_app_a'), context, store => maintainRows(store, 'oauth_rows'));
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'oauth_rows')
+    );
     const remaining = await owner.query(
       "SELECT 1 FROM uts.revocations WHERE kind = 'kid' AND subject_id = $1",
       [subjectKid]

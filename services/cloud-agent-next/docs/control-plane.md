@@ -810,9 +810,14 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
   workspace is no longer the one the commands were run on. Every list is non-fatal: each failure
   (kind, index, redacted command text, exit code or timeout, bounded redacted output tail) is
   collected, the next command still runs, and
-  `session.ready` reports up to 20 as `commandFailures`. The Sandbox DO logs only kind, index, exit
-  code, termination reason and elapsed time, and stores a note of at most 2000 characters for the
-  route's attempt. The first prompt delivered after that preparation carries the note in its
+  `session.ready` reports up to 20 as `commandFailures`. The Sandbox DO logs kind, index, exit
+  code, termination reason and elapsed time, plus a diagnostic identity derived from the redacted
+  command already in that frame: its length, the failure kind for exit 2, 126 or 127, and a fixed
+  program label only when the first word is a known tool. Those fields group similar failures, not
+  exact commands: different commands with the same program, kind and length share a group, and an
+  unknown tool stays unnamed. No command text, output or digest is logged. The Sandbox DO also
+  stores a note of at most 2000 characters for the route's attempt. The first prompt delivered
+  after that preparation carries the note in its
   server-owned `context`, ahead of any existing context, which is never cut to make room; the note is consumed only after that prompt is handed to the wrapper.
   The Session DO records each command step under the `session_setup_commands` or `start_commands`
   phase, labelled with the kind and redacted command text; clients derive one row

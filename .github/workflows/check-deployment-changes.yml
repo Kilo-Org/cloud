@@ -221,6 +221,9 @@ jobs:
             services/github-app-relay \
             packages/sts-contracts \
             packages/verify \
+            pnpm-workspace.yaml \
+            pnpm-lock.yaml \
+            patches \
             ':(exclude,glob)**/*.md' \
             ':(exclude)services/github-app-relay/test' \
             ':(exclude)packages/verify/test' \

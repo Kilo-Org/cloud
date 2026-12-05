@@ -24,6 +24,9 @@ RELAY_EXTERNAL_HEALTH_ATTEMPTS="${RELAY_EXTERNAL_HEALTH_ATTEMPTS:-30}"
 RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS="${RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS:-2}"
 RELAY_SKIP_BUILD="${RELAY_SKIP_BUILD:-false}"
 RELAY_SSH_KEY_EXPIRE_AFTER="${RELAY_SSH_KEY_EXPIRE_AFTER:-15m}"
+RELAY_OPT_DIR="${RELAY_OPT_DIR:-/opt/github-app-relay}"
+RELAY_SYSTEMD_DIR="${RELAY_SYSTEMD_DIR:-/etc/systemd/system}"
+RELAY_CADDY_DIR="${RELAY_CADDY_DIR:-/etc/caddy}"
 
 GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 CURL_BIN="${CURL_BIN:-curl}"
@@ -135,8 +138,11 @@ set -euo pipefail
 STAGE_DIR="\$HOME/${REMOTE_STAGE}"
 ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
 SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-LEGACY_UNIT=/etc/systemd/system/github-relay.service
-LEGACY_BACKUP=/opt/github-app-relay/legacy-github-relay.service.backup
+OPT_DIR=${RELAY_OPT_DIR}
+SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
+CADDY_DIR=${RELAY_CADDY_DIR}
+LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
+LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 
 cleanup_stage() {
   rm -rf -- "\$STAGE_DIR"
@@ -150,7 +156,7 @@ if command -v caddy >/dev/null 2>&1; then
   caddy validate --config Caddyfile --adapter caddyfile >/dev/null
 fi
 
-sudo install -d -m 0755 /opt/github-app-relay
+sudo install -d -m 0755 "\$OPT_DIR"
 
 backup_if_present() {
   local src="\$1"
@@ -161,9 +167,9 @@ backup_if_present() {
   fi
 }
 
-backup_if_present /opt/github-app-relay/server.mjs /opt/github-app-relay/server.mjs.previous
-backup_if_present /etc/systemd/system/github-app-relay.service /opt/github-app-relay/github-app-relay.service.previous
-backup_if_present /etc/caddy/Caddyfile /opt/github-app-relay/Caddyfile.previous
+backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
+backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
+backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
 if sudo test -f "\$LEGACY_UNIT"; then
   backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
 fi
@@ -188,17 +194,15 @@ check_loopback_health() {
 rollback() {
   echo "Deploy verification failed on VM; rolling back..." >&2
   sudo journalctl -u github-app-relay -n 25 --no-pager >&2 || true
-  if sudo test -f /opt/github-app-relay/Caddyfile.previous; then
-    sudo install -m 0644 /opt/github-app-relay/Caddyfile.previous /etc/caddy/Caddyfile.rollback
-    sudo mv -f /etc/caddy/Caddyfile.rollback /etc/caddy/Caddyfile
+  if sudo test -f "\${OPT_DIR}/Caddyfile.previous"; then
+    sudo install -m 0644 "\${OPT_DIR}/Caddyfile.previous" "\${CADDY_DIR}/Caddyfile.rollback"
+    sudo mv -f "\${CADDY_DIR}/Caddyfile.rollback" "\${CADDY_DIR}/Caddyfile"
   fi
-  if sudo test -f /opt/github-app-relay/server.mjs.previous; then
-    sudo install -m 0644 /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs.rollback
-    sudo mv -f /opt/github-app-relay/server.mjs.rollback /opt/github-app-relay/server.mjs
-    if sudo test -f /opt/github-app-relay/github-app-relay.service.previous; then
-      sudo install -m 0644 /opt/github-app-relay/github-app-relay.service.previous /etc/systemd/system/github-app-relay.service.rollback
-      sudo mv -f /etc/systemd/system/github-app-relay.service.rollback /etc/systemd/system/github-app-relay.service
-    fi
+  if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
+    sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
+    sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs"
+    sudo install -m 0644 "\${OPT_DIR}/github-app-relay.service.previous" "\${SYSTEMD_DIR}/github-app-relay.service.rollback"
+    sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
     sudo systemctl daemon-reload || true
     sudo systemctl restart github-app-relay || true
     sudo systemctl reload caddy || sudo systemctl restart caddy || true
@@ -209,7 +213,7 @@ rollback() {
     fi
   elif sudo test -f "\$LEGACY_BACKUP"; then
     sudo systemctl disable --now github-app-relay || true
-    sudo rm -f /etc/systemd/system/github-app-relay.service
+    sudo rm -f "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/server.mjs"
     sudo install -m 0644 "\$LEGACY_BACKUP" "\${LEGACY_UNIT}.rollback"
     sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
     sudo systemctl daemon-reload || true
@@ -231,9 +235,9 @@ install_atomic() {
 }
 
 if ! {
-  install_atomic Caddyfile /etc/caddy/Caddyfile &&
-  install_atomic github-app-relay.service /etc/systemd/system/github-app-relay.service &&
-  install_atomic server.mjs /opt/github-app-relay/server.mjs &&
+  install_atomic Caddyfile "\${CADDY_DIR}/Caddyfile" &&
+  install_atomic github-app-relay.service "\${SYSTEMD_DIR}/github-app-relay.service" &&
+  install_atomic server.mjs "\${OPT_DIR}/server.mjs" &&
   sudo systemctl daemon-reload &&
   (if sudo test -f "\$LEGACY_UNIT"; then sudo systemctl disable --now github-relay; fi) &&
   sudo systemctl enable github-app-relay &&
@@ -256,26 +260,27 @@ REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
 set -euo pipefail
 ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
 SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-LEGACY_UNIT=/etc/systemd/system/github-relay.service
-LEGACY_BACKUP=/opt/github-app-relay/legacy-github-relay.service.backup
+OPT_DIR=${RELAY_OPT_DIR}
+SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
+CADDY_DIR=${RELAY_CADDY_DIR}
+LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
+LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 
-if sudo test -f /opt/github-app-relay/Caddyfile.previous; then
-  sudo install -m 0644 /opt/github-app-relay/Caddyfile.previous /etc/caddy/Caddyfile.rollback
-  sudo mv -f /etc/caddy/Caddyfile.rollback /etc/caddy/Caddyfile
+if sudo test -f "\${OPT_DIR}/Caddyfile.previous"; then
+  sudo install -m 0644 "\${OPT_DIR}/Caddyfile.previous" "\${CADDY_DIR}/Caddyfile.rollback"
+  sudo mv -f "\${CADDY_DIR}/Caddyfile.rollback" "\${CADDY_DIR}/Caddyfile"
 fi
-if sudo test -f /opt/github-app-relay/server.mjs.previous; then
-  sudo install -m 0644 /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs.rollback
-  sudo mv -f /opt/github-app-relay/server.mjs.rollback /opt/github-app-relay/server.mjs
-  if sudo test -f /opt/github-app-relay/github-app-relay.service.previous; then
-    sudo install -m 0644 /opt/github-app-relay/github-app-relay.service.previous /etc/systemd/system/github-app-relay.service.rollback
-    sudo mv -f /etc/systemd/system/github-app-relay.service.rollback /etc/systemd/system/github-app-relay.service
-  fi
+if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
+  sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
+  sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs"
+  sudo install -m 0644 "\${OPT_DIR}/github-app-relay.service.previous" "\${SYSTEMD_DIR}/github-app-relay.service.rollback"
+  sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
   sudo systemctl daemon-reload
   sudo systemctl restart github-app-relay
   target_unit=github-app-relay
 elif sudo test -f "\$LEGACY_BACKUP"; then
   sudo systemctl disable --now github-app-relay || true
-  sudo rm -f /etc/systemd/system/github-app-relay.service
+  sudo rm -f "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/server.mjs"
   sudo install -m 0644 "\$LEGACY_BACKUP" "\${LEGACY_UNIT}.rollback"
   sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
   sudo systemctl daemon-reload
@@ -301,20 +306,20 @@ exit 1
 EOF
 )
 
-REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<'EOF'
+REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
 set -euo pipefail
-LEGACY_UNIT=/etc/systemd/system/github-relay.service
-LEGACY_BACKUP=/opt/github-app-relay/legacy-github-relay.service.backup
+LEGACY_UNIT="${RELAY_SYSTEMD_DIR}/github-relay.service"
+LEGACY_BACKUP="${RELAY_OPT_DIR}/legacy-github-relay.service.backup"
 removed=false
-if sudo test -f "$LEGACY_UNIT"; then
+if sudo test -f "\$LEGACY_UNIT"; then
   sudo systemctl disable --now github-relay >/dev/null 2>&1 || true
-  sudo rm -f "$LEGACY_UNIT"
+  sudo rm -f "\$LEGACY_UNIT"
   removed=true
 fi
-if sudo test -f "$LEGACY_BACKUP"; then
-  sudo rm -f "$LEGACY_BACKUP"
+if sudo test -f "\$LEGACY_BACKUP"; then
+  sudo rm -f "\$LEGACY_BACKUP"
 fi
-if [[ "$removed" == "true" ]]; then
+if [[ "\$removed" == "true" ]]; then
   sudo systemctl daemon-reload
   echo "Removed retired legacy github-relay.service unit."
 fi

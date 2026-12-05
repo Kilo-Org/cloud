@@ -41,4 +41,5 @@ export const CLOUD_WORKFLOW_FILES = [
   'sts-deployment-watch.yml',
   'trufflehog.yml',
   'uts-production-migrations.yml',
+  'uts-staging-migrations.yml',
 ] as const;

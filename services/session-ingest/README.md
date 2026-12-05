@@ -34,8 +34,8 @@ bound. The existing production Secrets Store bindings remain configured but are 
 
 Web calls `POST /internal/session-access/invalidate` with an STS service token in
 `Authorization: Bearer` (`SESSION_INGEST_SENDER_AUTH=sts`, `src/session-access-invalidate-auth.ts`).
-The shared `X-Internal-Secret` is no longer accepted on this route; the other internal routes keep
-it.
+The shared `X-Internal-Secret` is no longer accepted on this route; the cloud-agent session routes
+use their own `SESSION_INGEST_CALLER_ACCEPT` switch, which production sets to `binding-only`.
 
 The STS token must carry audience `session-ingest`, scope
 `session-ingest:session-access.invalidate` and the `web` workload, from the issuer of
@@ -85,11 +85,10 @@ check. `legacy-and-binding` also accepts `props: { caller: 'cloud-agent-next' }`
 binding, and `binding-only` requires those props. Scoped session routes still require the user JWT.
 When binding admission is enabled, the caller is checked before the JWT lookup.
 
-Production deploys `legacy-and-binding`, and Cloud Agent Next sets
+Production deploys `binding-only`, and Cloud Agent Next sets
 `SESSION_INGEST_CALLER_AUTH=binding`, sending over its `SESSION_INGEST` binding with
-`props: { caller: 'cloud-agent-next' }`. After the legacy drain, the receiver can move to
-`binding-only`. Roll back by restoring `legacy-and-binding` first if necessary, then unsetting the
-sender switch.
+`props: { caller: 'cloud-agent-next' }`. The shared key is refused. Roll back by restoring
+`legacy-and-binding` first if necessary, then unsetting the sender switch.
 
 `SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
 `binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.

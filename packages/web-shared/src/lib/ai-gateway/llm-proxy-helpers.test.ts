@@ -62,9 +62,11 @@ jest.mock('./processUsage.shared', () => {
 });
 
 const mockedErrorExceptInTest = jest.fn();
+const mockedLogExceptInTest = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   errorExceptInTest: (...args: unknown[]) => mockedErrorExceptInTest(...args),
+  logExceptInTest: (...args: unknown[]) => mockedLogExceptInTest(...args),
 }));
 
 import {
@@ -84,6 +86,7 @@ import {
   parseTranscriptionUsageFromResponse,
   requestedLogprobs,
   requestedSamples,
+  accountFreeModelLimitResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
 } from './llm-proxy-helpers';
@@ -2422,6 +2425,133 @@ describe('makeErrorReadable', () => {
       error: expected,
       error_type: 'byok_error',
       message: expected,
+    });
+  });
+
+  it('answers a direct Z.ai coding-plan concurrency refusal with the plan limit and its retry hint', async () => {
+    mockedLogExceptInTest.mockClear();
+    const result = await makeErrorReadable({
+      provider: 'direct-byok',
+      requestedModel: 'zai-coding/glm-5.4',
+      request,
+      response: Response.json(
+        { error: { code: '1302', message: 'Rate limit reached for requests' } },
+        { status: 429, headers: { 'Retry-After': '17' } }
+      ),
+      userByokProviderIds: ['zai-coding'],
+    });
+
+    const expected =
+      '[BYOK] The Z.ai Coding Plan concurrency limit has been reached, so Z.ai is rate limiting this account. Wait for another request on the plan to finish before you retry.';
+    expect(result?.status).toBe(429);
+    expect(result?.headers.get('Retry-After')).toBe('17');
+    expect(result?.headers.get('x-should-retry')).toBeNull();
+    expect(mockedLogExceptInTest).toHaveBeenCalledWith(
+      '[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal',
+      { status: 429, retryAfterSeconds: 17, retryAfterSource: 'provider' }
+    );
+    // The pinned runtime retries a 429 only when the body contains a rate-limit phrase.
+    expect(expected).toMatch(/rate limit/i);
+    await expect(result?.json()).resolves.toEqual({
+      error: expected,
+      error_type: 'byok_error',
+      message: expected,
+    });
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['malformed', 'soon'],
+    ['zero', '0'],
+  ] as const)(
+    'falls back to an 8-12 second wait when the Z.ai retry hint is %s',
+    async (_name, hint) => {
+      mockedLogExceptInTest.mockClear();
+      const result = await makeErrorReadable({
+        provider: 'direct-byok',
+        requestedModel: 'zai-coding/glm-5.4',
+        request,
+        response: Response.json(
+          { error: { code: '1302', message: 'Rate limit reached for requests' } },
+          { status: 429, headers: hint === undefined ? undefined : { 'Retry-After': hint } }
+        ),
+        userByokProviderIds: ['zai-coding'],
+      });
+
+      const retryAfter = Number(result?.headers.get('Retry-After'));
+      expect(Number.isInteger(retryAfter)).toBe(true);
+      expect(retryAfter).toBeGreaterThanOrEqual(8);
+      expect(retryAfter).toBeLessThanOrEqual(12);
+      expect(mockedLogExceptInTest).toHaveBeenCalledWith(
+        '[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal',
+        { status: 429, retryAfterSeconds: retryAfter, retryAfterSource: 'fallback' }
+      );
+    }
+  );
+
+  it('caps an oversized Z.ai retry hint at one minute', async () => {
+    const result = await makeErrorReadable({
+      provider: 'direct-byok',
+      requestedModel: 'zai-coding/glm-5.4',
+      request,
+      response: Response.json(
+        { error: { code: '1302', message: 'Rate limit reached for requests' } },
+        { status: 429, headers: { 'Retry-After': '9999' } }
+      ),
+      userByokProviderIds: ['zai-coding'],
+    });
+
+    expect(result?.headers.get('Retry-After')).toBe('60');
+  });
+
+  it.each([
+    ['a generic direct BYOK 429', 'direct-byok', ['zai-coding'], { message: 'Rate limited' }],
+    [
+      'a Z.ai quota error with reset time',
+      'direct-byok',
+      ['zai-coding'],
+      { error: { code: '1308', message: 'Usage limit reached' } },
+    ],
+    [
+      'another direct BYOK provider with code 1302',
+      'direct-byok',
+      ['opencode-go'],
+      { error: { code: '1302', message: 'Rate limit reached for requests' } },
+    ],
+    [
+      'a Z.ai key on a non-direct route',
+      'vercel',
+      ['zai-coding'],
+      { error: { code: '1302', message: 'Rate limit reached for requests' } },
+    ],
+  ] as const)(
+    'keeps the generic retryable BYOK 429 for %s',
+    async (_name, provider, providerIds, body) => {
+      const result = await makeErrorReadable({
+        provider,
+        requestedModel: 'synthetic-model',
+        request,
+        response: Response.json(body, { status: 429 }),
+        userByokProviderIds: [...providerIds],
+      });
+
+      expect(result?.status).toBe(429);
+      expect(result?.headers.get('Retry-After')).toBeNull();
+      expect(result?.headers.get('x-should-retry')).toBeNull();
+      const json = await result?.json();
+      expect(json.error_type).toBe('byok_error');
+      expect(json.message).not.toContain('concurrency limit');
+    }
+  );
+
+  it('leaves the free-model limit response marked not retryable, without a wait', async () => {
+    const response = accountFreeModelLimitResponse();
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    expect(response.headers.get('Retry-After')).toBeNull();
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.rate_limit_exceeded,
     });
   });
 

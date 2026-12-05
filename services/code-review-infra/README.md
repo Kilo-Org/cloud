@@ -16,7 +16,8 @@ HTTP API worker that uses Durable Objects to dispatch and track Code Review sess
 Copy `.dev.vars.example` to `.dev.vars` for local development. Required values are:
 
 - `API_URL`: Next.js backend URL used for status callbacks.
-- `INTERNAL_API_SECRET`: Shared secret for internal Cloud Agent Next procedures.
+- `INTERNAL_API_SECRET`: Shared secret for internal Cloud Agent Next procedures; non-production
+  only, because production pins the caller to `sts`.
 - `CALLBACK_TOKEN_SECRET`: HMAC secret used to derive callback tokens.
 - `BACKEND_AUTH_TOKEN`: Token authenticating Next.js requests to this worker.
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
@@ -67,7 +68,10 @@ pre-cutover version `1cefbaac-65db-48f8-b5c1-bf4b816644e9` or any version that s
 old STS names. This replaces the rollback allowance in the [pregrant](https://github.com/Kilo-Org/cloud/pull/13281)
 and [cutover](https://github.com/Kilo-Org/cloud/pull/13285).
 Outside production, the `secrets-store` selector still reads the original Worker bindings;
-those bindings are not the retired STS grants.
+those bindings are not the retired STS grants. The shipped policy no longer grants
+`INTERNAL_API_SECRET`: a rollback to a version that reads the shared key in production must
+restore that grant in `services/sts/policy/kilo-code-review-worker.yaml` and deploy it first,
+because production reads every secret over STS and the plain binding does not serve it there.
 
 ### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
 

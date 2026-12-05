@@ -12,9 +12,12 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
- * All five resolve from `/shared`; services/sts/policy/auto-routing.yaml grants them. Nothing
- * reads the bindings below: they are the rollback copy the copier table and the policy/reader
- * name check still track.
+ * Four resolve from `/shared` and services/sts/policy/auto-routing.yaml grants them.
+ * `INTERNAL_API_SECRET` serves the non-production shared-key arms only: production pins every
+ * sender switch to `sts`, and a rollback that re-admits the shared key must restore the grant
+ * first, because every read goes over STS and the retained Secrets Store binding is no runtime
+ * fallback. Nothing reads the bindings below: they are the rollback copy the copier table and the
+ * policy/reader name check still track.
  */
 export const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',

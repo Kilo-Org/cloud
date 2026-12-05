@@ -159,11 +159,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       };
     }
     const freshAfter = pending.freshAfterMs;
-    const stale =
-      session === null ||
-      (freshAfter !== undefined &&
-        (session.authTime.getTime() <= freshAfter ||
-          session.authTime.getTime() <= Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
+    const sessionIsFresh =
+      session !== null &&
+      (freshAfter === undefined ||
+        (session.authTime.getTime() > freshAfter &&
+          session.authTime.getTime() > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
     const sso = deps.methods.settings.sso;
     const choice =
       pending.ssoConnectionId !== undefined && sso.status === 'on'
@@ -176,7 +176,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       pending.ssoConnectionId === undefined
         ? true
         : choice !== null && session !== null && sessionMatchesConnection(session, choice.card);
-    if (stale || !reuse) {
+    if (session === null || !sessionIsFresh || !reuse) {
       // A provider, SSO or email sign-in returns to this authorization request.
       const { pathname, search } = new URL(request.url);
       const requested = `${pathname}${search}`;
@@ -193,14 +193,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         };
       }
       if (sso.status === 'on' && choice !== null) {
-        const response = await idpResponse(
-          request,
-          deps,
-          sso,
-          choice,
-          returnTo,
-          session !== null
-        );
+        const response = await idpResponse(request, deps, sso, choice, returnTo, session !== null);
         if (response !== null) return { status: 'interaction', response };
       }
       const choices = signInChoices(deps.methods, request, returnTo, pending.signInHint);

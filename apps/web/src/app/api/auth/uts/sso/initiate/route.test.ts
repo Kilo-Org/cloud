@@ -115,7 +115,10 @@ beforeEach(() => {
   store.mockResolvedValue(undefined);
 });
 
-function initiate(query = `connection_id=${CONNECTION}`, init: { headers?: Record<string, string> } = {}) {
+function initiate(
+  query = `connection_id=${CONNECTION}`,
+  init: { headers?: Record<string, string> } = {}
+) {
   return new NextRequest(`${APP}/api/auth/uts/sso/initiate${query === '' ? '' : `?${query}`}`, {
     headers: {
       host: 'localhost:3000',
@@ -156,6 +159,13 @@ describe('a signed-out browser', () => {
     expect(staleCookies).toHaveBeenCalled();
   });
 
+  test('expires a stale authority cookie on the start it serves', async () => {
+    staleCookies.mockReturnValue(['kilo-web-authority-old=; Path=/; Max-Age=0']);
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    expect(response.headers.getSetCookie()).toContain('kilo-web-authority-old=; Path=/; Max-Age=0');
+  });
+
   test('answers 503 when the continuation cannot be stored', async () => {
     store.mockRejectedValue(new Error('browser continuation failed'));
     const response = await GET(initiate());
@@ -191,10 +201,13 @@ describe('a signed-out browser', () => {
   });
 
   test('never starts a transaction for a HEAD request', async () => {
-    const request = new NextRequest(`${APP}/api/auth/uts/sso/initiate?connection_id=${CONNECTION}`, {
-      method: 'HEAD',
-      headers: { host: 'localhost:3000' },
-    });
+    const request = new NextRequest(
+      `${APP}/api/auth/uts/sso/initiate?connection_id=${CONNECTION}`,
+      {
+        method: 'HEAD',
+        headers: { host: 'localhost:3000' },
+      }
+    );
     const response = await GET(request);
     expect(response.status).toBe(204);
     expect(response.headers.getSetCookie()).toEqual([]);

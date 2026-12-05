@@ -64,6 +64,7 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 }));
 
 import { NextRequest } from 'next/server';
+import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { completeBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   readBrowserSignInStage,
@@ -84,7 +85,7 @@ import {
 import type * as BrowserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
-import { GET as callback } from '../callback/route';
+import { GET as callback } from '../../callback/route';
 import { GET as initiate } from './route';
 
 const authority = {
@@ -103,6 +104,7 @@ let stored: { proof: string; continuation: BrowserContinuation } | undefined;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = undefined;
+  jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   jest.mocked(readBrowserSignInStage).mockResolvedValue({ kind: 'complete' });
   jest.mocked(startIsAdmitted).mockResolvedValue(true);
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });

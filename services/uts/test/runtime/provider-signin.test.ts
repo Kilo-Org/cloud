@@ -713,11 +713,11 @@ describe('IdP-initiated SSO', () => {
     return new Request(authorizeUrl(connectionId), { headers: { 'CF-Connecting-IP': ip } });
   }
 
-  function posted(ip: string, binding?: string): Request {
+  function posted(ip: string, binding?: string, origin = ISSUER): Request {
     return new Request(authorizeUrl(), {
       method: 'POST',
       headers: {
-        Origin: ISSUER,
+        Origin: origin,
         'Content-Type': 'application/x-www-form-urlencoded',
         'CF-Connecting-IP': ip,
       },
@@ -757,7 +757,7 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
-  it('starts the named connection only from the card\'s same-origin POST', async () => {
+  it("starts the named connection only from the card's same-origin POST", async () => {
     const { handoff, calls } = handoffWith({
       ssoConnectionCard: async () => card,
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
@@ -802,6 +802,24 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
+  it('starts nothing for a confirmation posted from another site', async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => {
+        throw new Error('a cross-site post starts nothing');
+      },
+    });
+    const binding = await authorizationFormBinding(CONNECTION, arrival('203.0.113.26'));
+    const result = await handoff(
+      posted('203.0.113.26', binding, 'https://evil.example'),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
   it('answers the ordinary sign-in page when the connection is not one this issuer serves', async () => {
     const { handoff, calls } = handoffWith({
       ssoConnectionCard: async () => undefined,
@@ -822,8 +840,10 @@ describe('IdP-initiated SSO', () => {
     for (let lookup = 0; lookup < 60; lookup++) {
       expect(anonymousWriteRetryAfter(ip, 'sso_connection_lookup')).toBeNull();
     }
+    let lookups = 0;
     const { handoff, calls } = handoffWith({
       ssoConnectionCard: async () => {
+        lookups += 1;
         throw new Error('a rate-limited lookup reads nothing');
       },
     });
@@ -831,6 +851,7 @@ describe('IdP-initiated SSO', () => {
     if (result.status !== 'interaction') throw new Error('expected the sign-in page');
     expect(result.response.status).toBe(200);
     expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(lookups).toBe(0);
     expect(calls).toEqual([]);
   });
 

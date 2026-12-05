@@ -711,7 +711,7 @@ export function idpSsoPage(input: {
 }): Response {
   const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
   const lead = input.signedIn
-    ? '<p>You are already signed in to Kilo. Continue with your organization\'s single sign-on?</p>'
+    ? "<p>You are already signed in to Kilo. Continue with your organization's single sign-on?</p>"
     : `<p>Your organization signs in with <strong>${label}</strong>.</p>`;
   return page(
     'Continue to Kilo',

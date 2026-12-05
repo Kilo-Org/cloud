@@ -138,12 +138,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     const startState = new URL(started.location).searchParams.get('state');
     if (startState === null) return startUnavailable(expiryCookies);
     if (recovering !== null) {
-      const recovered = await recoverBrowserAuthority(
-        recovering,
-        cookieHeader,
-        secure,
-        startState
-      );
+      const recovered = await recoverBrowserAuthority(recovering, cookieHeader, secure, startState);
       if (recovered === undefined) return startUnavailable(expiryCookies);
       expiryCookies = recovered.setCookies;
     } else {

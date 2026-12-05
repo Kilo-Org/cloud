@@ -99,11 +99,11 @@ jobs:
 
       - name: Setup pnpm
         if: steps.check.outputs.candidate == 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
         if: steps.check.outputs.candidate == 'true'
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -165,7 +165,7 @@ jobs:
       # The retained second copy, matching sbom.yml's cloud-sbom-<sha> pattern.
       - name: Upload SBOM
         if: steps.bundle.outputs.release == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kilo-mcp-sbom-${{ inputs.source_sha }}
           path: ${{ steps.sbom.outputs.file }}

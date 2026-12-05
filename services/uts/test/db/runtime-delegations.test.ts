@@ -24,7 +24,6 @@ import {
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
-  type WorkGrantExchangeRule,
   resourceOriginOf,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';

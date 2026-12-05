@@ -59,7 +59,6 @@ const network: NetworkContext = {
   city: 'Berlin',
 };
 const address = () => `${randomBytes(5).toString('hex')}@example.com`;
-const LEGACY_SIGNUP_ID = `uts_${'a'.repeat(26)}`;
 
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 

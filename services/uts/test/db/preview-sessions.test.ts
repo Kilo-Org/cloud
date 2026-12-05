@@ -6,7 +6,6 @@ import {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import type { z } from 'zod';
 import { issueWebSessionTicket } from '../../src/bff/session-tickets';
 import { IdentityStore } from '../../src/db/client';
 import {

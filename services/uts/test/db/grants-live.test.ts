@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import { identityStoreGrantsLive } from '../../src/grants/live';
-import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertDeviceSession } from './harness';
 
 /**
  * `POST /internal/grants/live`'s read (`uts.live_mobile_grants`) on the app login: exactly the

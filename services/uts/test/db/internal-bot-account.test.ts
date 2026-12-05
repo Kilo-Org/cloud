@@ -12,7 +12,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase } from './harness';
 
 /**
  * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
@@ -23,12 +23,10 @@ import { TestDatabase, sqlStateOf } from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
-let app: pg.Client;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  app = await db.connect('uts_app_a');
 });
 afterAll(() => db.drop());
 

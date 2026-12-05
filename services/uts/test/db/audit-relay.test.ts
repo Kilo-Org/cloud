@@ -10,7 +10,7 @@ import {
 } from '../../src/audit/outbox';
 import { auditStreamName, relayShard, type AuditOutbox } from '../../src/audit/relay';
 import { IdentityStore, IdentityStoreError, type IdentityStore as IdentityStoreType, withIdentityStore } from '../../src/db/client';
-import { TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
+import { TestDatabase, auditEvent, insertAudit } from './harness';
 
 const INVALID_PARAMETER = '22023';
 

@@ -442,6 +442,14 @@ export async function createCodeReviewIfAbsent(
     }
     return result;
   } catch (error) {
+    logExceptInTest('code_review_create_failed', {
+      event: 'code_review_create_failed',
+      operation: 'createCodeReviewIfAbsent',
+      platform: params.platform,
+      repoFullName: params.repoFullName,
+      prNumber: params.prNumber,
+      headSha: params.headSha,
+    });
     captureException(error, {
       tags: { operation: 'createCodeReviewIfAbsent' },
       extra: { params: createCodeReviewErrorMetadata(params) },

@@ -1,0 +1,53 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { experimental_readRawConfig } from 'wrangler';
+import { repoRoot, serviceRoot } from './repo';
+import { parseWorkerConfig } from './worker-configs';
+
+type DurableObjectBindings = readonly { name: string; class_name: string }[];
+
+/**
+ * Reads the deployed STS config with Wrangler's own parser. This helper lives in the test file
+ * because wrangler's published types re-export from `@cloudflare/workers-utils`, which wrangler
+ * does not ship, so type-aware lint sees the function as `error` typed everywhere but `*.test.ts`.
+ */
+const readWorkerConfig = (path: string) =>
+  parseWorkerConfig(path, experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig);
+
+/** The exported names of an entrypoint, in the two forms `src/local.ts` uses: re-export list and class. */
+function exportedNames(source: string): Set<string> {
+  const names = new Set<string>();
+  for (const match of source.matchAll(/export\s+(?:class|function|const|let|var)\s+([\w$]+)/g)) {
+    names.add(match[1]);
+  }
+  for (const match of source.matchAll(/export(?!\s+type)\s*\{([^}]*)\}/g)) {
+    for (const entry of match[1].split(',')) {
+      const alias = entry.trim().split(/\s+as\s+/);
+      const name = alias[alias.length - 1];
+      if (name !== '') names.add(name);
+    }
+  }
+  return names;
+}
+
+describe('local STS entrypoint', () => {
+  const { config } = readWorkerConfig('services/sts/wrangler.jsonc');
+  const exported = exportedNames(readFileSync(join(serviceRoot, 'src/local.ts'), 'utf8'));
+  const blocks: Array<[string, DurableObjectBindings]> = [
+    ['top level', config.durable_objects?.bindings ?? []],
+    ...Object.entries(config.env ?? {}).map(([env, block]): [string, DurableObjectBindings] => [
+      env,
+      block.durable_objects?.bindings ?? [],
+    ]),
+  ];
+
+  // Wrangler bundles this entrypoint for `wrangler dev --env local` and refuses to start when a
+  // bound Durable Object class is not among its exports.
+  it.each(blocks)('exports every Durable Object class the %s block binds', (_env, bindings) => {
+    const missing = bindings
+      .filter(binding => !exported.has(binding.class_name))
+      .map(binding => `${binding.name} binds ${binding.class_name}`);
+    expect(missing).toEqual([]);
+  });
+});

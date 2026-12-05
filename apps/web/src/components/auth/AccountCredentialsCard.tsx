@@ -194,18 +194,28 @@ export function AccountCredentialsCard({
   }, [retire]);
 
   useEffect(() => {
-    if (!restoreDoneFocus.current) return;
-    // The header control is disabled while a create request is still settling; a browser ignores
-    // focus on it, so keep the request and take the focus once the target is enabled.
-    if (pending) return;
+    if (!restoreDoneFocus.current) return undefined;
     const target = headerCreate.current ?? refreshButton.current;
-    if (target === null) {
-      restoreDoneFocus.current = false;
-      return;
+    if (pending || target === null || target.disabled) {
+      // Wait for an enabled target, but yield to any other focus the user gives the page first.
+      if (!pending && target === null) {
+        restoreDoneFocus.current = false;
+        return undefined;
+      }
+      const cancel = () => {
+        restoreDoneFocus.current = false;
+      };
+      document.addEventListener('focusin', cancel, true);
+      return () => document.removeEventListener('focusin', cancel, true);
     }
-    if (target.disabled) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) {
+      restoreDoneFocus.current = false;
+      return undefined;
+    }
     restoreDoneFocus.current = false;
     target.focus();
+    return undefined;
   });
 
   async function changeKey(

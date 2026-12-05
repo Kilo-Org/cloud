@@ -467,6 +467,48 @@ describe('AccountCredentialsCard create panel', () => {
     }
   });
 
+  it('does not steal focus after the user moves on before the refresh settles', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [] };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const refetch = Promise.withResolvers<unknown>();
+    mockRefetch.mockImplementationOnce(() => refetch.promise);
+    const mounted = mountCard();
+    const focused: Element[] = [];
+    type FocusOwner = { focus: () => void };
+    const focusOwner = Object.getPrototypeOf(
+      mounted.container.querySelector('button')
+    ) as FocusOwner;
+    const originalFocus = focusOwner.focus;
+    focusOwner.focus = function (this: Element) {
+      focused.push(this);
+    };
+    try {
+      const nameInput = mounted.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() => reactProps(nameInput!).onChange?.({ target: { value: 'CI' } }));
+      const form = mounted.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+
+      focused.length = 0;
+      act(() => button(mounted.container, 'Done').click());
+
+      // The user tabs to another control before the refresh settles.
+      const external = mounted.container.ownerDocument.createElement('button');
+      mounted.container.ownerDocument.body.append(external);
+      external.dispatchEvent(new Event('focusin', { bubbles: true }));
+
+      refetch.resolve({});
+      await flush();
+
+      expect(button(mounted.container, 'New token').disabled).toBe(false);
+      expect(focused).toEqual([]);
+      external.remove();
+    } finally {
+      focusOwner.focus = originalFocus;
+      mounted.cleanup();
+    }
+  });
+
   it('returns focus to the header control when the create form is cancelled', () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const mounted = mountCard();

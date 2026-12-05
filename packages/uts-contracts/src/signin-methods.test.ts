@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import {
+  UTS_SIGN_IN_CREATE_PATH,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UtsSignInCreateRequestSchema,
+  UtsSignInCreateResponseSchema,
+} from './signin-methods';
+
+const oauth = {
+  provider: 'google' as const,
+  subject: 'subject-1',
+  email: 'person@example.com',
+  emailVerified: true,
+  clientIp: '203.0.113.9',
+};
+
+describe('the sign-up contract', () => {
+  it('names the create scope and path UTS calls', () => {
+    expect(UTS_SIGN_IN_CREATE_SCOPE).toBe('web:uts-sign-in.create');
+    expect(UTS_SIGN_IN_CREATE_PATH).toBe('/api/internal/uts/sign-in/create');
+  });
+
+  it('accepts an OAuth create with its optional profile facts', () => {
+    expect(
+      UtsSignInCreateRequestSchema.parse({
+        ...oauth,
+        name: 'Person',
+        imageUrl: 'https://example.com/avatar.png',
+        hostedDomain: 'example.com',
+        ja4: 't13d1516h2_8daaf6152771_02713d6af862',
+      })
+    ).toMatchObject(oauth);
+    expect(UtsSignInCreateRequestSchema.parse(oauth)).toMatchObject({ emailVerified: true });
+  });
+
+  it('accepts an email create without provider profile facts', () => {
+    expect(
+      UtsSignInCreateRequestSchema.parse({
+        provider: 'email',
+        email: 'person@example.com',
+        clientIp: '2001:db8::1',
+      })
+    ).toEqual({ provider: 'email', email: 'person@example.com', clientIp: '2001:db8::1' });
+  });
+
+  it.each([
+    ['an unknown provider', { ...oauth, provider: 'myspace' }],
+    ['a missing client address', { ...oauth, clientIp: undefined }],
+    ['a non-IP client address', { ...oauth, clientIp: 'not-an-ip' }],
+    ['an unvalidated email', { ...oauth, email: 'person' }],
+    [
+      'an OAuth field on the email branch',
+      { provider: 'email', email: 'p@e.com', clientIp: '203.0.113.9', subject: 'x' },
+    ],
+    ['an unknown field', { ...oauth, extra: true }],
+  ])('refuses %s', (_label, body) => {
+    expect(UtsSignInCreateRequestSchema.safeParse(body).success).toBe(false);
+  });
+
+  it.each([
+    { outcome: 'ready', accountId: 'user-1' },
+    { outcome: 'email_in_use' },
+    { outcome: 'sso_required' },
+    { outcome: 'email_signup_disabled' },
+    { outcome: 'rate_limited' },
+    { outcome: 'step_up', methods: ['google', 'apple'] },
+    { outcome: 'invalid_email' },
+    { outcome: 'refused' },
+    { outcome: 'retry' },
+  ])('accepts a valid answer', answer => {
+    expect(UtsSignInCreateResponseSchema.parse(answer)).toEqual(answer);
+  });
+
+  it('refuses an unknown outcome and an unbounded step-up list', () => {
+    expect(UtsSignInCreateResponseSchema.safeParse({ outcome: 'created' }).success).toBe(false);
+    expect(
+      UtsSignInCreateResponseSchema.safeParse({
+        outcome: 'step_up',
+        methods: Array.from({ length: 17 }, () => 'google'),
+      }).success
+    ).toBe(false);
+  });
+});

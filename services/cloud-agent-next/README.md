@@ -730,16 +730,14 @@ Copy and configure `.dev.vars`:
 cp .dev.vars.example .dev.vars
 ```
 
-The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) take only
-STS where `ENVIRONMENT=production`, whatever `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other
-environments read that selector. The Web sender's own credential is not part of that selector:
-confirmed Vercel production is pinned to STS and every other deployment keeps the shared key.
-`POST /internal/byoc/aws/setup` is the temporary exception: the Web sender now sends the scoped
-`cloud-agent-next:byoc.aws-setup` token on confirmed production, so production admits either that
-token or `x-internal-api-key` there, and never both on one request, until the shared-secret arm
-is removed.
+The Hono `/internal/*` routes (billing, BYOC including AWS setup, `streams/close`,
+`widgets/approval-key`) take only STS where `ENVIRONMENT=production`, whatever
+`INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other environments read that selector. The Web sender's
+own credential is not part of that selector: confirmed Vercel production is pinned to STS and
+every other deployment keeps the shared key.
 `prepareSession`, `updateSession`, `cleanupSession` and both
-`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
+`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`; production sets it to
+`sts-only`. Unset or `legacy-only` keeps
 `x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
 service token of audience `cloud-agent-next` with the action's one scope in
 `x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
@@ -750,16 +748,6 @@ authority. Both credentials together are refused, an STS refusal never falls bac
 secret, and a refused bypass runs the normal balance check. STS challenges name
 `/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
 only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
-
-`INTERNAL_API_CALLER_ACCEPT` is independent of the Hono routes and is off by default. Where
-`INTERNAL_CREDENTIAL_ACCEPT` permits legacy credentials, `legacy-and-binding` also admits native
-`kilo-code-review-worker` props for `prepareSession` and `updateSession`. Its admitted
-`prepareSession` can request the parent balance bypass; `initiateFromKilocodeSessionV2` and
-`sendMessageV2` can request a binding bypass with a regular customer bearer. A binding request
-must call one procedure and must not include a service, balance, or shared-key credential.
-`binding-only` removes the legacy option on those same edges, without turning off a separately
-allowed STS credential. It is not suitable while any of their legacy senders still uses the
-shared key. `cleanupSession`, other mutations, and Hono routes do not take binding admission.
 
 #### Web sender credential switches
 
@@ -772,7 +760,7 @@ previews and local development read them.
 
 - `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
   balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
-  only after `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
+  only after the receiver admits STS (`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` or `sts-only`).
 - `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
   BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
   the production Web sender must stay on `sts`. The AWS setup route is pinned to its
@@ -780,9 +768,7 @@ previews and local development read them.
   switch, and keeps the shared secret elsewhere.
 
 A non-production deployment can roll the tRPC sender back to `legacy` (or unset) while its
-receiver still accepts legacy; confirmed production has no such arm. Keep tRPC in
-`legacy-and-sts` when using the
-[Code Review binding](../code-review-infra/README.md#cloud-agent-next-caller-credential).
+receiver still accepts legacy; confirmed production has no such arm.
 
 #### Running
 

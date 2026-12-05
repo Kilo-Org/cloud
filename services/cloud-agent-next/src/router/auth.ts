@@ -5,7 +5,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
@@ -190,10 +189,7 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
   }
 );
 
-type InternalAdmission =
-  | { method: 'legacy_shared_secret' }
-  | { method: 'binding' }
-  | { method: 'sts'; workload: string };
+type InternalAdmission = { method: 'legacy_shared_secret' } | { method: 'sts'; workload: string };
 
 const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
   403: 'FORBIDDEN',
@@ -202,17 +198,10 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
 };
 
 /**
- * Consume trusted binding admission, or decide the service header under
- * `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this procedure's scope;
- * an STS refusal is final. The user always comes from `Authorization` alone.
+ * Decide the service header under `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this
+ * procedure's scope; an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
-  if (ctx.codeReviewBindingAction !== undefined) {
-    if (ctx.codeReviewBindingAction !== path) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal binding action refused' });
-    }
-    return { method: 'binding' };
-  }
   const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
   if (acceptance === null) {
     logMisconfigured('accept_mode');
@@ -280,17 +269,13 @@ export const internalApiProtectedProcedure = t.procedure.use(
             : platform === 'webhook'
               ? 'cloudflare-webhook-agent-ingest'
               : 'kilo-code-review-worker';
-        const allowed =
-          admission.method === 'sts'
-            ? admission.workload === workload
-            : admission.method === 'binding' && platform === 'code-review';
         if (
-          !allowed ||
+          admission.method !== 'sts' ||
+          admission.workload !== workload ||
           (path !== 'prepareSession' && (platform !== 'code-review' || path !== 'updateSession'))
         )
           throw botGrantDenied();
-        if (admission.method === 'binding') observeCodeReviewBinding(path);
-        else observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
+        observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
         return next({ ctx: { ...ctx, internalServiceWorkload: workload } });
       }
       if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web')
@@ -327,10 +312,6 @@ export const internalApiProtectedProcedure = t.procedure.use(
       }
     }
 
-    if (admission.method === 'binding') {
-      observeCodeReviewBinding(path);
-      return next({ ctx });
-    }
     // Every credential passed. Legacy observations use the header label; STS uses its workload.
     if (admission.method === 'legacy_shared_secret') {
       observeInternalAuth(

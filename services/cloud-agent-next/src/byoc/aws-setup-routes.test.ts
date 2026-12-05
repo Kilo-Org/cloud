@@ -57,6 +57,20 @@ describe('internal AWS setup authority boundary', () => {
         .status
     ).toBe(401);
   });
+  it('refuses mixed credentials outside production and still admits the shared key alone', async () => {
+    const prepare = { action: 'prepare', ...setupRequest, accountId: '999999999999' };
+    const mixed = await appRequest(
+      prepare,
+      {
+        [INTERNAL_API_KEY_HEADER]: internalKey,
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'Bearer unverified',
+      },
+      env
+    );
+    expect(mixed.status).toBe(400);
+    expect(await mixed.json()).toEqual({ error: 'invalid_request' });
+    expect((await request(prepare)).status).toBe(200);
+  });
   it('passes only binding fields to strict setup contracts', async () => {
     const response = await request({
       action: 'prepare',
@@ -145,9 +159,9 @@ describe('internal AWS setup STS admission', () => {
     expect(response.status).toBe(200);
   });
 
-  it('keeps admitting the shared secret alone while the Web sender is still legacy', async () => {
+  it('refuses the retired shared secret in production', async () => {
     const response = await request(prepare, true, STS_ENV);
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(401);
   });
 
   it('never falls back to the shared secret after an STS refusal', async () => {
@@ -171,7 +185,6 @@ describe('internal AWS setup STS admission', () => {
       { ...(await headers()), [INTERNAL_API_KEY_HEADER]: internalKey },
       STS_ENV
     );
-    expect(response.status).toBe(401);
-    expect(await response.text()).toBe('Invalid or missing internal API key');
+    expect(response.status).toBe(400);
   });
 });

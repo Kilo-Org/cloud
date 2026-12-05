@@ -163,26 +163,10 @@ describe('requireInternalApi in production', () => {
     expect(response.status).toBe(400);
   });
 
-  it('admits the shared secret only on the route whose Web sender still sends it', async () => {
-    const legacy = { 'x-internal-api-key': SECRET };
-    const env = {
-      ...PRODUCTION,
-      STS: {
-        getBundle: async () => ({
-          status: 'ok' as const,
-          workload: 'cloud-agent-next',
-          environment: 'production' as const,
-          etag: '"0123456789abcdef"',
-          stale: false,
-          fetchedAt: '2026-12-04T00:00:00.000Z',
-          secrets: { INTERNAL_API_SECRET: { value: SECRET, version: 1 } },
-          missing: [],
-        }),
-        mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
-      },
-    };
-    expect((await call('byocAwsSetup', legacy, env)).status).toBe(200);
-    expect((await call('streamsClose', legacy, env)).status).toBe(401);
+  it('refuses the shared secret on the AWS setup route too', async () => {
+    const response = await call('byocAwsSetup', { 'x-internal-api-key': SECRET }, PRODUCTION);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toBe('admitted');
   });
 
   it('advertises the route scopes without any selector', async () => {

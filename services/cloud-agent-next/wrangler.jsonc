@@ -109,14 +109,11 @@
     // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
     // mode above must already be live. src/middleware/auth.ts.
     "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
-    // Inbound service credentials (decision D59), each edge independent: the Code Review binding
-    // caller and the tRPC guard with its balance bypasses. `legacy-and-*` keeps every legacy
-    // caller admitted while the named credential is verified; unset one to return that edge to
-    // legacy-only (rollback). The Hono `/internal/*` routes take only STS in production and have
-    // no selector here. src/internal-caller-auth.ts, src/internal-route-auth.ts and
-    // src/internal-service-auth.ts.
-    "INTERNAL_API_CALLER_ACCEPT": "legacy-and-binding",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // Inbound service credential (decision D59) of the tRPC internal guard and both balance
+    // bypasses: production takes only a scoped STS token. The development profile below keeps the
+    // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
+    // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",

@@ -78,12 +78,14 @@ jobs:
       # also asserts this pattern equals the merge job's.
       - name: Detect catalog-relevant changes
         id: catalog_changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           # If the base object is unavailable, run the catalog work rather than
           # skip it: a false "no changes" would break the required check's
           # promise, while a redundant dump is harmless.
-          base="${{ github.event.pull_request.base.sha }}"
+          base="$BASE_SHA"
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -268,13 +270,15 @@ jobs:
       # equality and derives the workspace set the router sources read.
       - name: Detect catalog-relevant changes
         id: merge_changes
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # If the pushed commit's parent is unavailable (first push, forced
           # push, unknown `before`), run the catalog work rather than skip it: a
           # false "no changes" would break the required check's promise, while a
           # redundant dump is harmless.
-          before="${{ github.event.before }}"
+          before="$BEFORE_SHA"
           if ! git rev-parse --verify "${before}^{commit}" > /dev/null 2>&1; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0

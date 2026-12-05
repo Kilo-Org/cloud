@@ -27,8 +27,7 @@ concurrency:
   group: kilo-app-release
   cancel-in-progress: false
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   check-changes:
@@ -392,6 +391,8 @@ jobs:
   validate:
     needs: [check-changes, reuse]
     if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && (needs.check-changes.outputs.reuse == 'false' || needs.reuse.outputs.suite == 'fallback') && github.repository == 'Kilo-Org/cloud' }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/kilo-app-ci.yml
 
   # Installs the app closure without id-token and hands its node_modules to the
@@ -988,6 +989,9 @@ jobs:
           NOTES: ${{ needs.check-changes.outputs.notes }}
           BRANCH: ${{ needs.bump-version.outputs.branch }}
           PENDING: kilo-app-changelog-pending
+          VERSION: ${{ needs.check-changes.outputs.version }}
+          IOS_BUILD: ${{ needs.build-and-submit.outputs.ios_build }}
+          ANDROID_BUILD: ${{ needs.build-and-submit.outputs.android_build }}
         run: |
           # The branch is a PR head ref, so a stranger can name it. It reaches
           # this shell as an environment value, never as an interpolated
@@ -999,9 +1003,9 @@ jobs:
           fi
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/kilo-app-notes.md"
           OUT=$(node scripts/kilo-app-release-notes.mjs write \
-            --version "${{ needs.check-changes.outputs.version }}" \
-            --ios-build "${{ needs.build-and-submit.outputs.ios_build }}" \
-            --android-build "${{ needs.build-and-submit.outputs.android_build }}" \
+            --version "$VERSION" \
+            --ios-build "$IOS_BUILD" \
+            --android-build "$ANDROID_BUILD" \
             --body-file "$RUNNER_TEMP/kilo-app-notes.md" \
             --land "origin:$BRANCH" \
             --pending "$PENDING")

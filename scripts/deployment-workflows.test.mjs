@@ -2072,6 +2072,11 @@ test('staging and production Worker changes use independent deployment baselines
   assert.match(workers.jobs['detect-changes'].if, /inputs\.worker_matrix == ''/);
   const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix');
   assert.match(detect.run, /has_named_environment "\$dir\/wrangler\.jsonc"/);
+  assert.deepEqual(detect.env, {
+    BASE_SHA: '${{ inputs.base_sha }}',
+    TARGET_ENVIRONMENT: '${{ inputs.target_environment }}',
+  });
+  assert.ok(!detect.run.includes('${{'), 'detect-changes must pass inputs through env');
   for (const [name, deployment] of [
     ['production', production],
     ['staging', staging],

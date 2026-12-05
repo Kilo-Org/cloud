@@ -13,6 +13,7 @@ import {
   type ByokKmsContext,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -39,11 +40,17 @@ const CreatedDataKeySchema = z.object({
 
 const RetrievedDataKeySchema = z.object({ data_key: z.string().min(1) });
 
+/**
+ * `BYOK_KMS_SENDER_AUTH` selects the KMS credential: `sts` mints a short-lived STS BYOK KMS
+ * token, `legacy` reads the shared `BYOK_KMS_SERVICE_TOKEN`. The confirmed Vercel production
+ * deployment is pinned to `sts`, whatever the switch says, so a missing or stale value cannot
+ * return it to the shared secret; staging, previews and local development read the switch.
+ */
 async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  const auth = getEnvVariable('BYOK_KMS_SENDER_AUTH');
+  const auth = isConfirmedProductionRuntime() ? 'sts' : getEnvVariable('BYOK_KMS_SENDER_AUTH');
   if (auth === 'sts') {
     if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
       throw new Error('BYOK_KMS_SENDER_AUTH=sts requires Vercel production');

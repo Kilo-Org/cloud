@@ -210,9 +210,7 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   const remaining = response.headers.get('x-ratelimit-remaining');
   const throttled = remaining === '0' || headerDelay !== undefined;
   const secondary =
-    response.status === 403 &&
-    !throttled &&
-    SECONDARY_RATE_LIMIT.test(providerMessage(body) ?? '');
+    response.status === 403 && !throttled && SECONDARY_RATE_LIMIT.test(providerMessage(body) ?? '');
   if (response.status >= 500)
     throw new ProviderError('retryable', reason, clampedDelay(headerDelay));
   if (response.status === 429 || (response.status === 403 && (throttled || secondary))) {

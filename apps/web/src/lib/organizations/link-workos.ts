@@ -1,10 +1,7 @@
 import { getWorkOsClient } from '@/lib/workos';
 import { organizations, uts_web_authority_versions } from '@kilocode/db/schema';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
-import {
-  type DrizzleConnection,
-  type DrizzleTransaction,
-} from '@kilocode/web-shared/lib/drizzle';
+import { type DrizzleConnection, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   enqueueSsoAuthority,

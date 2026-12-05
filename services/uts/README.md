@@ -1777,16 +1777,17 @@ provider-side changes that were not recorded as updated evidence.
 sender and precommit holds are qualified. It admits an import outside the canary to the qualified
 bulk writer and it opens the two readiness routes; `UTS_ORGANIZATION_AUTHORITY_HOLD_MODE` opens
 those routes without it. An import outside the canary is eligible only when authority sync,
-credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and Web browser
-sign-in are all on; while the receiver is on, a missing prerequisite answers
-`bulk_import_not_ready` for every import, the Web mirror copy included. The `web` workload must
-separately receive the necessary STS grants. A signed, scoped
-`POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender records readiness
-for up to 150 seconds: it carries the exact `{ accept_by, generation }`; the receiver refuses a
-cutoff behind its own clock or past that lease, and Web renews it from a one-minute cron, so one
-missed run leaves receipt open. `POST /internal/authority/readiness/check` reads the same scope
-without renewing it and accepts only `{}`. The bulk writer re-reads the stored cutoff before and
-after its write, so a receiver that stops hearing heartbeats closes receipt at the cutoff.
+credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, Web browser sign-in,
+the import identity-store binding and the additional-provider list are all present; while the
+receiver is on, a missing prerequisite answers `bulk_import_not_ready` for every import, the Web
+mirror copy included. The `web` workload must separately receive the necessary STS grants. A
+signed, scoped `POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender
+records readiness for up to 150 seconds: it carries the exact `{ accept_by, generation }`; the
+receiver refuses a cutoff behind its own clock or past that lease, and Web renews it from a
+one-minute cron, so one missed run leaves receipt open.
+`POST /internal/authority/readiness/check` reads the same scope without renewing it and accepts
+only `{}`. The bulk writer re-reads the stored cutoff before and after its write, so a receiver
+that stops hearing heartbeats closes receipt at the cutoff.
 The import statement checks expiration again, and refuses unsupported providers, unproved
 primary mailboxes and generic imports into a required SSO domain. The pinned account read and
 manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;

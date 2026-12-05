@@ -84,9 +84,10 @@ export function createStsSecretRead(options: {
 /**
  * Installs the read for the app's runtime names; called once from the Node instrumentation,
  * which Next.js awaits before route handlers. Installing loads nothing. Only the exact production
- * target enrolls names: the internal API secret and the app's production names. The custom staging
- * environment and every other preview or development target keep their environment values; no
- * staging STS reader has been proven.
+ * target enrolls names, and only the names the app passes: each app lists every secret it reads
+ * from its bundle, so an app that does not list `INTERNAL_API_SECRET` keeps its environment
+ * value. The custom staging environment and every other preview or development target keep their
+ * environment values; no staging STS reader has been proven.
  */
 export function installStsSecretRead(
   productionNames: readonly string[] = [],
@@ -96,7 +97,6 @@ export function installStsSecretRead(
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
   const names = new Set<string>();
   if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
-    names.add('INTERNAL_API_SECRET');
     for (const name of productionNames) names.add(name);
   }
   installServerSecretRead(

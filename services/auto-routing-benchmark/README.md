@@ -1943,8 +1943,10 @@ assignment as base64url JSON and is not independently signed: the bearer
 authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
 the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
 (`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
-travels to the Gateway. The Gateway admits both arms; unset the switch to roll
-back without a Gateway change. For `/admin/debug-cli`,
+travels to the Gateway. Production's Gateway receiver is `sts-only`, so unsetting
+the switch needs a Gateway deployment that admits the HMAC again first; off
+production that receiver returns `503 admission_unavailable` on the STS arm and
+accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
 `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
 credentials for chat (`kilo-gateway:inference`), model discovery
 (`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and

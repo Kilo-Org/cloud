@@ -299,8 +299,8 @@ const EXCEPTIONS = {
     pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
-    reason: `${sharedWeb}: checks the legacy bearer or verifies the scoped benchmark workload`,
-    signals: { primitive: 1, 'verify-library': 1 },
+    reason: `${sharedWeb}: verifies the scoped benchmark workload; the legacy HMAC is checked through the shared assignment verifier, not a local comparison`,
+    signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {

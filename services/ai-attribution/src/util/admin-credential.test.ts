@@ -292,13 +292,17 @@ it('keeps development on the legacy secret', async () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('refuses an STS bearer when the deployment environment does not match the STS environment', async () => {
+it('fails closed on every credential when the deployment environment does not match the STS environment', async () => {
+  // Production pins `sts-only`, so the receiver builds a verifier before it reads a credential.
+  // A mismatched `STS_ENVIRONMENT` leaves nothing to verify against, and a broken deployment
+  // answers 500 to both credential families rather than admitting the legacy secret.
   const configured = env({ ENVIRONMENT: 'production', STS_ENVIRONMENT: 'staging' });
   const claims = { env: 'staging', iss: STS_ISSUERS.staging };
-  const response = await call(configured, READ, { authorization: `Bearer ${await token(claims)}` });
+  const bearer = await call(configured, READ, { authorization: `Bearer ${await token(claims)}` });
   const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
-  expect(response.status).toBe(500);
-  expect(await response.json()).toEqual({ error: 'server_misconfigured' });
-  expect(legacy.status).toBe(401);
+  for (const response of [bearer, legacy]) {
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'server_misconfigured' });
+  }
   expect(fetchMock).not.toHaveBeenCalled();
 });

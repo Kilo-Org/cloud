@@ -2207,8 +2207,8 @@ pinned to `@refs/heads/main`). For manual and matrix Worker deploys,
 `DEPLOY_TOKEN_SOURCE_STAGING` and `DEPLOY_TOKEN_SOURCE_PRODUCTION` select the credential for
 their respective environments, falling back to `DEPLOY_TOKEN_SOURCE` if unset. `sts` selects
 the STS job; unset or `secret` selects the stored-secret job. The Cloud Agent runtime publisher
-and catalog index still select independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and
-`DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
+and the catalog index always mint through STS: their stored-secret jobs and the
+`DEPLOY_TOKEN_SOURCE_RUNTIME` / `DEPLOY_TOKEN_SOURCE_CATALOG` switches are retired.
 
 The ordered Session Ingest → Cloud Agent and UTS → UTS Feed jobs always use STS. They fail
 closed if STS cannot supply a deploy token. Rolling back those jobs requires reverting the
@@ -2262,8 +2262,8 @@ workflow; changing a credential selector does not affect them.
   credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
   credentials can write.
 - **The catalog index, for Igor.** The Vectorize upsert moved out of `catalog-merge` into
-  `catalog-index` (or `catalog-index-sts`), which runs after `catalog-merge` passed, so a failed
-  upsert fails `catalog-index`, not the required `catalog-merge` check. `catalog-index-sts` binds
+  `catalog-index-sts`, which runs after `catalog-merge` passed, so a failed upsert fails
+  `catalog-index-sts`, not the required `catalog-merge` check. `catalog-index-sts` binds
   the GitHub environment `production`, so each main push that changes the catalog records a
   deployment there.
   The [Workers AI REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id)

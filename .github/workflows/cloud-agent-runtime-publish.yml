@@ -67,58 +67,14 @@ jobs:
           SOURCE_SHA: ${{ steps.admit.outputs.source_sha }}
         run: node services/cloud-agent-next/scripts/runtime-publication-need.mjs
 
-  # DEPLOY_TOKEN_SOURCE_RUNTIME selects the publisher independently of Worker deployments.
-  # Unset or `secret` uses the GitHub Cloudflare and R2 secrets; `sts` mints a scoped token
-  # (ci-deploy-cloud-runtime) and exchanges it for temporary R2 write credentials.
-  publish:
-    needs: admit
-    # Automatic runs need a downloaded catalog target; manual runs are explicit operator actions.
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      (vars.DEPLOY_TOKEN_SOURCE_RUNTIME) != 'sts'
-    environment: cloud-agent-runtime-publication
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 45
-    steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ needs.admit.outputs.source_sha }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
-        with:
-          node-version-file: '.nvmrc'
-          # The GitHub cache, not the shared sticky disk: this job publishes a
-          # production artifact, and deploy workflows keep the same isolation.
-          cache: 'pnpm'
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-      # Only the publisher and wrapper dependency graphs; the full workspace install pulls
-      # thousands of unrelated packages and fails publication when the registry is slow.
-      - run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
-      - name: Publish verified runtime and exact-SHA handoff
-        working-directory: services/cloud-agent-next
-        env:
-          SOURCE_SHA: ${{ needs.admit.outputs.source_sha }}
-          RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
-          RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
-          RUNTIME_R2_ACCESS_KEY_ID: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID }}
-          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: pnpm runtime:publish --bucket "$RUNTIME_R2_BUCKET" --source-sha "$SOURCE_SHA"
-
+  # Publication mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-runtime) and
+  # exchanges it for temporary R2 write credentials; it reads no stored Cloudflare or R2 secret.
   publish-sts:
     needs: admit
     # Automatic runs need a downloaded catalog target; manual runs are explicit operator actions.
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      (vars.DEPLOY_TOKEN_SOURCE_RUNTIME) == 'sts'
+      (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')
     environment: cloud-agent-runtime-publication
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
@@ -126,15 +82,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
-      - name: Check DEPLOY_TOKEN_SOURCE
-        env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_RUNTIME }}
-        run: |
-          if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
-            echo "::error::DEPLOY_TOKEN_SOURCE_RUNTIME must be unset, secret or sts"
-            exit 1
-          fi
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''

@@ -3404,7 +3404,6 @@ const mcpCatalog = workflow('kilo-mcp-catalog');
 const STS_TWINS = [
   [workers, 'deploy-manual'],
   [workers, 'deploy-changed'],
-  [runtimePublish, 'publish'],
 ];
 const ORDERED_WORKER_DEPLOYS = [
   'deploy-session-ingest-sts',
@@ -3413,11 +3412,9 @@ const ORDERED_WORKER_DEPLOYS = [
   'deploy-uts-sts',
   'deploy-uts-feed-after-uts-sts',
 ];
-// Workers use their target's switch; runtime publication and the catalog index select independently.
+// Workers use their target's switch; runtime publication and the catalog index always use STS.
 const WORKERS_TOKEN_SOURCE =
   "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
-const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
-const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
   'Checkout publisher tooling from the workflow revision',
@@ -3468,14 +3465,6 @@ function asSecretJob(job) {
   return copy;
 }
 
-/** The switch a file's twins compare against 'sts'. */
-const tokenSource = file => {
-  if (file === workers) return WORKERS_TOKEN_SOURCE;
-  if (file === runtimePublish) return RUNTIME_TOKEN_SOURCE;
-  assert.equal(file, mcpCatalog);
-  return CATALOG_TOKEN_SOURCE;
-};
-
 test('each STS twin is its deploy job plus only the token steps', () => {
   for (const [file, id] of STS_TWINS) {
     const job = file.jobs[id];
@@ -3486,7 +3475,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped.
-    assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
+    assert.ok(job.if.endsWith(` (${WORKERS_TOKEN_SOURCE}) != 'sts'`), `${id} condition: ${job.if}`);
     assert.equal(twin.if.replace(/ == 'sts'$/, " != 'sts'"), job.if, `${id}-sts condition`);
   }
 });
@@ -3622,8 +3611,6 @@ const satisfiedConditions = {
     'deploy-session-ingest-sts': { result: 'success' },
     'deploy-session-sync-sts': { result: 'success' },
     'deploy-uts-sts': { result: 'success' },
-    admit: { outputs: { needed: 'true' } },
-    'catalog-merge': { outputs: { catalog: 'true' } },
   },
 };
 
@@ -3636,7 +3623,7 @@ function jobRuns(job, { vars, target_environment }) {
   return value !== '' && value !== false && value !== undefined && value !== null;
 }
 
-test('the deploy-token switch isolates Worker targets, runtime publication and the catalog index', () => {
+test('the deploy-token switch isolates Worker targets, and the runtime and catalog jobs always use STS', () => {
   // Only Worker deploys fall back to the repository-wide switch.
   const selected = (vars, target_environment) =>
     (target_environment === 'staging'
@@ -3663,25 +3650,12 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
       { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
     ],
     ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
-    ['runtime sts', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'sts' }],
-    ['runtime rollback', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
-    ['catalog sts', { DEPLOY_TOKEN_SOURCE_CATALOG: 'sts' }],
-    ['catalog rollback', { DEPLOY_TOKEN_SOURCE_CATALOG: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
   ];
-  const pairs = [...STS_TWINS, [mcpCatalog, 'catalog-index']];
-  for (const [file, id] of pairs) {
-    // runtime-publish and kilo-mcp-catalog are production only: no target environment reaches them.
-    const targets = file === workers ? ['production', 'staging'] : ['production'];
-    for (const target_environment of targets) {
+  for (const [file, id] of STS_TWINS) {
+    for (const target_environment of ['production', 'staging']) {
       for (const [name, vars] of VAR_SETS) {
         const where = `${id} with ${name} for ${target_environment}`;
-        const source =
-          file === runtimePublish
-            ? vars.DEPLOY_TOKEN_SOURCE_RUNTIME
-            : file === mcpCatalog
-              ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
-              : selected(vars, target_environment);
-        const wantSts = source?.toLowerCase() === 'sts';
+        const wantSts = selected(vars, target_environment).toLowerCase() === 'sts';
         assert.equal(
           jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),
           wantSts,
@@ -3695,6 +3669,19 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
       }
     }
   }
+  // Runtime publication and the catalog index retired their stored-token path and its switch.
+  for (const file of [runtimePublish, mcpCatalog]) {
+    assert.doesNotMatch(
+      JSON.stringify(file),
+      /DEPLOY_TOKEN_SOURCE_(RUNTIME|CATALOG)/,
+      `${file.name} selects no token source`
+    );
+    assert.doesNotMatch(
+      JSON.stringify(file),
+      STORED_DEPLOY_SECRET,
+      `${file.name} reads no stored deploy secret`
+    );
+  }
 });
 
 const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
@@ -3706,9 +3693,7 @@ test('runtime publication shares one queue and waits for the STS slot without ch
     queue: 'max',
     'cancel-in-progress': false,
   });
-  for (const id of ['publish', 'publish-sts']) {
-    assert.equal(runtimePublish.jobs[id].concurrency, undefined);
-  }
+  assert.equal(runtimePublish.jobs['publish-sts'].concurrency, undefined);
   const { steps } = runtimePublish.jobs['publish-sts'];
   const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
   const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
@@ -3731,6 +3716,26 @@ test('runtime publication shares one queue and waits for the STS slot without ch
   const revoke = steps.at(-1);
   assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
   assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
+});
+
+test('runtime publication keeps the environment, admission and exact-SHA contract STS verifies', () => {
+  const publish = runtimePublish.jobs['publish-sts'];
+  // STS verifies the GitHub environment at mint time; a mismatch is refused.
+  assert.equal(publish.environment, 'cloud-agent-runtime-publication');
+  assert.equal(publish.needs, 'admit');
+  assert.equal(
+    publish.if,
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')"
+  );
+  const handoff = publish.steps.find(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  assert.equal(handoff['working-directory'], 'services/cloud-agent-next');
+  assert.equal(handoff.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.equal(
+    handoff.run,
+    'pnpm runtime:publish --bucket "$RUNTIME_R2_BUCKET" --source-sha "$SOURCE_SHA"'
+  );
 });
 
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
@@ -3773,6 +3778,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   const deployers = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     ...ORDERED_WORKER_DEPLOYS.map(id => [workers, id]),
+    [runtimePublish, 'publish-sts'],
     [mcpCatalog, 'catalog-index-sts'],
   ];
   for (const file of [workers, runtimePublish, mcpCatalog]) {
@@ -3794,18 +3800,32 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
-        if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
-          assert.ok(job.if.endsWith(` (${tokenSource(file)}) == 'sts'`), `${id} runs only on sts`);
+        if (file === workers && !ORDERED_WORKER_DEPLOYS.includes(id)) {
+          assert.ok(
+            job.if.endsWith(` (${WORKERS_TOKEN_SOURCE}) == 'sts'`),
+            `${id} runs only on sts`
+          );
+        }
+        if (file !== workers) {
+          assert.doesNotMatch(
+            JSON.stringify(job.if),
+            /DEPLOY_TOKEN_SOURCE/,
+            `${id} switches no token source`
+          );
         }
       } else if (STORED_DEPLOY_SECRET.test(text)) {
-        // P2-9: a stored deploy secret sits only in a job that `sts` skips.
-        assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} is skipped on sts`);
+        // P2-9: a stored deploy secret sits only in a Worker job that `sts` skips.
+        assert.equal(file, workers, `${id} keeps no stored deploy secret`);
+        assert.ok(
+          job.if.endsWith(` (${WORKERS_TOKEN_SOURCE}) != 'sts'`),
+          `${id} is skipped on sts`
+        );
       }
     }
   }
   for (const [file, id] of deployers) {
     const steps = file.jobs[id].steps;
-    if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
+    if (file === workers && !ORDERED_WORKER_DEPLOYS.includes(id)) {
       assert.equal(
         steps[0].name,
         'Check DEPLOY_TOKEN_SOURCE',
@@ -3814,7 +3834,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       // The step validates the same value the condition compared.
       assert.equal(
         steps[0].env.DEPLOY_TOKEN_SOURCE,
-        `\${{ ${tokenSource(file)} }}`,
+        `\${{ ${WORKERS_TOKEN_SOURCE} }}`,
         `${id} checks the switch it ran on`
       );
       assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);

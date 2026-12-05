@@ -304,9 +304,7 @@ describe('watermark guard at volume', () => {
     expect(query).toContain('ORDER BY event.txid, event.id');
     expect(query).toContain(`LIMIT ${AUDIT_BATCH_MAX_EVENTS + 1}`);
     await owner.query('SET plan_cache_mode = force_generic_plan');
-    await owner.query(
-      `PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${query}`
-    );
+    await owner.query(`PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${query}`);
     try {
       const { nodes, executionMs } = await explain(
         owner,

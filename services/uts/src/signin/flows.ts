@@ -30,6 +30,7 @@ import {
 import type { SignInResolver } from './lazy-import';
 import type { SignInConfig, SsoConfig } from './providers/config';
 import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
+import type { SsoConnectionCard } from './providers/flow-store';
 import type {
   FlowIntent,
   FlowProvider,
@@ -463,6 +464,7 @@ export async function beginFlow(
     intent,
     ssoDomain: params.ssoDomain,
     ssoConnectionId: null,
+    ssoConfirmed: null,
   });
   switch (start.kind) {
     case 'rate_limited':
@@ -472,6 +474,9 @@ export async function beginFlow(
     case 'refused':
       logSignInOutcome('flow_start', provider, start.outcome);
       return refusalPage(start.outcome, params.returnTo);
+    case 'changed':
+      // Only a confirmed IdP card start carries the authority snapshot this reports on.
+      return refusalPage('no_sso_connection', params.returnTo);
     case 'started': {
       const secrets = await flowSecrets(start.flow.binder);
       const url = providerUrl(
@@ -492,26 +497,42 @@ export async function beginFlow(
 }
 
 /**
+ * What a confirmed card's same-origin POST answers.
+ */
+type ConnectionStart =
+  /** The flow started: the page that leads to WorkOS. */
+  | { kind: 'started'; response: Response }
+  /** The confirmed authority changed between the card and the POST: show the card again. */
+  | { kind: 'changed' }
+  /** Nothing started (a refusal, a rate limit or a store failure): reveal nothing. */
+  | { kind: 'unavailable' };
+
+/**
  * The IdP-initiated SSO start, after the user confirmed the named connection on the issuer's
  * card: the flow records that exact active connection and the answer leads to WorkOS with
- * `connection=<id>`, so the employee's existing identity-provider session signs them in. Null
- * when the connection is not one an SSO sign-in may use, the start is rate-limited, or the store
- * could not start the flow: the caller shows the ordinary sign-in page and reveals nothing.
+ * `connection=<id>`, so the employee's existing identity-provider session signs them in. The
+ * card's organization and verified domains are re-checked inside the start's statement: a change
+ * there answers `changed`, so the caller shows the card again instead of starting WorkOS for
+ * authority the employee never saw. `unavailable` when the connection is not one an SSO sign-in
+ * may use, the start is rate-limited, or the store could not start the flow: the caller shows the
+ * ordinary sign-in page and reveals nothing.
  */
 export async function beginConnectionFlow(
   request: Request,
   methods: SignInMethods,
   sso: Extract<SsoConfig, { status: 'on' }>,
-  connectionId: string,
+  card: SsoConnectionCard,
   returnTo: string,
   answer: 'redirect' | 'page' = 'redirect'
-): Promise<Response | null> {
+): Promise<ConnectionStart> {
   const start = await startStoredFlow(request, methods, 'workos', {
     returnTo,
     intent: { kind: 'sign_in' },
     ssoDomain: null,
-    ssoConnectionId: connectionId,
+    ssoConnectionId: card.connectionId,
+    ssoConfirmed: { organizationId: card.organizationId, domains: card.domains },
   });
+  if (start.kind === 'changed') return { kind: 'changed' };
   if (start.kind !== 'started') {
     logSignInOutcome(
       'flow_start',
@@ -522,9 +543,9 @@ export async function beginConnectionFlow(
           ? start.outcome
           : 'unavailable'
     );
-    return null;
+    return { kind: 'unavailable' };
   }
-  if (start.workosConnectionId === null) return null;
+  if (start.workosConnectionId === null) return { kind: 'unavailable' };
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   const url = workosAuthorizationUrl(sso, redirectUri, start.flow.state, start.workosConnectionId);
   const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
@@ -533,15 +554,16 @@ export async function beginConnectionFlow(
   if (answer === 'page') {
     const response = continuePage("Continuing to your organization's sign-in.", url.toString());
     response.headers.append('Set-Cookie', cookie);
-    return response;
+    return { kind: 'started', response };
   }
-  return redirectWithCookies(url.toString(), [cookie]);
+  return { kind: 'started', response: redirectWithCookies(url.toString(), [cookie]) };
 }
 
 type FlowStart =
   | { kind: 'started'; flow: NewFlow; workosConnectionId: string | null }
   | { kind: 'rate_limited'; retryAfter: number }
-  | { kind: 'refused'; outcome: Exclude<StartFlowResult['outcome'], 'started'> }
+  | { kind: 'refused'; outcome: Exclude<StartFlowResult['outcome'], 'started' | 'sso_changed'> }
+  | { kind: 'changed' }
   | { kind: 'failed'; retryable: boolean };
 
 /**
@@ -568,6 +590,8 @@ async function startStoredFlow(
     intent: FlowIntent;
     ssoDomain: string | null;
     ssoConnectionId: string | null;
+    /** The confirmed card's authority, re-checked by the store; null when no card was shown. */
+    ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
   }
 ): Promise<FlowStart> {
   if (params.intent.kind === 'sign_in') {
@@ -589,6 +613,7 @@ async function startStoredFlow(
         intent: params.intent,
         ssoDomain: params.ssoDomain,
         ssoConnectionId: params.ssoConnectionId,
+        ssoConfirmed: params.ssoConfirmed,
         returnTo: params.returnTo,
       })
     );
@@ -597,7 +622,9 @@ async function startStoredFlow(
   }
   return started.outcome === 'started'
     ? { kind: 'started', flow, workosConnectionId: started.workosConnectionId }
-    : { kind: 'refused', outcome: started.outcome };
+    : started.outcome === 'sso_changed'
+      ? { kind: 'changed' }
+      : { kind: 'refused', outcome: started.outcome };
 }
 
 /**

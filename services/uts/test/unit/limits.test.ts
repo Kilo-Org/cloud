@@ -160,6 +160,20 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
   });
 
+  it('gives the card’s own POST its window before its lookup, leaving the GETs theirs', () => {
+    const start = 3_700_000;
+    const office = '198.51.9.12';
+    for (let post = 0; post < 60; post++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_connection_confirm', start + post)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_connection_confirm', start + 30_000)).toBe(30);
+    // A bogus POST never uses up the card GETs it shares an address with.
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_connection_lookup', start + lookup)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_connection_lookup', start + 30_000)).toBe(30);
+  });
+
   it('gives the SSO-domain lookup its own window, so it leaves the start its 60', () => {
     const start = 3_500_000;
     const office = '198.51.9.10';

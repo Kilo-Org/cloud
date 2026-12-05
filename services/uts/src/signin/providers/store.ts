@@ -42,12 +42,18 @@ export type StartFlowInput = {
    * endpoint); null for every other start, which selects the address's domain instead.
    */
   ssoConnectionId: string | null;
+  /**
+   * What that connection's confirmation card showed: the organization and verified domains the
+   * employee confirmed. Re-checked inside the start's own statement; null for every start that
+   * shows no card.
+   */
+  ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
   returnTo: string;
 };
 
 export type StartFlowResult =
   | { outcome: 'started'; workosConnectionId: string | null }
-  | { outcome: 'no_session' | 'gate_required' | 'no_sso_connection' };
+  | { outcome: 'no_session' | 'gate_required' | 'no_sso_connection' | 'sso_changed' };
 
 /** What the provider said about the user, after UTS checked it. */
 export type ProviderIdentity = {

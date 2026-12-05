@@ -2191,6 +2191,7 @@ describe('SSO domain sync (migration 0015)', () => {
       intent: { kind: 'sign_in' },
       ssoDomain: domain,
       ssoConnectionId: null,
+      ssoConfirmed: null,
       returnTo: '/authorize?client_id=kilo-cli',
     });
   }

@@ -77,6 +77,12 @@ beforeAll(async () => {
 
 afterAll(() => {
   for (const name of SWITCHES) {
+    // `process.env.VERCEL` is typed as its literal value, so it is restored on its own.
+    if (name === 'VERCEL') {
+      if (prior[name] === '1') process.env.VERCEL = '1';
+      else delete process.env.VERCEL;
+      continue;
+    }
     const value = prior[name];
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -212,6 +218,62 @@ test('a recoverable binding is reconciled and completes the real callback', asyn
   expect(location.searchParams.get('recovery_request')).toBeNull();
   const state = location.searchParams.get('state') ?? '';
   const transactionCookie = cookiePair(started.headers.getSetCookie()[0] ?? '');
+
+  const response = await callback(
+    callbackRequest(
+      state,
+      issueCodeFor(transactionCookie, user.id),
+      `${transactionCookie}; ${bindingCookie}`
+    )
+  );
+  expect(response.status).toBe(303);
+  expect(response.headers.get('location')).toBe(`${setup().appOrigin}/`);
+  expect(
+    response.headers.getSetCookie().some(value => value.startsWith('kilo-web-authority-'))
+  ).toBe(true);
+  expect(uts.calls).toContainEqual({ path: '/token', status: 200 });
+});
+
+test('a live authority past its issuer expiry is recovered, expiring its stale cookies', async () => {
+  const user = await insertTestUser();
+  const binding = randomBytes(32).toString('base64url');
+  const bindingHash = createHash('sha256').update(binding).digest('hex');
+  const generation = randomUUID();
+  const staleGeneration = randomUUID();
+  const now = Date.now();
+  await db.insert(web_browser_authorities).values({
+    binding_hash: bindingHash,
+    generation,
+    state: 'live',
+    family: 'uts',
+    user_id: user.id,
+    credential_hash: createHash('sha256')
+      .update(randomBytes(32).toString('base64url'))
+      .digest('hex'),
+    expires_at: new Date(now - 60_000).toISOString(),
+    binding_expires_at: new Date(now + 600_000).toISOString(),
+  });
+  const bindingCookie = `kilo-web-binding-${bindingHash}=${binding}`;
+  const staleCookie = `kilo-web-authority-${staleGeneration}=${'C'.repeat(43)}`;
+
+  // `readBrowserAuthority` answers `recoverable` (retirement `expired`) for this browser, and the
+  // tile click reconciles it to an ended generation before it starts the ordinary sign-in.
+  const started = await initiate(initiateRequest(`${bindingCookie}; ${staleCookie}`));
+  expect(started.status).toBe(303);
+  const location = new URL(started.headers.get('location') ?? '');
+  expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
+  const state = location.searchParams.get('state') ?? '';
+  const transactionCookie = cookiePair(started.headers.getSetCookie()[0] ?? '');
+  expect(transactionCookie).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}=/);
+  // The answer expires a credential the recovery replaced, so the browser stops sending it.
+  expect(
+    started.headers
+      .getSetCookie()
+      .some(
+        value =>
+          value.startsWith(`kilo-web-authority-${staleGeneration}=`) && value.includes('Max-Age=0')
+      )
+  ).toBe(true);
 
   const response = await callback(
     callbackRequest(

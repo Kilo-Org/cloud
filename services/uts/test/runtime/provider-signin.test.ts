@@ -743,14 +743,14 @@ describe('IdP-initiated SSO', () => {
   /** The card's form binding for `view` and the browser session the card was shown to. */
   function bindingFor(
     request: Request,
-    view: { connectionId: string; organizationId: string | null; domains: readonly string[] },
+    view: { connectionId: string; organizationId: string; domains: readonly string[] },
     sessionId = 'anonymous'
   ): Promise<string> {
     return idpConfirmationBinding(
       {
         connectionId: view.connectionId,
         sessionId,
-        organizationId: view.organizationId ?? '',
+        organizationId: view.organizationId,
         domains: view.domains,
       },
       request
@@ -799,6 +799,7 @@ describe('IdP-initiated SSO', () => {
           provider: 'workos',
           ssoDomain: null,
           ssoConnectionId: CONNECTION,
+          ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
           intent: { kind: 'sign_in' },
         },
       },
@@ -993,17 +994,16 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
-  it('never treats a connection without a WorkOS organization as a session wildcard', async () => {
-    const anonymousOrg = { connectionId: CONNECTION, organizationId: null, domains: [DOMAIN] };
+  it('reuses nothing for a session of the same connection but another organization', async () => {
     const { handoff, calls } = handoffWith(
-      { ssoConnectionCard: async () => anonymousOrg },
+      { ssoConnectionCard: async () => card },
       {
         sessionId: 'session-1',
         accountId: 'account-1',
         authTime: new Date(),
         amr: ['sso'],
         ssoConnectionId: CONNECTION,
-        ssoOrganizationId: 'org_1',
+        ssoOrganizationId: 'org_2',
       }
     );
     const request = new Request(authorizeUrl(), {
@@ -1050,6 +1050,15 @@ describe('IdP-initiated SSO', () => {
     const picker = await picked.response.text();
     expect(picker).toContain('data-page="sign-in"');
     expect(picker).not.toContain('idp-confirm');
+    // A passkey sign-in from this picker navigates to the selector-free authorization request: a
+    // reload of the picker's own URL would show the picker again instead of approving.
+    const passkeyReturn = /data-return-to="([^"]+)"/.exec(picker)?.[1];
+    if (passkeyReturn === undefined) throw new Error('the picker names no passkey return path');
+    const passkeyTarget = new URL(passkeyReturn.replaceAll('&amp;', '&'), ISSUER);
+    expect(passkeyTarget.pathname).toBe('/authorize');
+    expect(passkeyTarget.searchParams.get('client_id')).toBe('kilo-web');
+    expect(passkeyTarget.searchParams.get('connection_id')).toBeNull();
+    expect(passkeyTarget.searchParams.get(UTS_SIGNIN_CHOICE_PARAM)).toBeNull();
 
     // The same live session is approved without the explicit choice, so the signal is load-bearing.
     const selectorFree = new URL(
@@ -1129,6 +1138,101 @@ describe('IdP-initiated SSO', () => {
     expect(html).not.toContain('connection_id');
     expect(calls).toEqual([
       { method: 'startFlow', input: expect.objectContaining({ ssoConnectionId: CONNECTION }) },
+    ]);
+  });
+
+  it('bounds anonymous card POSTs before the lookup, leaving the GETs their own window', async () => {
+    const ip = '203.0.113.34';
+    for (let post = 0; post < 60; post++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_confirm')).toBeNull();
+    }
+    let lookups = 0;
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => {
+        lookups += 1;
+        throw new Error('a rate-limited POST reads no card');
+      },
+    });
+    const result = await handoff(posted(ip, 'B'.repeat(43)), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('Sign in');
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+    // The exhausted POST window leaves the GETs alone: the same address still sees the card.
+    const fresh = handoffWith({ ssoConnectionCard: async () => card });
+    const shown = await fresh.handoff(arrival(ip), webPending());
+    if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(await shown.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+  });
+
+  it('re-renders the card for a stale POST when another tab signed into the connection', async () => {
+    // The card was opened while signed out; another tab then signed into the same connection and
+    // its exact organization. The old POST must not approve that newer session unconfirmed.
+    const later = {
+      sessionId: 'session-2',
+      accountId: 'account-2',
+      authTime: new Date(),
+      amr: ['sso'] as const,
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async () => {
+          throw new Error('a stale card starts nothing');
+        },
+      },
+      () => ({ ...later, amr: [...later.amr] })
+    );
+    const stale = await bindingFor(posted('203.0.113.35'), card);
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '203.0.113.35',
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+        },
+        body: new URLSearchParams({ confirmation: stale }).toString(),
+      }),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('already signed in to Kilo');
+    expect(html).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(calls).toEqual([]);
+  });
+
+  it('re-renders the card when authority sync changed the connection before the start', async () => {
+    const changed = { connectionId: CONNECTION, organizationId: 'org_2', domains: ['new.example'] };
+    let cardReads = 0;
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => {
+        cardReads += 1;
+        return cardReads === 1 ? card : changed;
+      },
+      startFlow: async () => ({ outcome: 'sso_changed' }),
+    });
+    const binding = await bindingFor(posted('203.0.113.36'), card);
+    const result = await handoff(posted('203.0.113.36', binding), webPending());
+    if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('Continue with new.example SSO');
+    expect(html).not.toContain(`Continue with ${DOMAIN} SSO`);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(calls).toMatchObject([
+      {
+        method: 'startFlow',
+        input: {
+          ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
+        },
+      },
     ]);
   });
 });

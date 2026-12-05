@@ -65,8 +65,10 @@ export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
 /**
  * The connection an IdP-initiated SSO start names (`connection_id`): active, on an org whose SSO
  * policy is enforced (`required` or `optional`, so a policy turned `off` and a deleted org both
- * answer nothing), with a verified domain. Undefined otherwise, which the start answers exactly
- * like a domain that names no connection: the ordinary sign-in page.
+ * answer nothing), with a verified domain and a WorkOS organization. Undefined otherwise, which
+ * the start answers exactly like a domain that names no connection: the ordinary sign-in page. A
+ * connection without an organization would start a flow whose return can never name the
+ * authority the employee saw.
  */
 export async function ssoConnectionById(db: UtsDb, connectionId: string) {
   const matches = await db
@@ -77,6 +79,7 @@ export async function ssoConnectionById(db: UtsDb, connectionId: string) {
       and(
         eq(ssoConnections.workosConnectionId, connectionId),
         eq(ssoConnections.status, 'active'),
+        sql`${ssoConnections.workosOrganizationId} is not null`,
         sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`,
         exists(
           db
@@ -95,15 +98,16 @@ export async function ssoConnectionById(db: UtsDb, connectionId: string) {
 /** The connection an IdP-initiated sign-in names, as its confirmation card shows it. */
 export type SsoConnectionCard = {
   connectionId: string;
-  organizationId: string | null;
+  /** The org's WorkOS organization; the card is never shown without one. */
+  organizationId: string;
   /** The org's verified domains, ascending; never empty for a served connection. */
   domains: string[];
 };
 
 /**
  * The card of an IdP-initiated sign-in's connection: the same validity the start enforces (active,
- * policy `required`/`optional`, at least one verified domain), with what the card shows. Undefined
- * for a connection this issuer must not offer.
+ * policy `required`/`optional`, a WorkOS organization, at least one verified domain), with what
+ * the card shows. Undefined for a connection this issuer must not offer.
  */
 export async function ssoConnectionCard(
   db: UtsDb,
@@ -125,12 +129,16 @@ export async function ssoConnectionCard(
       and(
         eq(ssoConnections.workosConnectionId, connectionId),
         eq(ssoConnections.status, 'active'),
+        sql`${ssoConnections.workosOrganizationId} is not null`,
         sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`
       )
     )
     .groupBy(ssoConnections.workosConnectionId, ssoConnections.workosOrganizationId)
     .limit(1);
-  return card;
+  // The query serves only a connection whose organization is present; the null case names the
+  // type, so the card is either complete or absent.
+  if (card === undefined || card.organizationId === null) return undefined;
+  return { ...card, organizationId: card.organizationId };
 }
 
 /**
@@ -156,6 +164,36 @@ export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispa
   return matches[0].enforcement === 'optional' ? 'optional' : 'none';
 }
 
+/**
+ * Whether the connection still shows exactly the organization and verified domains the
+ * confirmation card named, read inside the start's own statement. A connection that lost either,
+ * or gained another, is no longer the authority the employee confirmed.
+ */
+async function stillConfirmed(
+  tx: UtsDb,
+  connection: { id: string },
+  confirmed: { organizationId: string; domains: readonly string[] }
+): Promise<boolean> {
+  const [current] = await tx
+    .select({
+      organizationId: ssoConnections.workosOrganizationId,
+      domains: sql<string[]>`array_agg(${ssoDomains.domain} order by ${ssoDomains.domain})`,
+    })
+    .from(ssoConnections)
+    .innerJoin(
+      ssoDomains,
+      and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
+    )
+    .where(eq(ssoConnections.id, sql`${connection.id}`))
+    .groupBy(ssoConnections.workosOrganizationId);
+  return (
+    current !== undefined &&
+    current.organizationId === confirmed.organizationId &&
+    current.domains.length === confirmed.domains.length &&
+    current.domains.every((domain, index) => domain === confirmed.domains[index])
+  );
+}
+
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
@@ -164,6 +202,11 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
         ? await ssoConnectionOf(tx, input.ssoDomain)
         : await ssoConnectionById(tx, input.ssoConnectionId);
     if (connection === undefined) return { outcome: 'no_sso_connection' };
+    // The confirmation card named the authority the employee saw. Authority sync may have changed
+    // the connection between the card and this statement, and a flow for the new authority would
+    // sign in for an organization or domains the employee never confirmed.
+    if (input.ssoConfirmed !== null && !(await stillConfirmed(tx, connection, input.ssoConfirmed)))
+      return { outcome: 'sso_changed' };
   }
   let sessionId: string | null = null;
   let gatePassId: string | null = null;

@@ -45,8 +45,9 @@ type IdpChoice = { card: SsoConnectionCard; binding: string; alternative: string
  * card's form posts back. Null when this issuer must not offer it (unknown, inactive, policy off or
  * a failed store): the caller then shows the ordinary, selector-free sign-in page.
  *
- * The card is read before its anonymous lookup window is charged, so a browser that already holds
- * the named connection's live session verifies its return without spending it (see the hand-off).
+ * The hand-off charges a lookup window before this read and charges none for a browser that already
+ * holds the named connection's live session, so a shared egress address never blocks a completed
+ * WorkOS return.
  */
 async function idpChoice(
   request: Request,
@@ -68,7 +69,7 @@ async function idpChoice(
         {
           connectionId,
           sessionId: session?.sessionId ?? 'anonymous',
-          organizationId: card.organizationId ?? '',
+          organizationId: card.organizationId,
           domains: card.domains,
         },
         request
@@ -81,22 +82,22 @@ async function idpChoice(
 }
 
 /**
- * Whether the session signed in through the connection an IdP-initiated request named. The card's
- * organization must be known and exact: a connection with no WorkOS organization is never a
- * wildcard over whatever organization the browser's session signed in through.
+ * Whether the session signed in through the connection an IdP-initiated request named, for the
+ * exact WorkOS organization that connection is bound to.
  */
 function sessionMatchesConnection(session: BrowserSession, card: SsoConnectionCard): boolean {
   return (
     session.amr.includes('sso') &&
     session.ssoConnectionId === card.connectionId &&
-    card.organizationId !== null &&
     session.ssoOrganizationId === card.organizationId
   );
 }
 
 /**
  * The answer a named connection shows before anything starts: a same-origin confirmation card on
- * a GET, and on its form's POST a re-validated start of exactly that connection's SSO flow.
+ * a GET, and on its form's POST a re-validated start of exactly that connection's SSO flow. The
+ * start re-checks the organization and verified domains the card showed: a change there re-renders
+ * the card instead of starting WorkOS for authority the employee never confirmed.
  *
  * A POST whose confirmation does not bind re-renders the card for the state read now: the browser
  * signed into another issuer account, or the connection's organization or domains changed, between
@@ -111,21 +112,34 @@ async function idpResponse(
   sso: Extract<SsoConfig, { status: 'on' }>,
   choice: IdpChoice,
   returnTo: string,
-  signedIn: boolean
+  session: BrowserSession | null
 ): Promise<Response | null> {
+  const signedIn = session !== null;
   if (request.method === 'POST') {
     if (!isSameOriginPost(request)) return null;
     const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
     if (values.length === 1 && values[0] === choice.binding) {
-      return await beginConnectionFlow(
+      const started = await beginConnectionFlow(
         request,
         deps.methods,
         sso,
-        choice.card.connectionId,
+        choice.card,
         returnTo,
         'page'
       );
+      if (started.kind === 'started') return started.response;
+      if (started.kind !== 'changed') return null;
+      // Authority sync changed the organization or domains between the card and its POST: show
+      // the card for what the connection is now, never start WorkOS for unshown authority.
+      const fresh = await idpChoice(request, deps, choice.card.connectionId, session);
+      if (fresh === null) return null;
+      return idpSsoPage({
+        domains: fresh.card.domains,
+        binding: fresh.binding,
+        alternative: fresh.alternative,
+        signedIn,
+      });
     }
     return idpSsoPage({
       domains: choice.card.domains,
@@ -218,47 +232,47 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
     // A browser that already holds the named connection's live SSO session verifies its return
-    // without the anonymous card-GET window, so a shared egress address never blocks it. The
-    // card's own same-origin POST was counted when the card was shown.
+    // without an anonymous lookup window, so a shared egress address never blocks it.
     const matchingSession =
       session !== null &&
       namedConnection !== undefined &&
       session.amr.includes('sso') &&
       session.ssoConnectionId === namedConnection;
+    // A card's same-origin POST is its confirmation: it carries its own anonymous lookup window,
+    // charged before the card's read, so a bogus or oversized POST cannot read PostgreSQL
+    // unthrottled and never uses up the GETs, which keep their own window.
+    const cardPost = isSameOriginPost(request);
     const choice =
       namedConnection !== undefined &&
       ssoOn !== null &&
       (matchingSession ||
-        isSameOriginPost(request) ||
-        anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'sso_connection_lookup') ===
-          null)
+        anonymousWriteRetryAfter(
+          requestNetwork(request).clientIp,
+          cardPost ? 'sso_connection_confirm' : 'sso_connection_lookup'
+        ) === null)
         ? await idpChoice(request, deps, namedConnection, session)
         : null;
     // The named connection is authoritative: a session is reused only when it signed in through
-    // that exact connection and WorkOS organization. A connection this issuer cannot offer, and an
-    // explicit choice, leave the ordinary selector-free page, never a silent code for whatever
-    // session the browser happens to hold.
+    // that exact connection and WorkOS organization. A card's POST is never approved by that
+    // automatic reuse: its confirmation is verified against the state read now, so a card opened
+    // before another tab signed into the same connection can never approve that newer session.
+    // A connection this issuer cannot offer, and an explicit choice, leave the ordinary
+    // selector-free page, never a silent code for whatever session the browser happens to hold.
     const ordinaryOnly =
       explicitChoice || (pending.ssoConnectionId !== undefined && choice === null);
-    const reuse = ordinaryOnly
-      ? false
-      : namedConnection === undefined
-        ? true
-        : session !== null && choice !== null && sessionMatchesConnection(session, choice.card);
+    const reuse =
+      ordinaryOnly || (cardPost && choice !== null)
+        ? false
+        : namedConnection === undefined
+          ? true
+          : session !== null && choice !== null && sessionMatchesConnection(session, choice.card);
     if (session === null || !sessionIsFresh || !reuse) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
         // A provider, SSO or email sign-in returns to this authorization request.
         const requested = `${url.pathname}${url.search}`;
         const returnTo = returnPathOf(requested);
         if (returnTo !== requested) return tooLongSignInRequest();
-        const response = await idpResponse(
-          request,
-          deps,
-          ssoOn,
-          choice,
-          returnTo,
-          session !== null
-        );
+        const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
         if (response !== null) return { status: 'interaction', response };
       }
       // The ordinary page's own return target is this request without the connection hint or the

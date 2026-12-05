@@ -12,12 +12,13 @@ import { anonymousWriter } from './network';
  * that requires SSO often share one egress address; 60 IdP-initiated SSO starts (an employee's
  * tile click at their identity provider) in a window of their own, so a whole office opening the
  * app at once never uses up the address-form SSO starts and vice versa; 60 IdP connection lookups
- * (the confirmation card's read) in a window of their own, charged only for a browser that does
- * not already hold the named connection's live session and for a request that is not the card's
- * own same-origin POST, so a shared egress address never blocks a completed WorkOS return; 60
- * SSO-domain lookups in a window of their own, so the email start's read before an SSO start never
- * uses up the start itself (one optional flow is one lookup and one start, never two starts); 60
- * passkey sign-in
+ * (the confirmation card's read) in a window of their own, charged only for a GET from a browser
+ * that does not already hold the named connection's live session, so a shared egress address never
+ * blocks a completed WorkOS return; 60 IdP confirmation POSTs (the card's own form) in a window of
+ * their own, charged before that read, so a bogus or oversized same-origin POST cannot read
+ * PostgreSQL unthrottled or use up the GETs' window; 60 SSO-domain lookups in a window of their
+ * own, so the email start's read before an SSO start never uses up the start itself (one optional
+ * flow is one lookup and one start, never two starts); 60 passkey sign-in
  * challenges for the passkey button in their own window, because nothing else may use them up;
  * 30 of the page's passkey autofill challenges in a smaller window of their own, because the
  * autofill asks for one on every sign-in page view and ordinary page loads from a shared egress
@@ -34,6 +35,7 @@ const ALLOWANCES = {
   sso_idp: 60,
   sso_lookup: 60,
   sso_connection_lookup: 60,
+  sso_connection_confirm: 60,
   passkey: 60,
   passkey_autofill: 30,
   client_metadata: 10,
@@ -54,6 +56,7 @@ export type AnonymousWrite =
   | 'sso_idp_start'
   | 'sso_domain_lookup'
   | 'sso_connection_lookup'
+  | 'sso_connection_confirm'
   | 'email_sign_in_start'
   | 'client_metadata_fetch';
 
@@ -66,6 +69,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   sso_idp_start: 'sso_idp',
   sso_domain_lookup: 'sso_lookup',
   sso_connection_lookup: 'sso_connection_lookup',
+  sso_connection_confirm: 'sso_connection_confirm',
   email_sign_in_start: 'shared',
   client_metadata_fetch: 'client_metadata',
 };

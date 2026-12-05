@@ -298,9 +298,10 @@ function turnstileWidget(siteKey: string, appearance: 'interaction-only' | 'alwa
  * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
  * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script and opens
  * when the browser's last method sits in it), the one address form, the passkey, and the terms
- * line. After a passkey sign-in the script reloads the same URL; a provider, SSO or email sign-in
- * returns to `returnTo`. A browser that cannot use the relying party's passkeys here sees the
- * other methods only (design 5.14). A validated Web SSO hint puts the address form first.
+ * line. After a passkey sign-in the script navigates to `returnTo` (the page's selector-free
+ * request); a provider, SSO or email sign-in returns there too. A browser that cannot use the
+ * relying party's passkeys here sees the other methods only (design 5.14). A validated Web SSO
+ * hint puts the address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
@@ -325,8 +326,12 @@ export function signInPage(choices: SignInChoices): Response {
     );
   }
   if (form !== null && choices.ssoHint === undefined) parts.push(form);
+  // After a passkey sign-in the script navigates to this page's return path, not the page itself:
+  // a picker shown on the way to an unusable connection, or from "Use another sign-in method",
+  // must not come back after the sign-in completes. `returnTo` is already the request without
+  // those hints; the script accepts only a same-origin relative path.
   parts.push(`<div class="stack" data-passkey>
-<button type="button" id="passkey-sign-in"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
+<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
 </div>`);
   const otherMethods = parts.length > 1;
   const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;

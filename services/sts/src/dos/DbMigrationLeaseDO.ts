@@ -37,6 +37,7 @@ import * as schema from '../db/db-migration-lease-schema';
 import {
   PgDbMigrationClient,
   buildMigrationConnectionUrl,
+  sanitizeDbErrorDetail,
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
   type DbMigrationTargetConfig,
@@ -379,12 +380,24 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   ): Promise<DbMigrationLeaseIssueResult> {
     const resolved = await this.#resolveConnection(grant.target);
     if (resolved.status !== 'ok') {
+      const detail = sanitizeDbErrorDetail(resolved.detail);
       console.error('sts: db migration lease target unavailable', {
         workload: caller.workload,
         target: grant.target,
         status: resolved.status,
-        detail: resolved.detail,
+        detail,
       });
+      if (resolved.status === 'unavailable') {
+        await this.#auditIssueFailed(
+          caller,
+          grant.target,
+          leaseId,
+          roleName,
+          'unavailable',
+          detail,
+          'ConnectionResolveError'
+        );
+      }
       this.#failWithoutRole(slot, deadline);
       return resolved.status === 'not_configured'
         ? { status: 'refused', reason: 'not_configured' }
@@ -407,13 +420,16 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       if (created.status === 'auth_failed' && resolved.targetConfig.mode === 'direct') {
         this.#passwords.delete(resolved.targetConfig.passwordSecret);
       }
+      const detail = sanitizeDbErrorDetail(created.detail);
       console.error('sts: db migration lease creation failed in Postgres', {
         workload: caller.workload,
         target: grant.target,
         leaseId,
         roleName,
         status: created.status,
-        detail: created.detail,
+        errorClass: created.errorClass,
+        sqlState: created.sqlState,
+        detail,
       });
       await this.#auditIssueFailed(
         caller,
@@ -421,7 +437,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         leaseId,
         roleName,
         created.status,
-        created.detail
+        detail,
+        created.errorClass,
+        created.sqlState
       );
       if (created.status === 'unavailable') {
         // An unreachable/timed-out create may have committed on the server; schedule a defensive drop.
@@ -689,12 +707,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       };
     }
 
-    const attempt = caller.run.runAttempt ?? null;
-    const inRun = recent.filter(
+    const counted = recent.filter(
       row =>
         row.createdAt > hourAgo &&
-        row.runId === caller.run.runId &&
-        (row.runAttempt ?? null) === attempt
+        (row.state === 'active' ||
+          row.state === 'dropped' ||
+          row.state === 'unconfirmed' ||
+          (row.state === 'pending' && row.expiresAt > now))
+    );
+
+    const attempt = caller.run.runAttempt ?? null;
+    const inRun = counted.filter(
+      row => row.runId === caller.run.runId && (row.runAttempt ?? null) === attempt
     );
     if (inRun.length >= grant.maxPerRun) {
       const oldest = Math.min(...inRun.map(row => row.createdAt));
@@ -705,16 +729,14 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       };
     }
 
-    const inHour = recent.filter(row => row.createdAt > hourAgo);
-    if (inHour.length >= grant.maxPerHour) {
-      const oldest = Math.min(...inHour.map(row => row.createdAt));
+    if (counted.length >= grant.maxPerHour) {
+      const oldest = Math.min(...counted.map(row => row.createdAt));
       return {
         status: 'limited',
         reason: 'rate_limited',
         retryAfterSeconds: retryAfterSeconds(oldest + HOUR_MS - now),
       };
     }
-
     return null;
   }
 
@@ -785,7 +807,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     leaseId: string,
     roleName: string,
     outcome: 'auth_failed' | 'refused' | 'unavailable' | 'late',
-    detail: string
+    detail: string,
+    errorClass?: string,
+    sqlState?: string
   ): Promise<void> {
     try {
       await this.#audit.append(
@@ -798,6 +822,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           roleName,
           outcome,
           detail,
+          ...(errorClass === undefined ? {} : { errorClass }),
+          ...(sqlState === undefined ? {} : { sqlState }),
         })
       );
     } catch (error) {

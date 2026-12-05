@@ -1258,6 +1258,8 @@ export function dbMigrationLeaseIssueFailedEvent(input: {
   roleName: string;
   outcome: 'auth_failed' | 'refused' | 'unavailable' | 'late';
   detail: string;
+  errorClass?: string;
+  sqlState?: string;
 }): AuditEvent {
   const { caller } = input;
   return AuditEventSchema.parse({
@@ -1284,6 +1286,8 @@ export function dbMigrationLeaseIssueFailedEvent(input: {
         roleName: input.roleName,
         outcome: input.outcome,
         detail: input.detail.slice(0, 256),
+        ...(input.errorClass === undefined ? {} : { errorClass: input.errorClass.slice(0, 64) }),
+        ...(input.sqlState === undefined ? {} : { sqlState: input.sqlState }),
         ...runAttributes(caller.run),
       },
     },

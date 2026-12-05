@@ -52,17 +52,16 @@ export type DbMigrationIssuerConnection =
 
 export type CreateLeaseOutcome =
   | { status: 'ok' }
-  | { status: 'auth_failed'; detail: string }
-  | { status: 'refused'; detail: string }
-  | { status: 'unavailable'; detail: string };
+  | { status: 'auth_failed'; detail: string; errorClass?: string; sqlState?: string }
+  | { status: 'refused'; detail: string; errorClass?: string; sqlState?: string }
+  | { status: 'unavailable'; detail: string; errorClass?: string; sqlState?: string };
 
 export type DropLeaseOutcome =
   | { status: 'dropped' }
   | { status: 'gone' }
   | { status: 'kept'; detail: string }
-  | { status: 'auth_failed'; detail: string }
-  | { status: 'unavailable'; detail: string };
-
+  | { status: 'auth_failed'; detail: string; errorClass?: string; sqlState?: string }
+  | { status: 'unavailable'; detail: string; errorClass?: string; sqlState?: string };
 export interface DbMigrationPostgresClient {
   createLease(
     connection: DbMigrationIssuerConnection,
@@ -86,6 +85,63 @@ export function isLoopbackHost(host: string): boolean {
 function sqlState(error: unknown): string | null {
   if (typeof error !== 'object' || error === null || !('code' in error)) return null;
   return typeof error.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) ? error.code : null;
+}
+
+function errorCode(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
+  return typeof error.code === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(error.code)
+    ? error.code
+    : null;
+}
+
+function errorClassOf(error: unknown): string {
+  if (error instanceof Error && error.name.trim().length > 0) {
+    return sanitizeDbErrorDetail(error.name, 64) || 'Error';
+  }
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'constructor' in error &&
+    typeof error.constructor === 'function' &&
+    error.constructor.name.trim().length > 0
+  ) {
+    return sanitizeDbErrorDetail(error.constructor.name, 64) || 'object';
+  }
+  return typeof error;
+}
+
+/**
+ * Strips credentials (URL userinfo, SCRAM verifiers, SQL password literals, key=value secrets,
+ * Bearer tokens) and control characters from a database/connection error message before logging
+ * or auditing.
+ */
+export function sanitizeDbErrorDetail(raw: string, maxLength = 256): string {
+  return raw
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1[redacted]@')
+    .replace(/SCRAM-SHA-256\$\S+/gi, 'SCRAM-SHA-256$[redacted]')
+    .replace(/\bPASSWORD\s+'(?:''|[^'])*'/gi, "PASSWORD '[redacted]'")
+    .replace(
+      /\b(password|passwd|pwd|pass|pgpassword|secret|token|verifier|authorization|api[_-]?key)\s*[:=]\s*('[^']*'|"[^"]*"|\S+)/gi,
+      '$1=[redacted]'
+    )
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+function causeSuffix(error: unknown, baseMessage: string): string {
+  if (!(error instanceof Error) || !('cause' in error) || error.cause === undefined) return '';
+  const cause = error.cause;
+  const causeState = sqlState(cause);
+  const causeErrCode = causeState === null ? errorCode(cause) : null;
+  const causeMsg = cause instanceof Error ? sanitizeDbErrorDetail(cause.message, 120) : '';
+  const parts: string[] = [];
+  if (causeState !== null) parts.push(`SQLSTATE ${causeState}`);
+  else if (causeErrCode !== null) parts.push(causeErrCode);
+  if (causeMsg.length > 0 && !baseMessage.includes(causeMsg)) parts.push(causeMsg);
+  return parts.length > 0 ? ` (cause: ${parts.join(': ')})` : '';
 }
 
 /**
@@ -149,25 +205,46 @@ async function openClient(connection: DbMigrationIssuerConnection): Promise<pg.C
   return client;
 }
 
-function classifyError(error: unknown): {
+export function classifyDbError(error: unknown): {
   status: 'auth_failed' | 'refused' | 'unavailable';
   detail: string;
+  errorClass: string;
+  sqlState?: string;
 } {
+  const errorClass = errorClassOf(error);
   if (error instanceof NotScramError) {
-    return { status: 'refused', detail: 'server did not request SCRAM-SHA-256' };
+    return {
+      status: 'refused',
+      errorClass,
+      detail: `${errorClass}: server did not request SCRAM-SHA-256`,
+    };
   }
   const state = sqlState(error);
+  const code = state === null ? errorCode(error) : null;
+  const message = error instanceof Error ? sanitizeDbErrorDetail(error.message, 180) : '';
+  const header =
+    state !== null
+      ? `${errorClass} SQLSTATE ${state}`
+      : code !== null
+        ? `${errorClass} ${code}`
+        : errorClass;
+  const detail = sanitizeDbErrorDetail(
+    `${header}${message.length > 0 ? `: ${message}` : ''}${causeSuffix(error, message)}`,
+    256
+  );
+
   if (state !== null && AUTH_SQLSTATE.test(state)) {
-    return { status: 'auth_failed', detail: `SQLSTATE ${state}` };
+    return { status: 'auth_failed', errorClass, sqlState: state, detail };
   }
   if (state === null || TRANSIENT_SQLSTATE.test(state)) {
     return {
       status: 'unavailable',
-      detail:
-        state !== null ? `SQLSTATE ${state}` : error instanceof Error ? error.name : 'unknown',
+      errorClass,
+      ...(state === null ? {} : { sqlState: state }),
+      detail,
     };
   }
-  return { status: 'refused', detail: `SQLSTATE ${state}` };
+  return { status: 'refused', errorClass, sqlState: state, detail };
 }
 
 /** Default Postgres client using `pg` over Hyperdrive or direct `cloudflare:sockets`. */
@@ -189,7 +266,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       ]);
       return { status: 'ok' };
     } catch (error) {
-      return classifyError(error);
+      return classifyDbError(error);
     } finally {
       await client?.end().catch(() => undefined);
     }
@@ -232,11 +309,21 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
         throw error;
       }
     } catch (error) {
-      const classified = classifyError(error);
+      const classified = classifyDbError(error);
       if (classified.status === 'auth_failed') {
-        return { status: 'auth_failed', detail: classified.detail };
+        return {
+          status: 'auth_failed',
+          errorClass: classified.errorClass,
+          ...(classified.sqlState === undefined ? {} : { sqlState: classified.sqlState }),
+          detail: classified.detail,
+        };
       }
-      return { status: 'unavailable', detail: classified.detail };
+      return {
+        status: 'unavailable',
+        errorClass: classified.errorClass,
+        ...(classified.sqlState === undefined ? {} : { sqlState: classified.sqlState }),
+        detail: classified.detail,
+      };
     } finally {
       await client?.end().catch(() => undefined);
     }

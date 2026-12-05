@@ -166,6 +166,57 @@ test('fails immediately on 403 refusal without retrying', () => {
   assert.match(res.stdout, /grant_not_allowed/);
 });
 
+test('fails immediately on 429 run_limit and long rate_limited without retrying', () => {
+  const runLimited = runAction({
+    sts: [
+      { status: 429, body: { status: 'limited', reason: 'run_limit', retryAfterSeconds: 3590 } },
+    ],
+  });
+  assert.equal(runLimited.status, 1);
+  assert.equal(runLimited.sleeps, '');
+  assert.match(runLimited.stdout, /run_limit/);
+  assert.match(runLimited.stdout, /retryAfterSeconds=3590/);
+
+  const longRateLimited = runAction({
+    sts: [
+      { status: 429, body: { status: 'limited', reason: 'rate_limited', retryAfterSeconds: 1800 } },
+    ],
+  });
+  assert.equal(longRateLimited.status, 1);
+  assert.equal(longRateLimited.sleeps, '');
+  assert.match(longRateLimited.stdout, /rate_limited/);
+  assert.match(longRateLimited.stdout, /retryAfterSeconds=1800/);
+});
+
+test('retries 429 active_limit and short rate_limited (<= 60s) and succeeds on the next attempt', () => {
+  const okBody = {
+    status: 'ok',
+    leaseId: LEASE_ID,
+    target: 'app',
+    roleName: ROLE_NAME,
+    connectionUrl: CONN_URL,
+    expiresAt: '2026-12-05T12:15:00.000Z',
+    ttlSeconds: 900,
+  };
+  const activeLimited = runAction({
+    sts: [
+      { status: 429, body: { status: 'limited', reason: 'active_limit', retryAfterSeconds: 800 } },
+      { status: 200, body: okBody },
+    ],
+  });
+  assert.equal(activeLimited.status, 0);
+  assert.equal(activeLimited.sleeps.trim(), '60');
+
+  const shortRateLimited = runAction({
+    sts: [
+      { status: 429, body: { status: 'limited', reason: 'rate_limited', retryAfterSeconds: 9 } },
+      { status: 200, body: okBody },
+    ],
+  });
+  assert.equal(shortRateLimited.status, 0);
+  assert.equal(shortRateLimited.sleeps.trim(), '9');
+});
+
 test('revokes an issued lease and exits 0 when lease-id is empty', () => {
   const noop = runAction({ inputs: { INPUT_MODE: 'revoke', INPUT_LEASE_ID: '' } });
   assert.equal(noop.status, 0);

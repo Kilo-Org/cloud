@@ -13,7 +13,6 @@ import {
   type ByokKmsContext,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -50,7 +49,11 @@ async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  const auth = isConfirmedProductionRuntime() ? 'sts' : getEnvVariable('BYOK_KMS_SENDER_AUTH');
+  // Vercel sets both labels to `production` only on the production target's production
+  // deployment; a staging, preview or local runtime never has both.
+  const confirmedProduction =
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+  const auth = confirmedProduction ? 'sts' : getEnvVariable('BYOK_KMS_SENDER_AUTH');
   if (auth === 'sts') {
     if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
       throw new Error('BYOK_KMS_SENDER_AUTH=sts requires Vercel production');

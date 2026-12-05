@@ -264,7 +264,8 @@ const MIRROR_READ_CHUNK = 64;
 
 function chunkIds(ids: readonly string[], size: number): string[][] {
   const chunks: string[][] = [];
-  for (let index = 0; index < ids.length; index += size) chunks.push(ids.slice(index, index + size));
+  for (let index = 0; index < ids.length; index += size)
+    chunks.push(ids.slice(index, index + size));
   return chunks;
 }
 
@@ -416,12 +417,7 @@ type UserRow = Pick<
 
 type MethodRow = Pick<
   typeof user_auth_provider.$inferSelect,
-  | 'provider'
-  | 'provider_account_id'
-  | 'email'
-  | 'hosted_domain'
-  | 'created_at'
-  | 'uts_import_proof'
+  'provider' | 'provider_account_id' | 'email' | 'hosted_domain' | 'created_at' | 'uts_import_proof'
 > & { kilo_user_id: string };
 
 type PasskeyRow = Pick<
@@ -522,10 +518,9 @@ async function readSnapshotRows(
       .from(organization_memberships)
       .where(
         and(
-          inArray(
-            organization_memberships.organization_id,
-            [...new Set(required.map(entry => entry.organizationId))]
-          ),
+          inArray(organization_memberships.organization_id, [
+            ...new Set(required.map(entry => entry.organizationId)),
+          ]),
           inArray(
             organization_memberships.kilo_user_id,
             required.map(entry => entry.userId)
@@ -537,8 +532,7 @@ async function readSnapshotRows(
       if (
         required.some(
           entry =>
-            entry.userId === membership.userId &&
-            entry.organizationId === membership.organizationId
+            entry.userId === membership.userId && entry.organizationId === membership.organizationId
         )
       )
         rowsFor(rows, membership.userId).membershipRole = membership.role;
@@ -664,8 +658,7 @@ function buildSnapshot(
   }
   const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
   const domain = getLowerDomainFromEmail(primaryEmail);
-  if (domain === null)
-    return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };
+  if (domain === null) return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };
   const sso = rows.sso;
   if (sso === undefined) throw new Error('Missing SSO authority');
   if (sso.status !== 'not_required' && (!mirror || sso.status === 'misconfigured')) {
@@ -765,8 +758,7 @@ function buildSnapshot(
     if (
       hold &&
       (!proof ||
-        Date.parse(proof.observedAt) <=
-          Date.parse(hold.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS)
+        Date.parse(proof.observedAt) <= Date.parse(hold.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS)
     ) {
       identity.verified_email = null;
     }

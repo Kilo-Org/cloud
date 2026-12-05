@@ -997,7 +997,11 @@ type OpenAIProofFixture = {
   };
 };
 
-function openaiProofFixture(primaryEmail: string, clientId: string, suffix: string): OpenAIProofFixture {
+function openaiProofFixture(
+  primaryEmail: string,
+  clientId: string,
+  suffix: string
+): OpenAIProofFixture {
   const issuer = 'https://auth.openai.com';
   return {
     proof: {
@@ -1152,11 +1156,7 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
       hosted_domain: `registration-${suffix}.example.test`,
     });
     users.push(registration.id);
-    const { proof, pair } = openaiProofFixture(
-      registration.google_user_email,
-      clientId,
-      suffix
-    );
+    const { proof, pair } = openaiProofFixture(registration.google_user_email, clientId, suffix);
     await db.insert(user_auth_provider).values({
       kilo_user_id: registration.id,
       provider: 'openai',
@@ -1166,9 +1166,10 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
       uts_import_proof: proof,
     });
 
-    const read = jest.fn<ReturnType<UtsImportContinuityReader>, Parameters<UtsImportContinuityReader>>(
-      async () => ({ status: 'read', registrations: { openai: { status: 'attested', pair } } })
-    );
+    const read = jest.fn<
+      ReturnType<UtsImportContinuityReader>,
+      Parameters<UtsImportContinuityReader>
+    >(async () => ({ status: 'read', registrations: { openai: { status: 'attested', pair } } }));
     const inputs = [
       ids.normal,
       ids.unverified,
@@ -1221,7 +1222,10 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
         ]),
       },
     });
-    expect(byId.get(ids.bot)).toEqual({ outcome: 'no_available_account', reason: 'account_missing' });
+    expect(byId.get(ids.bot)).toEqual({
+      outcome: 'no_available_account',
+      reason: 'account_missing',
+    });
     expect(byId.get(ids.missing)).toEqual({
       outcome: 'no_available_account',
       reason: 'account_missing',

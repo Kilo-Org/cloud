@@ -1,13 +1,3 @@
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
-  const actual = jest.requireActual<typeof RampModule>(
-    '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
-  );
-  return {
-    ...actual,
-    readBrowserSignInStage: jest.fn(),
-    startIsAdmitted: jest.fn(),
-  };
-});
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
 }));
@@ -32,10 +22,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 
 import { NextRequest } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import {
-  readBrowserSignInStage,
-  startIsAdmitted,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserReservationIsLive,
@@ -46,12 +32,9 @@ import {
   storeBrowserContinuation,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET } from './route';
 
-const stage = jest.mocked(readBrowserSignInStage);
-const admitted = jest.mocked(startIsAdmitted);
 const state = jest.mocked(getBrowserSessionState);
 const authorityRead = jest.mocked(readBrowserAuthority);
 const staleCookies = jest.mocked(staleBrowserAuthorityCookies);
@@ -106,10 +89,6 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-  stage.mockReset();
-  stage.mockResolvedValue({ kind: 'complete' });
-  admitted.mockReset();
-  admitted.mockResolvedValue(true);
   state.mockReset();
   state.mockResolvedValue({ status: 'signed_out' });
   authorityRead.mockReset();
@@ -264,18 +243,6 @@ describe('a signed-out browser', () => {
     expect(state).not.toHaveBeenCalled();
   });
 
-  test('falls back to the sign-in page where this browser is not UTS', async () => {
-    admitted.mockResolvedValue(false);
-    const response = await GET(initiate());
-    expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(`${APP}/users/sign_in?sso=true`);
-    expect(response.headers.getSetCookie()).toEqual([]);
-    expect(admitted).toHaveBeenCalledWith(
-      { kind: 'complete' },
-      expect.objectContaining({ optIn: false })
-    );
-  });
-
   test('answers a retryable 503 when the sign-in state cannot be read', async () => {
     state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 12 });
     const response = await GET(initiate());
@@ -321,7 +288,6 @@ describe('a signed-in browser', () => {
       expect(response.status).toBe(303);
       expect(response.headers.get('location')).toBe(`${APP}/`);
       expect(response.headers.getSetCookie()).toEqual([]);
-      expect(admitted).not.toHaveBeenCalled();
       expect(store).not.toHaveBeenCalled();
     }
   );

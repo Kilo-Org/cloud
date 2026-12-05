@@ -1,20 +1,8 @@
 jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
-  const actual = jest.requireActual<typeof RampModule>(
-    '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
-  );
-  return {
-    ...actual,
-    readBrowserSignInStage: jest.fn(),
-    startIsAdmitted: jest.fn(),
-    utsBrowserSessionServesAccount: jest.fn(),
-  };
-});
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
-  getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
@@ -27,10 +15,6 @@ import { web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import {
-  readBrowserSignInStage,
-  startIsAdmitted,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   createFakeUts,
@@ -39,7 +23,6 @@ import {
   type KiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { GET as callback } from '../../callback/route';
 import { GET as initiate } from './route';
 
@@ -92,8 +75,6 @@ afterAll(() => {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
-  jest.mocked(readBrowserSignInStage).mockResolvedValue({ kind: 'complete' });
-  jest.mocked(startIsAdmitted).mockResolvedValue(true);
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
   uts = createFakeUts(key);
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);

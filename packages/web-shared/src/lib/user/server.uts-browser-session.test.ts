@@ -32,10 +32,6 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   );
   return { findUserById: jest.fn(actual.findUserById) };
 });
-jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
-  readFeatureFlagValue: jest.fn(),
-  readFeatureFlagPayload: jest.fn(),
-}));
 
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
@@ -53,10 +49,6 @@ import {
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
-import {
-  readFeatureFlagPayload,
-  readFeatureFlagValue,
-} from '@kilocode/web-shared/lib/posthog-feature-flags';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -737,21 +729,4 @@ test('a verified UTS session retries a replica account miss without a second iss
     [user.id, db],
   ]);
   expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
-});
-
-test('an unavailable allow-list leaves an active UTS session retryable', async () => {
-  const user = await insertTestUser({ google_user_email: 'allowlisted@example.test' });
-  requestWith(await signInThroughUts(user));
-  jest.replaceProperty(process.env, 'NODE_ENV', 'production');
-  jest.mocked(readFeatureFlagValue).mockResolvedValue('internal');
-  const payload = jest.mocked(readFeatureFlagPayload);
-  payload.mockResolvedValueOnce({ status: 'unavailable' });
-  expect(await getBrowserSessionState()).toMatchObject({
-    status: 'unavailable',
-    retryAfterSeconds: expect.any(Number),
-  });
-  payload.mockResolvedValueOnce({ status: 'ok', payload: null });
-  expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
-  payload.mockResolvedValueOnce({ status: 'ok', payload: { allowUserIds: [user.id] } });
-  expect(await getBrowserSessionState()).toMatchObject({ status: 'signed_in', family: 'uts' });
 });

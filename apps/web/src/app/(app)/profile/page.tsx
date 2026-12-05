@@ -11,7 +11,7 @@ import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
-import { cookies, headers } from 'next/headers';
+import { cookies } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
 import { MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
 
@@ -35,7 +35,7 @@ import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import Link from 'next/link';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
@@ -158,7 +158,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           <AccountCredentialsCard
             key={sessionRef ?? 'sign-in'}
             sessionRef={sessionRef}
-            canSignIn={await servesUtsBrowserSignIn((await headers()).get('cookie'))}
+            canSignIn={servesUtsBrowserSignIn()}
             utsSetupAllowed
             freshSetupPath="/api/auth/uts/start"
             allowCreate={issuer === 'uts'}

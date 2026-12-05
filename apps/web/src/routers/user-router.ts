@@ -65,7 +65,7 @@ import {
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   authorizeSignInMethodChange,
@@ -1232,7 +1232,7 @@ export const userRouter = createTRPCRouter({
           // inherited) membership counts; a platform-admin or support grant never
           // stands in. The access denial must surface as-is, so it stays outside
           // the try.
-          const scopedOpenAi = await servesUtsBrowserSignIn(ctx.headersList?.get('cookie') ?? null);
+          const scopedOpenAi = servesUtsBrowserSignIn();
           if (scopedOpenAi && input.openAiIntent && input.provider !== 'openai') {
             throw new TRPCError({
               code: 'BAD_REQUEST',

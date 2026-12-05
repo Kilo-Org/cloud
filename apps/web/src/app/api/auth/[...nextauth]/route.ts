@@ -24,7 +24,7 @@ import {
   cookieValues,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -223,7 +223,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   ) {
     return nextAuthHandler(request, context, true);
   }
-  if (!(await servesUtsBrowserSignIn(cookie))) return nextAuthHandler(request, context);
+  if (!servesUtsBrowserSignIn()) return nextAuthHandler(request, context);
   const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.

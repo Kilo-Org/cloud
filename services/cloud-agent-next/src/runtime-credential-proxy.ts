@@ -210,16 +210,14 @@ function handleVerifier(
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
   value: string,
-  ctx?: SecretsExecutionContext,
-  onSecretReadStart?: () => void
+  ctx?: SecretsExecutionContext
 ): Promise<RuntimeProxyHandleClaims | null> {
   const issuer = handleVerifier(env, value);
   if (issuer === 'uts') return verifyUtsRuntimeHandle(env, value, ctx);
   if (issuer === null) return null;
-  const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
-    onSecretReadStart?.();
-    return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  });
+  const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
+    readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
+  );
   if (issuer === 'bot' && claims !== null && !('runtime' in claims && claims.runtime === 'bot'))
     return null;
   return claims;

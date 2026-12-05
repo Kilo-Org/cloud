@@ -94,6 +94,7 @@ import {
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
 import type { BrowserSessionSsoDecision } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   nextAuthCookieIsRetired,
@@ -197,13 +198,12 @@ export const sessionAuthOptions = {
   debug: !!getEnvVariable('DEBUG_AUTH'),
 } satisfies NextAuthOptions;
 
-async function readBrowserSessionSigner(): Promise<string> {
-  try {
-    return await readNextAuthSecret();
-  } catch {
-    throw new SessionCheckUnavailableError(UTS_RETRY_AFTER_SECONDS);
-  }
-}
+/**
+ * The browser-session signer, with the bounded last-good grace of
+ * `browser-session-signer.ts`: a retryable STS failure keeps verifying with the signer this
+ * process last read, and a process that never read one answers `SessionCheckUnavailableError`.
+ */
+const readBrowserSessionSigner = createBrowserSessionSigner({ read: readNextAuthSecret });
 
 export async function readSessionAuthOptions() {
   return { ...sessionAuthOptions, secret: await readBrowserSessionSigner() };

@@ -61,7 +61,7 @@ import {
   isEligibleInternalBotAccount,
   isInternalBotOrganizationRole,
 } from '@/lib/bot-users/eligibility';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalServiceRequest, botTokenMintRetired } from '@/lib/internal-api-auth';
 
 const IdentitySchema = z.object({
   userId: z.string().min(1),
@@ -124,24 +124,11 @@ async function authorizeLegacyMint(req: NextRequest): Promise<NextResponse | nul
   return null;
 }
 
-/**
- * Whether the route has retired. A Vercel production deployment always retires it, whatever
- * `INTERNAL_BOT_TOKEN_MINT_ISSUER` says: Bouncer Watch and Auto Routing Benchmark mint at UTS in
- * production, and `BOT_TOKEN_MINT_SECRET` is no longer enrolled, so a stale, missing or invalid
- * value must not send a production request to the shared secret. Staging, previews and local
- * development keep the configured value, where unset is the rollback.
- */
-function retiresMint(): boolean {
-  return (
-    process.env.VERCEL_ENV === 'production' || process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER === 'uts'
-  );
-}
-
 export async function POST(req: NextRequest) {
   // The UTS bot mint (`POST /internal/bot-tokens`) replaces this route. Once the flag is on,
   // every caller is refused before a credential, a database read or a signer is touched, so a
   // caller that has not moved fails loudly instead of silently keeping the shared secret.
-  if (retiresMint()) {
+  if (botTokenMintRetired()) {
     return NextResponse.json(
       { error: 'use_uts_bot_token', path: '/internal/bot-tokens' },
       { status: 410 }

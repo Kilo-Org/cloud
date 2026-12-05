@@ -1,6 +1,10 @@
 import { getWorkOsClient } from '@/lib/workos';
-import { organizations, uts_web_authority_versions } from '@kilocode/db/schema';
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import {
+  organizations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { type DrizzleConnection, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
@@ -11,11 +15,14 @@ import {
 
 const ACTOR = 'system:link-workos';
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The provider calls run inside the move's transaction, so each one gets a short budget. */
+const WORKOS_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
 
 export type LinkWorkosRefusal =
   | 'previous_org_requires_sso'
   | 'authority_hold'
   | 'authority_outbox_disabled'
+  | 'organization_sync_pending'
   | 'target_missing';
 
 export class LinkWorkosRefused extends Error {
@@ -123,6 +130,37 @@ function lockWorkosMove(tx: DrizzleTransaction, workosOrgId: string) {
   );
 }
 
+/** An unsettled SSO event for one of these organizations, ignoring a replaceable conflict proof. */
+async function pendingOrganizationSync(
+  connection: DrizzleConnection,
+  subjects: readonly string[]
+): Promise<{ subject: string } | undefined> {
+  const [pending] = await connection
+    .select({ subject: uts_web_authority_outbox.subject })
+    .from(uts_web_authority_outbox)
+    .where(
+      and(
+        eq(uts_web_authority_outbox.stream, 'organization'),
+        eq(uts_web_authority_outbox.kind, 'sso-organization'),
+        inArray(uts_web_authority_outbox.subject, [...subjects]),
+        isNull(uts_web_authority_outbox.dead_reason),
+        sql`NOT (${uts_web_authority_outbox.body} ? 'prewrite_domain_conflict'
+          OR ${uts_web_authority_outbox.body} ? 'prewrite_connection_conflict')`
+      )
+    )
+    .limit(1);
+  return pending;
+}
+
+function refusePendingSync(pending: { subject: string } | undefined) {
+  if (!pending) return;
+  throw new LinkWorkosRefused(
+    'organization_sync_pending',
+    `Organization ${pending.subject} has an SSO sync waiting to settle. Wait for it to finish ` +
+      'before moving the WorkOS organization.'
+  );
+}
+
 /**
  * A live organization that still requires SSO must keep its WorkOS binding: releasing the binding
  * would let UTS admit non-SSO methods for a domain Web still requires SSO on.
@@ -182,9 +220,11 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const target = await getOrganizationById(organizationId);
   if (!target) return null;
   const targetId = target.id.toLowerCase();
-  const workos = await getWorkOsClient();
+  const workos = await getWorkOsClient(WORKOS_BUDGET);
 
   const previousExternalId = await withWebAuthorityWriter(async tx => {
+    // A provider call inside these locks must never pin them for the SDK's default budget.
+    await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
     await lockWorkosMove(tx, workosOrgId);
     const observed = (await workos.organizations.getOrganization(workosOrgId)).externalId;
     const observedId = observed === null ? null : observed.toLowerCase();
@@ -208,9 +248,12 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
     refuseSsoRequired(locked.filter(row => row.id !== targetId));
     refuseHeld(await heldOrganization(tx, ids));
     refuseOutboxDisabled(await trackedOrganization(tx, ids));
+    // Every predecessor must be settled before the move: one still in flight cannot be recovered
+    // from the recorded binding, and its late delivery would collide with the target.
+    refusePendingSync(await pendingOrganizationSync(tx, ids));
 
-    // The provider already points here, so the predecessors come from the recorded bindings only.
-    if (observedId !== targetId)
+    // Exact equality: an uppercase externalId is repaired to the canonical id.
+    if (observed !== targetId)
       await workos.organizations.updateOrganization({
         organization: workosOrgId,
         externalId: targetId,

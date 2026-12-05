@@ -13,6 +13,7 @@ import {
   type CleanupVacuumAttempt,
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { PoolClient } from 'pg';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -20,6 +21,22 @@ import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
+
+/** Ends a pinned reader, destroying the client when the rollback itself fails. */
+async function endPinnedReader(
+  reader: PoolClient,
+  ended: boolean
+): Promise<'ended' | 'destroyed'> {
+  if (ended) return 'ended';
+  try {
+    await reader.query('ROLLBACK');
+    return 'ended';
+  } catch (error) {
+    // Never return an open or aborted transaction to the pool.
+    reader.release(error as Error);
+    return 'destroyed';
+  }
+}
 
 describe('drizzle', () => {
   describe('pool', () => {
@@ -726,15 +743,7 @@ describe('drizzle', () => {
           expect(await zeroPageHeaps()).toEqual([]);
         } finally {
           // End the pinned transaction however the fixtures or the cleanup failed.
-          if (!ended) {
-            try {
-              await reader.query('ROLLBACK');
-            } catch (error) {
-              // Never return an open or aborted transaction to the pool.
-              reader.release(error as Error);
-              destroyed = true;
-            }
-          }
+          destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
         }
       } finally {
         if (!destroyed) reader.release();
@@ -769,8 +778,7 @@ describe('drizzle', () => {
         `);
         expect(rows[0].open).toBe(0);
       } finally {
-        if (!ended) await reader.query('ROLLBACK').catch(() => {});
-        reader.release();
+        if ((await endPinnedReader(reader, ended)) === 'ended') reader.release();
       }
     });
   });

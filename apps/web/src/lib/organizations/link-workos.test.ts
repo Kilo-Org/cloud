@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import type { PoolClient } from 'pg';
 import {
@@ -9,19 +9,18 @@ import {
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import { enqueueSsoAuthority, withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { linkWorkos } from './link-workos';
 
+const mockGetWorkOsClient = jest.fn();
 jest.mock('@/lib/workos', () => ({
-  getWorkOsClient: async () => ({
-    organizations: {
-      getOrganization: (id: string) => mockGetOrganization(id),
-      updateOrganization: (input: unknown) => mockUpdateOrganization(input),
-    },
-  }),
+  getWorkOsClient: (options?: unknown) => mockGetWorkOsClient(options),
 }));
 
 const mockGetOrganization = jest.fn<Promise<{ id: string; externalId: string | null }>, [string]>();
 const mockUpdateOrganization = jest.fn<Promise<unknown>, [unknown]>();
+const ACTOR = 'system:link-workos';
 
 const initialScrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
 const initialOutbox = process.env.UTS_WEB_AUTHORITY_OUTBOX;
@@ -93,6 +92,13 @@ describe('linkWorkos', () => {
   beforeEach(() => {
     mockGetOrganization.mockClear();
     mockUpdateOrganization.mockClear();
+    mockGetWorkOsClient.mockReset();
+    mockGetWorkOsClient.mockResolvedValue({
+      organizations: {
+        getOrganization: (id: string) => mockGetOrganization(id),
+        updateOrganization: (input: unknown) => mockUpdateOrganization(input),
+      },
+    });
   });
 
   it('moves the WorkOS organization and syncs the SSO tie of both organizations', async () => {
@@ -105,6 +111,8 @@ describe('linkWorkos', () => {
       previousExternalId: previous.id,
     });
 
+    // The provider calls run inside the move's transaction under a short, non-retrying budget.
+    expect(mockGetWorkOsClient).toHaveBeenCalledWith({ timeout: 5000, maxRetries: 0 });
     expect(mockUpdateOrganization).toHaveBeenCalledWith({
       organization: 'org_workos',
       externalId: target.id,
@@ -317,6 +325,103 @@ describe('linkWorkos', () => {
         domain: null,
         released: false,
         workosOrganizationId: 'org_workos_new',
+      },
+    ]);
+  });
+
+  it('repairs an uppercase external id instead of treating it as the target', async () => {
+    const target = await seedOrganization(`Link repair ${crypto.randomUUID()}`, 'target.test');
+    mockGetOrganization.mockResolvedValue({
+      id: 'org_workos',
+      externalId: target.id.toUpperCase(),
+    });
+
+    await expect(linkWorkos(target.id, 'org_workos')).resolves.toEqual({
+      id: 'org_workos',
+      previousExternalId: null,
+    });
+    // The provider holds the right organization under the wrong spelling, so it is rewritten.
+    expect(mockUpdateOrganization).toHaveBeenCalledWith({
+      organization: 'org_workos',
+      externalId: target.id,
+    });
+    expect((await ssoEvents(target.id)).map(row => row.body)).toEqual([
+      {
+        actor: 'system:link-workos',
+        domain: 'target.test',
+        released: false,
+        workosOrganizationId: 'org_workos',
+      },
+    ]);
+  });
+
+  it('refuses while an SSO sync for the organization is still unsettled', async () => {
+    const target = await seedOrganization(`Link pending ${crypto.randomUUID()}`, 'target.test');
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, target.id, { actor: ACTOR, domain: 'target.test', released: false })
+    );
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_pending', externalId: null });
+
+    await expect(linkWorkos(target.id, 'org_workos_pending')).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'organization_sync_pending',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an already released organization as a predecessor again', async () => {
+    const target = await seedOrganization(`Link released ${crypto.randomUUID()}`, 'target.test');
+    const released = await seedOrganization(`Link detached ${crypto.randomUUID()}`);
+    // The organization was bound to this WorkOS organization before.
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: released.id,
+      source_version: 1,
+      workos_organization_id: 'org_workos',
+    });
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, released.id, {
+        actor: ACTOR,
+        domain: null,
+        released: true,
+        workosOrganizationId: 'org_workos',
+      })
+    );
+    await expect(
+      drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) })
+    ).resolves.toMatchObject({ done: 1 });
+    const [version] = await db
+      .select({ workos: uts_web_authority_versions.workos_organization_id })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'organization'),
+          eq(uts_web_authority_versions.subject, released.id)
+        )
+      );
+    // A release clears the recorded binding, so the organization is no longer a live predecessor.
+    expect(version.workos).toBeNull();
+
+    // A later sync for a different WorkOS organization does not make it a predecessor of this one.
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, released.id, {
+        actor: ACTOR,
+        domain: 'released.test',
+        released: false,
+        workosOrganizationId: 'org_other',
+      })
+    );
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: null });
+    await expect(linkWorkos(target.id, 'org_workos')).resolves.toEqual({
+      id: 'org_workos',
+      previousExternalId: null,
+    });
+    expect((await ssoEvents(released.id)).map(row => row.body)).toEqual([
+      {
+        actor: 'system:link-workos',
+        domain: null,
+        released: true,
+        workosOrganizationId: 'org_workos',
       },
     ]);
   });

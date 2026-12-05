@@ -245,7 +245,11 @@ async function materializeSso(
     if (updated.rowCount !== 1) return false;
     await tx
       .update(uts_web_authority_versions)
-      .set({ workos_organization_id: body.data.workos_organization_id })
+      .set({
+        // Only a live binding stays recorded, so a later move never releases a detached organization.
+        workos_organization_id:
+          body.data.enforcement === 'off' ? null : body.data.workos_organization_id,
+      })
       .where(versionWhere);
     return true;
   });

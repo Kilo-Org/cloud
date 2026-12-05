@@ -12,12 +12,9 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
-| `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
-| `.github/workflows/kilo-app-release.yml` | `check-changes` | `ci-kilo-app-release-notes` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
-| `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
@@ -70,19 +67,12 @@ token for its exact repositories and permissions through `.github/actions/sts-gi
 `pull_requests: write` alone. Each job mints and uses its own token because GitHub drops masked
 values from job outputs. GitHub refuses a `GITHUB_TOKEN` pull-request create and approve, which is
 why the repository's automated PRs and the janitor approval use the App.
-`CATALOG_MINT_SECRET_SOURCE` selects the catalog merge job's mint authentication;
-`RELEASE_CATALOG_SECRET_SOURCE` does the same for release notes and the manual changelog rewrite.
-Unset or `secret` uses the original GitHub secret; `sts` reads the same shared secret from its
-existing bundle. `service-token` instead uses GitHub OIDC to mint just `web:mcp-catalog-token.mint`
-and never loads the legacy key. The PR check has no mint credential. The release notes jobs use
-`release-catalog-notes` and receive neither the Expo token nor the App key. The manual changelog
-rewrite shares that environment, and its `open-pr` job runs in `kilo-app-changelog-pr` under
-`ci-kilo-app-changelog-pr` instead, so the bundle that runs the rewrite script never carries the
-App key.
-
-Before enabling `service-token`, deploy the exact workload grants at STS and set
-`MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual` on Web. To roll back, restore each workflow variable to its
-prior value (`secret`/unset or `sts`) before reverting Web to `legacy`.
+`catalog-merge`, the release notes job and the manual changelog rewrite mint their
+`web:mcp-catalog-token.mint` token directly through STS with GitHub OIDC and read no secret bundle.
+The release notes jobs use `release-catalog-notes` and receive neither the Expo token nor the App
+key. The manual changelog rewrite shares that environment, and its `open-pr` job runs in
+`kilo-app-changelog-pr` under `ci-kilo-app-changelog-pr` instead, so the job that runs the rewrite
+script never carries the App key.
 
 ## What it does
 
@@ -183,9 +173,9 @@ the tool by its path, without a package manager and without adding it to `PATH`.
   own commit (`sts-action/`) and reads the bundle before the deployed commit reaches the runner.
   Both credential sources use the same verified CLI artifact; no reader installs packages.
 
-`catalog-merge` exchanges its bundle key for a short-lived catalog token before unpacking a
-verified same-run workspace. `catalog-prepare` installs the CLI and package tree without OIDC.
-The scripts run with the OIDC request variables removed and never receive the bundle key.
+`catalog-merge` mints a short-lived catalog token through STS before unpacking a verified same-run
+workspace. `catalog-prepare` installs the CLI and package tree without OIDC. The scripts run with
+the OIDC request variables removed and never receive a secret bundle.
 
 ## Tests
 

@@ -462,22 +462,10 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Read catalog mint key from STS
-        id: sts
-        if: needs.catalog-prepare.outputs.catalog == 'true' && vars.CATALOG_MINT_SECRET_SOURCE == 'sts'
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-cloud-catalog-merge
-          secrets: MCP_CATALOG_TOKEN_SECRET
-
       # No package code runs before the short-lived catalog token is minted.
       - name: Mint catalog token
         if: needs.catalog-prepare.outputs.catalog == 'true'
         id: mint
-        continue-on-error: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}
-        env:
-          MCP_CATALOG_MINT_AUTH: ${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}
-          MCP_CATALOG_TOKEN_SECRET: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
         run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Download catalog workspace

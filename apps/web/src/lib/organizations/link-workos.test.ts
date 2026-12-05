@@ -143,10 +143,14 @@ describe('linkWorkos', () => {
       source_version: 1,
     });
     mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: null });
-    const copySwitch = process.env.UTS_WEB_ACCOUNT_COPY;
-    delete process.env.UTS_WEB_ACCOUNT_COPY;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    const switches = [
+      'UTS_WEB_AUTHORITY_SCRUB',
+      'UTS_WEB_AUTHORITY_OUTBOX',
+      'UTS_WEB_ACCOUNT_COPY',
+      'UTS_BROWSER_SESSIONS',
+    ] as const;
+    const saved = switches.map(name => process.env[name]);
+    for (const name of switches) delete process.env[name];
     try {
       await expect(linkWorkos(target.id, 'org_workos')).rejects.toMatchObject({
         name: 'LinkWorkosRefused',
@@ -154,10 +158,11 @@ describe('linkWorkos', () => {
       });
       expect(mockUpdateOrganization).not.toHaveBeenCalled();
     } finally {
-      process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-      if (copySwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = copySwitch;
+      switches.forEach((name, index) => {
+        const value = saved[index];
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      });
     }
   });
 

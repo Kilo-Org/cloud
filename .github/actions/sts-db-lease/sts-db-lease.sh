@@ -218,7 +218,7 @@ while :; do
       detail=$(refusal_detail)
       reason=$(refusal_reason)
       raw_retry_after=$(raw_retry_after_from_response)
-      if [[ $mode == issue ]] && { [[ $reason == run_limit ]] || { [[ $reason == rate_limited && $raw_retry_after =~ ^[0-9]+$ ]] && ((raw_retry_after > MAX_RETRY_WAIT_SECONDS)); }; }; then
+      if [[ $mode == issue ]] && { [[ $reason == run_limit || $reason == failure_limit ]] || { [[ $reason == rate_limited && $raw_retry_after =~ ^[0-9]+$ ]] && ((raw_retry_after > MAX_RETRY_WAIT_SECONDS)); }; }; then
         fail "STS refused DB migration lease with HTTP 429${detail:+ ($detail)}${raw_retry_after:+ (retryAfterSeconds=$raw_retry_after)}"
       fi
       problem="STS returned HTTP 429${detail:+ ($detail)}${raw_retry_after:+ (retryAfterSeconds=$raw_retry_after)}"

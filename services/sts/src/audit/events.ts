@@ -1260,6 +1260,7 @@ export function dbMigrationLeaseIssueFailedEvent(input: {
   detail: string;
   errorClass?: string;
   sqlState?: string;
+  errno?: string;
 }): AuditEvent {
   const { caller } = input;
   return AuditEventSchema.parse({
@@ -1288,6 +1289,7 @@ export function dbMigrationLeaseIssueFailedEvent(input: {
         detail: input.detail.slice(0, 256),
         ...(input.errorClass === undefined ? {} : { errorClass: input.errorClass.slice(0, 64) }),
         ...(input.sqlState === undefined ? {} : { sqlState: input.sqlState }),
+        ...(input.errno === undefined ? {} : { errno: input.errno.slice(0, 32) }),
         ...runAttributes(caller.run),
       },
     },

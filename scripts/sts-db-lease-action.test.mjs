@@ -166,7 +166,7 @@ test('fails immediately on 403 refusal without retrying', () => {
   assert.match(res.stdout, /grant_not_allowed/);
 });
 
-test('fails immediately on 429 run_limit and long rate_limited without retrying', () => {
+test('fails immediately on 429 run_limit, failure_limit, and long rate_limited without retrying', () => {
   const runLimited = runAction({
     sts: [
       { status: 429, body: { status: 'limited', reason: 'run_limit', retryAfterSeconds: 3590 } },
@@ -176,6 +176,19 @@ test('fails immediately on 429 run_limit and long rate_limited without retrying'
   assert.equal(runLimited.sleeps, '');
   assert.match(runLimited.stdout, /run_limit/);
   assert.match(runLimited.stdout, /retryAfterSeconds=3590/);
+
+  const failureLimited = runAction({
+    sts: [
+      {
+        status: 429,
+        body: { status: 'limited', reason: 'failure_limit', retryAfterSeconds: 1800 },
+      },
+    ],
+  });
+  assert.equal(failureLimited.status, 1);
+  assert.equal(failureLimited.sleeps, '');
+  assert.match(failureLimited.stdout, /failure_limit/);
+  assert.match(failureLimited.stdout, /retryAfterSeconds=1800/);
 
   const longRateLimited = runAction({
     sts: [

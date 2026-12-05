@@ -1899,10 +1899,11 @@ Rules the loader enforces (`src/policy/schema.ts`):
 ### Lifecycle, revocation, and audit
 
 - `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces
-  `maxPerRun`, `maxPerHour`, and active lease limits before calling Postgres. Failed issue attempts
-  (database or connection errors) do not count toward `maxPerRun` or `maxPerHour` — only issued
-  leases (and unexpired in-flight creations) count. It never stores passwords, SCRAM verifiers, or
-  connection URLs.
+  `maxPerRun`, `maxPerHour`, active lease limits, and separate failed-attempt caps (at most 5 failed
+  attempts per run attempt and 30 per workload per hour, refused with `429 failure_limit`) before
+  recording a pending row or calling Infisical or Postgres. Failed issue attempts do not count
+  toward `maxPerRun` or `maxPerHour` — only issued leases (and unexpired in-flight creations) count.
+  It never stores passwords, SCRAM verifiers, or connection URLs.
 - On `POST /v1/ci/db-migration-lease/revoke` (same workload and same GitHub `run_id` required;
   other callers receive `404 not_found` + audited denial) or when the Durable Object alarm fires
   at `expiresAt`:
@@ -1916,9 +1917,10 @@ Rules the loader enforces (`src/policy/schema.ts`):
 - Failed drops retry with exponential backoff (30 s up to 1 h) for 24 hours past expiry before
   marking the lease `unconfirmed` and logging an error.
 - Audit stream `sts:<environment>:db-migration-leases` records `ai.kilo.sts.db_migration_lease.issued`,
-  `ai.kilo.sts.db_migration_lease.issue_failed` (with sanitized `detail`, `errorClass`, and
-  `sqlState` attributes, never credentials), and `ai.kilo.sts.db_migration_lease.dropped`; denials
-  are recorded in `DenialDO` as `ai.kilo.sts.db_migration_lease.denied`.
+  `ai.kilo.sts.db_migration_lease.issue_failed` (emitting only allowlisted `errorClass`, `sqlState`,
+  `errno`, cause class/SQLSTATE/errno, and fixed safe diagnostic phrases — never raw error messages
+  or credentials), and `ai.kilo.sts.db_migration_lease.dropped`; denials are recorded in `DenialDO`
+  as `ai.kilo.sts.db_migration_lease.denied`.
 
 ### Operator runbook: provisioning and cutover
 

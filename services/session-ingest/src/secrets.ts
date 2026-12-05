@@ -7,9 +7,13 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` and
- * `INTERNAL_API_SECRET` resolve from `/shared`; services/sts/policy/session-ingest.yaml grants all
- * three.
+ * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
+ * `/shared`; `SESSION_SHARE_JWT_SECRET` resolves from `/workloads/session-ingest`.
+ * services/sts/policy/session-ingest.yaml grants those two: production admits only the
+ * `CLOUD_AGENT_NEXT` Worker binding (#13983), so `INTERNAL_API_SECRET` serves the local
+ * `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile only. A rollback that re-admits the shared
+ * key must restore the grant first: every read goes over STS, and the retained Secrets Store
+ * binding is no runtime fallback.
  */
 export const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',

@@ -87,8 +87,11 @@ When binding admission is enabled, the caller is checked before the JWT lookup.
 
 Production deploys `binding-only`, and Cloud Agent Next sets
 `SESSION_INGEST_CALLER_AUTH=binding`, sending over its `SESSION_INGEST` binding with
-`props: { caller: 'cloud-agent-next' }`. The shared key is refused. Roll back by restoring
-`legacy-and-binding` first if necessary, then unsetting the sender switch.
+`props: { caller: 'cloud-agent-next' }`. The shared key is refused. A rollback that returns
+`legacy-and-binding` or `legacy-only` must first restore and deploy the `INTERNAL_API_SECRET`
+grant in `services/sts/policy/session-ingest.yaml`: this Worker reads every secret over STS only,
+so without the grant the internal routes answer 503, and the retained Secrets Store binding does
+not serve them. Restore `legacy-and-binding` first if necessary, then unset the sender switch.
 
 `SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
 `binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.

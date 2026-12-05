@@ -153,7 +153,7 @@ const EXPECTED: Expected[] = [
     environment: 'production-catalog-merge',
     workflow: 'kilo-mcp-catalog.yml',
     events: ['push'],
-    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
@@ -210,7 +210,7 @@ const EXPECTED: Expected[] = [
     environment: 'release-catalog-notes',
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
-    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
@@ -220,7 +220,7 @@ const EXPECTED: Expected[] = [
     environment: 'release-catalog-notes',
     workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
-    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
@@ -382,7 +382,9 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
           policy.secrets.length > 0
       );
     expect(shipped.map(policy => policy.workload).sort()).toEqual(
-      EXPECTED.map(policy => policy.workload).sort()
+      EXPECTED.filter(expected => expected.secrets.length > 0)
+        .map(expected => expected.workload)
+        .sort()
     );
     for (const expected of EXPECTED) {
       const policy = policyIndex.get(expected.stsEnvironment, expected.workload);

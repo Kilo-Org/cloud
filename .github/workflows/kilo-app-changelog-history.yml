@@ -33,23 +33,11 @@ jobs:
         env:
           BLACKSMITH_VM_ID: ''
 
-      - name: Read the changelog mint key from STS
-        id: sts-notes
-        if: vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-kilo-app-changelog-history
-          secrets: MCP_CATALOG_TOKEN_SECRET
-
       # The token belongs to the internal benchmarking bot account. The rewrite
-      # step reports a missing token if minting fails. The service-token arm
-      # never retries with the shared secret.
+      # step reports a missing token if minting fails.
       - name: Mint changelog token
         id: mint
         continue-on-error: true
-        env:
-          MCP_CATALOG_MINT_AUTH: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}
-          MCP_CATALOG_TOKEN_SECRET: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
         run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Rewrite the shipped sections
@@ -120,7 +108,7 @@ jobs:
   # context), the STS read, the token, and gh. The token is minted here because
   # a job output drops a masked value: the App action masks it, so handing it to
   # another job yields an empty string. Its own environment keeps the App key out
-  # of the rewrite job's bundle, which runs the rewrite script.
+  # of the job that runs the rewrite script.
   open-pr:
     needs: [rewrite]
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'

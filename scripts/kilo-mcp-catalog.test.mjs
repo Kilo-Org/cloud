@@ -640,27 +640,10 @@ function validate(workflow) {
     'merge job runs the dump'
   );
   const mergeMint = findStep(merge, step => step.id === 'mint', 'merge job mints a catalog token');
-  const bundle = findStep(merge, step => step.id === 'sts', 'merge job reads its exact STS bundle');
-  assert.equal(bundle.if, `${mergeChangeGate} && vars.CATALOG_MINT_SECRET_SOURCE == 'sts'`);
-  assert.equal(bundle.uses, './.github/actions/sts-bundle');
-  assert.deepEqual(bundle.with, {
-    workload: 'ci-cloud-catalog-merge',
-    secrets: 'MCP_CATALOG_TOKEN_SECRET',
-  });
-  assert.equal(
-    mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
-    'the selected service bearer never receives the legacy mint key'
-  );
-  assert.equal(
-    mergeMint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}"
-  );
+  assert.equal(mergeMint.if, mergeChangeGate);
   assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
-  assert.equal(
-    mergeMint['continue-on-error'],
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}"
-  );
+  assert.equal(mergeMint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mergeMint['continue-on-error'], undefined);
   assert.deepEqual(mergeDump.env, {
     KILO_API_KEY: '${{ steps.mint.outputs.token }}',
     KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
@@ -677,7 +660,6 @@ function validate(workflow) {
   );
   assert.match(unpack.run, /sha256sum --check catalog-sha256\.txt[\s\S]*tar --zstd -xf/);
   assert.equal(unpack.env.CHECKSUM, '${{ needs.catalog-prepare.outputs.checksum }}');
-  assert.ok(merge.steps.indexOf(bundle) < merge.steps.indexOf(mergeMint));
   assert.ok(merge.steps.indexOf(mergeMint) < merge.steps.indexOf(unpack));
   assert.ok(merge.steps.indexOf(unpack) < merge.steps.indexOf(mergeDump));
   for (const step of merge.steps) {

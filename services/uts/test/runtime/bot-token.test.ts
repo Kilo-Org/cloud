@@ -252,7 +252,6 @@ it.each([
   const verify = (requestedOrganizationId: string | null) =>
     verifyGatewayUtsAccess(`Bearer ${receipt.access_token}`, verifier, ctx, {
       allowCi: true,
-      payer: undefined,
       requestedOrganizationId,
     });
   expect(await verify(null)).toMatchObject({ kind: 'uts-ci-bot', organizationId: org });

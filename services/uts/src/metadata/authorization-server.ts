@@ -50,9 +50,7 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.authorizationCode,
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
-      ...(oauth.deps.exchange === null && !bridge
-        ? []
-        : [UTS_GRANT_TYPES.tokenExchange]),
+      ...(oauth.deps.exchange === null && !bridge ? [] : [UTS_GRANT_TYPES.tokenExchange]),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],

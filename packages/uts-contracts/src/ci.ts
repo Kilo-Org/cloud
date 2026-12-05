@@ -79,4 +79,3 @@ export function gatewayCiBotMaxLifetimeSeconds(workload: string): number {
 export function gatewayCiBotAccountId(workload: string): string | undefined {
   return gatewayCiBot(workload)?.accountId;
 }
-

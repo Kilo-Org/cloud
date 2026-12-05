@@ -1721,7 +1721,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls + 2);
       });
     });
-
   });
 
   it('returns the authorization response for a refused account', async () => {

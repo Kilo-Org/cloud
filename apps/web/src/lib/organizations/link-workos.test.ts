@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import type { PoolClient } from 'pg';
 import {
@@ -13,14 +13,13 @@ import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authorit
 import { enqueueSsoAuthority, withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { linkWorkos } from './link-workos';
 
-const mockGetWorkOsClient = jest.fn<(options?: unknown) => Promise<unknown>>();
+const mockGetWorkOsClient = jest.fn<Promise<unknown>, [unknown]>();
 jest.mock('@/lib/workos', () => ({
-  getWorkOsClient: (options?: unknown) => mockGetWorkOsClient(options),
+  getWorkOsClient: (options: unknown) => mockGetWorkOsClient(options),
 }));
 
-const mockGetOrganization =
-  jest.fn<(id: string) => Promise<{ id: string; externalId: string | null }>>();
-const mockUpdateOrganization = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockGetOrganization = jest.fn<Promise<{ id: string; externalId: string | null }>, [string]>();
+const mockUpdateOrganization = jest.fn<Promise<unknown>, [unknown]>();
 const ACTOR = 'system:link-workos';
 
 const initialScrub = process.env.UTS_WEB_AUTHORITY_SCRUB;

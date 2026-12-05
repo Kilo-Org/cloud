@@ -1251,10 +1251,18 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
             : auth.organizationId === undefined
               ? utsPersonalInvokeCatalog
               : utsOrgInvokeCatalog;
-      return createMcpHandler({
+      // A UTS caller is a delegated credential: the protected-request store and
+      // the legacy org-consent gate never apply to it, and the selected catalog
+      // is already the consent's scope. Search still runs its full semantic and
+      // telemetry path, and the restricted catalog drops out-of-scope matches.
+      const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
-      })(request, auth);
+        semanticCandidates: createSemanticCandidates(env),
+        ...(env.SEARCH_RATE_LIMITER ? { searchAllowance: env.SEARCH_RATE_LIMITER } : {}),
+        analytics: createMcpAnalytics({ env, ctx }),
+      });
+      return handler(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
     return response.status === 401

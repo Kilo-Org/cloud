@@ -181,7 +181,8 @@ function parse(
         if (type === 'click') element.listeners.push(listener);
         else if (type === 'submit') element.submitListeners.push(listener);
         else if (type === 'invalid') element.invalidListeners.push(listener);
-        else element.otherListeners.set(type, [...(element.otherListeners.get(type) ?? []), listener]);
+        else
+          element.otherListeners.set(type, [...(element.otherListeners.get(type) ?? []), listener]);
       },
       removeEventListener: (type, listener) => {
         const list =
@@ -1545,7 +1546,11 @@ describe('passkey autofill', () => {
     page.advance(4 * 60 * 1000);
     await page.fire('email-address', 'focus');
     expect(page.gets).toHaveLength(3);
-    expect(page.gets.map(get => get.mediation)).toEqual(['conditional', 'conditional', 'conditional']);
+    expect(page.gets.map(get => get.mediation)).toEqual([
+      'conditional',
+      'conditional',
+      'conditional',
+    ]);
     expect(page.intervals()).toBe(1);
     expect(page.element('status').textContent).toBe('');
   });

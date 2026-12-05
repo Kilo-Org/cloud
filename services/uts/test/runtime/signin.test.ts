@@ -795,7 +795,9 @@ describe('device verification page', () => {
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Set-Cookie')).toBeNull();
     // Its Back link returns to the same continuation, which still hands the code over.
-    const back = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(await unavailable.text())?.[1];
+    const back = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(
+      await unavailable.text()
+    )?.[1];
     expect(back).toBe(`/device?flow=${flow}`);
     const retried = await handleDevicePage(
       withCookies(new URL(back ?? '', location).href, `__Host-uts_session=${COOKIE}; ${pair}`),

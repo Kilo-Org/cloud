@@ -191,7 +191,10 @@ describe('email start with Turnstile and Mailgun', () => {
       );
       expect(response?.status).toBe(200);
       const html = (await response?.text()) ?? '';
-      const form = /<form method="post" action="\/signin\/email\/start" id="email-check-form" data-turnstile="required">[\s\S]*?<\/form>/.exec(html)?.[0] ?? '';
+      const form =
+        /<form method="post" action="\/signin\/email\/start" id="email-check-form" data-turnstile="required">[\s\S]*?<\/form>/.exec(
+          html
+        )?.[0] ?? '';
       expect(form).toContain('<input type="hidden" name="return_to" value="/device">');
       expect(form).toContain('<input type="hidden" name="route" value="email">');
       expect(form).toContain('<input type="hidden" name="email" value="a@example.com">');
@@ -224,23 +227,26 @@ describe('email start with Turnstile and Mailgun', () => {
       'a token of another site',
       () => Response.json({ success: true, hostname: 'evil.example', action: 'email-sign-in' }),
     ],
-  ])('answers %s with the check step again, 400, before anything is stored or sent', async (_case, answer) => {
-    const { calls, fetcher } = standIns({ siteverify: answer });
-    const { calls: stored, store } = storeRecording();
-    const response = await handleEmailRequest(
-      start({ email: 'a@example.com', 'cf-turnstile-response': TOKEN }),
-      '/signin/email/start',
-      methods(fetcher, store)
-    );
-    expect(response?.status).toBe(400);
-    const html = (await response?.text()) ?? '';
-    expect(html).toContain(
-      '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>'
-    );
-    expect(html).toContain('id="email-check-form"');
-    expect(stored).toEqual([]);
-    expect(calls.map(call => call.url)).toEqual([SITEVERIFY]);
-  });
+  ])(
+    'answers %s with the check step again, 400, before anything is stored or sent',
+    async (_case, answer) => {
+      const { calls, fetcher } = standIns({ siteverify: answer });
+      const { calls: stored, store } = storeRecording();
+      const response = await handleEmailRequest(
+        start({ email: 'a@example.com', 'cf-turnstile-response': TOKEN }),
+        '/signin/email/start',
+        methods(fetcher, store)
+      );
+      expect(response?.status).toBe(400);
+      const html = (await response?.text()) ?? '';
+      expect(html).toContain(
+        '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>'
+      );
+      expect(html).toContain('id="email-check-form"');
+      expect(stored).toEqual([]);
+      expect(calls.map(call => call.url)).toEqual([SITEVERIFY]);
+    }
+  );
 
   it('starts SSO for an SSO-domain address without a token, and gives any other the check step', async () => {
     const { calls, fetcher } = standIns();

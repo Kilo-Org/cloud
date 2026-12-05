@@ -382,7 +382,10 @@ describe('provider routes', () => {
       expect(html).toContain('an email link to m…@example.test');
       expect(html).not.toContain(email);
       // The recovery form: the email route, with the address typed again.
-      const recovery = /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(html)?.[0] ?? '';
+      const recovery =
+        /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(
+          html
+        )?.[0] ?? '';
       expect(recovery).toContain('<input type="hidden" name="route" value="email">');
       expect(recovery).toContain('<input id="recovery-email" name="email" type="email"');
       expect(calls).toEqual([]);

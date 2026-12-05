@@ -47,6 +47,7 @@ type Delivery =
       state: 'retry';
       retryAfter?: number;
       confirmedSsoDomainConflict?: true;
+      confirmedSsoConnectionConflict?: true;
       confirmedMailboxConflict?: true;
     };
 type WebAuthoritySender = (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery>;
@@ -145,10 +146,13 @@ export function createWebAuthoritySender({
       if (response.status === 409 && answer?.outcome === 'retry_later') {
         if (
           kind === 'sso-organization' &&
-          answer.error === 'domain_conflict' &&
+          (answer.error === 'domain_conflict' || answer.error === 'connection_conflict') &&
           answer.operation_id === operation_id
         ) {
-          return { state: 'retry', retryAfter, confirmedSsoDomainConflict: true };
+          // Both conflicts write nothing, so a newer event may replace the frozen operation.
+          return answer.error === 'domain_conflict'
+            ? { state: 'retry', retryAfter, confirmedSsoDomainConflict: true }
+            : { state: 'retry', retryAfter, confirmedSsoConnectionConflict: true };
         }
         if (
           unconfirmedMove &&
@@ -222,6 +226,9 @@ async function materializeSso(
   ) {
     return { state: 'retry' };
   }
+  // A live binding is recorded at the freeze, so a later move releases it. A release keeps the
+  // recorded binding until UTS acknowledges it: a deletion that supersedes the unacknowledged
+  // release must still name the connection UTS holds.
   const frozen = await db.transaction(async tx => {
     const [version] = await tx
       .select({ id: uts_web_authority_versions.subject })
@@ -239,16 +246,70 @@ async function materializeSso(
         )
       );
     if (updated.rowCount !== 1) return false;
-    await tx
-      .update(uts_web_authority_versions)
-      .set({ workos_organization_id: body.data.workos_organization_id })
-      .where(versionWhere);
+    if (body.data.enforcement !== 'off')
+      await tx
+        .update(uts_web_authority_versions)
+        .set({ workos_organization_id: body.data.workos_organization_id })
+        .where(versionWhere);
     return true;
   });
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
 }
 
-async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
+/** The WorkOS organization a frozen release detaches, or undefined for any other operation. */
+function releasedWorkosBinding(row: ClaimedRow): string | undefined {
+  if (row.kind !== 'sso-organization') return undefined;
+  const body = ssoBody.safeParse(row.body).data;
+  // A release is the only frozen payload that enforces nothing.
+  if (!body || body.enforcement !== 'off') return undefined;
+  return body.workos_organization_id;
+}
+
+/** Deletes an acknowledged operation; an acknowledged release also forgets its binding. */
+async function settleAcknowledgement(row: ClaimedRow, leaseId: string) {
+  const where = and(
+    eq(uts_web_authority_outbox.operation_id, row.operation_id),
+    eq(uts_web_authority_outbox.lease_id, leaseId)
+  );
+  const released = releasedWorkosBinding(row);
+  if (released === undefined) return db.delete(uts_web_authority_outbox).where(where);
+  return db.transaction(async tx => {
+    // Use the same version → outbox lock order as source enqueue and SSO materialization.
+    const versionWhere = and(
+      eq(uts_web_authority_versions.stream, 'organization'),
+      eq(uts_web_authority_versions.subject, row.subject)
+    );
+    const [version] = await tx
+      .select({
+        sourceVersion: uts_web_authority_versions.source_version,
+        workosId: uts_web_authority_versions.workos_organization_id,
+      })
+      .from(uts_web_authority_versions)
+      .where(versionWhere)
+      .for('update');
+    const deleted = await tx.delete(uts_web_authority_outbox).where(where);
+    // Only the binding this release delivered, and only while no newer event owns the version.
+    if (
+      deleted.rowCount === 1 &&
+      version &&
+      version.sourceVersion === row.source_version &&
+      version.workosId === released
+    )
+      await tx
+        .update(uts_web_authority_versions)
+        .set({ workos_organization_id: null })
+        .where(versionWhere);
+    return deleted;
+  });
+}
+
+/** Records the receiver's no-write conflict proof so a newer event can replace this operation. */
+async function settleSsoConflict(
+  row: ClaimedRow,
+  leaseId: string,
+  retryDelay: number,
+  proof: 'prewrite_domain_conflict' | 'prewrite_connection_conflict'
+) {
   return db.transaction(async tx => {
     // Use the same version → outbox lock order as source enqueue and SSO materialization.
     const [version] = await tx
@@ -274,7 +335,7 @@ async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDe
     const updated = await tx
       .update(uts_web_authority_outbox)
       .set({
-        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_domain_conflict":true}'::jsonb`,
+        body: sql`${uts_web_authority_outbox.body} || ${JSON.stringify({ [proof]: true })}::jsonb`,
         due_at: sql`now() + ${retryDelay} * interval '1 second'`,
         lease_id: null,
       })
@@ -400,7 +461,8 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
       UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
         due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
-        body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict'
+        body = CASE WHEN q.stream = 'organization'
+          THEN q.body - 'prewrite_domain_conflict' - 'prewrite_connection_conflict'
           WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
             (q.body - 'prewrite_mailbox_conflict') || CASE
               WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
@@ -475,8 +537,20 @@ async function deliverAuthorityBatch(
               Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
             )
           : 0;
-      if (result.state === 'retry' && result.confirmedSsoDomainConflict) {
-        counts[await settleSsoDomainConflict(row, leaseId, retryDelay)]++;
+      if (
+        result.state === 'retry' &&
+        (result.confirmedSsoDomainConflict || result.confirmedSsoConnectionConflict)
+      ) {
+        counts[
+          await settleSsoConflict(
+            row,
+            leaseId,
+            retryDelay,
+            result.confirmedSsoDomainConflict
+              ? 'prewrite_domain_conflict'
+              : 'prewrite_connection_conflict'
+          )
+        ]++;
         return;
       }
       if (result.state === 'retry' && result.confirmedMailboxConflict) {
@@ -489,7 +563,7 @@ async function deliverAuthorityBatch(
       );
       const settled =
         result.state === 'done'
-          ? await db.delete(uts_web_authority_outbox).where(where)
+          ? await settleAcknowledgement('state' in prepared ? row : prepared, leaseId)
           : await db
               .update(uts_web_authority_outbox)
               .set(

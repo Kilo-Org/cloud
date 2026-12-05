@@ -790,11 +790,11 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
-| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
+| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
-| `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
+| `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
+| `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
@@ -1069,7 +1069,7 @@ identity:
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
   events: [workflow_dispatch]
-secrets: [KILOCODE_AUR_KEY, KILOCODE_MAINTAINER_APP_KEY]
+secrets: [KILOCODE_AUR_KEY]
 ```
 
 How a token finds its policy, in this order:
@@ -1121,8 +1121,8 @@ Rules the loader enforces:
   `ci-meta-janitor-approve`, and only when the whole policy equals
   `CI_META_JANITOR_BUNDLE_EXCEPTION` in `src/policy/schema.ts` (one workload, repository and ids,
   the `meta-janitor-approve` environment, `refs/heads/main`, one workflow file, one event, one
-  secret); every other policy that lists it fails to load, because anyone can comment on a public
-  pull request. No other event a fork author can start (`pull_request`, `pull_request_target`,
+  pinned `github-app-token` grant, no bundle secret); every other policy that lists it fails to
+  load, because anyone can comment on a public pull request. No other event a fork author can start
   `issues`, `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy
   that lists `workflow_run` lists no other event, binds an `environment`, and does not grant
   `production`: GitHub gives a `workflow_run` job the default branch as its `ref` even when a fork's
@@ -1762,8 +1762,9 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
    `github-app-relay` journald logs (`caller: "sts"`, `environment: "production"`, no tokens), and
    `ai.kilo.sts.github_app_token.minted` in `kilo-audit`.
 5. Migrate remaining callers to `POST /v1/ci/github-app-token`.
-6. Once every caller holds an installation token, remove `KILOCODE_MAINTAINER_APP_KEY` from the
-   policies and bundles, then delete the `/shared` secret.
+6. Once every caller holds an installation token (including `ci-kilocode-app-key-v2` on `v2`, or
+   after `v2` retires), remove `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete
+   the `/shared` secret.
 
 
 ## Database migration leases

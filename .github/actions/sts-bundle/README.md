@@ -66,10 +66,10 @@ values from job outputs. GitHub refuses a `GITHUB_TOKEN` pull-request create and
 why the repository's automated PRs and the janitor approval use the App.
 `catalog-merge`, the release notes job and the manual changelog rewrite mint their
 `web:mcp-catalog-token.mint` token directly through STS with GitHub OIDC and read no secret bundle.
-The release notes jobs use `release-catalog-notes` and receive neither the Expo token nor the App
-key. The manual changelog rewrite shares that environment, and its `open-pr` job runs in
-`kilo-app-changelog-pr` under `ci-kilo-app-changelog-pr` instead, so the job that runs the rewrite
-script never carries the App key.
+The release notes jobs use `release-catalog-notes` and receive neither the Expo token nor a
+GitHub App token grant. The manual changelog rewrite shares that environment, and its `open-pr`
+job runs in `kilo-app-changelog-pr` under `ci-kilo-app-changelog-pr` instead, so the job that runs
+the rewrite script cannot mint a GitHub App token.
 
 ## What it does
 

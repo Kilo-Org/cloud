@@ -46,9 +46,6 @@ outputs:
   SENTRY_AUTH_TOKEN:
     description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry or ci-cloud-agent-sentry-staging)'
     value: ${{ steps.bundle.outputs.SENTRY_AUTH_TOKEN }}
-  KILOCODE_MAINTAINER_APP_KEY:
-    description: 'Kilo maintainer GitHub App private key for authorized release jobs'
-    value: ${{ steps.bundle.outputs.KILOCODE_MAINTAINER_APP_KEY }}
   EXPO_TOKEN:
     description: 'Expo access token of the kilo-app release (ci-kilo-app-release)'
     value: ${{ steps.bundle.outputs.EXPO_TOKEN }}

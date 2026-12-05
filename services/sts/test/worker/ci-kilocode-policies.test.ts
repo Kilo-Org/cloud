@@ -35,7 +35,7 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
-    secrets: ['KILOCODE_AUR_KEY', 'KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: ['KILOCODE_AUR_KEY'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -67,7 +67,7 @@ const EXPECTED: Expected[] = [
     workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml', 'docs-sync.yml'],
     events: ['push', 'workflow_dispatch'],
     jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -101,7 +101,7 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['security-findings-notify.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY', 'KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
+    secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -118,11 +118,7 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['community-sweep.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: [
-      'KILOCODE_MAINTAINER_APP_KEY',
-      'KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN',
-      'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK',
-    ],
+    secrets: ['KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN', 'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK'],
     dynamic: [
       {
         grant: 'github-app-token',

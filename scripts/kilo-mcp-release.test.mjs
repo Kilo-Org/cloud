@@ -606,7 +606,7 @@ test('the release key policy pins the workflow, environment and events', () => {
       ],
       events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     },
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
     dynamic: [
       {
         grant: 'github-app-token',

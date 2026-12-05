@@ -323,6 +323,8 @@ async function seedWorkosMember(requestedDeletionAt: string | null = null) {
   return { id, input };
 }
 
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+
 const workosProofOf = async (id: string) =>
   (
     await db.query.user_auth_provider.findFirst({
@@ -332,8 +334,8 @@ const workosProofOf = async (id: string) =>
   )?.uts_import_proof;
 
 it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {
-  // A stale deletion stamp no longer holds the account, as in the bulk copy.
-  const { id, input } = await seedWorkosMember(new Date(Date.now() - 7_200_000).toISOString());
+  // A deletion request support no longer acts on does not hold the account.
+  const { id, input } = await seedWorkosMember(daysAgo(15));
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -374,8 +376,8 @@ it('records no WorkOS proof and copies nothing when WorkOS no longer ties the co
   expect(mockSend).not.toHaveBeenCalled();
 });
 
-it('holds an account only while its deletion request can still complete', async () => {
-  const { id, input } = await seedWorkosMember(new Date().toISOString());
+it('holds an account while support can still carry out its deletion request', async () => {
+  const { id, input } = await seedWorkosMember(daysAgo(13));
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await workosProofOf(id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();

@@ -538,7 +538,7 @@ it('records a verified rescan on another connection before the stale refusal set
   expect(await claimUtsImport(lease, all)).toMatchObject({ userId: id, attempts: 1 });
 });
 
-it('queues a live deletion challenge during the scan and imports after it expires without a rescan', async () => {
+it('queues a live deletion request during the scan and imports after it expires without a rescan', async () => {
   const id = 'unconfirmed-deletion';
   await seedAccounts([id]);
   await db
@@ -566,10 +566,19 @@ it('queues a live deletion challenge during the scan and imports after it expire
     refusals: { account_deletion_requested: 1 },
   });
   expect(send).not.toHaveBeenCalled();
-  await db
-    .update(kilocode_users)
-    .set({ account_deletion_requested_at: new Date(Date.now() - 7_200_000).toISOString() })
-    .where(eq(kilocode_users.id, id));
+  const requestedDaysAgo = (days: number) =>
+    db
+      .update(kilocode_users)
+      .set({
+        account_deletion_requested_at: new Date(Date.now() - days * 86_400_000).toISOString(),
+      })
+      .where(eq(kilocode_users.id, id));
+  // Support can still act on the request.
+  await requestedDaysAgo(13);
+  await makeDue(id);
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ retry_count: 1 });
+  expect(send).not.toHaveBeenCalled();
+  await requestedDaysAgo(15);
   await makeDue(id);
   expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ completed_count: 1 });
   expect(send).toHaveBeenCalledTimes(1);

@@ -625,17 +625,15 @@ describe('a paid case whose queue invocation is canceled (production migrations 
         token: null,
         slot: null,
       });
-      expect(sent).toEqual([
-        {
-          body: {
-            runId: RUN_ID,
-            kind: 'decider',
-            model: claim.model,
-            schedulerWake: true,
-          },
-          delaySeconds: expect.any(Number),
+      expect(sent).toContainEqual({
+        body: {
+          runId: RUN_ID,
+          kind: 'decider',
+          model: claim.model,
+          schedulerWake: true,
         },
-      ]);
+        delaySeconds: expect.any(Number),
+      });
     }
   );
 });

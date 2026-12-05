@@ -61,6 +61,8 @@ const ReplicaSweepBindingsSchema = z
   .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
   .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
 
+const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
+
 const DbMigrationTargetConfigSchema = z
   .discriminatedUnion('mode', [
     z.strictObject({
@@ -69,10 +71,6 @@ const DbMigrationTargetConfigSchema = z
       clientHost: z.string().min(1).max(255),
       clientPort: z.number().int().min(1).max(65535).default(5432),
       clientDatabase: z.string().min(1).max(63).default('postgres'),
-      poolerProjectRef: z
-        .string()
-        .regex(/^[a-z0-9]{20}$/)
-        .optional(),
       sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
     }),
     z.strictObject({
@@ -87,10 +85,6 @@ const DbMigrationTargetConfigSchema = z
       ]),
       clientHost: z.string().min(1).max(255).optional(),
       clientPort: z.number().int().min(1).max(65535).optional(),
-      poolerProjectRef: z
-        .string()
-        .regex(/^[a-z0-9]{20}$/)
-        .optional(),
       sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
     }),
   ])
@@ -102,6 +96,20 @@ const DbMigrationTargetConfigSchema = z
       return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
     },
     { message: 'sslMode must be verify-full for non-loopback hosts' }
+  )
+  .refine(
+    target => {
+      const clientHost =
+        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const issuerHost = target.mode === 'direct' ? target.host : null;
+      return (
+        !SUPABASE_POOLER_HOST_PATTERN.test(clientHost) &&
+        (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
+      );
+    },
+    {
+      message: 'DB migration lease targets must connect directly, not through a Supabase pooler',
+    }
   );
 
 const DbMigrationTargetsMapSchema = z.strictObject({

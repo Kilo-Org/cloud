@@ -34,7 +34,7 @@
     "CF_DEPLOY_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
     // The sweep tests build the lease object with their own replica bindings.
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
-    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_APP_PASSWORD\",\"clientHost\":\"aws-0-eu-central-1.pooler.supabase.com\",\"clientPort\":5432,\"poolerProjectRef\":\"abcdefghijklmnopqrst\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_UTS_PASSWORD\",\"clientHost\":\"aws-0-eu-central-1.pooler.supabase.com\",\"clientPort\":5432,\"poolerProjectRef\":\"ngggrkxdmuyzmfcuopql\",\"sslMode\":\"verify-full\"}}",
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_APP_PASSWORD\",\"clientHost\":\"db.abcdefghijklmnopqrst.supabase.co\",\"clientPort\":5432,\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_UTS_PASSWORD\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],

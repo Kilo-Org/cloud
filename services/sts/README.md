@@ -1797,20 +1797,19 @@ Other Workers in this repository reach Supabase Postgres in two ways:
    `kilo_lease_issuer` through a dedicated, caching-disabled Hyperdrive binding
    (`DB_MIGRATION_LEASE_APP` / `DB_MIGRATION_LEASE_UTS`). Hyperdrive handles Supabase TLS and
    IPv4/IPv6 origin reachability, and STS builds the client-facing `postgresql://` URL returned to
-   GitHub Actions from `clientHost`, `clientPort`, `clientDatabase`, optional `poolerProjectRef`,
-   and `sslMode: "verify-full"`. The `kilo_lease_issuer` password is also archived in Infisical
-   `/ci/minting` (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the
-   rotation source of truth.
+   GitHub Actions from `clientHost`, `clientPort`, `clientDatabase`, and `sslMode: "verify-full"`.
+   The `kilo_lease_issuer` password is also archived in Infisical `/ci/minting`
+   (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the rotation source
+   of truth.
    - **Do not route leased `kilo_mig_*` logins through a pooler that maintains pooled server
-     backends (such as Supabase's Supavisor session pooler `*.pooler.supabase.com` with
-     `poolerProjectRef`).** When STS revokes a lease (`ALTER ROLE ... NOLOGIN` +
-     `pg_terminate_backend` + `DROP ROLE`), Supavisor detects the terminated idle backend and
-     reconnects to Postgres using the revoked `kilo_mig_*` credentials, logging repeated `28P01`
-     auth failures that trigger Supabase's fail2ban ban against Supavisor's IP (causing subsequent
-     pooled connections to fail with `SQLSTATE 08006`). Point `clientHost` directly at the database
-     host (`db.<project-ref>.supabase.co:5432`) without `poolerProjectRef`. `poolerProjectRef`
-     remains accepted in config only for existing targets while migrating off Supavisor; do not use
-     it for new lease targets.
+     backends (such as Supabase's Supavisor session pooler `*.pooler.supabase.com`).** When STS
+     revokes a lease (`ALTER ROLE ... NOLOGIN` + `pg_terminate_backend` + `DROP ROLE`), Supavisor
+     detects the terminated idle backend and reconnects to Postgres using the revoked `kilo_mig_*`
+     credentials, logging repeated `28P01` auth failures that trigger Supabase's fail2ban ban
+     against Supavisor's IP (causing subsequent pooled connections to fail with `SQLSTATE 08006`).
+     `EnvVarsSchema` rejects `poolerProjectRef` and `*.pooler.supabase.*` hosts; point `clientHost`
+     directly at the database host (`db.<project-ref>.supabase.co:5432`) using Supabase's dedicated
+     IPv4 add-on where IPv4 runners connect.
 2. **`direct` (public-CA Postgres endpoints and local/CI container tests):** STS connects directly
    over `cloudflare:sockets` with `pg.Client`, reading the issuer password from Infisical
    `/ci/minting` as the `minting` identity. Non-loopback hosts require `rejectUnauthorized: true`
@@ -1960,12 +1959,12 @@ on argv.
      ```sh
      pgpass=$(mktemp); chmod 0600 "$pgpass"
      trap 'rm -f "$pgpass"' EXIT
-     printf '%s:5432:postgres:postgres.%s:%s\n' \
-       "aws-0-eu-central-1.pooler.supabase.com" "ngggrkxdmuyzmfcuopql" "$UTS_POSTGRES_PASSWORD" >"$pgpass"
+     printf '%s:5432:postgres:postgres:%s\n' \
+       "db.ngggrkxdmuyzmfcuopql.supabase.co" "$UTS_POSTGRES_PASSWORD" >"$pgpass"
 
      export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
-     PGHOST=aws-0-eu-central-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres \
-       PGUSER=postgres.ngggrkxdmuyzmfcuopql \
+     PGHOST=db.ngggrkxdmuyzmfcuopql.supabase.co PGPORT=5432 PGDATABASE=postgres \
+       PGUSER=postgres \
        PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
        psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
@@ -2053,33 +2052,23 @@ on argv.
       }
     }
     ```
-4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). Keep GitHub
-   repository variable `DB_MIGRATION_CREDENTIAL_SOURCE` unset (defaults to `secret`).
-5. **Staging cutover and proof (staging environment ONLY):**
-   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` **only on the GitHub `staging` environment**
-     (Settings -> Environments -> `staging` -> Environment variables). Do **not** set it at
-     repository scope yet: `deploy-production.yml` (`environment: production`) and
-     `uts-production-migrations.yml` (`environment: uts-production-migrations`) also read
-     `vars.DB_MIGRATION_CREDENTIAL_SOURCE`, whereas setting it on the `staging` environment alone
-     affects only `deploy-staging.yml` (`db-gate`).
-   - Dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
-     `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
-     revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
-     Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
-6. **Production cutover and proof (after staging is proven):**
-   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` on the `uts-production-migrations` and `production`
-     GitHub environments (or at repository scope, removing the `staging` environment override).
-   - Dispatch `uts-production-migrations.yml` on `main` with `mode=status` first -> confirm green
-     status read, revoke, and audit events.
-   - Dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
-   - Instant rollback at any point before step 7: set `DB_MIGRATION_CREDENTIAL_SOURCE=secret` (or
-     delete the variable on the affected environment / repository).
-7. **Post-cutover secret removal (after 24–48 h green in production):**
-   - Delete `POSTGRES_URL` from GitHub `staging` and `production` environments.
-   - Remove `UTS_MIGRATION_DB_PASSWORD` from `services/sts/policy/ci-uts-migrate.yaml`, remove the
-     legacy `Read the admin login from STS` arm and `DB_MIGRATION_CREDENTIAL_SOURCE` selector from
-     the three workflows, deploy STS, and delete `/ci/ci-uts-migrate/UTS_MIGRATION_DB_PASSWORD` in
-     production Infisical.
+4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The two deploy
+   workflows read only the lease, so they need no variable. `uts-production-migrations.yml` keeps
+   its legacy password arm and its `DB_MIGRATION_CREDENTIAL_SOURCE` selector until the UTS cutover
+   (`services/uts/README.md`, "Production migrations from CI").
+5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
+   `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
+   revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
+   Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
+6. **Production proof (after staging is proven):** dispatch `deploy-production.yml` on `main` ->
+   confirm `db-gate` passes and revokes cleanly.
+7. **Post-cutover secret removal:** the two deploy workflows read only the lease, so nothing reads
+   `POSTGRES_URL` or `DB_MIGRATION_CREDENTIAL_SOURCE` for the app any more:
+   - Delete `POSTGRES_URL` from the GitHub `staging` and `production` environments.
+   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on both environments.
+   - Rollback is a revert of the lease-only workflow change, which restores the arms and needs
+     those secrets again.
+
 ## Cloudflare deploy tokens
 
 STS mints one Cloudflare account API token for one CI deploy (design 4.4, 4.5 and 6.1 job 3). The

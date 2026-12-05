@@ -7,8 +7,8 @@
 -- Run as `postgres` against the primary UTS database using PG* environment variables and a 0600
 -- PGPASSFILE (never pass passwords on command-line argv):
 --
---   PGHOST=aws-0-eu-central-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres \
---   PGUSER=postgres.ngggrkxdmuyzmfcuopql \
+--   PGHOST=db.ngggrkxdmuyzmfcuopql.supabase.co PGPORT=5432 PGDATABASE=postgres \
+--   PGUSER=postgres \
 --   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
 --   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
 --     psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql

@@ -22,7 +22,6 @@ export type DbMigrationTargetConfig =
       clientHost: string;
       clientPort: number;
       clientDatabase: string;
-      poolerProjectRef?: string;
       sslMode: DbMigrationSslMode;
     }
   | {
@@ -34,7 +33,6 @@ export type DbMigrationTargetConfig =
       passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD' | 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
       clientHost?: string;
       clientPort?: number;
-      poolerProjectRef?: string;
       sslMode: DbMigrationSslMode;
     };
 
@@ -185,8 +183,7 @@ function causeSuffix(error: unknown): string {
 
 /**
  * Builds the client-facing `postgresql://` connection URL returned once to the CI job.
- * When `poolerProjectRef` is set (Supabase session pooler), the login user is
- * `<roleName>.<projectRef>`.
+ * Targets must point at the direct database host (not a Supabase pooler).
  */
 export function buildMigrationConnectionUrl(
   target: DbMigrationTargetConfig,
@@ -198,10 +195,8 @@ export function buildMigrationConnectionUrl(
   const port =
     target.mode === 'hyperdrive' ? target.clientPort : (target.clientPort ?? target.port);
   const database = target.mode === 'hyperdrive' ? target.clientDatabase : target.database;
-  const user =
-    target.poolerProjectRef === undefined ? roleName : `${roleName}.${target.poolerProjectRef}`;
   const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${formattedHost}:${port}/${encodeURIComponent(database)}?sslmode=${target.sslMode}`;
+  return `postgresql://${encodeURIComponent(roleName)}:${encodeURIComponent(password)}@${formattedHost}:${port}/${encodeURIComponent(database)}?sslmode=${target.sslMode}`;
 }
 
 async function openClient(connection: DbMigrationIssuerConnection): Promise<pg.Client> {

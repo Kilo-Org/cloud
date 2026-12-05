@@ -1785,8 +1785,7 @@ test('one direct database gate per deployment: production and staging hold the c
   ).run;
   assert.equal(dbGateInstall, ciDrizzleInstall);
 
-  // Production keeps one db-gate job behind the DB_MIGRATION_CREDENTIAL_SOURCE selector
-  // (defaulting to POSTGRES_URL secret, or STS-issued short-lived lease when set to 'lease').
+  // Production keeps one db-gate job that reads the credential only from its STS lease.
   const productionDbJobs = Object.keys(production.jobs).filter(
     job =>
       !production.jobs[job].uses &&
@@ -1833,18 +1832,14 @@ test('one direct database gate per deployment: production and staging hold the c
       productionStartup < productionMigrate &&
       productionMigrate < productionRevoke
   );
-  assert.equal(
-    productionSteps[productionIssue].if,
-    "vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'"
-  );
+  assert.equal(productionSteps[productionIssue].if, undefined);
   assert.equal(productionSteps[productionIssue].with.target, 'app');
   assert.equal(productionSteps[productionIssue].with['sts-url'], 'https://sts.kiloapps.io');
   assert.equal(
     productionSteps[productionRevoke].if,
     "always() && steps.db-lease.outputs.LEASE_ID != ''"
   );
-  const expectedUrlExpr =
-    "${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}";
+  const expectedUrlExpr = '${{ steps.db-lease.outputs.DATABASE_URL }}';
   assert.equal(productionSteps[productionStartup].env.POSTGRES_URL, expectedUrlExpr);
   assert.equal(productionSteps[productionMigrate].env.POSTGRES_URL, expectedUrlExpr);
   assert.match(productionSteps[productionStartup].run, /scripts\/check-production-db-startup\.ts/);
@@ -1859,7 +1854,7 @@ test('one direct database gate per deployment: production and staging hold the c
     'production has no proxy path'
   );
 
-  // Staging keeps the same dual-mode gate backed by sts-staging.
+  // Staging keeps the same lease-only gate backed by sts-staging.
   const stagingGate = staging.jobs['db-gate'];
   assert.equal(stagingGate.needs, 'check-changes');
   assert.equal(stagingGate.environment, 'staging');
@@ -1897,7 +1892,7 @@ test('one direct database gate per deployment: production and staging hold the c
       stagingStartup < stagingMigrate &&
       stagingMigrate < stagingRevoke
   );
-  assert.equal(stagingSteps[stagingIssue].if, "vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'");
+  assert.equal(stagingSteps[stagingIssue].if, undefined);
   assert.equal(stagingSteps[stagingIssue].with.target, 'app');
   assert.equal(stagingSteps[stagingIssue].with['sts-url'], 'https://sts-staging.kiloapps.io');
   assert.equal(stagingSteps[stagingRevoke].if, "always() && steps.db-lease.outputs.LEASE_ID != ''");

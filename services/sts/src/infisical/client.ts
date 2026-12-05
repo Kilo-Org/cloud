@@ -245,5 +245,4 @@ export class InfisicalClient {
     }
     return { status: 'fresh', entries, hidden, etag: response.headers.get('etag') };
   }
-
 }

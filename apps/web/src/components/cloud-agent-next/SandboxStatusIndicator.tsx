@@ -2,7 +2,6 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
-import { z } from 'zod';
 import {
   Box,
   ChevronRight,
@@ -19,6 +18,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  requestStreamTicket,
+  shouldRetryStreamTicketRequest,
+} from '@/lib/cloud-agent/stream-ticket-client';
 import { subscribeSandboxStatus } from './sandbox-status-stream';
 import { cn } from '@/lib/utils';
 import {
@@ -251,20 +254,14 @@ export function SandboxStatusIndicator({
         queryKey: [...key, cloudAgentSessionId, 'stream-ticket', observation.freshAfter],
         staleTime: 0,
         gcTime: 0,
-        retry: 2,
+        retry: shouldRetryStreamTicketRequest,
         retryDelay: 500,
-        queryFn: async () => {
-          const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cloudAgentSessionId, organizationId }),
+        queryFn: () =>
+          requestStreamTicket({
+            cloudAgentSessionId,
+            organizationId,
             signal: controller.signal,
-          });
-          if (!response.ok) throw new Error('Sandbox status authorization failed');
-          return z
-            .object({ ticket: z.string(), expiresAt: z.number() })
-            .parse(await response.json());
-        },
+          }),
       });
     const unsubscribe = subscribeSandboxStatus({
       baseUrl: CLOUD_AGENT_NEXT_WS_URL,

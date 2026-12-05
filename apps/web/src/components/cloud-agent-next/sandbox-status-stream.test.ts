@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { WebSocketManagerConfig } from '@/lib/cloud-agent/websocket-manager';
 import type * as WebSocketManager from '@/lib/cloud-agent/websocket-manager';
+import { StreamTicketError } from '@/lib/cloud-agent/stream-ticket-client';
 import type * as SandboxStatusStream from './sandbox-status-stream';
 
 jest.mock('@/lib/cloud-agent/websocket-manager', () => ({ createWebSocketManager: jest.fn() }));
@@ -132,6 +133,18 @@ describe('sandbox status subscription', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(createManager).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it.each([401, 403])('stops retrying after a %i refusal', async status => {
+    getTicket.mockRejectedValue(new StreamTicketError(status, 'refused'));
+    const dispose = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(getTicket).toHaveBeenCalledTimes(1);
     expect(createManager).not.toHaveBeenCalled();
     dispose();
   });

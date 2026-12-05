@@ -11,6 +11,7 @@ import {
   type SandboxLifecycleStatus,
 } from '@/routers/cloud-agent-next-schemas';
 import { subscribeSandboxStatus } from './sandbox-status-stream';
+import { requestStreamTicket } from '@/lib/cloud-agent/stream-ticket-client';
 import { loadGhostty } from './ghostty-wasm';
 import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 import {
@@ -195,30 +196,7 @@ export function useCloudAgentTerminal({
     const unsubscribe = subscribeSandboxStatus({
       baseUrl: CLOUD_AGENT_NEXT_WS_URL,
       sessionId: cloudAgentSessionId,
-      getTicket: async () => {
-        const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cloudAgentSessionId,
-            ...(organizationId ? { organizationId } : {}),
-          }),
-        });
-        if (!response.ok) throw new Error('Sandbox status authorization failed');
-        const data: unknown = await response.json();
-        if (
-          !data ||
-          typeof data !== 'object' ||
-          typeof (data as { ticket?: unknown }).ticket !== 'string' ||
-          typeof (data as { expiresAt?: unknown }).expiresAt !== 'number'
-        ) {
-          throw new Error('Invalid sandbox status ticket');
-        }
-        return {
-          ticket: (data as { ticket: string }).ticket,
-          expiresAt: (data as { expiresAt: number }).expiresAt,
-        };
-      },
+      getTicket: () => requestStreamTicket({ cloudAgentSessionId, organizationId }),
       onSnapshot: snapshot => {
         if (!disposed) applySandboxStatusRef.current(snapshot.status);
       },

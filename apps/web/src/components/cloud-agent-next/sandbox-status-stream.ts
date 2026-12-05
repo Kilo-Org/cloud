@@ -3,6 +3,7 @@ import {
   type SandboxStatusSnapshot,
 } from '@/routers/cloud-agent-next-schemas';
 import { createWebSocketManager } from '@/lib/cloud-agent/websocket-manager';
+import { isTerminalStreamTicketFailure } from '@/lib/cloud-agent/stream-ticket-client';
 
 export function subscribeSandboxStatus({
   baseUrl,
@@ -56,9 +57,13 @@ export function subscribeSandboxStatus({
         });
         manager.connect();
       })
-      .catch(() => {
+      .catch(error => {
         if (disposed) return;
         onDisconnected();
+        // A refusal (no session, no access, a rejected body) answers the same
+        // request the same way, so retrying only repeats it. The next focus or
+        // visibility change starts a fresh subscription with a fresh cookie.
+        if (isTerminalStreamTicketFailure(error)) return;
         retryTimer = setTimeout(connect, retryDelayMs);
         retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
       });

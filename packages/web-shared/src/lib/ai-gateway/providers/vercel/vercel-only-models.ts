@@ -1,5 +1,7 @@
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import { getIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import type { ByokOnlyProvidersConfig } from '@kilocode/db/schema-types';
+import { resolveByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import {
   extractVercelInferenceProviderIdsFromModel,
   getVercelModelsMetadataFromDatabase,
@@ -50,10 +52,13 @@ function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogMode
  * Whether a Vercel provider remains after the providers Kilo always excludes outside non-trial
  * enterprise organizations.
  */
-function hasRoutableProvider({ id, storedModel }: VercelOnlyModel) {
+function hasRoutableProvider(
+  byokOnlyProvidersConfig: ByokOnlyProvidersConfig,
+  { id, storedModel }: VercelOnlyModel
+) {
   return (
     getVercelInferenceProvidersExcludingIgnored(
-      getIgnoredProviders(id, false),
+      resolveByokOnlyProviders(byokOnlyProvidersConfig, id, false),
       undefined,
       extractVercelInferenceProviderIdsFromModel(storedModel)
     ).length > 0
@@ -73,10 +78,11 @@ export async function getVercelOnlyCatalogModels({
   listedOpenRouterModels?: readonly OpenRouterCatalogModel[];
   openRouterMetadata: GatewayModelMap;
 }): Promise<OpenRouterCatalogModel[]> {
-  const [routingConfig, vercelMetadata, overrides] = await Promise.all([
+  const [routingConfig, vercelMetadata, overrides, byokOnlyProvidersConfig] = await Promise.all([
     getRuntimeGatewayRoutingConfig(),
     getVercelModelsMetadataFromDatabase(),
     getVercelModelIdOverrides(),
+    getByokOnlyProvidersConfig(),
   ]);
 
   return findVercelOnlyModels({
@@ -89,7 +95,11 @@ export async function getVercelOnlyCatalogModels({
     vercelMetadata,
     overrides,
   })
-    .filter(model => !routingConfig.vercelOptOutModels.has(model.id) && hasRoutableProvider(model))
+    .filter(
+      model =>
+        !routingConfig.vercelOptOutModels.has(model.id) &&
+        hasRoutableProvider(byokOnlyProvidersConfig, model)
+    )
     .map(model => toVercelOnlyCatalogModel(model))
     .sort((a, b) => b.created - a.created);
 }

@@ -2064,6 +2064,23 @@ describe('organizations settings trpc router', () => {
     });
   });
 
+  describe('getKiloByokOnlyProviderRules procedure', () => {
+    it('returns every rule for an organization that is not a non-trial enterprise', async () => {
+      const caller = await createCallerForUser(member.id);
+
+      await expect(
+        caller.organizations.settings.getKiloByokOnlyProviderRules({
+          organizationId: testOrganization.id,
+        })
+      ).resolves.toEqual({
+        rules: [
+          { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['amazon-bedrock'] },
+          { includes: ['claude'], providers: ['anthropic'] },
+        ],
+      });
+    });
+  });
+
   describe('settings saves next to other settings writes', () => {
     // Resolve once `expected` other backends wait for the organization row.
     async function waitForOrganizationRowLockWaiters(expected: number): Promise<void> {

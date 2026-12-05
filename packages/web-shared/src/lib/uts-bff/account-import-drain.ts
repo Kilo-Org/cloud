@@ -51,6 +51,8 @@ type Decision = {
   throttle?: true;
   invariantFailure?: true;
   pauseMs?: number;
+  /** The tick's budget cancelled this row; no further wave may start. */
+  budgetExhausted?: true;
 };
 
 /** A claim with its snapshot decision, or the snapshot that still needs a delivery. */
@@ -75,6 +77,12 @@ type WaveFailure = { error: unknown };
 /** Release a claim this tick cannot use, with no backoff and no receiver-failure count. */
 const WORK_BUDGET: Decision = {
   settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
+};
+
+/** A row the tick's own budget cancelled; it also ends the tick after the wave settles. */
+const BUDGET_EXHAUSTED: Decision = {
+  settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
+  budgetExhausted: true,
 };
 
 function decideDelivery(
@@ -120,7 +128,7 @@ function decideDelivery(
       };
     case 'budget_exhausted':
       // The deadline cancelled this call; it says nothing about the receiver.
-      return WORK_BUDGET;
+      return BUDGET_EXHAUSTED;
     case 'unavailable': {
       const retryMs = Math.max(backoff, retryAfterMs);
       const throttled = status === 429;
@@ -312,7 +320,7 @@ export async function drainUtsAccounts(
           if (read.kind !== 'source') return { claim, backoff, decision: WORK_BUDGET };
           const source = read.source;
           if (source.outcome === 'budget_exhausted')
-            return { claim, backoff, decision: WORK_BUDGET };
+            return { claim, backoff, decision: BUDGET_EXHAUSTED };
           if (source.outcome !== 'snapshot')
             return { claim, backoff, decision: decideSnapshot(source, backoff) };
           if (deadline.aborted) return { claim, backoff, decision: WORK_BUDGET };
@@ -391,8 +399,9 @@ export async function drainUtsAccounts(
             else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
           }
         }
+        const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);
         if (failure !== null) throw failure.error;
-        if (pauseMs !== undefined) break;
+        if (pauseMs !== undefined || budgetExhausted) break;
       }
     } finally {
       await releaseUtsImportDrain(leaseId);

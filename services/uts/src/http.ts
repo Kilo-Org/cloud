@@ -1,3 +1,4 @@
+import { serveUtsFavicon } from './favicon';
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
@@ -367,6 +368,8 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
+  const favicon = serveUtsFavicon(request.method, pathname);
+  if (favicon !== null) return favicon;
   if (pathname === UTS_PAT_LOOKUP_PATH) {
     return await handlePatLookup(request, {
       environment: config.environment,

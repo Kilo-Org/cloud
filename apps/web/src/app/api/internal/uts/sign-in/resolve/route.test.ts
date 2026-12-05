@@ -14,9 +14,12 @@ import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/ut
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -26,6 +29,13 @@ jest.mock('@/lib/internal-api-auth', () => ({
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
 jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
+// The route reads the copy snapshot through this one call; the outage cases need it to answer
+// without a live provider-registration lookup.
+const mockMirror = jest.fn<Promise<unknown>, [string]>();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-snapshot', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-snapshot'),
+  loadWebAccountMirror: (subject: string) => mockMirror(subject),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
   webMirrorAccountOperator: () => ({
@@ -59,6 +69,10 @@ const call = (body: object) =>
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  const actual = jest.requireActual<typeof AccountSnapshotModule>(
+    '@kilocode/web-shared/lib/uts-bff/account-snapshot'
+  );
+  mockMirror.mockReset().mockImplementation(subject => actual.loadWebAccountMirror(subject));
   mockEmailReserved.mockReset().mockResolvedValue(false);
   jest.mocked(lookupSso).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
@@ -119,13 +133,13 @@ it('separates the collision prompt from exact provider ownership, even when emai
   );
 });
 
-it('enrolls a redeemed current mailbox without importing a LinkedIn pairwise subject', async () => {
+it('refuses a LinkedIn method until LinkedIn is approved, and enrolls the redeemed mailbox', async () => {
   const fixture = await seed('linkedin');
   expect(
     await (
       await call({ provider: 'linkedin', subject: fixture.subject, emailHint: fixture.email })
     ).json()
-  ).toEqual({ outcome: 'email_in_use' });
+  ).toEqual({ outcome: 'refused' });
   expect(mockSend).not.toHaveBeenCalled();
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
     outcome: 'ready',
@@ -295,6 +309,189 @@ it('refuses first-time WorkOS signup when the connection is no longer active for
   ).toBeUndefined();
   expect(mockSend).not.toHaveBeenCalled();
 });
+
+async function seedWorkosMember(requestedDeletionAt: string | null = null) {
+  const input = await seedWorkosSignup();
+  const id = randomUUID();
+  users.push(id);
+  await db.insert(kilocode_users).values(
+    defineTestUserInsert({
+      id,
+      google_user_email: input.email,
+      account_deletion_requested_at: requestedDeletionAt,
+    })
+  );
+  await db.insert(organization_memberships).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    role: 'member',
+  });
+  // Linked by Web before proof recording existed: the row carries no proof.
+  await db.insert(user_auth_provider).values({
+    provider: 'workos',
+    provider_account_id: input.subject,
+    kilo_user_id: id,
+    email: input.email,
+    avatar_url: '',
+  });
+  return { id, input };
+}
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+
+const workosProofOf = async (id: string) =>
+  (
+    await db.query.user_auth_provider.findFirst({
+      where: eq(user_auth_provider.kilo_user_id, id),
+      columns: { uts_import_proof: true },
+    })
+  )?.uts_import_proof;
+
+it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {
+  // A deletion request support no longer acts on does not hold the account.
+  const { id, input } = await seedWorkosMember(daysAgo(15));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: id,
+      sso_authority: {
+        app_organization_id: input.appOrganizationId,
+        role: 'member',
+        workos_connection_id: input.connection,
+        workos_organization_id: input.organization,
+      },
+      verified_identities: [
+        expect.objectContaining({
+          provider: 'workos',
+          provider_subject: input.subject,
+          workos_connection_id: input.connection,
+        }),
+      ],
+    })
+  );
+  expect(await workosProofOf(id)).toMatchObject({
+    provider: 'workos',
+    subject: input.subject,
+    // The proof records the one issuer constant every WorkOS writer shares.
+    issuer: WORKOS_PROOF_ISSUER,
+    clientId: input.clientId,
+    workosConnectionId: input.connection,
+    workosOrganizationId: input.organization,
+  });
+});
+
+it('records no WorkOS proof and copies nothing when WorkOS no longer ties the connection to the org', async () => {
+  const { id, input } = await seedWorkosMember();
+  jest.mocked(lookupSso).mockResolvedValue({
+    id: input.organization,
+    connectionIds: ['conn_replacement'],
+    verifiedDomains: [input.domain],
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('holds an account while support can still carry out its deletion request', async () => {
+  const { id, input } = await seedWorkosMember(daysAgo(13));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    'blocked',
+    { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' },
+    'account_blocked',
+  ],
+  ['deleted', { blocked_reason: createSoftDeletedBlockedReason() }, 'account_deleted'],
+] satisfies [string, Partial<typeof kilocode_users.$inferInsert>, string][])(
+  'answers the %s status of a member with no WorkOS proof before sending it to SSO',
+  async (_label, status, reason) => {
+    const { id, input } = await seedWorkosMember();
+    // No WorkOS sign-in ran for this member, so the copy refuses it for an unsynced authority;
+    // the owner's own row still answers the status first.
+    const google = randomUUID();
+    await db.insert(user_auth_provider).values({
+      provider: 'google',
+      provider_account_id: google,
+      kilo_user_id: id,
+      email: input.email,
+      avatar_url: '',
+    });
+    await db.update(kilocode_users).set(status).where(eq(kilocode_users.id, id));
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
+        outcome: 'refused',
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"reason":"${reason}"`));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(mockMirror).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
+it('answers sso_required without a copy lookup for an active SSO member', async () => {
+  const { id, input } = await seedWorkosMember();
+  const google = randomUUID();
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: google,
+    kilo_user_id: id,
+    email: input.email,
+    avatar_url: '',
+  });
+  expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
+    outcome: 'sso_required',
+  });
+  // A stalled provider-registration lookup would otherwise consume the outer deadline.
+  expect(mockMirror).not.toHaveBeenCalled();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('retries an active account outside an SSO domain while the copy lookup is unavailable', async () => {
+  const fixture = await seed('google');
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'temporarily_unavailable',
+    reason: 'uts_registration_unavailable',
+    retryAfterMs: 0,
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'retry',
+  });
+});
+
+it.each([false, true])(
+  'sends an exact Google method of an SSO member to SSO (WorkOS proven before: %s), and copies nothing',
+  async provenBefore => {
+    const { id, input } = await seedWorkosMember();
+    if (provenBefore) {
+      expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+      mockSend.mockClear();
+    }
+    const google = randomUUID();
+    await db.insert(user_auth_provider).values({
+      provider: 'google',
+      provider_account_id: google,
+      kilo_user_id: id,
+      email: input.email,
+      avatar_url: '',
+    });
+    expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
+      outcome: 'sso_required',
+    });
+    // An unlinked provider whose proven email names the SSO member goes to SSO too, as in Web.
+    expect(
+      await (await call({ provider: 'github', subject: 'unlinked', emailHint: input.email })).json()
+    ).toEqual({ outcome: 'sso_required' });
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
 
 it.each(['blacklist', 'blocked TLD'] as const)(
   'applies the existing %s before first-time WorkOS signup',

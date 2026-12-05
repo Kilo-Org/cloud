@@ -4,6 +4,7 @@ import {
   accounts,
   browserSessions,
   gatePasses,
+  orgSsoPolicies,
   signInFlows,
   signInMethods,
   ssoConnections,
@@ -23,6 +24,7 @@ import { writeSignInAudit } from '../store-effects';
 import type {
   CompleteFlowInput,
   CompleteFlowResult,
+  SsoDispatch,
   StartFlowInput,
   StartFlowResult,
 } from './store';
@@ -43,20 +45,51 @@ function linkPass(id: string, accountId: string, sessionId: string) {
   );
 }
 
+/**
+ * The one active connection of the org that verified `domain`, or undefined when there is none or
+ * more than one. The SSO start and the sign-in page's address dispatch both read it.
+ */
+export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
+  const matches = await db
+    .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+    .from(ssoDomains)
+    .innerJoin(
+      ssoConnections,
+      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+    )
+    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
+    .limit(2);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
+ * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): the same
+ * single active connection, with the org's enforcement. Only an org that requires SSO starts it at
+ * once; an org that enforces SSO optionally offers the choice, and an `off` policy (the sync keeps
+ * the connection and domain when enforcement is turned off) leaves the email sign-in as the only
+ * way in.
+ */
+export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispatch> {
+  const matches = await db
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(ssoDomains)
+    .innerJoin(
+      ssoConnections,
+      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+    )
+    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
+    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
+    .limit(2);
+  if (matches.length !== 1) return 'none';
+  if (matches[0].enforcement === 'required') return 'sso';
+  return matches[0].enforcement === 'optional' ? 'optional' : 'none';
+}
+
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
-    const matches = await tx
-      .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
-      .from(ssoDomains)
-      .innerJoin(
-        ssoConnections,
-        and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
-      )
-      .where(and(eq(ssoDomains.domain, sql`${input.ssoDomain}`), eq(ssoDomains.status, 'verified')))
-      .limit(2);
-    if (matches.length !== 1) return { outcome: 'no_sso_connection' };
-    connection = matches[0];
+    connection = await ssoConnectionOf(tx, input.ssoDomain);
+    if (connection === undefined) return { outcome: 'no_sso_connection' };
   }
   let sessionId: string | null = null;
   let gatePassId: string | null = null;
@@ -89,6 +122,16 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
   return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
 }
 
+function liveFlow(state: Uint8Array, binder: Uint8Array, provider: CompleteFlowInput['provider']) {
+  return and(
+    eq(f.stateHash, bytes(state)),
+    eq(f.binderHash, bytes(binder)),
+    eq(f.provider, provider),
+    eq(f.status, 'issued'),
+    gt(f.expiresAt, now)
+  );
+}
+
 export async function readFlow(
   db: UtsDb,
   state: Uint8Array,
@@ -108,15 +151,7 @@ export async function readFlow(
       ssoConnections,
       and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active'))
     )
-    .where(
-      and(
-        eq(f.stateHash, bytes(state)),
-        eq(f.binderHash, bytes(binder)),
-        eq(f.provider, provider),
-        eq(f.status, 'issued'),
-        gt(f.expiresAt, now)
-      )
-    );
+    .where(liveFlow(state, binder, provider));
   return flow ?? null;
 }
 
@@ -134,21 +169,17 @@ export async function completeFlow(
     identity.emailProven,
     input.sessionTokenHash
   );
-  const stateHash = bytes(input.stateHash);
-  const binderHash = bytes(input.binderHash);
   const verifiedEmail = identity.emailProven || provider === 'workos' ? identity.email : null;
   const [flow] = await tx
     .update(f)
     .set({
       status: 'consumed',
       consumedAt: now,
-      methodProofHash: sql`case when ${f.intent} = 'link' and ${f.provider} = ${provider} and ${f.binderHash} = ${binderHash}
+      methodProofHash: sql`case when ${f.intent} = 'link'
         then sha256(convert_to(jsonb_build_array(${identity.subject}::text, ${verifiedEmail}::text)::text, 'UTF8')) end`,
     })
-    .where(and(eq(f.stateHash, stateHash), eq(f.status, 'issued'), gt(f.expiresAt, now)))
+    .where(liveFlow(input.stateHash, input.binderHash, provider))
     .returning({
-      provider: f.provider,
-      binderHash: f.binderHash,
       connectionId: f.ssoConnectionId,
       returnTo: f.returnTo,
       intent: f.intent,
@@ -156,8 +187,7 @@ export async function completeFlow(
       gatePassId: f.gatePassId,
       activation: f.selectedSsoActivation,
     });
-  if (!flow || flow.provider !== provider || !flow.binderHash.equals(input.binderHash))
-    return { outcome: 'invalid_state' };
+  if (!flow) return { outcome: 'invalid_state' };
 
   const { returnTo } = flow;
   let activation: string | null = null;
@@ -249,7 +279,7 @@ export async function completeFlow(
         ssoConnectionId: flow.connectionId,
         gatePassId: pass.id,
       },
-      stateHash
+      input.stateHash
     );
     return { outcome: 'linked', returnTo };
   }

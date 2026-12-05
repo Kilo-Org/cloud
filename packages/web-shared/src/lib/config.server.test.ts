@@ -226,7 +226,7 @@ describe('Gateway credentials at configuration import', () => {
 
   it('does not read any enrolled env secret in Gateway production STS mode', () => {
     const secretNames = new Set<string>(GATEWAY_PRODUCTION_SECRET_NAMES);
-    expect(secretNames.size).toBe(25);
+    expect(secretNames.size).toBe(21);
     const secretReads: string[] = [];
     const env = new Proxy(configEnv({ ...production, ...gatewaySts }), {
       get(target, key, receiver) {
@@ -260,6 +260,8 @@ describe('production-pinned sender switches', () => {
     'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
     'AUTO_ROUTING_DECIDE_SENDER_AUTH',
     'GATEWAY_ROUTING_TABLES_SENDER_AUTH',
+    'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH',
+    'WEB_INTERNAL_SENDER_AUTH',
     'O11Y_API_METRICS_SENDER_AUTH',
     'O11Y_ALERTING_SENDER_AUTH',
   ] as const;

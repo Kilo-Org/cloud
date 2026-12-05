@@ -832,9 +832,11 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
   that breaks a load rule keeps it off and logs `uts.bot_token.misconfigured` with the rules it
   breaks. The workloads the policies name are the route's whole caller allow-list. Production
-  names two: the auto-routing benchmark and Bouncer Watch (Gateway inference and its own
-  organization's model catalog, 10 minutes); `test/repo/worker-configs.test.ts` pins exactly those
-  and checks every configured list.
+  names twelve: the auto-routing benchmark, Bouncer Watch (Gateway inference and its own
+  organization's model catalog, 10 minutes), and the ten per-job CI bots (each its
+  `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone, 10
+  minutes, or the bench workloads' full hour); `test/repo/worker-configs.test.ts` pins exactly
+  those and checks every configured list.
 - **Policy.** One entry per workload and bot account:
 
   ```json
@@ -1145,10 +1147,39 @@ so an older mint Worker rejects it before exchange rather than issuing a browser
 ## Sign-in providers, SSO and email
 
 The sign-in page of an authorization request (and of `/device`, `/signin/passkeys` and
-`/signin/done`) offers the passkey, every configured provider, SSO and the email sign-in. Each
-provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and
-returns to the page that offered it, so an authorization request then issues its code
-(`src/signin/handoff.ts`).
+`/signin/done`) offers every configured provider, one address field for SSO and the email
+sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Google, GitHub,
+ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
+options", a `<details>` disclosure that needs no script. With the email sign-in, the address
+field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
+active SSO connection and sends the email otherwise; without it, the field is the SSO form. An
+address of an org whose SSO is optional goes to SSO too: the field has one answer per address,
+and with no separate SSO form, routing only required domains would leave that org's staff no
+way to start SSO; they keep the provider tiles and the passkey, and an SSO sign-in refused because
+the account already exists under the address (`email_in_use`) shows an email form that posts with
+`route=email`, which skips the lookup and keeps every check of the email sign-in. Each provider, SSO or email
+sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and returns to the page
+that offered it, so an authorization request then issues its code (`src/signin/handoff.ts`).
+
+The page also:
+
+- shows a "Last used" badge on the method this browser last signed in with. Every finished
+  sign-in sets `__Host-uts_last_method` (the method name only, no account data; `HttpOnly`,
+  `SameSite=Lax`, one year), and the page renders the badge server-side. The "Other sign-in
+  options" disclosure opens when the badged provider sits in it.
+- offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
+  browser supports conditional mediation and can use the relying party's passkeys on this host,
+  the script keeps one conditional WebAuthn request pending from page load. That request asks
+  `POST /signin/passkey/options` once per page load, an anonymous write in the passkey window, so
+  page views never use up an email or provider start. The passkey tile aborts it and stays for
+  other browsers.
+- holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
+  then posts it. Without JavaScript the form posts at once.
+- ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and
+  `https://kilo.ai/privacy`.
+
+A page that needs JavaScript for a step says which one in its `<noscript>` notice. The
+"not available" page (503) links back to the page that started the step when the route knows it.
 
 `UTS_BROWSER_SESSIONS=on` serves the `kilo-web` authorization. Web remains responsible for account
 creation and method enrollment during account copy. A provider subject not yet present in UTS can
@@ -1176,7 +1207,7 @@ for the related-origin check.
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
 | `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
+| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in its own lookup window): an address whose domain has one active SSO connection whose org requires SSO starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); an org that enforces SSO only optionally gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); an `off` policy (the sync keeps the connection and domain) gets the email; a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
@@ -1317,26 +1348,31 @@ is not a plain addr-spec (in any letter case), logs only how many it dropped
 (`src/signin/email/delivery.ts`):
 
 - Mailgun, where `SIGNIN_EMAIL_HASH_KEY` and every mail setting are set (Configuration below). The
-  sign-in page then carries Cloudflare Turnstile's widget in the email form (its CSP adds
-  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the start, in this
+  sign-in page then carries Cloudflare Turnstile's widget in the address form, dark, and as wide
+  as its card: the page script renders it explicitly (`?render=explicit`), so a card narrower than
+  300px gets the `compact` widget and a live resize across that width re-renders it
+  and shown only when Cloudflare needs the visitor to interact (`interaction-only`; its CSP adds
+  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the email start, in this
   order: takes one anonymous-write slot; checks the form's `cf-turnstile-response` once with
   siteverify (`src/signin/email/turnstile.ts`: the token must pass for action `email-sign-in` on
   the issuer's host; a refused token answers 400, a siteverify that fails or does not answer within
   3 s 503, a refused secret 500); outside production refuses an address that
   `UTS_MAIL_ALLOWED_RECIPIENTS` does not list (403, no row, no message; after Turnstile, so the
-  allow-list cannot be probed without passing it); stores the email; and sends one plain-text
-  message (link, code, expiry; tracking off; Mailgun gets 10 s). A Mailgun 429 or 5xx answers 503,
-  any other refusal 502. Log lines carry outcomes, Cloudflare's error codes and setting names,
-  never the token, the key, the secret or the address.
+  allow-list cannot be probed without passing it); stores the email; and sends one message with a
+  plain-text and an HTML part (link, code, expiry; tracking off; Mailgun gets 10 s). A Mailgun 429
+  or 5xx answers 503, any other refusal 502. Log lines carry outcomes, Cloudflare's error codes
+  and setting names, never the token, the key, the secret or the address.
 - The development entry's recording port (`GET /__dev/mail?to=`), when no mail setting is set. It
   sends nothing, so it needs no Turnstile check.
 
 With neither, the routes answer 404 and the page does not offer email; with a partial or invalid
 mail setting they answer 500 and log `uts.signin.misconfigured` with the names.
 
-Cost per email start with Mailgun: one siteverify call and, once it passed, one
+Cost per email start with Mailgun: while the environment offers SSO, one SSO-domain lookup
+statement (none with `route=email`); then one siteverify call and, once it passed, one
 `uts.start_email_sign_in` statement and one Mailgun `POST /v3/<domain>/messages`; no audit row and
-no queue message (an unauthenticated write names no account). A refusal by the recipient rule
+no queue message (an unauthenticated write names no account). An SSO domain costs the lookup and
+then the SSO start. A form without a token costs only the lookup. A refusal by the recipient rule
 costs the siteverify call only; a refused address form or the anonymous-write limit makes no
 network call and no statement. A code entry is still one `uts.verify_email_code` statement; the
 network count adds one primary-key probe, and one upsert on a wrong code. Neither route is on a
@@ -1345,9 +1381,17 @@ section 3 hot path.
 Open items before deploy:
 
 - The provider, SSO and email sign-in starts are anonymous sign-in writes (`src/signin/limits.ts`):
-  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with passkey challenges and device
-  authorizations, and SSO starts 60 a minute in their own window, because an org's staff often
-  share one egress address. A refused start answers the sign-in page's message page with 429 and
+  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with device authorizations; SSO
+  starts 60 a minute in their own window, because an org's staff often share one egress address;
+  and SSO-domain lookups 60 a minute in a window of their own, so the lookup before an SSO start
+  never uses up the start itself;
+  and passkey sign-in challenges 60 a minute in their own window, because nothing else may use
+  them up. The page's passkey autofill asks for a challenge on every sign-in page view, so its
+  conditional requests count in a smaller window of their own (30 a minute): ordinary page loads
+  from a shared egress never take the passkey button's 60. The email start counts one lookup-window
+  write before its SSO-domain lookup, hit or miss, and the SSO start it may lead to counts its own,
+  so one optional flow is one lookup and one start; the email path then counts its shared write
+  before Turnstile. A refused start answers the sign-in page's message page with 429 and
   `Retry-After`.
 - Past the code cap every sign-in email carries only the link, and at most 5 such link-only emails
   go to an address in its hour (migration 0020); the Turnstile check and the anonymous-write limit
@@ -1376,7 +1420,7 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 
 Apple is off unless `SIGNIN_APPLE_ENABLED` is exactly `true`. While off, it is not listed on the
 sign-in page and its start and callback routes return 404, even if all credentials are present.
-Production configures the credentials with this switch off.
+Production sets this switch to `true`; setting it to `false` turns Apple off without a credential change.
 
 The five mail settings (`UTS_MAILGUN_SENDING_KEY`, `UTS_MAILGUN_DOMAIN`, `UTS_MAIL_FROM`,
 `UTS_TURNSTILE_SITE_KEY`, `UTS_TURNSTILE_SECRET_KEY`) are one switch for the sign-in mail and the
@@ -1418,7 +1462,7 @@ and statuses only and exits 1 on any failure (a network error, 429 or 5xx is mar
 
 ```sh
 UTS_PROOF_ISSUER=https://uts-staging.kiloapps.io \
-UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78mnagua76hqnx \
+UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78sc7295on6beo \
 pnpm exec tsx scripts/provider-signin-proof.ts
 ```
 
@@ -1473,8 +1517,16 @@ label, a platform string or an app name is the attacker's own words when the eve
 (a phone number, an instruction). The text names the event, the time, the approximate place from
 the network (`placeName`: letters only), and the kind of device from a closed list (a web browser,
 a desktop client such as the Kilo CLI, a mobile device), and points to the security page.
-`plainText` refuses anything a mail client or a phone could open as a link. Email is plain text
-with Mailgun tracking off.
+`plainText` refuses anything a mail client or a phone could open as a link. Email has a plain-text
+part and an HTML part with the same words and no anchor, with Mailgun tracking off.
+
+**Email layout.** Every UTS email's HTML part (`src/notices/email-layout.ts`) uses the layout of
+Web's transactional emails (`packages/web-shared/src/emails`, design table in its `AGENTS.md`):
+heading, body, boxed security note, divided footer and Kilo's branding footer, inline light colors
+with the `kc-*` classes, system fonts, no image, script or external resource. The dark palette and
+the HTML escaping are shared code (`@kilocode/app-shared/email-theme`), so both apps render the
+same dark theme. A block takes text and escapes it; only the sign-in email uses the `link` block
+(Web's button plus the URL to copy) and the `code` block (Web's code box).
 
 **Delivery.** One delivery round is three steps, each its own statement or call, and the
 identity-store connection is not held while a provider answers:
@@ -1524,7 +1576,7 @@ delivers the notice.
 | Channel | Provider | Adapter |
 |---|---|---|
 | Push | Expo push through the `notifications` Worker, which holds the users' Expo push tokens and the Expo access token: its named entrypoint `SecurityNotices`, bound with the mint Worker's deployed name (`UTS_MINT_DEPLOYMENTS` in `@kilocode/uts-contracts`) as `props.caller`; RPC `dispatchSecurityNotice` `{ userId, idempotencyKey, kind, title, body }` with no presence, preference or rate-limit suppression | `notificationsServicePush` |
-| Email | Mailgun messages API, plain text, tracking off, one message per address | `mailgunEmail` |
+| Email | Mailgun messages API, a plain-text and an HTML part, tracking off, one message per address | `mailgunEmail` |
 
 Locally both channels use `fakeTransports` (`src/notices/fake-transports.ts`), which send nothing.
 
@@ -1705,13 +1757,16 @@ the service paths as well.
 **Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
 `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
 approved, recorded owned-account evidence of subject equality. The second setting is a JSON
-object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, or `gitlab`.
-Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the reviewed record,
-and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }` (`teamId` is `null`
-except for Apple). The entry's `basis` must be `same_registration` for Apple (same team, Services
-ID and app grouping) or Claude (same app and issuer), `public_oidc_subject` for OpenAI and
-Anaconda (equal public `sub` on distinct clients), or `gitlab_rest_id_equals_oidc_sub` for GitLab
-(same decimal REST ID and OIDC `sub` on distinct clients). Client IDs alone are not evidence.
+object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, `gitlab` or
+`linkedin`. Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the
+reviewed record, and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }`
+(`teamId` is `null` except for Apple). The entry's `basis` is `same_registration` when `legacy` and
+`uts` name the same registration: one client and issuer is one subject namespace. It is the only
+basis for Apple (same team, Services ID and app grouping), Claude and LinkedIn (same app and
+issuer; both issue a different `sub` to each app), and OpenAI and Anaconda accept it too.
+`public_oidc_subject` covers OpenAI and Anaconda on distinct clients (equal public `sub`),
+and `gitlab_rest_id_equals_oidc_sub` covers GitLab (same decimal REST ID and OIDC `sub` on distinct
+clients). Client IDs alone are not evidence for distinct clients.
 GitLab REST email does not prove a mailbox; another method must still verify the primary email.
 
 Each approved pair carries `utsRegistrationVersion`, the `sha256:<64 lowercase hex>` digest of
@@ -1720,10 +1775,27 @@ settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently 
 object mapping providers to the versions that deployment serves. A missing serving version is
 invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
 
+Production attests Apple, Claude, OpenAI and LinkedIn as `same_registration`, since UTS signs in
+through Web's own registrations, and Anaconda as `public_oidc_subject`: UTS has its own Anaconda
+client, and the issuer offers only public subjects (`subject_types_supported: ["public"]` in its
+discovery document), so a user has the same `sub` at both clients. The reviewed record is
+`import-continuity-evidence.json`; each version is the SHA-256 of `JSON.stringify` of that
+provider's entry, and `test/repo` checks that the deployed attestations match it. Changing an entry
+changes its version, so update both settings in the same change. Web's
+`UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
+
+The registration is the proof. Web copies a method row of a provider whose pair is
+`same_registration` (or `public_oidc_subject` for Anaconda) without a callback observation when its
+own registration is the attested `legacy` one and the row was linked under it. Web keeps a link
+time for a provider whose registration changed after its first rows
+(`REGISTRATION_LINKED_SINCE` in `account-import-provider-continuity.ts`); an older row still needs
+an observation. A row that has an observation must still match it.
+
 The production Web service reads the current pair over an authenticated `uts:accounts.import`
 request. It requires an accepted production-origin legacy observation from the exact legacy
-registration. UTS compares the supplied pair to its own parsed sign-in registration again before
-writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
+registration, or the registration proof above. UTS compares the supplied pair to its own parsed
+sign-in registration again before writing; a change or missing scope returns
+`provider_continuity_mismatch` and writes nothing.
 An unavailable secret or service verifier returns retryable `503` with `Retry-After` before any
 write. The scanner holds its page checkpoint on transient registration outages; the drainer keeps
 the claim pending. Invalid evidence and tuple mismatches are separate from transport outages.
@@ -1747,16 +1819,56 @@ provider-side changes that were not recorded as updated evidence.
 sender and precommit holds are qualified. A request outside the canary is eligible only when
 authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
 Web browser sign-in are all on. The `web` workload must separately
-receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
-from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
-`POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
-The import statement checks expiration again, and refuses unsupported providers, unproved
-primary mailboxes and generic imports into a required SSO domain. The pinned account read and
-manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
-only add an approved UTS provider after confirming registration, method and authority continuity.
+receive the necessary STS grants. A signed, scoped
+`POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender carries
+`{ accept_by, generation }` (positive integers, `WebAuthorityHeartbeatRequestSchema`) and stores
+`accept_by` as the absolute freshness cutoff. The receiver accepts it only in
+`clock < accept_by <= clock + 15,250 ms`, so 15,250 ms is the acceptance ceiling, not a granted
+lifetime. Web sends the primary clock plus 14,500 ms (the 15,000 ms window less 250 ms of signed
+skew on each side) and fences its own writers 1,000 ms past it. Transit time always shortens the
+receiver's remaining window; clock skew can move it either way, since a Web clock ahead of UTS
+lengthens it up to the 15,250 ms ceiling and a Web clock behind shortens it (migrations 0064 and
+0013; the retired boolean writer's 150 seconds was invalidated with the former). The same scope
+protects `POST /internal/authority/readiness/check`, which accepts only `{}` and does not renew.
+`UTS_ORGANIZATION_AUTHORITY_HOLD_MODE=on` also keeps these two readiness routes open while the
+bulk receiver is off, so the organization hold renews the same row. The import statement checks
+expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
+imports into a required SSO domain. The pinned account read and manual import are independent.
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is optional: unset or empty it means `[]`, leaving only
+the statement's baseline providers; add an approved UTS provider only after confirming
+registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is
+missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_import_not_ready`.
 
-Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
-switches. Stopping the receiver does not reverse already committed imports.
+**Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true with
+`UTS_WEB_ACCOUNT_COPY=on`, or `UTS_BROWSER_SESSIONS=on` in a deployment UTS serves `kilo-web` for
+(production, staging and local development). The on-demand sign-in copy
+(`POST /api/internal/uts/sign-in/resolve`), the scan (`account-import-scan.ts`) and the drain
+(`account-import-drain.ts`) all branch on it, so `mode: "web_mirror"` snapshots go out whether or
+not the legacy sender is on. The snapshot's `source_version` is
+`web_uts_authority.uts_web_authority_versions.source_version` when that row exists, a deletion
+snapshot included, and only falls back to the Web `updated_at` in epoch milliseconds when it does
+not. A live mirror scan submits every row of each page for queue admission without loading a
+snapshot: admission rechecks under a share lock and preserves deletion fences and completed mirror
+entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and,
+before sending, checks the work budget and that the snapshot is not older than the claim. After the
+response it compares a mirror success's `source_version` with the sent snapshot; a mismatch marks
+the claim pending with `unexpected_reply` and records an invariant failure, without preventing or
+rolling back the UTS request. The legacy sender counts as on only with
+`UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
+imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
+on-demand copy never checks readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import
+route writes those snapshots through `importSubjects` (`src/subjects/routes.ts`), which carries no
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row; provider continuity
+admission and every mirror check still run, including stale versions, prepared holds, mailbox
+conflicts, the SSO authority match and deletion revocation. Turning
+`UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in copy
+included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
+before the statement, and after it only when the statement returned `imported` (an
+`already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
+pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops cron
+dispatch but not the on-demand sign-in route, then turn the receiver off. Stopping the receiver
+does not reverse already committed imports, and pausing the scan or drain does not fence an
+in-flight send.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another
@@ -1997,15 +2109,18 @@ secrets have no Worker secret (Production sign-in providers).
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of public Ed25519 client keys for `kilo-web`: `kty: OKP`, `crv: Ed25519`, `alg: EdDSA`, `use: sig`, `x` in unpadded base64url, and `kid` equal to `kilo-web-` plus the RFC 7638 SHA-256 thumbprint. Staging and production each publish one distinct public key; UTS accepts up to two for rotation. The matching private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Both environments set all five (Production sign-in providers) |
-| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
+| `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_APPLE_ENABLED` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, UTS's own Anaconda client, and the Apple switch (Production sign-in providers) |
+| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
 
 ### Production sign-in providers (runbook)
 
-Production offers GitHub, Google, GitLab, Discord and LinkedIn sign-in through the five client id
-vars in the top level of `wrangler.jsonc`. Their client secrets exist only in production's
-`/workloads/uts` folder, never as Worker secrets; STS is the only source of runtime secrets
-(Runtime secrets), so a client id needs no other switch.
+Production offers GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude
+sign-in through the client id vars (and `SIGNIN_APPLE_ENABLED`) in the top level of
+`wrangler.jsonc`. OpenAI, Apple, Claude and LinkedIn reuse the Web app's registrations, each with
+the UTS callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and
+keys exist only in production's `/workloads/uts` folder, never as Worker secrets; STS is the only
+source of runtime secrets (Runtime secrets), so a client id needs no other switch.
 
 The changes land in this order, each only after the one before it passed:
 
@@ -2071,7 +2186,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78ip501sirfk5q \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78089xi7ptev4z \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -2079,7 +2194,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78ip501sirfk5q \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78089xi7ptev4z \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -2091,16 +2206,17 @@ In this order:
    hour's LinkedIn refusals and new accounts: `uts.signin.outcome` lines with `provider` `linkedin`
    and `outcome` `link_required`, `email_unverified` or `email_required` (LinkedIn gave no email
    address), and `ai.kilo.uts.account.created` audit rows whose `attributes` name `provider`
-   `linkedin`. The new production LinkedIn app gives imported users a new member id, so they link
-   only through a proven email, and a different LinkedIn email creates a separate account (design
-   decision M161): these counts bound how many sign-in attempts were refused (attempts, not users)
-   and how many may have got a separate account (new LinkedIn accounts, which also include
-   first-time users).
+   `linkedin`. Since UTS signs in through Web's LinkedIn app, imported users keep their member id;
+   before that, UTS's own LinkedIn app gave them a new one, so they linked only through a proven
+   email, and a different LinkedIn email created a separate account (design decision M161): these
+   counts bound how many sign-in attempts were refused (attempts, not users) and how many may have
+   got a separate account (new LinkedIn accounts, which also include first-time users).
 
    The real Discord sign-in after the deploy is the final proof of step 3: it is the first call
    that sends the client secret to Discord. If Discord refuses the client (`invalid_client`, which
    UTS logs as `uts.signin.provider_failed` with `provider` `discord`, `kind` `refused` and
-   `reason` `token_401` or `token_400`, the status of the token call), roll back
+   `reason` `token_401_invalid_client` or `token_400_invalid_client`, the status of the token
+   call and the provider's OAuth error code), roll back
    `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
    stay.
 
@@ -2284,7 +2400,7 @@ rotated that login.
    handshake test from a Worker against the environment's direct host must pass first. The job
    never connects with `rejectUnauthorized: false`; if the test fails, the alternatives are a host
    whose certificate chains to a public root, or running the `ALTER` where the Supabase CA can be
-   pinned (for example the migration proxy's Container), each recorded in design Q88.
+   pinned (for example inside a Container), each recorded in design Q88.
 2. **A config edit under load.** The local end-to-end run does not go through Hyperdrive: its
    clients open their own connections with the stand-in config's login. How a Hyperdrive pool
    behaves when its config's login changes is not verified here, so a real `PATCH` of a staging
@@ -2749,7 +2865,7 @@ deployments from `main` only and has no required reviewers. The `build` job inst
 launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
 nothing. It installs the committed target (`production-migration-target.json`,
 pinning the project reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA
-file `services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies
+file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
 the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 `scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
 `scripts/migrate.sh`; it never prints either.

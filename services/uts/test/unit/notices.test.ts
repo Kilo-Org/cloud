@@ -121,19 +121,22 @@ describe('notice kinds', () => {
     kind => {
       for (const details of [{}, HOSTILE_DETAILS, { deviceLabel: 42, country: 'not a code' }]) {
         const rendered = renderNotice(kind, details, CREATED_AT);
-        const email = noticeEmail(rendered);
+        const email = noticeEmail(rendered, 2026);
         const push = noticePush(rendered);
         for (const text of [
           rendered.title,
           rendered.text,
           email.subject,
           email.text,
+          // What a reader of the HTML part sees: the body without its tags.
+          email.html.replace(/<head>[\s\S]*<\/head>/, '').replace(/<[^>]+>/g, ' '),
           push.title,
           push.body,
         ]) {
           expect(text).not.toMatch(LINK_LIKE);
           expect(text).not.toMatch(HOSTILE_WORDS);
         }
+        expect(email.html).not.toMatch(/<a\b|href=|src=|<img|<script|<link|url\(/i);
         expect(rendered.text).toContain('Time: 2026-11-26 14:05 UTC');
       }
     }
@@ -160,7 +163,18 @@ describe('notice kinds', () => {
         'Device: a desktop client, such as the Kilo CLI',
       ].join('\n'),
     });
-    expect(noticeEmail(rendered).text).toContain('This email holds no links.');
+    const email = noticeEmail(rendered, 2026);
+    expect(email.text).toContain('This email holds no links.');
+    // The HTML holds the same words in Web's layout: title, event, facts, the boxed note.
+    expect(email.html).toContain('>New sign-in from a new device and network</h1>');
+    expect(email.html).toContain(
+      'Time: 2026-11-26 14:05 UTC<br />Approximate location, from the network: Berlin, DE<br />Device: a desktop client, such as the Kilo CLI'
+    );
+    expect(email.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">If it was not you,</strong> sign in to Kilo as usual'
+    );
+    expect(email.html).toContain('This email holds no links.');
+    expect(email.html).toContain('2026 Kilo Code, Inc');
     expect(
       renderNotice('new_device_network', { deviceKind: 'browser' }, CREATED_AT).text
     ).toContain('Device: a web browser');
@@ -460,9 +474,10 @@ describe('Mailgun email', () => {
     to: ['a@example.com', 'b@example.com'],
     subject: 'Kilo security notice',
     text: 'Line',
+    html: '<p>Line</p>',
   };
 
-  it('posts plain text with tracking off and one message per address', async () => {
+  it('posts a text and an HTML part with tracking off and one message per address', async () => {
     const requests: Request[] = [];
     const send = mailgunEmail(config, async (input, init) => {
       requests.push(new Request(input, init));
@@ -479,7 +494,7 @@ describe('Mailgun email', () => {
       'b@example.com': {},
     });
     expect(form.get('text')).toBe('Line');
-    expect(form.has('html')).toBe(false);
+    expect(form.get('html')).toBe('<p>Line</p>');
     expect([
       form.get('o:tracking'),
       form.get('o:tracking-clicks'),

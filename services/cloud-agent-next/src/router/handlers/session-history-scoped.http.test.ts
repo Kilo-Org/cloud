@@ -89,7 +89,6 @@ async function app() {
       createContext: (_opts: unknown, c: Context<HonoContext>) => ({
         env: c.env,
         executionCtx: requestContext(c),
-        codeReviewBindingAction: c.get('codeReviewBindingAction'),
         userId: c.get('userId'),
         authToken: c.get('authToken'),
         legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),

@@ -1998,7 +1998,17 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     ["pnpm install --frozen-lockfile --filter 'cloudflare-uts...'"],
     'one install links the UTS closure'
   );
-  assert.equal(job.services.postgres.image, 'postgres:17.12', 'the local container release');
+  const utsPgImage =
+    'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
+  assert.equal(job.services.postgres.image, utsPgImage, 'the pinned local container release');
+  const localDbScript = readFileSync(
+    new URL('../services/uts/scripts/local-db.sh', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    localDbScript.includes(`pinned_image="${utsPgImage}"`),
+    'local-db.sh must accept the pinned CI service container digest'
+  );
   assert.equal(
     job.services.postgres.env.POSTGRES_INITDB_ARGS,
     '-c max_connections=200',
@@ -2016,6 +2026,23 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
   assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
+  const migrationGate = job.steps.find(
+    step => step.name === 'Exercise the UTS migration gate over local TLS'
+  );
+  assert.equal(
+    migrationGate.env.UTS_PG_CONTAINER,
+    '${{ job.services.postgres.id }}',
+    'migration-gate inspects the running CI service container for its pinned digest'
+  );
+  const migrationGateScript = readFileSync(
+    new URL('../services/uts/test/migration-gate.sh', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    migrationGateScript.includes('UTS_PG_CONTAINER') &&
+      migrationGateScript.includes('UTS_PG_IMAGE="$image" bash scripts/local-db.sh up'),
+    'migration-gate.sh must resolve the CI service container image and forward it to local-db.sh'
+  );
   assert.ok(
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'
@@ -2742,4 +2769,80 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
     .filter(([, script]) => typecheckedWorkspaces(service.dir, script).includes(wrapper.dir))
     .map(([name]) => name);
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
+});
+
+test('every workflow service container image is pinned to a digest', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  const unpinned = [];
+  for (const file of readdirSync(directory)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const [serviceName, service] of Object.entries(job.services ?? {})) {
+        const image = String(service?.image ?? '');
+        if (!/@sha256:[0-9a-f]{64}/.test(image)) {
+          unpinned.push(`${file}:${jobName}:${serviceName} (${image})`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(unpinned, [], 'every CI service image must be pinned by @sha256 digest');
+});
+
+test('setup-smoke isolates issue commenting from PR-executing code', () => {
+  const setupSmoke = loadWorkflow(
+    readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(setupSmoke.permissions, { contents: 'read' });
+  assert.equal(setupSmoke.jobs['setup-smoke'].permissions, undefined);
+  const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>
+    String(step.uses ?? '').includes('checkout@')
+  );
+  assert.equal(checkout?.with?.['persist-credentials'], false);
+  const notify = setupSmoke.jobs['notify-failure'];
+  assert.ok(notify, 'notify-failure job must exist');
+  assert.deepEqual(notify.needs, ['setup-smoke']);
+  assert.match(notify.if ?? '', /failure\(\)/);
+  assert.match(notify.if ?? '', /github\.event_name != 'pull_request'/);
+  assert.deepEqual(notify.permissions, { issues: 'write' });
+  assert.equal(
+    notify.steps.some(step => String(step.uses ?? '').includes('checkout@')),
+    false,
+    'notify-failure must not check out repository code'
+  );
+});
+
+test('no workflow or composite action interpolates expressions directly into run scripts', () => {
+  const offenders = [];
+  const workflowDir = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDir)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
+    const workflow = loadWorkflow(readFileSync(new URL(file, workflowDir), 'utf8'));
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (typeof step?.run === 'string' && step.run.includes('${{')) {
+          offenders.push(`${file}:${jobName}:${step.name ?? step.id ?? 'unnamed'}`);
+        }
+      }
+    }
+  }
+  const actionsDir = new URL('../.github/actions/', import.meta.url);
+  for (const entry of readdirSync(actionsDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  )) {
+    if (!entry.isDirectory()) continue;
+    const actionUrl = new URL(`${entry.name}/action.yml`, actionsDir);
+    if (!existsSync(actionUrl)) continue;
+    const action = load(readFileSync(actionUrl, 'utf8'));
+    for (const step of action.runs?.steps ?? []) {
+      if (typeof step?.run === 'string' && step.run.includes('${{')) {
+        offenders.push(
+          `.github/actions/${entry.name}/action.yml:${step.name ?? step.id ?? 'unnamed'}`
+        );
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], 'expressions must reach run scripts through env, never ${{');
 });

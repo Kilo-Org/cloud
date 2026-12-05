@@ -1,0 +1,1071 @@
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+  GithubAppTokenResultSchema,
+  STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_INTERNAL_WORKLOAD,
+  githubAppTokenResultHttpStatus,
+  type GithubAppTokenResult,
+} from '@kilocode/sts-contracts';
+import { createLocalJWKSet, decodeJwt, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearDenialBuffers } from '../../src/audit/denials';
+import {
+  GITHUB_APP_PRIVATE_KEY_SECRET,
+  GITHUB_APP_TOKEN_MINT_BUDGET_MS,
+  GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  MINTING_FOLDER,
+} from '../../src/constants';
+import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
+import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
+import { RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
+import { handleRequest } from '../../src/http';
+import { loadPolicies } from '../../src/policy/load';
+import { githubAppTokenGrant } from '../../src/policy/schema';
+import type { MintAuthority } from '../../src/tokens/mint';
+import { stubOfflineNetwork } from './manager';
+import { resetDenialObject, resetGithubAppTokenObject } from './reset';
+import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { config, env } from './test-env';
+
+const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+const WORKFLOWS = 'acme/maintainer/.github/workflows';
+const WORKFLOW = `${WORKFLOWS}/publish.yml@refs/heads/main`;
+const CLIENT_ID = 'Iv23liaoCOSZgYYc58tR';
+const INSTALLATION_ID = 77;
+/** The installation's owner: every repository in the grant must belong to it. */
+const OWNER = 'Kilo-Org';
+const TOKEN_PATH = '/v1/ci/github-app-token';
+
+function appPolicy(workload: string, limits: string): string {
+  return `
+workload: ${workload}
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets, Kilo-Org/docs]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: read
+${limits}
+`;
+}
+
+const PLAIN_WORKFLOW = `${WORKFLOWS}/lint.yml@refs/heads/main`;
+const RUN_WORKFLOW = `${WORKFLOWS}/publish-run.yml@refs/heads/main`;
+const SPLIT_WORKFLOW = `${WORKFLOWS}/split.yml@refs/heads/main`;
+
+const authority: MintAuthority = {
+  scopes: {},
+  policies: loadPolicies({
+    'ci-app-token.yaml': appPolicy('ci-app-token', '    maxPerHour: 4'),
+    'ci-app-token-run.yaml': appPolicy(
+      'ci-app-token-run',
+      '    maxPerHour: 3\n    maxPerRun: 2'
+    ).replace(WORKFLOW, RUN_WORKFLOW),
+    // Two disjoint github-app-token entries: write on kilocode, metadata:read only on cloud.
+    'ci-app-token-split.yaml': `
+workload: ci-app-token-split
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${SPLIT_WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      metadata: read
+      pull_requests: write
+    maxPerHour: 6
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      metadata: read
+    maxPerHour: 6
+`,
+    // The same identity without the grant: a verified caller that holds nothing.
+    'ci-app-token-none.yaml': `
+workload: ci-app-token-none
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${PLAIN_WORKFLOW}]
+  events: [push]
+secrets: []
+`,
+  }),
+};
+
+const JOB_CLAIMS = {
+  sub: 'repo:acme@902/maintainer@900:environment:production',
+  repository: 'acme/maintainer',
+  repository_id: '900',
+  repository_owner_id: '902',
+  environment: 'production',
+  ref: 'refs/heads/main',
+  event_name: 'push',
+  job_workflow_ref: WORKFLOW,
+  workflow_ref: WORKFLOW,
+  run_id: '5000',
+  run_attempt: '1',
+};
+
+type Recorded = {
+  method: string;
+  origin: string;
+  path: string;
+  authorization: string | null;
+  relayAuthorization: string | null;
+  userAgent: string | null;
+  body: unknown;
+};
+
+type Faults = {
+  installationStatus: number;
+  installationMessage: string | null;
+  installationHeaders: Record<string, string>;
+  installationBody: unknown;
+  createStatus: number;
+  createMessage: string | null;
+  createHeaders: Record<string, string>;
+  /** Edits the answer a created token carries; `null` leaves it as the request made it. */
+  editAnswer: ((answer: Record<string, unknown>) => void) | null;
+  /** Moves the expiry GitHub returns from the one-hour default. */
+  expirySkewMs: number;
+  /** Removes a permission from the answer instead of returning it. */
+  dropPermission: string | null;
+  omitKey: boolean;
+  deleteStatus: number;
+  omitRelayUpstreamHeader: boolean;
+  rawInstallationBody: unknown;
+};
+
+type FakeGithub = {
+  calls: Recorded[];
+  faults: Faults;
+  manager: { reads: URL[] };
+};
+
+/**
+ * Stands in for GitHub's App endpoints, Infisical's login and `/ci/minting`, and the GitHub OIDC
+ * issuer. Every authorization header is checked: the installation calls must carry an RS256 App
+ * JWT signed by the minting key, with the App client id as `iss`.
+ */
+function installFakes(
+  github: TestProvider,
+  app: { publicKey: CryptoKey; pem: string }
+): FakeGithub {
+  const calls: Recorded[] = [];
+  const reads: URL[] = [];
+  const { publicKey, pem } = app;
+  let serial = 0;
+  const faults: Faults = {
+    installationStatus: 200,
+    installationMessage: null,
+    installationHeaders: {},
+    installationBody: null,
+    createStatus: 200,
+    createMessage: null,
+    createHeaders: {},
+    editAnswer: null,
+    expirySkewMs: 0,
+    dropPermission: null,
+    omitKey: false,
+    deleteStatus: 204,
+    omitRelayUpstreamHeader: false,
+    rawInstallationBody: null,
+  };
+  const issuer = providerFetch([github]).fetch;
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    );
+    if (url.origin === 'https://manager.sts-test.invalid') {
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        return Response.json({ accessToken: 'manager-access-token', expiresIn: 600 });
+      }
+      if (url.pathname === '/api/v4/secrets') {
+        reads.push(url);
+        const secrets =
+          url.searchParams.get('secretPath') === MINTING_FOLDER &&
+          url.searchParams.get('recursive') === 'false' &&
+          !faults.omitKey
+            ? [
+                {
+                  id: 'app-key-id',
+                  secretKey: GITHUB_APP_PRIVATE_KEY_SECRET,
+                  secretValue: pem,
+                  version: 3,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
+              ]
+            : [];
+        return Response.json({ secrets, imports: [] });
+      }
+      return new Response('not found', { status: 404 });
+    }
+    const isGithubDirect = url.origin === 'https://api.github.com';
+    const isGithubRelay =
+      url.origin === 'https://github-app-relay.sts-test.invalid' &&
+      url.pathname.startsWith('/sts-github-app/');
+    if (!isGithubDirect && !isGithubRelay) return await issuer(input, init);
+    const method = init?.method ?? 'GET';
+    const raw = init?.body;
+    const body: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
+    const headers = new Headers(init?.headers);
+    const authorization = headers.get('authorization');
+    const relayAuthorization = headers.get(RELAY_AUTHORIZATION_HEADER);
+    const userAgent = headers.get('user-agent');
+    const path = isGithubRelay ? url.pathname.slice('/sts-github-app'.length) : url.pathname;
+    calls.push({
+      method,
+      origin: url.origin,
+      path,
+      authorization,
+      relayAuthorization,
+      userAgent,
+      body,
+    });
+
+    const relayUpstreamHeaders: Record<string, string> =
+      isGithubRelay && !faults.omitRelayUpstreamHeader
+        ? { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE }
+        : {};
+
+    if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
+      if (faults.installationStatus !== 200) {
+        const responseHeaders = {
+          ...relayUpstreamHeaders,
+          ...faults.installationHeaders,
+        };
+        if (faults.rawInstallationBody !== null) {
+          return Response.json(faults.rawInstallationBody, {
+            status: faults.installationStatus,
+            headers: responseHeaders,
+          });
+        }
+        return faults.installationMessage !== null
+          ? Response.json(
+              { message: faults.installationMessage },
+              { status: faults.installationStatus, headers: responseHeaders }
+            )
+          : new Response('refused', {
+              status: faults.installationStatus,
+              headers: responseHeaders,
+            });
+      }
+      if (authorization === null || publicKey === null) {
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
+      }
+      try {
+        await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
+          issuer: CLIENT_ID,
+          algorithms: ['RS256'],
+        });
+      } catch {
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
+      }
+      return Response.json(
+        faults.installationBody ?? {
+          id: INSTALLATION_ID,
+          app_slug: 'kilo-maintainer',
+          account: { login: 'Kilo-Org' },
+        },
+        { headers: relayUpstreamHeaders }
+      );
+    }
+    if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
+      if (faults.createStatus !== 200) {
+        const responseHeaders = {
+          ...relayUpstreamHeaders,
+          ...(faults.createStatus === 429 ? { 'retry-after': '90' } : {}),
+          ...faults.createHeaders,
+        };
+        return faults.createMessage !== null
+          ? Response.json(
+              { message: faults.createMessage },
+              { status: faults.createStatus, headers: responseHeaders }
+            )
+          : new Response('refused', {
+              status: faults.createStatus,
+              headers: responseHeaders,
+            });
+      }
+      if (authorization === null || publicKey === null) {
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
+      }
+      try {
+        await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
+          issuer: CLIENT_ID,
+          algorithms: ['RS256'],
+        });
+      } catch {
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
+      }
+      const request = body as {
+        repositories: string[];
+        permissions: Record<string, string>;
+      };
+      // As GitHub: the body names bare repository names; an owner prefix is not accessible.
+      if (request.repositories.some(name => name.includes('/'))) {
+        return new Response('not accessible to the installation', {
+          status: 422,
+          headers: relayUpstreamHeaders,
+        });
+      }
+      serial += 1;
+      const permissions: Record<string, string> = { ...request.permissions };
+      if (faults.dropPermission !== null) delete permissions[faults.dropPermission];
+      if (permissions.metadata === undefined) permissions.metadata = 'read';
+      const answer: Record<string, unknown> = {
+        token: `ghs_synthetic-app-token-${serial}`,
+        expires_at: new Date(Date.now() + 3600_000 + faults.expirySkewMs)
+          .toISOString()
+          .replace(/\.\d{3}Z$/, 'Z'),
+        permissions,
+        repositories: request.repositories.map((name, index) => ({
+          id: serial * 10 + index,
+          full_name: `${OWNER}/${name}`,
+        })),
+        repository_selection: 'selected',
+      };
+      faults.editAnswer?.(answer);
+      return Response.json(answer, { headers: relayUpstreamHeaders });
+    }
+    if (path === '/installation/token' && method === 'DELETE') {
+      return new Response(null, { status: faults.deleteStatus, headers: relayUpstreamHeaders });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  vi.stubGlobal('fetch', fetchImpl);
+  return { calls, faults, manager: { reads } };
+}
+
+let pending: Promise<unknown>[] = [];
+let github: TestProvider;
+let key: { publicKey: CryptoKey; pem: string };
+
+beforeAll(async () => {
+  github = await createProvider(GITHUB_ISSUER, config.issuer);
+  const pair = await generateKeyPair('RS256', { extractable: true });
+  key = { publicKey: pair.publicKey, pem: await exportPKCS8(pair.privateKey) };
+});
+
+beforeEach(async () => {
+  pending = [];
+  clearDenialBuffers();
+  stubOfflineNetwork();
+  await resetGithubAppTokenObject(getGithubAppTokenStub(env, config));
+  await resetDenialObject(getDenialStub(env, config));
+});
+
+afterEach(() => {
+  stubOfflineNetwork();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function fake(): FakeGithub {
+  return installFakes(github, key);
+}
+
+async function post(
+  body: string,
+  token: string,
+  path = TOKEN_PATH,
+  bindings = env
+): Promise<Response> {
+  const ctx = {
+    waitUntil: (promise: Promise<unknown>) => {
+      pending.push(promise);
+    },
+    passThroughOnException: () => undefined,
+    props: {},
+  };
+  return await handleRequest(
+    new Request(`${config.issuer}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body,
+    }),
+    bindings,
+    ctx as unknown as ExecutionContext,
+    authority
+  );
+}
+
+async function mint(
+  claims: Record<string, string> = JOB_CLAIMS,
+  body = ''
+): Promise<{ status: number; result: GithubAppTokenResult; response: Response }> {
+  const response = await post(body, await signToken(github, claims));
+  const result = GithubAppTokenResultSchema.parse(await response.clone().json());
+  return { status: response.status, result, response };
+}
+
+function issued(result: GithubAppTokenResult): Extract<GithubAppTokenResult, { status: 'ok' }> {
+  if (result.status !== 'ok') throw new Error(`expected a token, got ${JSON.stringify(result)}`);
+  return result;
+}
+
+type Event = {
+  type: string;
+  data: { outcome: string; attributes: Record<string, unknown> };
+};
+
+async function objectEvents(): Promise<Event[]> {
+  return await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) =>
+    state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray()
+      .map(row => JSON.parse(row.event) as Event)
+  );
+}
+
+async function storedText(): Promise<string> {
+  return await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+    const tables = state.storage.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'"
+      )
+      .toArray()
+      .map(row => row.name);
+    return JSON.stringify(
+      tables.map(table => state.storage.sql.exec(`SELECT * FROM "${table}"`).toArray())
+    );
+  });
+}
+
+async function flushedDenials(): Promise<Event[]> {
+  await Promise.all(pending);
+  const stub = getDenialStub(env, config);
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(`UPDATE denial_window SET minute = '2020-01-01T00:00'`);
+  });
+  await runDurableObjectAlarm(stub);
+  return await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray()
+      .map(row => JSON.parse(row.event) as Event)
+  );
+}
+
+describe('mint', () => {
+  it('signs the App JWT itself and returns only GitHub’s installation token', async () => {
+    const installed = fake();
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
+    const before = Date.now();
+    const { status, result, response } = await mint();
+    expect(status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const token = issued(result);
+    expect(token.token).toMatch(/^ghs_synthetic-app-token-/);
+    expect(Date.parse(token.expiresAt)).toBeGreaterThan(before + 3500_000);
+    expect(Date.parse(token.expiresAt)).toBeLessThanOrEqual(Date.now() + 3600_000 + 1000);
+
+    const [lookup, create] = installed.calls;
+    expect(lookup.path).toBe('/orgs/Kilo-Org/installation');
+    expect(lookup.authorization).toMatch(/^Bearer ey/);
+    expect(lookup.userAgent).toBe('kilo-sts');
+    const jwt = (create.authorization ?? '').slice('Bearer '.length);
+    const payload = decodeJwt(jwt);
+    expect(payload).toMatchObject({ iss: CLIENT_ID });
+    expect(payload.iat).toBeLessThanOrEqual(Math.floor(before / 1000));
+    expect(payload.exp).toBeGreaterThan(Math.floor(before / 1000));
+    expect(create.path).toBe(`/app/installations/${INSTALLATION_ID}/access_tokens`);
+    expect(create.userAgent).toBe('kilo-sts');
+    expect(create.body).toEqual({
+      // GitHub takes bare repository names; the installation scopes the owner.
+      repositories: ['widgets', 'docs'],
+      permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
+    });
+
+    // The key is read from /ci/minting itself with its own identity.
+    expect(installed.manager.reads).toHaveLength(1);
+    expect(installed.manager.reads[0].searchParams.get('secretPath')).toBe(MINTING_FOLDER);
+    expect(installed.manager.reads[0].searchParams.get('recursive')).toBe('false');
+
+    const [row] = await objectEvents();
+    expect(row.type).toBe('ai.kilo.sts.github_app_token.minted');
+    expect(row.data.attributes).toMatchObject({
+      workload: 'ci-app-token',
+      provider: 'github-app',
+      installation: 'kilo-maintainer',
+      repositories: ['Kilo-Org/widgets', 'Kilo-Org/docs'],
+      // GitHub adds `metadata: read` to every installation token.
+      permissions: ['contents:write', 'issues:read', 'metadata:read', 'pull_requests:write'],
+      runId: '5000',
+    });
+    // Neither the token, the App JWT nor the App private key reaches storage or a log.
+    const stored = await storedText();
+    const logs = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
+    for (const secret of [token.token, jwt, key.pem.slice(30, 80)]) {
+      expect(stored).not.toContain(secret);
+      expect(logs).not.toContain(secret);
+    }
+  });
+
+  it('narrows repositories and permissions to a subset', async () => {
+    const installed = fake();
+    const { status, result } = await mint(
+      JOB_CLAIMS,
+      JSON.stringify({
+        repositories: ['KILO-ORG/Widgets'],
+        permissions: { contents: 'read' },
+      })
+    );
+    expect(status).toBe(200);
+    issued(result);
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.body).toEqual({
+      repositories: ['widgets'],
+      permissions: { contents: 'read' },
+    });
+  });
+
+  it('refuses a repository outside the grant without calling GitHub', async () => {
+    const installed = fake();
+    const { status, result } = await mint(
+      JOB_CLAIMS,
+      JSON.stringify({ repositories: ['Kilo-Org/other'] })
+    );
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls.filter(call => call.method === 'POST')).toEqual([]);
+    const denied = await flushedDenials();
+    expect(
+      denied.filter(event => event.type === 'ai.kilo.sts.github_app_token.denied')
+    ).toHaveLength(1);
+  });
+
+  it('refuses a permission outside the grant and a raised level', async () => {
+    fake();
+    for (const permissions of [{ actions: 'read' }, { issues: 'write' }]) {
+      const { status, result } = await mint(JOB_CLAIMS, JSON.stringify({ permissions }));
+      expect(status).toBe(403);
+      expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    }
+  });
+
+  it('refuses a workload whose policy holds no grant', async () => {
+    const installed = fake();
+    const { status, result } = await mint({
+      ...JOB_CLAIMS,
+      job_workflow_ref: PLAIN_WORKFLOW,
+      workflow_ref: PLAIN_WORKFLOW,
+    });
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+    expect(installed.calls).toEqual([]);
+    const denied = await flushedDenials();
+    expect(
+      denied.filter(event => event.type === 'ai.kilo.sts.github_app_token.denied')
+    ).toHaveLength(1);
+  });
+
+  it('refuses when the App key is missing from the minting folder', async () => {
+    const installed = fake();
+    installed.faults.omitKey = true;
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+    expect(installed.calls).toEqual([]);
+  });
+
+  it('refuses when the installation belongs to another App', async () => {
+    const installed = fake();
+    installed.faults.installationBody = {
+      id: INSTALLATION_ID,
+      app_slug: 'someone-else',
+      account: { login: 'Kilo-Org' },
+    };
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+    expect(installed.calls.filter(call => call.method === 'POST')).toEqual([]);
+  });
+
+  it('maps a GitHub 422 to a non-retryable refusal and audits it', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 422;
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+    const [row] = await objectEvents();
+    expect(row).toMatchObject({
+      type: 'ai.kilo.sts.github_app_token.mint_failed',
+      data: { outcome: 'failure', attributes: { outcome: 'refused', httpStatus: 422 } },
+    });
+  });
+
+  it('maps a GitHub 429 to unavailable with its Retry-After', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 429;
+    const { status, result, response } = await mint();
+    expect(status).toBe(503);
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(response.headers.get('retry-after')).toBe('90');
+  });
+
+  it('maps a GitHub 401 to not_configured', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 401;
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+  });
+
+  it('answers unavailable with Retry-After when GitHub is unreachable', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 503;
+    const { status, result, response } = await mint();
+    expect(status).toBe(503);
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(response.headers.get('retry-after')).toBe(String(GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS));
+  });
+
+  it('classifies a 403 IP allow list on installation lookup, logs status and cause, and audits mint_failed', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 403;
+    installed.faults.installationMessage =
+      'Although you appear to have the correct authorization credentials, the Kilo-Org organization has an IP allow list enabled.';
+    const error = vi.spyOn(console, 'error');
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"ip_allow_list"');
+    expect(logs).not.toContain('Although you appear');
+    const [row] = await objectEvents();
+    expect(row).toMatchObject({
+      type: 'ai.kilo.sts.github_app_token.mint_failed',
+      data: {
+        outcome: 'failure',
+        attributes: { outcome: 'refused', httpStatus: 403, problem: 'ip_allow_list' },
+      },
+    });
+  });
+
+  it('logs status and cause instead of silently returning 503 on transient installation and mint failures', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 503;
+    const error = vi.spyOn(console, 'error');
+    const first = await mint();
+    expect(first.status).toBe(503);
+    expect(JSON.stringify(error.mock.calls)).toContain('"status":503');
+    expect(JSON.stringify(error.mock.calls)).toContain('"cause":"other"');
+
+    error.mockClear();
+    installed.faults.installationStatus = 200;
+    installed.faults.createStatus = 403;
+    installed.faults.createMessage = 'You have exceeded a secondary rate limit.';
+    installed.faults.createHeaders = { 'retry-after': '42' };
+    const second = await mint();
+    expect(second.status).toBe(503);
+    expect(second.response.headers.get('retry-after')).toBe('42');
+    const secondLogs = JSON.stringify(error.mock.calls);
+    expect(secondLogs).toContain('"status":403');
+    expect(secondLogs).toContain('"cause":"secondary_rate_limit"');
+    expect(secondLogs).not.toContain('exceeded a secondary');
+  });
+
+  it('classifies a 403 IP allow list on access_tokens, logs cause, and audits mint_failed', async () => {
+    const installed = fake();
+    installed.faults.createStatus = 403;
+    installed.faults.createMessage = 'The Kilo-Org organization has an IP allow list enabled.';
+    const error = vi.spyOn(console, 'error');
+    const { status, result } = await mint();
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"ip_allow_list"');
+    const [row] = await objectEvents();
+    expect(row).toMatchObject({
+      type: 'ai.kilo.sts.github_app_token.mint_failed',
+      data: {
+        outcome: 'failure',
+        attributes: { outcome: 'refused', httpStatus: 403, problem: 'ip_allow_list' },
+      },
+    });
+  });
+
+  it('routes installation, mint and revoke through GITHUB_APP_RELAY_URL with a signed STS token and evicts on relay 401', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
+    };
+    const mintRequest = (runId: string): GithubAppTokenMintRequest => ({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId },
+      },
+      grant,
+      repositories: ['Kilo-Org/widgets'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) => {
+        const relayObject = new GithubAppTokenDO(state, relayEnv);
+        const minted = await relayObject.mint(mintRequest('9001'));
+        // Trigger an unverified answer to exercise relayed DELETE /installation/token too.
+        installed.faults.editAnswer = answer => {
+          answer.repository_selection = 'all';
+        };
+        const revoked = await relayObject.mint(mintRequest('9002'));
+        // Simulate a relay 401: must evict the cached relay token and answer unavailable, not refused.
+        installed.faults.editAnswer = null;
+        installed.faults.createStatus = 401;
+        installed.faults.createHeaders = { [GITHUB_RELAY_ERROR_HEADER]: 'expired' };
+        const authFailed = await relayObject.mint(mintRequest('9003'));
+        // Next call must mint a fresh relay token (different jti).
+        installed.faults.createStatus = 200;
+        installed.faults.createHeaders = {};
+        const recovered = await relayObject.mint(mintRequest('9004'));
+        return { minted, revoked, authFailed, recovered };
+      }
+    );
+
+    expect(result.minted.status).toBe('minted');
+    expect(result.revoked).toMatchObject({ status: 'unavailable' });
+    expect(result.authFailed).toMatchObject({ status: 'unavailable' });
+    expect(result.recovered.status).toBe('minted');
+    expect(
+      installed.calls.every(call => call.origin === 'https://github-app-relay.sts-test.invalid')
+    ).toBe(true);
+    expect(installed.calls.map(call => `${call.method} ${call.path}`)).toEqual([
+      'GET /orgs/Kilo-Org/installation',
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+      'DELETE /installation/token',
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+      `POST /app/installations/${INSTALLATION_ID}/access_tokens`,
+    ]);
+
+    // Verify the STS tokens sent in Kilo-Relay-Authorization against TokenKeySetDO's real JWKS.
+    const keySet = await getTokenKeySetStub(env, config).read([]);
+    if (keySet.status !== 'ok') throw new Error('expected key set');
+    const verifyKey = createLocalJWKSet({ keys: keySet.keys });
+    const verifiedTokens = await Promise.all(
+      installed.calls.map(async call => {
+        expect(call.relayAuthorization).toMatch(/^Bearer /);
+        const token = (call.relayAuthorization ?? '').slice('Bearer '.length);
+        const { payload } = await jwtVerify(token, verifyKey, {
+          issuer: config.issuer,
+          audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+        });
+        expect(payload).toMatchObject({
+          sub: `service:${STS_INTERNAL_WORKLOAD}`,
+          client_id: STS_INTERNAL_WORKLOAD,
+          req: STS_INTERNAL_WORKLOAD,
+          env: config.environment,
+          scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
+        });
+        return payload.jti;
+      })
+    );
+    // Calls 0..4 reused the cached relay token; call 5 minted a fresh one after the relay 401.
+    expect(new Set(verifiedTokens.slice(0, 5)).size).toBe(1);
+    expect(verifiedTokens[5]).not.toBe(verifiedTokens[0]);
+  });
+
+  it('fails closed to retryable 503 with zero mint_failed or denied audit rows when an old relay returns 403 not_allowed without provenance header', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 403;
+    installed.faults.rawInstallationBody = { error: 'not_allowed' };
+    installed.faults.omitRelayUpstreamHeader = true;
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
+    };
+    const error = vi.spyOn(console, 'error');
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) =>
+        await new GithubAppTokenDO(state, relayEnv).mint({
+          environment: config.environment,
+          caller: {
+            workload: 'ci-app-token',
+            identity: 'github',
+            channel: 'http',
+            run: { jobWorkflowRef: WORKFLOW, runId: '9100' },
+          },
+          grant,
+          repositories: ['Kilo-Org/widgets'],
+          permissions: { contents: 'read' },
+          requestedAt: Date.now(),
+        })
+    );
+    expect(result).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    if (result.status !== 'unavailable')
+      throw new Error(`expected unavailable, got ${result.status}`);
+    expect(githubAppTokenResultHttpStatus(result)).toBe(503);
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"status":403');
+    expect(logs).toContain('"cause":"relay_refused"');
+    expect(await objectEvents()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'an extra permission',
+      (answer: Record<string, unknown>) => {
+        answer.permissions = { ...(answer.permissions as object), actions: 'write' };
+      },
+    ],
+    [
+      'a reach beyond the repositories asked',
+      (answer: Record<string, unknown>) => {
+        answer.repository_selection = 'all';
+      },
+    ],
+    [
+      'a missing permission',
+      (answer: Record<string, unknown>) => {
+        const permissions = { ...(answer.permissions as Record<string, string>) };
+        delete permissions.contents;
+        answer.permissions = permissions;
+      },
+    ],
+    [
+      'an expiry past one hour',
+      (answer: Record<string, unknown>) => {
+        answer.expires_at = new Date(Date.now() + 2 * 3600_000).toISOString();
+      },
+    ],
+  ])('does not hand over a token with %s, and revokes it', async (_label, edit) => {
+    const installed = fake();
+    installed.faults.editAnswer = edit;
+    const { status, result } = await mint();
+    expect(status).toBe(503);
+    expect(result).toMatchObject({ status: 'unavailable' });
+    const token = `ghs_synthetic-app-token-1`;
+    const revokes = installed.calls.filter(
+      call => call.method === 'DELETE' && call.path === '/installation/token'
+    );
+    expect(revokes).toHaveLength(1);
+    expect(revokes[0].userAgent).toBe('kilo-sts');
+    const [row] = await objectEvents();
+    expect(row.type).toBe('ai.kilo.sts.github_app_token.mint_failed');
+    expect(JSON.stringify(row)).not.toContain(token);
+  });
+
+  it('logs a failed revocation truthfully instead of claiming success', async () => {
+    const installed = fake();
+    installed.faults.deleteStatus = 500;
+    installed.faults.editAnswer = answer => {
+      answer.permissions = { ...(answer.permissions as object), actions: 'write' };
+    };
+    const error = vi.spyOn(console, 'error');
+    const { status } = await mint();
+    expect(status).toBe(503);
+    const logs = JSON.stringify(error.mock.calls);
+    expect(logs).toContain('"revoked":false');
+    expect(logs).not.toContain('is revoked');
+  });
+
+  it('refuses a grant repository outside the installation owner, even by direct call', async () => {
+    fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: { ...grant, repositories: ['acme/widgets'] },
+      repositories: ['acme/widgets'],
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('refuses a request that reaches the object after its budget', async () => {
+    fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const request: GithubAppTokenMintRequest = {
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant,
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now() - GITHUB_APP_TOKEN_MINT_BUDGET_MS - 1,
+    };
+    const result = await getGithubAppTokenStub(env, config).mint(request);
+    expect(result).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('enforces maxPerHour', async () => {
+    fake();
+    for (let index = 0; index < 4; index += 1) issued((await mint()).result);
+    const { status, result } = await mint();
+    expect(status).toBe(429);
+    expect(result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+    const denied = await flushedDenials();
+    expect(
+      denied.filter(
+        event =>
+          event.type === 'ai.kilo.sts.github_app_token.denied' &&
+          event.data.attributes.reason === 'rate_limited'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('counts a run attempt against maxPerRun, not the whole workload', async () => {
+    fake();
+    const run = {
+      ...JOB_CLAIMS,
+      job_workflow_ref: RUN_WORKFLOW,
+      workflow_ref: RUN_WORKFLOW,
+      run_id: '7001',
+    };
+    issued((await mint(run)).result);
+    issued((await mint({ ...run, run_attempt: '2' })).result);
+    issued((await mint({ ...run, run_attempt: '3' })).result);
+    // Three run attempts made one mint each: the workload's maxPerHour is spent.
+    const limited = await mint({ ...run, run_attempt: '4' });
+    expect(limited.status).toBe(429);
+    expect(limited.result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+  });
+
+  it('matches a multi-entry policy against one entry only and refuses cross-repo write or union', async () => {
+    const installed = fake();
+    const splitClaims = {
+      ...JOB_CLAIMS,
+      job_workflow_ref: SPLIT_WORKFLOW,
+      workflow_ref: SPLIT_WORKFLOW,
+      run_id: '8001',
+    };
+    // Entry 1: write on kilocode succeeds.
+    const kilo = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/kilocode'], permissions: { contents: 'write' } })
+    );
+    expect(kilo.status).toBe(200);
+    issued(kilo.result);
+    // Entry 2: metadata:read on cloud succeeds.
+    const cloudRead = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/cloud'], permissions: { metadata: 'read' } })
+    );
+    expect(cloudRead.status).toBe(200);
+    issued(cloudRead.result);
+    const callsBeforeDenials = installed.calls.length;
+
+    // Cross-repo write escalation (cloud contents:write) is refused before any GitHub call.
+    const cloudWrite = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/cloud'], permissions: { contents: 'write' } })
+    );
+    expect(cloudWrite.status).toBe(403);
+    expect(cloudWrite.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Unioning repositories across entries is refused.
+    const unionRepos = await mint(
+      splitClaims,
+      JSON.stringify({
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/cloud'],
+        permissions: { metadata: 'read' },
+      })
+    );
+    expect(unionRepos.status).toBe(403);
+    expect(unionRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Omitting repositories on a multi-entry policy is refused.
+    const omittedRepos = await mint(splitClaims, '{}');
+    expect(omittedRepos.status).toBe(403);
+    expect(omittedRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls.length).toBe(callsBeforeDenials);
+  });
+});
+
+describe('route', () => {
+  it('refuses a caller without a bearer token', async () => {
+    const ctx = {
+      waitUntil: () => undefined,
+      passThroughOnException: () => undefined,
+      props: {},
+    };
+    const response = await handleRequest(
+      new Request(`${config.issuer}${TOKEN_PATH}`, { method: 'POST', body: '' }),
+      env,
+      ctx as unknown as ExecutionContext,
+      authority
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it('refuses a malformed body before any object or GitHub call', async () => {
+    const installed = fake();
+    const response = await post(
+      JSON.stringify({ repositories: ['*'] }),
+      await signToken(github, JOB_CLAIMS)
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ status: 'invalid_request' });
+    expect(installed.calls).toEqual([]);
+  });
+});

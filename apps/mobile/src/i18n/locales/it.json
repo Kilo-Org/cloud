@@ -5266,7 +5266,6 @@
     "inputDescription": "Analizza ogni input con Enkrypt AI, inclusi i risultati degli strumenti. Quando Enkrypt non è disponibile, le richieste vengono inviate senza analisi anziché rifiutate.",
     "outputTitle": "Protezioni per le risposte",
     "outputDescription": "Analizza le risposte con Enkrypt AI prima che i membri le ricevano. Disattivate a meno che tu non le attivi.",
-    "outputUnavailable": "Kilo non ha attivato l'analisi delle risposte per questa organizzazione, quindi le risposte non vengono controllate e qui non c'è nulla da impostare. Contatta {{supportEmail}} per richiederla.",
     "detectorsHint": "L'opzione Blocca rifiuta una richiesta segnalata. L'opzione Solo registrazione la registra senza ritardare la richiesta.",
     "detectorsHintOutput": "L'opzione Blocca fa fallire una risposta segnalata. L'opzione Solo registrazione la registra senza ritardare la risposta.",
     "choiceLog": "Solo registrazione",

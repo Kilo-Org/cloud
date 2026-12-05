@@ -74,7 +74,10 @@ async function sendOn(
     const to = [
       ...new Set([claimed.recipientEmail, claimed.primaryEmail, claimed.oldEmail]),
     ].filter((address): address is string => address !== null);
-    return await transports.email({ to, ...noticeEmail(rendered) });
+    return await transports.email({
+      to,
+      ...noticeEmail(rendered, claimed.createdAt.getUTCFullYear()),
+    });
   } catch (error) {
     console.error(
       JSON.stringify({

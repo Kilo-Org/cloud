@@ -46,6 +46,7 @@ import {
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -427,6 +428,11 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
+  if (error instanceof ScmCapabilityIssueError && error.githubInstallationTokenRejected) {
+    // GitHub answered and refused the installation token. The attempt fails and
+    // the session may retry; this reason is not a permanent denial.
+    return { reason: 'github_installation_token_rejected', stage: fallbackStage };
+  }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
       reason: 'network_secret_configuration_invalid',
@@ -447,7 +453,16 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    return { reason: 'repository_access_failed', stage: memberCredentialFailureStage(error) };
+    // A member's bounded denial keeps the member stage; every other member
+    // failure keeps the existing repository-access reason.
+    return {
+      reason:
+        error.cause instanceof ScmCapabilityIssueError &&
+        error.cause.githubInstallationTokenRejected
+          ? 'github_installation_token_rejected'
+          : 'repository_access_failed',
+      stage: memberCredentialFailureStage(error),
+    };
   }
   if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };

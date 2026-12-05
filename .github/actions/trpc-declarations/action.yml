@@ -32,10 +32,12 @@ runs:
     - name: Check the restored declarations
       id: restored
       shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
         usable='false'
-        if [ '${{ steps.cache.outputs.cache-hit }}' = 'true' ]; then
+        if [ "$CACHE_HIT" = 'true' ]; then
           usable='true'
           for file in packages/trpc/dist/index.d.ts packages/trpc/dist/mobile.d.ts; do
             if [ ! -f "$file" ]; then

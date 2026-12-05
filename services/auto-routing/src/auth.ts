@@ -8,17 +8,16 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { HonoEnv } from './hono-env';
-import { readAutoRoutingSecret, requestContext } from './secrets';
+import { requestContext } from './secrets';
 
 /**
  * The credential of the internal routes (`/admin/*` and `POST /decide`) (design 6.5, decision
  * D59: the shared `INTERNAL_API_SECRET` bearer moved to an STS service token with the
- * `auto-routing` audience, which is now these routes' only credential). Other paths (`/health`)
- * keep the shared secret.
+ * `auto-routing` audience, which is now these routes' only credential). Every other path is
+ * public: `/health` liveness, the RFC 9728 metadata, the custom-router decide routes and the 404.
  */
 
 /** The STS audience of this Worker; all three auto-routing scopes belong to it. */
@@ -61,6 +60,7 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'PUT', path: '/admin/routing-mode', family: 'adminWrite' },
   { method: 'GET', path: '/admin/classifier-analytics', family: 'adminRead' },
   { method: 'POST', path: '/decide', family: 'decide' },
+  { method: 'POST', path: '/preview', family: 'decide' },
 ];
 
 /** The family of a request, or null; HEAD reaches the GET handler. */
@@ -127,18 +127,14 @@ export function protectedResourceMetadata(env: Env & InternalCredentialEnv): Res
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-function unauthorized(c: Context<HonoEnv>): Response {
-  return c.json({ error: 'Unauthorized' }, 401);
-}
-
 function misconfigured(reason: string): Response {
   console.error(JSON.stringify({ event: 'auto_routing_internal_auth_misconfigured', reason }));
   return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
 }
 
-function refusedLog(family: RouteFamily | null, status: number, reason: string): void {
+function refusedLog(family: RouteFamily, status: number, reason: string): void {
   // Never the credential: the route family and its scope, the status and the rule only.
-  const scope = family === null ? null : ROUTE_CONTRACTS[family].scope;
+  const scope = ROUTE_CONTRACTS[family].scope;
   console.warn(
     JSON.stringify({ event: 'auto_routing_sts_refused', family, scope, status, reason })
   );
@@ -149,13 +145,6 @@ function refusedLog(family: RouteFamily | null, status: number, reason: string):
  * built on the first STS request, so its key set serves every later request of the isolate.
  */
 export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
-  // The shared-secret check, unchanged: `Authorization: Bearer <INTERNAL_API_SECRET>`.
-  const legacy = backendAuthMiddleware<HonoEnv>(
-    c => readAutoRoutingSecret(c.env, 'INTERNAL_API_SECRET', requestContext(c)),
-    // The guard covers the admin pages and the decision route.
-    { receiver: RECEIVER, route: c => counterRoute(c.req.path) }
-  );
-
   const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
@@ -175,7 +164,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     return verifier;
   }
 
-  /** The STS check alone; a refusal here is final and never reaches the shared secret. */
+  /** The STS check alone: a refusal here is final, with no legacy fallback. */
   async function stsCheck(
     c: Context<HonoEnv>,
     family: RouteFamily,
@@ -212,13 +201,10 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
   }
 
   return async (c, next) => {
-    // Paths outside the switch (`/health`) keep the shared secret.
-    if (!c.req.path.startsWith('/admin/') && c.req.path !== '/decide') return legacy(c, next);
+    // Everything the guard does not govern is public: `/health`, the RFC 9728 metadata, the
+    // custom-router decide routes, and the 404 of an unmatched path. None reads a credential.
     const family = routeFamily(c.req.method, c.req.path);
-    if (family === null) {
-      refusedLog(null, 401, 'no_route_scope');
-      return unauthorized(c);
-    }
+    if (family === null) return next();
     const env: Env & InternalCredentialEnv = c.env;
     const config = stsRouteConfig(env);
     if ('error' in config) return misconfigured(config.error);

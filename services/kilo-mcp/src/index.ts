@@ -104,11 +104,6 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
-import {
-  SECRET_EXPORT_PATH,
-  exportSecrets,
-} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
-
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
 /** Delegated callers see only the procedures covered by their consent. */
@@ -1237,15 +1232,15 @@ export class KiloMcpOAuthStore extends OAuthStore {
   }
 }
 
-async function serve(
-  request: Request,
-  env: Env & McpUtsEnv,
-  ctx: ExecutionContext
-): Promise<Response> {
-  const authorizationRoute = mcpAuthorizationRoute(request, env);
+async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  // `wrangler types` reads each service binding as a plain `Fetcher`; the RPC
+  // methods are the target entrypoints' (uts/runtime.ts McpUtsEnv), so narrow
+  // the generated Env once at the worker boundary.
+  const utsEnv = env as unknown as McpUtsEnv;
+  const authorizationRoute = mcpAuthorizationRoute(request, utsEnv);
   if (authorizationRoute !== null) return withCorsHeaders(authorizationRoute);
   if (usesUts(env) && request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
-    const auth = await readUtsRequest(request, env, ctx);
+    const auth = await readUtsRequest(request, utsEnv, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
       const catalog =
@@ -1256,14 +1251,22 @@ async function serve(
             : auth.organizationId === undefined
               ? utsPersonalInvokeCatalog
               : utsOrgInvokeCatalog;
-      return createMcpHandler({
+      // A UTS caller is a delegated credential: the protected-request store and
+      // the legacy org-consent gate never apply to it, and the selected catalog
+      // is already the consent's scope. Search still runs its full semantic and
+      // telemetry path, and the restricted catalog drops out-of-scope matches.
+      const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
-      })(request, auth);
+        semanticCandidates: createSemanticCandidates(env),
+        ...(env.SEARCH_RATE_LIMITER ? { searchAllowance: env.SEARCH_RATE_LIMITER } : {}),
+        analytics: createMcpAnalytics({ env, ctx }),
+      });
+      return handler(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
     return response.status === 401
-      ? withCorsHeaders(utsChallenge(request, env, response))
+      ? withCorsHeaders(utsChallenge(request, utsEnv, response))
       : response;
   }
   if (!isTokenRequest(request)) return fetchWithProvider(request, env, ctx);
@@ -1274,9 +1277,6 @@ async function serve(
 
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return serve(request, env, ctx);
-    return exportSecrets(request, env, 'workers/kilo-mcp').then(
-      response => response ?? serve(request, env, ctx)
-    );
+    return serve(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

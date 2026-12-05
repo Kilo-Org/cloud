@@ -1,4 +1,6 @@
 import {
+  AutoRoutingPreviewResponseSchema,
+  type AutoRoutingPreviewRequest,
   ConsumerAutoRoutingDecisionResponseSchema,
   CustomRouterErrorResponseSchema,
   detectRequiredInputModalities,
@@ -282,6 +284,42 @@ export async function fetchEfficientAutoDecision(
     costUsd: outcome.response.cost,
     routingUsage: toRoutingUsageMetadata(tier, outcome.response),
   };
+}
+
+export async function fetchAutoRoutingPreview(
+  payload: AutoRoutingPreviewRequest,
+  options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs'> = {}
+) {
+  const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
+  if (!workerUrl) return null;
+  const signal = AbortSignal.timeout(options.timeoutMs ?? EFFICIENT_DECISION_TIMEOUT_MS);
+  try {
+    const credential = await autoRoutingCredential('decide', { url: workerUrl, signal });
+    if (credential.kind !== 'sts') return null;
+    const response = await fetch(new URL('/preview', workerUrl), {
+      method: 'POST',
+      headers: {
+        authorization: credential.authorization,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal,
+    });
+    if (!response.ok) {
+      console.warn('Auto routing preview worker unavailable', { status: response.status });
+      return null;
+    }
+    const parsed = AutoRoutingPreviewResponseSchema.safeParse(await response.json());
+    if (parsed.success) return parsed.data;
+    console.warn('Auto routing preview worker response invalid');
+    return null;
+  } catch (error) {
+    console.warn('Auto routing preview worker request failed', {
+      reason: signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'invalid_json' : 'error',
+    });
+    return null;
+  }
 }
 
 export type CustomRouterDecisionOutcome =

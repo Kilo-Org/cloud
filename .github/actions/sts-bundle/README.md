@@ -12,25 +12,24 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
-| `.github/workflows/kilo-mcp-release.yml` | `tag` | `ci-kilo-mcp-release` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
-| `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `.github/workflows/kilo-app-release.yml` | `check-changes` | `ci-kilo-app-release-notes` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
-| `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
-| `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
+| `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
 | `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
+| `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
 
 Two callers are outside this repository, both in Kilo-Org/community-contributions-dashboard:
 
-- `cron-sync.yml` pins this action from `Kilo-Org/cloud` at a `main` SHA and requests only
+- `cron-sync.yml` pins this action from `Kilo-Org/cloud` at a `main` SHA and requests
+  `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY` and
   `COMMUNITY_CONTRIBUTIONS_CRON_SECRET`. Its policy `ci-community-dashboard-cron` pins
   `refs/heads/main`, the GitHub environment `community-dashboard-cron` and the events `schedule` and
-  `workflow_dispatch`, and reads the key from `/shared`: the dashboard's Vercel project
-  (`community-contributions-dashboard`) reads the same value, so there is no
-  `/ci/ci-community-dashboard-cron` copy.
+  `workflow_dispatch`. Kilo-Org's GitHub IP allow-list blocks Vercel's dynamic egress, so the GitHub
+  to Supabase sync runs on the allow-listed GitHub runner; the dedicated read-only GitHub App key
+  and Supabase key live only in `/ci/ci-community-dashboard-cron` and never fall back to `/shared`.
+  The cron secret reads from `/shared`: the dashboard's Vercel project
+  (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
 - `deploy-production.yml` does the same and requests only `VERCEL_TOKEN_COMMUNITY_DASHBOARD`. Its
   policy `ci-deploy-community-dashboard` pins `refs/heads/main`, the GitHub environment
   `production-vercel-community-dashboard` and the events `push` and `workflow_dispatch`. The token
@@ -39,41 +38,39 @@ Two callers are outside this repository, both in Kilo-Org/community-contribution
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`
 or `/shared`. The `ci-cloud-agent-e2e` policy pins `cloud-agent-e2e.yml` at `refs/heads/main`, the
-environment `cloud-agent-e2e` and the event `workflow_dispatch`. The two Expo release
-policies split the token readers by GitHub environment: `ci-kilo-app-release-preflight` binds
-`release-expo-preflight` to the `preflight` job, and `ci-kilo-app-release` binds `release` to the
-`build-and-submit` job, so the App key in the `release` bundle never reaches preflight.
-Both accept `push`, `schedule` and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for
-both jobs; unset or `secret` selects their original GitHub secrets.
+environment `cloud-agent-e2e` and the event `workflow_dispatch`. The two Expo release policies split the token readers by GitHub environment:
+`ci-kilo-app-release-preflight` binds `release-expo-preflight` to the `preflight` job, and
+`ci-kilo-app-release` binds `release` to the `build-and-submit` job. Both accept `push`, `schedule`
+and `workflow_dispatch`. Both jobs read `EXPO_TOKEN` from their own bundle and keep no stored GitHub
+secret as a fallback. Release tag and pull-request tokens are minted directly by
+`.github/actions/sts-github-app-token` (`POST /v1/ci/github-app-token`) rather than reading an App
+private key from the bundle.
 
 The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/main`, the environment
 `production-vercel-decision` and the three events its callers run on. Both values resolve from the
 production manager's `/shared` folder; D115 forbids a duplicate `/ci` copy.
 
-**Opt-in, per target.** The Vercel stage and promote jobs read their bundle only when the repository
-variable `VERCEL_CI_SECRET_SOURCE` (production; staging uses `VERCEL_CI_SECRET_SOURCE_STAGING`) is
-`sts` and the run is on `refs/heads/main`. Unset or any other value keeps the legacy GitHub secret,
-so production and staging switch on their own variable and either can be rolled back alone. The flag
-selects the source before the action runs; the action itself never falls back, and when the STS arm
-is selected a failed read fails the job even though the legacy secret is still configured.
+**Vercel and Cloud Agent Sentry read STS only.** The decision, stage, promote and Cloud Agent
+Sentry upload jobs read their bundle on every run, on `refs/heads/main`. None keeps a legacy secret
+arm: their policies pin `refs/heads/main`, so a run off main is refused rather than falling back,
+and a refused or failed read fails the job.
 
-The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main`, the environment
-`release-kilo-mcp` and the events `workflow_run`, `schedule` and `workflow_dispatch`. Its key lives
-in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow reads it only in the
-`tag` job, which installs nothing and runs no candidate code; the repository variable
-`CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
-`KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
-
-`CATALOG_MINT_SECRET_SOURCE` selects the catalog merge job's mint authentication;
-`RELEASE_CATALOG_SECRET_SOURCE` does the same for release notes and the manual changelog rewrite.
-Unset or `secret` uses the original GitHub secret; `sts` reads the same shared secret from its
-existing bundle. `service-token` instead uses GitHub OIDC to mint just `web:mcp-catalog-token.mint`
-and never loads the legacy key. The PR check has no mint credential. The release notes jobs use
-`release-catalog-notes` and receive neither the Expo token nor the App key.
-
-Before enabling `service-token`, deploy the exact workload grants at STS and set
-`MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual` on Web. To roll back, restore each workflow variable to its
-prior value (`secret`/unset or `sts`) before reverting Web to `legacy`.
+The GitHub App installation-token callers (`extension-store-release.yml`, `kilo-app-release.yml`,
+`kilo-app-changelog-history.yml`, `kilo-mcp-release.yml`, and `meta-janitor-approve.yml`) no longer
+read `KILOCODE_MAINTAINER_APP_KEY` from `sts-bundle`: each job mints a short-lived installation
+token for its exact repositories and permissions through `.github/actions/sts-github-app-token`
+(`POST /v1/ci/github-app-token`). `open-pr` in the three release workflows and
+`kilo-app-changelog-history.yml` mints `Kilo-Org/cloud` with `contents: read` and
+`pull_requests: write`, and `approve` in `meta-janitor-approve.yml` mints `Kilo-Org/cloud` with
+`pull_requests: write` alone. Each job mints and uses its own token because GitHub drops masked
+values from job outputs. GitHub refuses a `GITHUB_TOKEN` pull-request create and approve, which is
+why the repository's automated PRs and the janitor approval use the App.
+`catalog-merge`, the release notes job and the manual changelog rewrite mint their
+`web:mcp-catalog-token.mint` token directly through STS with GitHub OIDC and read no secret bundle.
+The release notes jobs use `release-catalog-notes` and receive neither the Expo token nor a
+GitHub App token grant. The manual changelog rewrite shares that environment, and its `open-pr`
+job runs in `kilo-app-changelog-pr` under `ci-kilo-app-changelog-pr` instead, so the job that runs
+the rewrite script cannot mint a GitHub App token.
 
 ## What it does
 
@@ -126,9 +123,10 @@ requests it. Outputs of keys the job did not request are empty strings.
 - A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
   that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
   the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
-  The stage and promotion workflows also have explicit caller lists. A caller passes the legacy
-  secret for rollback and grants `id-token: write` as the ceiling of the called reader job;
-  the reader reads no bundle unless its family variable is `sts`.
+  The stage and promotion workflows also have explicit caller lists. A caller grants
+  `id-token: write` as the ceiling of the called reader job. The Vercel and Cloud Agent Sentry
+  readers read their bundle unconditionally; the release workflows select theirs with a repository
+  variable.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.
@@ -174,9 +172,9 @@ the tool by its path, without a package manager and without adding it to `PATH`.
   own commit (`sts-action/`) and reads the bundle before the deployed commit reaches the runner.
   Both credential sources use the same verified CLI artifact; no reader installs packages.
 
-`catalog-merge` exchanges its bundle key for a short-lived catalog token before unpacking a
-verified same-run workspace. `catalog-prepare` installs the CLI and package tree without OIDC.
-The scripts run with the OIDC request variables removed and never receive the bundle key.
+`catalog-merge` mints a short-lived catalog token through STS before unpacking a verified same-run
+workspace. `catalog-prepare` installs the CLI and package tree without OIDC. The scripts run with
+the OIDC request variables removed and never receive a secret bundle.
 
 ## Tests
 

@@ -3,10 +3,6 @@ name: Decide Vercel Apps
 on:
   workflow_call:
     inputs:
-      use_sts:
-        description: 'Read project tokens from STS instead of caller secrets'
-        required: true
-        type: boolean
       target_environment:
         description: 'Environment whose serving deployments decide the two apps'
         required: true
@@ -15,14 +11,6 @@ on:
         description: 'Tested commit to compare against the serving deployments'
         required: true
         type: string
-    secrets:
-      # Legacy source only. Both tokens stay optional: a run without them stages both apps.
-      VERCEL_APP_TOKEN:
-        description: 'Vercel token for the kilocode-app project'
-        required: false
-      VERCEL_AI_GATEWAY_TOKEN:
-        description: 'Vercel token for the kilocode-ai-gateway project'
-        required: false
     outputs:
       app:
         description: "'false' when kilocode-app's build inputs are unchanged"
@@ -44,8 +32,8 @@ permissions:
 # checks out the candidate and installs packages, with no token permission and
 # no STS read.
 #
-# The caller selects the credential source before passing any secrets. When
-# use_sts is true, a failed bundle read stages both apps, never falls back.
+# The bundle is the only source: a failed read stages both apps, never falls
+# back to a caller secret.
 jobs:
   verify:
     # Guard: privileged workflow — only the canonical repo may run it.
@@ -103,12 +91,10 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # Only the selected source is read. The action fails on any refusal; the
-      # step's failure leaves the tokens empty and the read below stages both
-      # apps. It never falls back to the legacy secrets.
+      # The action fails on any refusal; the step's failure leaves the tokens
+      # empty and the read below stages both apps.
       - name: Read the project tokens from STS
         id: bundle
-        if: inputs.use_sts
         continue-on-error: true
         uses: ./.github/actions/sts-bundle
         with:
@@ -140,8 +126,8 @@ jobs:
         env:
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
-          APP_TOKEN: ${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_APP || !inputs.use_sts && secrets.VERCEL_APP_TOKEN || '' }}
-          AI_GATEWAY_TOKEN: ${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || !inputs.use_sts && secrets.VERCEL_AI_GATEWAY_TOKEN || '' }}
+          APP_TOKEN: ${{ steps.bundle.outputs.VERCEL_TOKEN_APP }}
+          AI_GATEWAY_TOKEN: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           APP_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_APP }}
           AI_GATEWAY_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}

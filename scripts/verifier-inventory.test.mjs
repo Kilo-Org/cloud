@@ -77,14 +77,16 @@ const SURFACES = [
     dir: 'services/auto-routing',
     evidence: [
       ['services/auto-routing/src/caller-auth.ts', 'helper-call'],
-      ['services/auto-routing/src/auth.ts', 'helper-call'],
+      // The STS verifier of every guarded route; the shared-secret helper is gone.
+      ['services/auto-routing/src/auth.ts', 'verify-library'],
     ],
   },
   {
     entry: 'services/auto-routing-benchmark',
     dir: 'services/auto-routing-benchmark',
     evidence: [
-      ['services/auto-routing-benchmark/src/auth.ts', 'helper-call'],
+      // The STS verifier of every guarded route; the shared-secret helper is gone.
+      ['services/auto-routing-benchmark/src/auth.ts', 'verify-library'],
       ['services/auto-routing-benchmark/src/case-inference-capability.ts', 'helper-call'],
     ],
   },
@@ -105,13 +107,13 @@ const SURFACES = [
     evidence: [['services/git-token-service/src/index.ts', 'helper-call']],
   },
   {
-    entry: 'services/github-relay',
-    dir: 'services/github-relay',
-    // Verifies the migration proxy's STS service token for the github-relay
-    // audience (its only caller); it holds no GitHub credential of its own.
+    entry: 'services/github-app-relay',
+    dir: 'services/github-app-relay',
+    // Verifies production STS's service token for the github-app-relay audience
+    // (its only caller); it holds no GitHub credential of its own.
     evidence: [
-      ['services/github-relay/src/main.ts', 'verify-library'],
-      ['services/github-relay/src/relay.ts', 'verify-library'],
+      ['services/github-app-relay/src/main.ts', 'verify-library'],
+      ['services/github-app-relay/src/relay.ts', 'verify-library'],
     ],
   },
   {
@@ -297,8 +299,8 @@ const EXCEPTIONS = {
     pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
-    reason: `${sharedWeb}: checks the legacy bearer or verifies the scoped benchmark workload`,
-    signals: { primitive: 1, 'verify-library': 1 },
+    reason: `${sharedWeb}: verifies the scoped benchmark workload; the legacy HMAC is checked through the shared assignment verifier, not a local comparison`,
+    signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {

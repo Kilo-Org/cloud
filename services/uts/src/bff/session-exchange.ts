@@ -159,6 +159,7 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
     )
     .for('update');
   if (!session) return { outcome: 'invalid_grant' };
+  if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
     await tx

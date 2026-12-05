@@ -990,7 +990,10 @@ describe('environment snapshot launch', () => {
 
 describe('environment snapshot session preparation', () => {
   it('delivers queued messages once and attaches the command failure note to the first prompt', async () => {
+    const diagnostics = vi.spyOn(logger, 'withFields');
     const sandboxId = 'sbx__repo_prepare_queued_messages';
+    const commandText = 'npm run serve --token canary_inline_value';
+    const outputTail = 'port in use canary_output_value';
     const provider = createFakeProvider({ startSource: 'repository' });
     const { stub } = await setup(sandboxId, provider);
     const sessionNamespace = (
@@ -1034,10 +1037,10 @@ describe('environment snapshot session preparation', () => {
         {
           kind: 'start',
           index: 1,
-          commandText: 'serve',
-          exitCode: 1,
+          commandText,
+          exitCode: 127,
           elapsedMs: 5,
-          outputTail: 'port in use',
+          outputTail,
         },
       ],
     });
@@ -1046,8 +1049,38 @@ describe('environment snapshot session preparation', () => {
     expect(first).toMatchObject({ type: 'session.prompt', payload: { messageId: 'm1' } });
     expect(second).toMatchObject({ type: 'session.prompt', payload: { messageId: 'm2' } });
     const firstContext = first?.type === 'session.prompt' ? first.payload.context : undefined;
-    expect(firstContext).toContain('Start command 1 (`serve`) exited 1. Last output: port in use');
+    expect(firstContext).toContain(
+      `Start command 1 (\`${commandText}\`) exited 127. Last output: ${outputTail}`
+    );
     expect(second?.type === 'session.prompt' ? second.payload.context : 'missing').toBeUndefined();
+    await waitFor(() =>
+      expect(diagnostics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          diagnosticEvent: 'command_failure_noted',
+          sandboxId,
+          sessionId: SESSION,
+          kind: 'start',
+          index: 1,
+          exitCode: 127,
+          elapsedMs: 5,
+          commandLength: commandText.length,
+          commandProgram: 'npm',
+          failureKind: 'command_not_found',
+        })
+      )
+    );
+    const diagnostic = diagnostics.mock.calls
+      .map(([fields]) => fields)
+      .find(fields => fields?.diagnosticEvent === 'command_failure_noted');
+    expect(diagnostic).toBeDefined();
+    expect(Object.keys(diagnostic ?? {}).some(key => /fingerprint|digest|hash/i.test(key))).toBe(
+      false
+    );
+    const serialized = JSON.stringify(diagnostic ?? {});
+    expect(serialized).not.toContain(commandText);
+    expect(serialized).not.toContain('canary_inline_value');
+    expect(serialized).not.toContain(outputTail);
+    expect(serialized).not.toContain('port in use');
     expect(provider.launchEnvs).toHaveLength(1);
     expect(provider.stopRefs).toEqual([]);
   });

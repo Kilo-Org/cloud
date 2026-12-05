@@ -1,5 +1,6 @@
+import { escapeHtml } from '@kilocode/app-shared/email-theme';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { escapeHtml, RawHtml, renderTemplate } from '@kilocode/web-shared/lib/email';
+import { RawHtml, renderTemplate } from '@kilocode/web-shared/lib/email';
 import type { SendResult } from '@kilocode/web-shared/lib/email';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 

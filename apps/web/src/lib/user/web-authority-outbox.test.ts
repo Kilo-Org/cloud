@@ -156,7 +156,7 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it.each(['mismatched', 'generic', 'connection'] as const)(
-    'does not mark a %s SSO 409 receipt safe to supersede',
+    'marks only a matching no-write SSO 409 receipt safe to supersede (%s)',
     async shape => {
       const operation_id = randomUUID();
       const response =
@@ -190,6 +190,10 @@ describe('Web lifecycle authority outbox', () => {
           },
         });
         expect(result.state).toBe('retry');
+        // Both conflicts write nothing, and only a matching receipt proves that.
+        if (shape === 'connection')
+          expect(result).toMatchObject({ confirmedSsoConnectionConflict: true });
+        else expect(result).not.toHaveProperty('confirmedSsoConnectionConflict');
         expect(result).not.toHaveProperty('confirmedSsoDomainConflict');
         expect(fetch).toHaveBeenCalledTimes(1);
       } finally {
@@ -486,6 +490,91 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
+  it('keeps a released binding until UTS acknowledges, then clears it', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const binding = db
+      .select({ workos: uts_web_authority_versions.workos_organization_id })
+      .from(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, org.id));
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: org.id,
+      source_version: 1,
+      workos_organization_id: 'org_released',
+    });
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, {
+        actor,
+        domain: null,
+        released: true,
+        workosOrganizationId: 'org_released',
+      })
+    );
+    let during: { workos: string | null }[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          expect(row.body).toMatchObject({
+            enforcement: 'off',
+            workos_organization_id: 'org_released',
+          });
+          // The payload is frozen but UTS has not acknowledged it, so a deletion that supersedes
+          // this release still finds the binding it has to name.
+          during = await binding;
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ done: 1 });
+    expect(during).toEqual([{ workos: 'org_released' }]);
+    // Only the acknowledgement forgets the binding.
+    expect(await binding).toEqual([{ workos: null }]);
+  });
+
+  it('records a live binding at the freeze and keeps it after settlement', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const domain = 'live.example.invalid';
+    await withWebAuthorityWriter(async tx => {
+      await tx
+        .update(organizations)
+        .set({ sso_domain: domain })
+        .where(eq(organizations.id, org.id));
+      await enqueueSsoAuthority(tx, org.id, { actor, domain, released: false });
+    });
+    const binding = db
+      .select({ workos: uts_web_authority_versions.workos_organization_id })
+      .from(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, org.id));
+    let during: { workos: string | null }[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso: async () => ({
+          id: 'org_live',
+          connectionIds: ['conn_live'],
+          verifiedDomains: [domain],
+        }),
+        send: async row => {
+          expect(row.body).toMatchObject({
+            enforcement: 'required',
+            workos_organization_id: 'org_live',
+          });
+          // The frozen payload records the binding it enforces.
+          during = await binding;
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ done: 1 });
+    expect(during).toEqual([{ workos: 'org_live' }]);
+    // A live binding stays recorded after its sync settles.
+    expect(await binding).toEqual([{ workos: 'org_live' }]);
+  });
+
   it('never freezes a superseded SSO intent during organization deletion', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
@@ -540,5 +629,47 @@ describe('Web lifecycle authority outbox', () => {
         body: expect.objectContaining({ released: true, organizationDeleted: true }),
       }),
     ]);
+  });
+
+  it('replaces a frozen connection-conflict SSO operation with a newer event', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const domain = 'connection.example.invalid';
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+    );
+    // The receiver confirms the connection conflict wrote nothing, which freezes the materialized
+    // operation with its proof.
+    const send = jest.fn(async () => ({
+      state: 'retry' as const,
+      confirmedSsoConnectionConflict: true as const,
+    }));
+    await expect(
+      drainWebAuthority({
+        lookupSso: async () => ({
+          id: 'org_fixture',
+          connectionIds: ['conn_fixture'],
+          verifiedDomains: [domain],
+        }),
+        send,
+      })
+    ).resolves.toMatchObject({ retry: 1 });
+    const [frozen] = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, org.id));
+    expect(frozen.body).toMatchObject({ prewrite_connection_conflict: true });
+
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+    );
+    const rows = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, org.id));
+    expect(rows).toEqual([expect.objectContaining({ subject: org.id, attempts: 0 })]);
+    expect(rows[0].body).not.toHaveProperty('prewrite_connection_conflict');
   });
 });

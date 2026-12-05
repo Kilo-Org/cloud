@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { checkoutSyntheticReviewRef, isSyntheticReviewRef } from './git-review-ref';
+import type { ProcessOptions } from './utils';
 
 describe('git review refs', () => {
   it('recognizes provider-owned pull and merge-request refs only', () => {
@@ -89,15 +90,18 @@ describe('git review refs', () => {
 
     expect(failure).toMatchObject({
       subtype: 'git_rate_limited',
-      gitFailure: 'matcher=git_rate_limited http=429 operation=checkout route=managed',
+      gitFailure:
+        'matcher=git_rate_limited http=429 operation=checkout route=managed termination=nonzero_exit',
     });
   });
 
   it('checks out FETCH_HEAD after a successful fetch', async () => {
     const calls: string[][] = [];
+    const options: (ProcessOptions | undefined)[] = [];
     await checkoutSyntheticReviewRef({
-      runGit: async args => {
+      runGit: async (args, processOptions) => {
         calls.push(args);
+        options.push(processOptions);
         return { stdout: '', stderr: '', exitCode: 0 };
       },
       workspacePath: '/workspace',
@@ -108,5 +112,15 @@ describe('git review refs', () => {
       ['fetch', '--progress', 'origin', 'refs/merge-requests/99/head'],
       ['checkout', '--progress', '-B', 'refs/merge-requests/99/head', 'FETCH_HEAD'],
     ]);
+    // The fetch prints progress, so a silent fetch is a stall.
+    expect(options[0]).toMatchObject({
+      inactivityTimeoutMs: 120_000,
+      hardTimeoutMs: 300_000,
+    });
+    // The checkout downloads a blobless clone's missing blobs through a
+    // promisor fetch that prints no progress under a pipe, so only its
+    // wall-clock bound applies.
+    expect(options[1]).toMatchObject({ hardTimeoutMs: 300_000 });
+    expect(options[1]).not.toHaveProperty('inactivityTimeoutMs');
   });
 });

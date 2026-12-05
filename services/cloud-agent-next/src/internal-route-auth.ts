@@ -1,4 +1,5 @@
 import {
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -96,6 +97,13 @@ export const INTERNAL_ROUTES = {
     family: 'byoc',
     label: 'byoc_snapshot_build_cleanup',
   },
+  /** `POST /internal/byoc/aws/setup` */
+  byocAwsSetup: {
+    scope: STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
+    workloads: ['web'],
+    family: 'byoc',
+    label: 'byoc_aws_setup',
+  },
   /** `POST /internal/streams/close` */
   streamsClose: {
     scope: STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
@@ -165,6 +173,7 @@ async function stsCheck(
   return null;
 }
 
+/** Production admits only STS on every route; other environments read their own selector. */
 function internalRoutesAcceptance(env: Env) {
   return credentialAcceptance(
     env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT

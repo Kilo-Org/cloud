@@ -118,6 +118,9 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       - name: Detect mobile-relevant changes
         id: detect
+        env:
+          PR_OR_GROUP_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # On a PR, diff against the base sha; on a main push (or a
@@ -127,9 +130,9 @@ jobs:
           # required checks' promise, while a redundant run is harmless.
           # A merge queue entry diffs against the group's base: the PRs in the
           # group passed the suite on their own branches.
-          base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+          base="$PR_OR_GROUP_BASE_SHA"
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
-            base="${{ github.event.before }}"
+            base="$PUSH_BEFORE_SHA"
           fi
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             # i18n-leftover runs the audit when mobile=true.
@@ -579,7 +582,9 @@ jobs:
           path: packages/harness-sdk/dist
 
       - name: Test
-        run: pnpm --filter kilo-app run test --shard=${{ matrix.shard }}/4
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm --filter kilo-app run test --shard="$SHARD/4"
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
   # this job. It needs both producers for the same reason: a producer that

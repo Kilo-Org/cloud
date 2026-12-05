@@ -5266,7 +5266,6 @@
     "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata. Kada Enkrypt nije dostupan, zahtevi se šalju bez skeniranja umesto da budu odbijeni.",
     "outputTitle": "Zaštitne mere za izlaz",
     "outputDescription": "Skenira odgovore pomoću Enkrypt AI pre nego što ih članovi prime. Isključene su osim ako ih uključite.",
-    "outputUnavailable": "Kilo nije omogućio skeniranje izlaza za ovu organizaciju, pa se odgovori ne proveravaju i ovde nema šta da se podesi. Kontaktirajte {{supportEmail}} da to zatražite.",
     "detectorsHint": "Režim Blokiraj odbija označeni zahtev. Režim Samo evidentiraj beleži ga bez odlaganja zahteva.",
     "detectorsHintOutput": "Režim Blokiraj proglašava označeni odgovor neuspešnim. Režim Samo evidentiraj beleži ga bez odlaganja odgovora.",
     "choiceLog": "Samo evidentiraj",

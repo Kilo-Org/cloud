@@ -12,4 +12,12 @@ describe('cloud-agent-next wrangler.jsonc', () => {
 
     expect(production.vars?.UTS_WORKTREE_CHAT_ACCEPT).not.toBe('true');
   });
+
+  it('sends Session Ingest calls over the binding in production only', () => {
+    const production = unstable_readConfig({ config });
+    const development = unstable_readConfig({ config, env: 'dev' });
+
+    expect(production.vars?.SESSION_INGEST_CALLER_AUTH).toBe('binding');
+    expect(development.vars?.SESSION_INGEST_CALLER_AUTH).toBeUndefined();
+  });
 });

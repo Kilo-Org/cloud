@@ -62,8 +62,8 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-chat.yaml grants the five secrets below. The Secrets Store bindings remain available
-    // for rollback.
+    // kilo-chat.yaml grants the four secrets below. The Secrets Store bindings remain available
+    // for rollback; INTERNAL_API_SECRET is bound there for the local profile only.
     {
       "binding": "STS",
       "service": "sts",

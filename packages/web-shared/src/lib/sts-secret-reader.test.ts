@@ -54,7 +54,7 @@ afterEach(() => {
 // One test owns the module-load counter: jest evaluates a mocked module once per registry, so the
 // order of reads inside it is the discriminator.
 it('loads the STS transport only on the first read, and once', async () => {
-  installFor(PRODUCTION_TARGET);
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   expect(mockTransportLoads).toBe(0);
 
   await expect(Promise.all([readInternalApiSecret(), readInternalApiSecret()])).resolves.toEqual([
@@ -67,7 +67,7 @@ it('loads the STS transport only on the first read, and once', async () => {
 });
 
 it('fails an STS read without the environment value when the transport read rejects', async () => {
-  installFor(PRODUCTION_TARGET);
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   const error = new Error('STS denied the bundle request for this workload');
   mockReadSts.mockRejectedValue(error);
   await expect(readInternalApiSecret()).rejects.toBe(error);
@@ -105,6 +105,16 @@ it('enrolls additional names only on the production target, leaving all other re
   installFor(PRODUCTION_TARGET);
   await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
   expect(mockReadSts).toHaveBeenCalledTimes(1);
+});
+
+it('enrolls the internal API secret only when the app names it', async () => {
+  installFor(PRODUCTION_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+  expect(mockReadSts).not.toHaveBeenCalled();
+
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
+  await expect(readInternalApiSecret()).resolves.toBe(DELIVERED);
+  expect(mockReadSts).toHaveBeenCalledWith('INTERNAL_API_SECRET');
 });
 
 describe('lazyStsSecretReader', () => {
@@ -173,7 +183,7 @@ describe('the STS read failure signal', () => {
     resetReportWindowsForTest();
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    installFor(PRODUCTION_TARGET);
+    installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   });
 
   afterEach(() => {

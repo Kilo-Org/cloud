@@ -6,6 +6,13 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 
+const mockLogExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
+
 const mockVerifyGitHubWebhookSignature = jest.fn(
   (_payload: string, _signature: string, _appType: string): 'valid' | 'invalid' | 'unconfigured' =>
     'valid'
@@ -891,6 +898,55 @@ describe('handleGitHubWebhook', () => {
         handlers_triggered: ['review_memory_feedback'],
       })
     );
+  });
+
+  it('logs a review memory GitHub IP allow-list denial without reporting it as an error', async () => {
+    const denial = Object.assign(
+      new Error(
+        'Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'
+      ),
+      { status: 403 }
+    );
+    mockHandleGitHubReviewCommentReply.mockRejectedValueOnce(denial);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    await waitForAfterTask();
+    expect(captureException).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        '{"event":"github.review_memory_feedback_ip_allow_list_denied","reason":"github_ip_allow_list"}',
+      ],
+    ]);
+    expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
+      STORED_WEBHOOK_EVENT,
+      expect.objectContaining({ handlers_triggered: [] })
+    );
+  });
+
+  it('still reports other review memory failures as errors', async () => {
+    const failure = Object.assign(new Error('Resource not accessible by integration'), {
+      status: 403,
+    });
+    mockHandleGitHubReviewCommentReply.mockRejectedValueOnce(failure);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    await waitForAfterTask();
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { source: 'github_webhook_review_memory_feedback' },
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['Error handling review memory feedback:', failure],
+    ]);
   });
 
   it('acknowledges issue_comment events without invoking legacy handlers', async () => {

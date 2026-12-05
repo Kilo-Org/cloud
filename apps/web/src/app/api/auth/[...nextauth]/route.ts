@@ -24,6 +24,7 @@ import {
   cookieValues,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -157,7 +158,8 @@ const issuesNextAuthSession = (response: Response) =>
  */
 async function nextAuthHandler(
   request: NextRequest,
-  context: { params: Promise<{ nextauth: string[] }> }
+  context: { params: Promise<{ nextauth: string[] }> },
+  resumeApple = false
 ) {
   const cookie = request.headers.get('cookie');
   const scoped =
@@ -201,7 +203,7 @@ async function nextAuthHandler(
             : nextAuthHttpHandler(authRequest, context, options =>
                 legacyOAuthAttemptOptions(options, attempt, secure)
               ),
-        'reauth'
+        resumeApple ? 'link' : 'reauth'
       );
     },
     issuesNextAuthSession
@@ -209,11 +211,19 @@ async function nextAuthHandler(
 }
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  const environment = utsBrowserSessionEnvironment();
-  if (environment === null) return nextAuthHandler(request, context);
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
+  if (
+    nextauth.length === 2 &&
+    action === 'callback' &&
+    provider === 'apple' &&
+    request.method === 'POST' &&
+    hasScopedOAuthAttempt(cookie)
+  ) {
+    return nextAuthHandler(request, context, true);
+  }
+  if (!(await servesUtsBrowserSignIn(cookie))) return nextAuthHandler(request, context);
   const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.
@@ -305,7 +315,9 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         },
         signup ? 'signup' : link ? 'link' : 'reauth'
       );
-      return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+      const environment = utsBrowserSessionEnvironment();
+      return environment === null ||
+        cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response
         : replacingStaleUtsSession(request, response);
     },

@@ -7,15 +7,28 @@ import { anonymousWriter } from './network';
  * (the email start also sends mail) before anyone is signed in, and so does a third-party client
  * metadata fetch of GET /authorize (an outbound fetch, then a client row). Each isolate allows one
  * anonymous writer (`anonymousWriter`: an IPv4 address or an IPv6 /48) a number of such writes per
- * minute, counted before the statement or fetch runs: 10 shared by every sign-in write but the SSO
- * start; 60 SSO starts in their own window, because the staff of an org that requires SSO often
- * share one egress address; and 10 metadata fetches in their own window, so client lookups never
- * use up a sign-in. The count is plain data in the isolate, like the PAT miss limit: a caller
- * spread over many isolates gets more, which the rows' short lives, the store's per-writer cap on
- * pending device codes and the pruning of unconsented clients
+ * minute, counted before the statement or fetch runs: 10 shared by the device authorization and
+ * the provider and email starts; 60 SSO starts in their own window, because the staff of an org
+ * that requires SSO often share one egress address; 60 SSO-domain lookups in a window of their
+ * own, so the email start's read before an SSO start never uses up the start itself (one optional
+ * flow is one lookup and one start, never two starts); 60 passkey sign-in challenges for the
+ * passkey button in their own window, because nothing else may use them up; 30 of the page's
+ * passkey autofill challenges in a smaller window of their own, because the autofill asks for one
+ * on every sign-in page view and ordinary page loads from a shared egress must leave the button's
+ * 60 free; and 10 metadata fetches in their own window, so client lookups never use up a sign-in.
+ * The count is plain data in the isolate, like the PAT miss limit:
+ * a caller spread over many isolates gets more, which the rows' short lives, the store's
+ * per-writer cap on pending device codes and the pruning of unconsented clients
  * (`uts.maintain_third_party_client_rows`) bound.
  */
-const ALLOWANCES = { shared: 10, sso: 60, client_metadata: 10 } as const;
+const ALLOWANCES = {
+  shared: 10,
+  sso: 60,
+  sso_lookup: 60,
+  passkey: 60,
+  passkey_autofill: 30,
+  client_metadata: 10,
+} as const;
 const WINDOW_MS = 60_000;
 /** The map holds at most this many windows; past it, the oldest window is dropped first. */
 const MAX_WRITERS = 10_000;
@@ -25,11 +38,24 @@ const windows = new Map<string, Window>();
 
 export type AnonymousWrite =
   | 'passkey_sign_in_challenge'
+  | 'passkey_autofill_challenge'
   | 'device_authorization'
   | 'provider_sign_in_start'
   | 'sso_sign_in_start'
+  | 'sso_domain_lookup'
   | 'email_sign_in_start'
   | 'client_metadata_fetch';
+
+const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
+  passkey_sign_in_challenge: 'passkey',
+  passkey_autofill_challenge: 'passkey_autofill',
+  device_authorization: 'shared',
+  provider_sign_in_start: 'shared',
+  sso_sign_in_start: 'sso',
+  sso_domain_lookup: 'sso_lookup',
+  email_sign_in_start: 'shared',
+  client_metadata_fetch: 'client_metadata',
+};
 
 /**
  * Null when the writer of `address` may write now (and counts the write); otherwise the seconds
@@ -41,12 +67,7 @@ export function anonymousWriteRetryAfter(
   action: AnonymousWrite,
   now = Date.now()
 ): number | null {
-  const allowance =
-    action === 'sso_sign_in_start'
-      ? 'sso'
-      : action === 'client_metadata_fetch'
-        ? 'client_metadata'
-        : 'shared';
+  const allowance = WINDOW_OF[action];
   const key = `${allowance}:${anonymousWriter(address) ?? 'unknown'}`;
   const current = windows.get(key);
   if (current === undefined || now - current.startedAt >= WINDOW_MS) {

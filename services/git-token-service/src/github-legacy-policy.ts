@@ -10,8 +10,16 @@ type GitHubCapabilityUpstream =
       failure: RedeemGitHubSessionCapabilityFailureReason;
       credential?: never;
       repositoryId?: never;
+      isGraphql?: never;
+      requiresScopedExchange?: never;
     }
-  | { failure: null; credential: GitHubCapabilityCredential; repositoryId?: number };
+  | {
+      failure: null;
+      credential: GitHubCapabilityCredential;
+      repositoryId?: number;
+      isGraphql?: true;
+      requiresScopedExchange?: true;
+    };
 
 // Methods that may reach the recorded repository's REST surface. Everything here is
 // repository-confined before the credential is minted, so the list covers the write
@@ -168,12 +176,10 @@ export function validateLegacyGitHubRequest(
         : { failure: 'invalid_upstream_request' };
     }
     if (path === '/graphql') {
-      // Intentionally preserve the selected user's credential: webhook approvals must
-      // run as that user, not the installation bot. GraphQL has no repository URL scope,
-      // so user-source requests retain the user's GitHub permissions by design.
-      // Repository-only and installation-source capabilities keep their scoped token.
+      // GraphQL has no repository URL path; redemption inspects the body for repository
+      // binding and exchanges user tokens for a session-repository-scoped token.
       return method === 'POST'
-        ? { failure: null, credential: 'pinned' }
+        ? { failure: null, credential: 'pinned', isGraphql: true, requiresScopedExchange: true }
         : { failure: 'invalid_upstream_request' };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
@@ -191,7 +197,7 @@ export function validateLegacyGitHubRequest(
       const repositoryId = parseGitHubRepositoryId(url);
       return repositoryId === null
         ? { failure: 'invalid_upstream_request' }
-        : { failure: null, credential: 'user', repositoryId };
+        : { failure: null, credential: 'user', repositoryId, requiresScopedExchange: true };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
     return GITHUB_UPLOAD_METHODS.includes(method)
@@ -201,7 +207,7 @@ export function validateLegacyGitHubRequest(
   if (url.hostname === 'npm.pkg.github.com') {
     if (!GITHUB_REGISTRY_METHODS.includes(method)) return { failure: 'invalid_upstream_request' };
     return isOwnerPackageScopePath(path, repository.owner)
-      ? { failure: null, credential: 'pinned' }
+      ? { failure: null, credential: 'pinned', requiresScopedExchange: true }
       : { failure: 'repository_mismatch' };
   }
   if (url.hostname === 'github.com') {

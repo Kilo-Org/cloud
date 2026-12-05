@@ -28,11 +28,15 @@ import {
   storeBrowserContinuation,
   staleBrowserAuthorityCookies,
   type BrowserAuthority,
+  type BrowserAuthorityRead,
   type OpenAiConnectSessionProof,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,
@@ -328,6 +332,21 @@ type RecoverySettlement = {
   };
 };
 
+/**
+ * A scoped reauth starts only from a generation that holds no session: an ended one, or a
+ * NextAuth one the server already answers as signed out (a rotated pepper, an expired or lost
+ * credential), which the caller ends before the provider start. A generation whose session still
+ * answers is never replaced, so a reauth cannot switch the browser's account silently.
+ */
+async function reauthAdmits(selected: BrowserAuthorityRead): Promise<boolean> {
+  if (selected.kind === 'ended') return true;
+  return (
+    (selected.kind === 'current' || selected.kind === 'recoverable') &&
+    selected.authority.family === 'nextauth' &&
+    (await getBrowserSessionState()).status === 'signed_out'
+  );
+}
+
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],
@@ -424,7 +443,7 @@ async function runLegacyBrowserAttempt(
       if (!isOrigin || (openai && request.method !== 'POST')) return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-      if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
+      if (mode === 'reauth' && !(await reauthAdmits(selected))) return unavailable();
       if (mode === 'signup' && selected.kind !== 'initial' && selected.kind !== 'ended')
         return unavailable();
       if (
@@ -434,11 +453,11 @@ async function runLegacyBrowserAttempt(
       )
         return unavailable();
       const recovered =
-        selected.kind === 'recoverable'
+        selected.kind === 'recoverable' || (mode === 'reauth' && selected.kind === 'current')
           ? await recoverBrowserAuthority(selected, cookieHeader, secure)
-          : undefined;
-      if (recovered !== undefined) settlement.recovered = { setCookies: recovered.setCookies };
-      const authority = selected.kind === 'recoverable' ? recovered?.authority : selected.authority;
+          : null;
+      if (recovered) settlement.recovered = { setCookies: recovered.setCookies };
+      const authority = recovered === null ? selected.authority : recovered?.authority;
       if (authority === undefined || browserReservationIsLive(authority)) return unavailable();
       const body =
         request.method === 'POST'
@@ -590,7 +609,11 @@ async function runLegacyBrowserAttempt(
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
       if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
-      if (facts.data.mode !== mode && !(mode === 'link' && facts.data.mode === 'signup'))
+      const savedAppleReauth = oauth.data === 'apple' && facts.data.mode === 'reauth';
+      if (
+        facts.data.mode !== mode &&
+        !(mode === 'link' && (facts.data.mode === 'signup' || savedAppleReauth))
+      )
         return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
       if (
@@ -603,7 +626,10 @@ async function runLegacyBrowserAttempt(
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {
         const name = oauthCookieName(oauthAttempt, secure, kind);
         const values = cookieValues(cookieHeader, name);
-        const required = kind === 'state' || (openai && (kind === 'pkce' || kind === 'nonce'));
+        const required =
+          kind === 'state' ||
+          ((openai || oauth.data === 'apple') && kind === 'pkce') ||
+          (openai && kind === 'nonce');
         if (values.length > 1 || (required && values.length !== 1)) return unavailable();
       }
       savedStart = { binding_hash: row.binding_hash, generation: row.generation, correlation };
@@ -621,21 +647,23 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'signup') {
-        if (provider !== 'email') return unavailable();
+      if (mode === 'signup' && provider !== 'email') return unavailable();
+      if (mode === 'signup' || mode === 'reauth') {
         const form = await request
           .clone()
           .formData()
           .catch(() => null);
-        returnPath = legacyBrowserReturnPath(
-          form === null ? undefined : onlyString(form.getAll('callbackUrl')),
-          setup.appOrigin
-        );
-        if (!isBrowserSignupReturn(returnPath)) return unavailable();
+        const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
+        if (callbackUrl !== undefined || mode === 'signup') {
+          returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
+        }
+        if (mode === 'signup' && (returnPath === undefined || !isBrowserSignupReturn(returnPath))) {
+          return unavailable();
+        }
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-      if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
+      if (mode === 'reauth' && !(await reauthAdmits(selected))) return unavailable();
       if (mode === 'signup' && selected.kind !== 'initial' && selected.kind !== 'ended')
         return unavailable();
       if (
@@ -644,7 +672,7 @@ async function runLegacyBrowserAttempt(
         selected.kind === 'missing_credential'
       )
         return unavailable();
-      if (selected.kind === 'recoverable') {
+      if (selected.kind === 'recoverable' || (mode === 'reauth' && selected.kind === 'current')) {
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure);
         if (recovered === undefined) return unavailable();
         original = recovered.authority;

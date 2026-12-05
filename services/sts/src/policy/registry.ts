@@ -19,7 +19,6 @@ export const POLICY_FILES = [
   'ci-deploy-cloud-mcp-catalog.yaml',
   'ci-deploy-community-dashboard.yaml',
   'ci-deploy-kilocode-landing.yaml',
-  'ci-deploy-pages-dev.yaml',
   'ci-cloud-catalog-merge.yaml',
   'ci-kilo-desktop-build.yaml',
   'ci-kilo-desktop-release-preview.yaml',
@@ -30,7 +29,6 @@ export const POLICY_FILES = [
   'ci-kilocode-release-jetbrains.yaml',
   'ci-kilocode-app-key.yaml',
   'ci-kilocode-app-key-v2.yaml',
-  'ci-kilocode-landing-review.yaml',
   'ci-kilocode-scan-notify.yaml',
   'ci-kilocode-community.yaml',
   'ci-kilocode-docs-sync.yaml',
@@ -73,7 +71,6 @@ export const POLICY_FILES = [
   'session-ingest.yaml',
   'session-sync.yaml',
   'user-data-export.yaml',
-  'migration-proxy.yaml',
   'ci-vercel-stage-production-app.yaml',
   'ci-vercel-stage-production-ai-gateway.yaml',
   'ci-vercel-stage-production-ai-gateway-secure-proxy.yaml',
@@ -91,7 +88,11 @@ export const POLICY_FILES = [
   'ci-kilo-app-release-preflight.yaml',
   'ci-kilo-app-release-notes.yaml',
   'ci-kilo-app-changelog-history.yaml',
+  'ci-kilo-app-changelog-pr.yaml',
+  'ci-meta-janitor-approve.yaml',
   'ci-uts-migrate.yaml',
+  'ci-db-migrate-app.yaml',
+  'ci-db-migrate-app-staging.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

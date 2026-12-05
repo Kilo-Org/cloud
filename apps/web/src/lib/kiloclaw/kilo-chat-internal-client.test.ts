@@ -93,7 +93,7 @@ describe('postMessageAsUser (cloud → kilo-chat internal HTTP)', () => {
   });
 
   it('returns forbidden when the middleware rejects (envelope-less 403)', async () => {
-    // `internalApiMiddleware` short-circuits before the route handler when
+    // The route's legacy shared-secret check short-circuits before the route handler when
     // the api-key header is missing/wrong, returning `{ error: 'Forbidden' }`
     // rather than the discriminated-union shape. Client maps that to a
     // typed `forbidden` result so callers don't need to know.

@@ -79,6 +79,7 @@ const mockCreateCloudAgentNextClient = jest.fn((_token: string) => ({
   deleteHostedWorkspaceSession: mockHostedRuntimeDelete,
   deleteWorktree: mockWorktreeDelete,
   getSession: mockGetRuntimeSession,
+  getSessionIfPresent: mockGetRuntimeSession,
 }));
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => {

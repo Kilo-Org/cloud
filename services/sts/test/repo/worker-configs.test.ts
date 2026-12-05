@@ -158,6 +158,15 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
+  it('routes production STS GitHub App calls through the GitHub relay and keeps staging/local direct', () => {
+    const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
+    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
+      'https://github-app-relay.kiloapps.io/sts-github-app'
+    );
+    expect(sts?.config.env?.staging?.vars?.GITHUB_APP_RELAY_URL).toBe('');
+    expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
+  });
+
   it('deploys the ai-attribution admin receiver on the production dual credential', () => {
     const worker = repoConfigs().find(candidate => candidate.config.name === 'kilo-ai-attribution');
     expect(worker?.path).toBe('services/ai-attribution/wrangler.jsonc');
@@ -570,9 +579,11 @@ describe('worker config rules', () => {
       MANAGER_PROJECT_SLUG: '',
       MANAGER_ENVIRONMENT_SLUG: 'staging',
       MANAGER_IDENTITY_ID: 'identity',
+      MINTING_MANAGER_IDENTITY_ID: '',
+      MINTING_MANAGER_IDENTITY_MODE: 'off',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
+      GITHUB_APP_RELAY_URL: '',
       CF_DEPLOY_ACCOUNT_ID: '',
       LEASE_REPLICA_SWEEP_BINDINGS: '',
     };
@@ -594,15 +605,15 @@ describe('worker config rules', () => {
         sts({
           ...vars,
           MANAGER_PROJECT_SLUG: 'kilo-project',
-          MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
+          GITHUB_APP_RELAY_URL: 'https://github-app-relay.kiloapps.io/sts-github-app',
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
     ).toEqual([]);
     for (const bad of [
       { MANAGER_PROJECT_SLUG: 'Kilo Project' },
-      { MIGRATION_PROXY_AUDIENCE: 'http://migration-proxy-staging.kiloapps.io' },
-      { MIGRATION_PROXY_AUDIENCE: 'migration-proxy-staging' },
+      { GITHUB_APP_RELAY_URL: 'http://github-app-relay.kiloapps.io/sts-github-app' },
+      { GITHUB_APP_RELAY_URL: 'github-app-relay' },
       { CF_DEPLOY_ACCOUNT_ID: 'cfat_not-an-account-id' },
       { LEASE_REPLICA_SWEEP_BINDINGS: 'REPLICA' },
       { LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_A,LEASE_SWEEP_A' },
@@ -629,9 +640,11 @@ describe('worker config rules', () => {
       MANAGER_PROJECT_SLUG: '',
       MANAGER_ENVIRONMENT_SLUG: 'staging',
       MANAGER_IDENTITY_ID: 'identity',
+      MINTING_MANAGER_IDENTITY_ID: '',
+      MINTING_MANAGER_IDENTITY_MODE: 'off',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
+      GITHUB_APP_RELAY_URL: '',
       CF_DEPLOY_ACCOUNT_ID: '',
       LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_EU_WEST, LEASE_SWEEP_EU_NORTH',
     };

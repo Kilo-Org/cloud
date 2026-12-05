@@ -1,5 +1,4 @@
 import 'server-only';
-import { setTimeout as sleep } from 'node:timers/promises';
 import type {
   AccountImportDelivery,
   AccountImportRequest,
@@ -8,19 +7,35 @@ import type {
 import { webAccountCopyEnabled, type UtsImportScope } from './account-import-config';
 import {
   acquireUtsImportDrain,
-  claimUtsImport,
+  claimUtsImportBatch,
   oldestUtsImportSeconds,
+  pauseUtsImportDrain,
   releaseUtsImportDrain,
   settleUtsImport,
-  UTS_IMPORT_SPACING_MS,
+  type UtsImportClaim,
   type UtsImportConflict,
   type UtsImportSettlement,
+  type UtsImportStatus,
 } from './account-import-outbox';
-import { createUtsImportContinuityReader } from './account-import-provider-registration';
+import {
+  createUtsImportContinuityReader,
+  type UtsImportContinuityReader,
+} from './account-import-provider-registration';
 import type { SourceRefusal } from './account-import-source';
-import { loadUtsAccountSnapshot, loadWebAccountMirror } from './account-snapshot';
+import {
+  loadUtsAccountSnapshot,
+  loadWebAccountMirror,
+  type AccountSnapshotRefusal,
+  type AccountSnapshotResult,
+  type WebMirrorSnapshotResult,
+} from './account-snapshot';
 
-const MAX_BATCH = 300;
+/** Rows one tick may claim. The 45 s deadline normally ends a tick first. */
+const MAX_BATCH = 2_500;
+/** Deliveries in flight together. UTS runs on Workers and serves small concurrent bursts. */
+export const UTS_IMPORT_BATCH_CONCURRENCY = 8;
+/** Snapshot reads in flight together, so a wave keeps the Web primary pool shallow. */
+const SNAPSHOT_CONCURRENCY = 2;
 const MIN_RETRY_MS = 30_000;
 
 type Refusal = SourceRefusal | UtsImportConflict | 'deleted';
@@ -36,6 +51,38 @@ type Decision = {
   throttle?: true;
   invariantFailure?: true;
   pauseMs?: number;
+  /** The tick's budget cancelled this row; no further wave may start. */
+  budgetExhausted?: true;
+};
+
+/** A claim with its snapshot decision, or the snapshot that still needs a delivery. */
+type PlannedImport =
+  | { claim: UtsImportClaim; backoff: number; decision: Decision; snapshot?: undefined }
+  | {
+      claim: UtsImportClaim;
+      backoff: number;
+      decision: null;
+      snapshot: AccountImportRequest | WebMirrorImportRequest;
+    };
+
+type Source = AccountSnapshotResult | WebMirrorSnapshotResult;
+type SourceRead =
+  | { kind: 'source'; source: Source }
+  | { kind: 'aborted' }
+  | { kind: 'failed'; error: unknown };
+
+/** The first error of a wave, tagged so a rejection reason of `undefined` is not lost. */
+type WaveFailure = { error: unknown };
+
+/** Release a claim this tick cannot use, with no backoff and no receiver-failure count. */
+const WORK_BUDGET: Decision = {
+  settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
+};
+
+/** A row the tick's own budget cancelled; it also ends the tick after the wave settles. */
+const BUDGET_EXHAUSTED: Decision = {
+  settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
+  budgetExhausted: true,
 };
 
 function decideDelivery(
@@ -79,6 +126,9 @@ function decideDelivery(
         refusal: 'invalid_snapshot_contract',
         invariantFailure: true,
       };
+    case 'budget_exhausted':
+      // The deadline cancelled this call; it says nothing about the receiver.
+      return BUDGET_EXHAUSTED;
     case 'unavailable': {
       const retryMs = Math.max(backoff, retryAfterMs);
       const throttled = status === 429;
@@ -96,6 +146,131 @@ function decideDelivery(
       };
     }
   }
+}
+
+/** Decide a row without a delivery, or return null when the snapshot still needs one. */
+function decideSnapshot(source: AccountSnapshotRefusal, backoff: number): Decision {
+  if (source.outcome === 'temporarily_unavailable') {
+    const { reason, retryAfterMs } = source;
+    const retryMs = Math.max(backoff, retryAfterMs);
+    return {
+      settlement: { status: 'pending', reason, retryMs },
+      refusal: reason,
+      senderFailure: true,
+      pauseMs: retryMs,
+    };
+  }
+  if (source.outcome === 'no_available_account') {
+    const { reason } = source;
+    return reason === 'account_missing' || reason === 'account_deleted'
+      ? { settlement: { status: 'deleted', reason }, refusal: reason }
+      : { settlement: { status: 'pending', reason, retryMs: backoff }, refusal: reason };
+  }
+  const { reason } = source;
+  return reason === 'sso_policy_misconfigured' ||
+    reason === 'mailbox_proof_pending' ||
+    reason === 'mailbox_proof_correction_pending'
+    ? { settlement: { status: 'pending', reason, retryMs: backoff }, refusal: reason }
+    : { settlement: { status: 'refused', reason }, refusal: reason };
+}
+
+function decideDeliveredSnapshot(
+  snapshot: AccountImportRequest | WebMirrorImportRequest,
+  delivery: AccountImportDelivery,
+  backoff: number,
+  mirror: boolean
+): Decision {
+  const { result } = delivery;
+  if (
+    mirror &&
+    (result.outcome === 'imported' || result.outcome === 'already_imported') &&
+    result.source_version !== snapshot.source_version
+  ) {
+    return {
+      settlement: { status: 'pending', reason: 'unexpected_reply', retryMs: backoff },
+      invariantFailure: true,
+      pauseMs: backoff,
+    };
+  }
+  const decision = decideDelivery(delivery, backoff);
+  if (
+    decision.settlement.status === 'completed' &&
+    'mode' in snapshot &&
+    snapshot.status === 'deleted'
+  ) {
+    return { settlement: { status: 'deleted', reason: 'account_deleted' } };
+  }
+  return decision;
+}
+
+/**
+ * Deliver inside the tick's deadline. A sender that ignores its signal, such as a stalled token
+ * mint, must not hold the wave; its later outcome is discarded and the row releases as work budget.
+ */
+const CANCELLED_DELIVERY: AccountImportDelivery = {
+  result: { outcome: 'budget_exhausted' },
+  status: null,
+  retryAfterMs: 0,
+};
+
+function deliverWithinDeadline(
+  send: SendUtsImport,
+  snapshot: AccountImportRequest | WebMirrorImportRequest,
+  deadline: AbortSignal
+): Promise<AccountImportDelivery> {
+  if (deadline.aborted) return Promise.resolve(CANCELLED_DELIVERY);
+  const { promise: cancelled, resolve } = Promise.withResolvers<AccountImportDelivery>();
+  // One macrotask of grace lets a delivery that is already settling win; a stalled sender then
+  // releases on the next tick instead of holding the wave.
+  const cancel = () => void setTimeout(() => resolve(CANCELLED_DELIVERY), 0);
+  // The listener is installed before the call, so a sender that aborts the controller while
+  // starting (or synchronously) still settles this row at once instead of stalling the wave.
+  deadline.addEventListener('abort', cancel, { once: true });
+  let delivery: Promise<AccountImportDelivery>;
+  try {
+    delivery = send(snapshot, deadline);
+  } catch (error) {
+    deadline.removeEventListener('abort', cancel);
+    return Promise.reject(error);
+  }
+  delivery.catch(() => {});
+  if (deadline.aborted) cancel();
+  return Promise.race([delivery, cancelled]).finally(() =>
+    deadline.removeEventListener('abort', cancel)
+  );
+}
+
+/** Read snapshots a few at a time so one wave never needs more than two primary connections. */
+async function loadSources(
+  claims: UtsImportClaim[],
+  mirror: boolean,
+  readContinuity: UtsImportContinuityReader,
+  deadline: AbortSignal
+): Promise<SourceRead[]> {
+  const reads: SourceRead[] = [];
+  for (let index = 0; index < claims.length; index += SNAPSHOT_CONCURRENCY) {
+    if (deadline.aborted) {
+      // Do not start reads the tick cannot use; release their rows as work budget.
+      while (reads.length < claims.length) reads.push({ kind: 'aborted' });
+      break;
+    }
+    const results = await Promise.allSettled(
+      claims
+        .slice(index, index + SNAPSHOT_CONCURRENCY)
+        .map(claim =>
+          mirror
+            ? loadWebAccountMirror(claim.userId, readContinuity)
+            : loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity)
+        )
+    );
+    for (const result of results)
+      reads.push(
+        result.status === 'fulfilled'
+          ? { kind: 'source', source: result.value }
+          : { kind: 'failed', error: result.reason }
+      );
+  }
+  return reads;
 }
 
 export async function drainUtsAccounts(
@@ -120,95 +295,113 @@ export async function drainUtsAccounts(
   if (leaseId !== null) {
     try {
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
-        const claim = await claimUtsImport(leaseId, scope);
-        if (claim === null) break;
-        counts.claimed_count++;
-        const backoff = MIN_RETRY_MS * 2 ** Math.min(claim.attempts - 1, 5);
-        const source = mirror
-          ? await loadWebAccountMirror(claim.userId, readContinuity)
-          : await loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity);
-        let decision: Decision;
-        if (source.outcome === 'temporarily_unavailable') {
-          const retryMs = Math.max(backoff, source.retryAfterMs);
-          decision = {
-            settlement: { status: 'pending', reason: source.reason, retryMs },
-            refusal: source.reason,
-            senderFailure: true,
-            pauseMs: retryMs,
-          };
-        } else if (source.outcome === 'no_available_account') {
-          decision =
-            source.reason === 'account_missing' || source.reason === 'account_deleted'
-              ? { settlement: { status: 'deleted', reason: source.reason }, refusal: source.reason }
-              : {
-                  settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
-                  refusal: source.reason,
-                };
-        } else if (source.outcome !== 'snapshot') {
-          decision =
-            source.reason === 'sso_policy_misconfigured' ||
-            source.reason === 'mailbox_proof_pending' ||
-            source.reason === 'mailbox_proof_correction_pending'
-              ? {
-                  settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
-                  refusal: source.reason,
-                }
-              : {
-                  settlement: { status: 'refused', reason: source.reason },
-                  refusal: source.reason,
-                };
-        } else if (deadline.aborted) {
-          decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
-        } else if (
-          claim.sourceVersion !== null &&
-          source.snapshot.source_version < claim.sourceVersion
-        ) {
-          decision = { settlement: { status: 'pending', reason: 'stale', retryMs: backoff } };
-        } else {
-          const delivery = await send(source.snapshot, deadline);
-          const { result } = delivery;
-          if (
-            mirror &&
-            (result.outcome === 'imported' || result.outcome === 'already_imported') &&
-            result.source_version !== source.snapshot.source_version
-          ) {
-            decision = {
-              settlement: { status: 'pending', reason: 'unexpected_reply', retryMs: backoff },
-              invariantFailure: true,
-              pauseMs: backoff,
+        const claims = await claimUtsImportBatch(
+          leaseId,
+          scope,
+          Math.min(UTS_IMPORT_BATCH_CONCURRENCY, MAX_BATCH - counts.claimed_count)
+        );
+        if (claims.length === 0) break;
+        counts.claimed_count += claims.length;
+
+        const reads = await loadSources(claims, mirror, readContinuity, deadline);
+        const failed: { first?: WaveFailure } = {};
+        const recordFailure = (error: unknown) => {
+          failed.first ??= { error };
+        };
+        for (const read of reads) if (read.kind === 'failed') recordFailure(read.error);
+        // One receiver pause from a snapshot read means the receiver is unavailable. No delivery
+        // starts for the rest of the wave; those rows release without a receiver-failure count.
+        const receiverPaused = reads.some(
+          read => read.kind === 'source' && read.source.outcome === 'temporarily_unavailable'
+        );
+        const planned = claims.map((claim, index): PlannedImport => {
+          const backoff = MIN_RETRY_MS * 2 ** Math.min(claim.attempts - 1, 5);
+          const read = reads[index];
+          if (read.kind !== 'source') return { claim, backoff, decision: WORK_BUDGET };
+          const source = read.source;
+          if (source.outcome === 'budget_exhausted')
+            return { claim, backoff, decision: BUDGET_EXHAUSTED };
+          if (source.outcome !== 'snapshot')
+            return { claim, backoff, decision: decideSnapshot(source, backoff) };
+          if (deadline.aborted) return { claim, backoff, decision: WORK_BUDGET };
+          if (claim.sourceVersion !== null && source.snapshot.source_version < claim.sourceVersion)
+            return {
+              claim,
+              backoff,
+              decision: { settlement: { status: 'pending', reason: 'stale', retryMs: backoff } },
             };
-          } else {
-            decision = decideDelivery(delivery, backoff);
-          }
-          if (
-            decision.settlement.status === 'completed' &&
-            'mode' in source.snapshot &&
-            source.snapshot.status === 'deleted'
-          ) {
-            decision = { settlement: { status: 'deleted', reason: 'account_deleted' } };
+          if (receiverPaused) return { claim, backoff, decision: WORK_BUDGET };
+          return { claim, backoff, decision: null, snapshot: source.snapshot };
+        });
+
+        // Every delivery of the wave is in flight at once; UTS bounds the burst, not this loop.
+        const sending = planned.filter(
+          (row): row is Extract<PlannedImport, { decision: null }> => row.decision === null
+        );
+        const deliveries = await Promise.allSettled(
+          sending.map(row => deliverWithinDeadline(send, row.snapshot, deadline))
+        );
+        const delivered = new Map<string, AccountImportDelivery>();
+        for (const [index, result] of deliveries.entries()) {
+          if (result.status === 'fulfilled')
+            delivered.set(sending[index].claim.subjectKey, result.value);
+          else recordFailure(result.reason);
+        }
+
+        // Resolve the whole wave before any row settles, so the longest receiver cooldown is
+        // persisted first and a later settlement failure cannot drop it.
+        const decisions = planned.map((row): Decision | null => {
+          if (row.decision !== null) return row.decision;
+          const delivery = delivered.get(row.claim.subjectKey);
+          // A thrown delivery has an unknown outcome: leave its claim to expire and replay.
+          if (delivery === undefined) return null;
+          return decideDeliveredSnapshot(row.snapshot, delivery, row.backoff, mirror);
+        });
+        let pauseMs: number | undefined;
+        for (const decision of decisions) {
+          if (decision?.pauseMs !== undefined) pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
+        }
+        if (pauseMs !== undefined) {
+          try {
+            await pauseUtsImportDrain(leaseId, pauseMs);
+          } catch (error) {
+            // The cooldown write failed; the rows below still settle under their own fences.
+            recordFailure(error);
           }
         }
 
-        const cooldownMs = decision.pauseMs ?? UTS_IMPORT_SPACING_MS;
-        const status = await settleUtsImport(leaseId, claim, decision.settlement, cooldownMs);
-        if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
-        if (decision.senderFailure) counts.sender_failure_count++;
-        if (decision.throttle) counts.throttled_count++;
-        if (status === null) break;
-        if (decision.refusal) refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
-        if (status === 'completed') counts.completed_count++;
-        if (status === 'conflict') counts.conflict_count++;
-        if (status === 'pending') {
-          if (decision.settlement.status === 'refused') counts.readmitted_count++;
-          else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
+        // Settle every independent row of the wave. One failed settlement must not strand the
+        // rows whose deliveries succeeded.
+        for (const [index, decision] of decisions.entries()) {
+          if (decision === null) continue;
+          const row = planned[index];
+          let status: UtsImportStatus | null;
+          try {
+            status = await settleUtsImport(
+              leaseId,
+              row.claim,
+              decision.settlement,
+              decision.pauseMs ?? 0
+            );
+          } catch (error) {
+            recordFailure(error);
+            continue;
+          }
+          if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
+          if (decision.senderFailure) counts.sender_failure_count++;
+          if (decision.throttle) counts.throttled_count++;
+          if (status !== null && decision.refusal)
+            refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
+          if (status === 'completed') counts.completed_count++;
+          if (status === 'conflict') counts.conflict_count++;
+          if (status === 'pending') {
+            if (decision.settlement.status === 'refused') counts.readmitted_count++;
+            else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
+          }
         }
-        if (
-          decision.pauseMs !== undefined ||
-          deadline.aborted ||
-          counts.claimed_count === MAX_BATCH
-        )
-          break;
-        await sleep(UTS_IMPORT_SPACING_MS);
+        const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);
+        if (failed.first !== undefined) throw failed.first.error;
+        if (pauseMs !== undefined || budgetExhausted) break;
       }
     } finally {
       await releaseUtsImportDrain(leaseId);

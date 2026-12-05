@@ -137,6 +137,27 @@ export type NetworkSecretChange = z.infer<typeof networkSecretChangeSchema>;
 export type NetworkSecretStore = 'envelope' | 'aws';
 
 /**
+ * The deliberate refusals that explain where a user must use their stored secrets.
+ * Callers show these messages, so they are user-facing answers and not failures.
+ */
+export const NETWORK_SECRET_STORE_REJECTION_MESSAGES = {
+  unsupported_provider: 'Network secrets require a Cloudflare or AWS EC2 sandbox',
+  stored_by_kilo:
+    'These network secrets are stored by Kilo. Save them again in an environment that uses your AWS compute.',
+  stored_in_aws:
+    'These network secrets are stored in your AWS account. Use them with your AWS compute.',
+} as const;
+
+const networkSecretStoreRejectionMessages: readonly string[] = Object.values(
+  NETWORK_SECRET_STORE_REJECTION_MESSAGES
+);
+
+/** True when `message` is one of the refusals that tell the user where to use stored secrets. */
+export function isNetworkSecretStoreRejectionMessage(message: string): boolean {
+  return networkSecretStoreRejectionMessages.includes(message);
+}
+
+/**
  * The one rule for which stored secrets a sandbox can use. `null` means the provider cannot use
  * network secrets. Returns the reason to show, or null when every secret fits the store.
  */
@@ -161,13 +182,13 @@ export function networkSecretStoreError(
 ): string | null {
   const values = Object.values(secrets ?? {});
   if (values.length === 0) return null;
-  if (store === null) return 'Network secrets require a Cloudflare or AWS EC2 sandbox';
+  if (store === null) return NETWORK_SECRET_STORE_REJECTION_MESSAGES.unsupported_provider;
   const storedIn = (secret: unknown, field: NetworkSecretStore) =>
     typeof secret === 'object' && secret !== null && field in secret;
   if (store === 'aws' && values.some(secret => !storedIn(secret, 'aws')))
-    return 'These network secrets are stored by Kilo. Save them again in an environment that uses your AWS compute.';
+    return NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo;
   if (store === 'envelope' && values.some(secret => !storedIn(secret, 'envelope')))
-    return 'These network secrets are stored in your AWS account. Use them with your AWS compute.';
+    return NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_in_aws;
   return null;
 }
 

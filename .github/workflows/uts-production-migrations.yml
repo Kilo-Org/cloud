@@ -102,11 +102,20 @@ jobs:
 
       - name: Read the admin login from STS
         id: sts
+        if: vars.DB_MIGRATION_CREDENTIAL_SOURCE != 'lease'
         uses: $/.github/actions/sts-bundle
         with:
           workload: ci-uts-migrate
           secrets: |
             UTS_MIGRATION_DB_PASSWORD
+
+      - name: Issue UTS migration lease from STS
+        id: db-lease
+        if: vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: uts
+          sts-url: https://sts.kiloapps.io
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -123,6 +132,15 @@ jobs:
           # The launcher refuses an apply unless main still carries this checkout's migrations.
           UTS_MIGRATION_MAIN_URL: https://github.com/Kilo-Org/cloud.git
           # The Supabase Root 2021 CA alone; the target pins its SHA-256.
-          UTS_MIGRATION_CA: services/migration-proxy/container/ca-bundle.pem
-          UTS_MIGRATION_DB_PASSWORD: ${{ steps.sts.outputs.UTS_MIGRATION_DB_PASSWORD }}
+          UTS_MIGRATION_CA: services/uts/scripts/ca-bundle.pem
+          UTS_MIGRATION_DB_PASSWORD: ${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE != 'lease' && steps.sts.outputs.UTS_MIGRATION_DB_PASSWORD || '' }}
+          UTS_MIGRATION_LEASE_URL: ${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || '' }}
         run: services/uts/scripts/ci-migrate.sh "$MODE"
+
+      - name: Revoke UTS migration lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kiloapps.io

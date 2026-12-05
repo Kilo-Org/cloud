@@ -65,6 +65,14 @@ function enableSupportAccess(enabled: boolean) {
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
+// The nullable read mirrors the real client: a caller that treats absence as a
+// value delegates to `getSession`, and a test that covers the absent-session
+// answer resolves null explicitly.
+const readSessionIfPresent = (sessionId: string, organizationId?: string) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId);
+const mockGetSessionIfPresent = jest.fn(readSessionIfPresent);
 const mockGetPreparationAttempts = jest.fn().mockResolvedValue([]);
 const mockDeleteCloudAgentSession = jest.fn().mockResolvedValue({ success: true });
 const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
@@ -76,6 +84,7 @@ const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPreparationAttempts: mockGetPreparationAttempts,
     deleteSession: mockDeleteCloudAgentSession,
     deleteHostedWorkspaceSession: mockDeleteHostedWorkspaceSession,
@@ -2969,6 +2978,8 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
       mockGetSession.mockReset();
       mockGetSession.mockRejectedValue(new Error('not mocked'));
+      mockGetSessionIfPresent.mockReset();
+      mockGetSessionIfPresent.mockImplementation(readSessionIfPresent);
     });
 
     it.each([
@@ -3109,9 +3120,19 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('returns metadata without runtime state when the worker no longer keeps the session', async () => {
+      await insertWorkspaceSession();
+      mockGetSessionIfPresent.mockResolvedValueOnce(null);
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    });
+
     it('returns metadata without runtime state when the worker reports NOT_FOUND', async () => {
       await insertWorkspaceSession();
-      mockGetSession.mockRejectedValue(workerTrpcError('NOT_FOUND', 404, false));
+      mockGetSessionIfPresent.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
       const caller = await createCallerForUser(regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })

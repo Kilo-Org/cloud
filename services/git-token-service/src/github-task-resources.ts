@@ -1,4 +1,5 @@
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import {
@@ -10,8 +11,18 @@ import {
 } from '@kilocode/worker-utils/github-task-grant';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { SessionRepositoryPermissions } from './github-token-service.js';
 
 const MAX_TASK_RESOURCE_LOOKUPS = 16;
+const SCOPED_USER_TOKEN_CACHE_PREFIX = 'gh-scoped-user-token:v2:';
+const SCOPED_USER_TOKEN_CACHE_TTL_MS = 30 * 60 * 1000;
+const SCOPED_USER_TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+const SCOPED_USER_TOKEN_MIN_TTL_SECONDS = 60;
+
+const CachedScopedTokenSchema = z.object({
+  token: z.string().min(1),
+  expiresAt: z.number(),
+});
 
 const repositorySchema = z.object({
   id: z.number().int().positive().safe(),
@@ -22,6 +33,7 @@ const repositorySchema = z.object({
 export type GitHubRepositoryScope = {
   owner: string;
   repositoryIds: number[];
+  permissions?: SessionRepositoryPermissions;
 };
 export type GitHubTaskResourceFailure =
   | 'repository_mismatch'
@@ -38,6 +50,7 @@ export class GitHubTaskResourceError extends Error {
 type ResourceEnv = Pick<CloudflareEnv, 'GITHUB_APP_CLIENT_ID'> &
   GitTokenServiceSecretsEnv & {
     GITHUB_API_BASE_URL?: string;
+    TOKEN_CACHE?: KVNamespace;
   };
 
 /** Resolves resource identities before any guest request receives upstream authorization. */
@@ -219,6 +232,26 @@ export class GitHubTaskResources {
 
   /** GitHub limits the token to one owner, even when the parent identity spans multiple installations. */
   async scopeUserToken(scope: GitHubRepositoryScope): Promise<string> {
+    const ids = [...new Set(scope.repositoryIds)].sort((left, right) => left - right);
+    const permissionsKey = scope.permissions ? JSON.stringify(scope.permissions) : '';
+    const cacheKey = this.env.TOKEN_CACHE
+      ? `${SCOPED_USER_TOKEN_CACHE_PREFIX}${createHash('sha256')
+          .update(
+            `${this.token}\0${scope.owner.toLowerCase()}\0${ids.join(',')}\0${permissionsKey}`
+          )
+          .digest('hex')}`
+      : null;
+    if (cacheKey && this.env.TOKEN_CACHE) {
+      const cached = await this.env.TOKEN_CACHE.get(cacheKey, 'json');
+      const parsedCache = CachedScopedTokenSchema.safeParse(cached);
+      if (
+        parsedCache.success &&
+        parsedCache.data.expiresAt - Date.now() >= SCOPED_USER_TOKEN_EXPIRY_BUFFER_MS
+      ) {
+        return parsedCache.data.token;
+      }
+    }
+
     const clientId = this.env.GITHUB_APP_CLIENT_ID;
     const clientSecret = await readGitTokenServiceSecret(
       this.env,
@@ -239,17 +272,45 @@ export class GitHubTaskResources {
         access_token: this.token,
         target: scope.owner,
         repository_ids: scope.repositoryIds,
+        ...(scope.permissions ? { permissions: scope.permissions } : {}),
       }),
     });
     const parsed = z
       .object({
         token: z.string().min(1),
+        expires_at: z.string().datetime().nullable().optional(),
         installation: z.object({
           repository_selection: z.literal('selected'),
         }),
       })
       .safeParse(value);
     if (!parsed.success) throw new GitHubTaskResourceError('source_unavailable');
+
+    if (cacheKey && this.env.TOKEN_CACHE) {
+      const now = Date.now();
+      let expiresAt: number | null;
+      if (parsed.data.expires_at != null) {
+        const parsedExpiry = new Date(parsed.data.expires_at).getTime();
+        expiresAt =
+          Number.isFinite(parsedExpiry) && parsedExpiry > now
+            ? Math.min(parsedExpiry, now + SCOPED_USER_TOKEN_CACHE_TTL_MS)
+            : null;
+      } else {
+        expiresAt = now + SCOPED_USER_TOKEN_CACHE_TTL_MS;
+      }
+      if (expiresAt !== null) {
+        const remainingSeconds = Math.floor((expiresAt - now) / 1000);
+        if (remainingSeconds >= SCOPED_USER_TOKEN_MIN_TTL_SECONDS) {
+          const maxTtlSeconds = Math.floor(SCOPED_USER_TOKEN_CACHE_TTL_MS / 1000);
+          await this.env.TOKEN_CACHE.put(
+            cacheKey,
+            JSON.stringify({ token: parsed.data.token, expiresAt }),
+            { expirationTtl: Math.min(maxTtlSeconds, remainingSeconds) }
+          );
+        }
+      }
+    }
+
     return parsed.data.token;
   }
 }

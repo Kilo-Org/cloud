@@ -351,6 +351,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     // production manifest has no selector and always reads STS.
     ENVIRONMENT: 'e2e',
     SECRETS_SOURCE: 'secrets-store',
+    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   };
   // Without its hostname the Worker has no address, so it must not inherit
@@ -364,8 +365,10 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
-  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed and no
+  // SESSION_INGEST binding to authorize on: it keeps neither credential switch.
   delete vars.USER_BEARER_ACCEPT;
+  delete vars.SESSION_INGEST_CALLER_AUTH;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
   delete vars.CALLBACK_SENDER_AUTH_WEB;
   delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;

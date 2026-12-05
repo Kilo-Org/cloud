@@ -59,6 +59,17 @@ it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])
   }
 );
 
+it('leaves the catalog mint secret on the environment on the exact production target', () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('MCP_CATALOG_TOKEN_SECRET')).toBe(false);
+});
+
 it('reads a selected Web secret without falling back when STS denies it', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -248,7 +259,6 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
     'apps/web/src/lib/impact/index.ts: IMPACT_AUTH_TOKEN': true,
     'apps/web/src/lib/model-stats/enkrypt-status.ts: ENKRYPT_API_KEY': true,
     'apps/web/src/lib/providers/metadata-cache/refresh-metadata-cache.ts: OPENAI_CHATGPT_API_KEY': true,
-    'packages/web-shared/src/lib/ai-gateway/o11y/api-metrics.server.ts: O11Y_KILO_GATEWAY_CLIENT_SECRET': true,
     'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY': true,
     // The database bootstrap parses the rollback URL only in env and local script modes.
     'apps/web/src/lib/data-export/db.ts: DATA_EXPORT_POSTGRES_URL': true,

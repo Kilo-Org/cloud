@@ -26,7 +26,10 @@ jest.mock('@kilocode/web-shared/lib/customerInfo', () => ({
 jest.mock('@/components/auth/getExtensionUrl', () => ({
   getExtensionUrl: jest.fn(() => ({ ideName: 'VS Code' })),
 }));
-jest.mock('next/headers', () => ({ cookies: jest.fn() }));
+jest.mock('next/headers', () => ({
+  cookies: jest.fn(),
+  headers: jest.fn(async () => new Headers()),
+}));
 jest.mock('@/components/PageLayout', () => ({
   PageLayout: ({ children }: { children: React.ReactNode }) => children,
 }));

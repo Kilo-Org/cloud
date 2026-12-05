@@ -2,7 +2,13 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  signInRoutingHintFromSearch,
+  type SignInRoutingHint,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
+import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
@@ -10,7 +16,7 @@ import { SignInForm } from '@/components/auth/SignInForm';
 import { Button } from '@/components/ui/button';
 import React from 'react';
 
-/** The NextAuth sign-in form, wherever `UTS_BROWSER_SESSIONS` does not select UTS. */
+/** The NextAuth sign-in form, wherever the ramp keeps this browser on it. */
 async function NextAuthSignInPage({
   searchParams,
 }: {
@@ -45,10 +51,29 @@ async function NextAuthSignInPage({
   );
 }
 
+function utsStartPath(
+  params: NextAppSearchParams,
+  internal: boolean,
+  hint: SignInRoutingHint | null
+): string {
+  const search = new URLSearchParams({ callbackPath: getSignInCallbackUrl(params) });
+  if (internal) search.set('entry', 'internal');
+  if (hint?.sso) search.set('sso', 'true');
+  if (hint?.domain) search.set('domain', hint.domain);
+  return `/api/auth/uts/start?${search}`;
+}
+
 /**
- * The ordinary browser sign-in starts UTS when the deployment selects it. Explicit signup
- * uses the Web account creation form instead, not a fallback for signing in to an existing account.
- * A cross-site arrival gets an app-origin Continue action before starting UTS.
+ * The one browser sign-in entry. The ramp decides the surface per browser: the NextAuth form
+ * (stage `off` for an unbound browser, a stage the browser is outside of, or an unreadable flag)
+ * or the UTS sign-in, which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser
+ * bound to the UTS family keeps the UTS entry at every stage: a live session redirects into the
+ * app, while an ended, refused or missing one renders the UTS entry again (no cookie is changed by
+ * this GET; the next sign-in rotates the dead handle and retires it on publication). At stage
+ * `internal` only `?uts=1` opts in, and the entry carries `entry=internal` so the start route
+ * admits the internal tester. An arrival from another site gets an app-origin Continue action. A
+ * UTS error is shown with a retry.
+ * Explicit signup uses the Web account creation form, not a fallback for signing in.
  */
 export default async function SignInPage({
   searchParams,
@@ -56,13 +81,29 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
-  if (params.signup === 'true' || utsBrowserSessionEnvironment() === null) {
+  if (params.signup === 'true' || params.entry === 'legacy') {
     return NextAuthSignInPage({ searchParams });
   }
+  const headersList = await headers();
+  const cookieHeader = headersList.get('cookie');
+  const entry = await utsSignInEntry(
+    cookieHeader,
+    params.uts === '1',
+    headersList.get(SIGNIN_BUCKET_HEADER)
+  );
+  if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
 
-  const startPath = `/api/auth/uts/start?${new URLSearchParams({
-    callbackPath: getSignInCallbackUrl(params),
-  })}`;
+  // The family binding chooses the UTS surface; only the live read may redirect a signed-in
+  // browser into the app. A bound but dead handle renders the UTS entry below: the next sign-in
+  // rotates it, and the previous handle is retired by the authority publication on success. No
+  // GET clears a cookie. An explicit reauth or the stage-0 opt-in skips the redirect.
+  if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
+    const state = await getBrowserSessionState();
+    if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
+  }
+
+  const hint = signInRoutingHintFromSearch(params);
+  const startPath = utsStartPath(params, entry.internal, hint);
 
   if (params.error !== undefined) {
     return (
@@ -82,10 +123,10 @@ export default async function SignInPage({
     );
   }
 
-  // The start route admits only app-origin and direct navigations. A cross-site navigation keeps
-  // its `Sec-Fetch-Site` through the redirect to the start route, so an arrival from another site
-  // starts from this page's own Continue link instead.
-  const fetchSite = (await headers()).get('sec-fetch-site');
+  // The start route admits only app-origin, direct and same-origin submissions. A cross-site
+  // navigation keeps its `Sec-Fetch-Site` through the redirect to the start route, so an arrival
+  // from another site starts from this page's own Continue link instead.
+  const fetchSite = headersList.get('sec-fetch-site');
   if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     return (
       <AuthPageLayout>

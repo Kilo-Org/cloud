@@ -8,10 +8,18 @@ import { ORGANIZATION_ID_HEADER } from '../auth';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
-import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
+import { mcpAuthorizationRoute, readUtsRequest, utsChallenge, type McpUtsEnv } from './runtime';
 import { createUtsTokenExchange } from './exchange';
 import { createKiloApiAuthorizer } from './delegation';
 import { MCP_ORG_PENDING_INTERACTIONS_PATH } from './paths';
+
+// The worker's `/mcp` dispatch is under test, not bearer verification (which
+// needs a live issuer key set). The read is replaced, everything else in the
+// module stays real.
+vi.mock('./runtime', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, readUtsRequest: vi.fn() };
+});
 
 const subject = 'test-user';
 const resource = 'http://localhost:8815/mcp';
@@ -576,4 +584,80 @@ it('refuses a malformed invoke target before calling UTS', async () => {
     })
   ).resolves.toEqual({ status: 'failed' });
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+describe('UTS /mcp handler wiring', () => {
+  const ctx = {
+    waitUntil: () => {},
+    passThroughOnException: () => {},
+  } as unknown as ExecutionContext;
+
+  function utsEnv(overrides: Record<string, unknown>): Env {
+    return {
+      WORKER_ENV: 'development',
+      WEB_BASE_URL: webBaseUrl,
+      KILO_MCP_AUTHORIZATION_SERVER: 'uts',
+      ...overrides,
+    } as unknown as Env;
+  }
+
+  function searchRequest(query: string): Request {
+    return rpc('tools/call', { name: 'search', arguments: { query } });
+  }
+
+  afterEach(() => {
+    vi.mocked(readUtsRequest).mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it('runs the semantic stage behind the allowance and keeps only consent-catalog matches', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const query = vi.fn(async () => ({
+      matches: [
+        { id: 'models.preferred', score: 0.9 },
+        { id: 'user.getMe', score: 0.95 },
+      ],
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(vi.fn(async () => 'Bearer delegated')));
+
+    const response = await worker.fetch(
+      searchRequest('zzzz'),
+      utsEnv({
+        AI: { run: async () => ({ data: [[0.5, 0.25]] }) },
+        VECTORIZE: { query },
+        SEARCH_RATE_LIMITER: { limit },
+      }),
+      ctx
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    // The delegated read consent lists models.preferred; user.getMe is outside it.
+    expect(body).toContain('models.preferred');
+    expect(body).not.toContain('user.getMe');
+    expect(limit).toHaveBeenCalledWith({ key: subject });
+    expect(query).toHaveBeenCalledOnce();
+    expect(
+      log.mock.calls.some(([line]) => String(line).includes('analytics kilo_mcp_search_performed'))
+    ).toBe(true);
+  });
+
+  it('skips Workers AI and Vectorize when this account spent its search allowance', async () => {
+    const limit = vi.fn(async () => ({ success: false }));
+    const query = vi.fn(async () => ({ matches: [] }));
+    const run = vi.fn(async () => ({ data: [[0.5]] }));
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(vi.fn(async () => 'Bearer delegated')));
+
+    const response = await worker.fetch(
+      searchRequest('models'),
+      utsEnv({ AI: { run }, VECTORIZE: { query }, SEARCH_RATE_LIMITER: { limit } }),
+      ctx
+    );
+
+    expect(response.status).toBe(200);
+    expect(limit).toHaveBeenCalledWith({ key: subject });
+    expect(run).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
 });

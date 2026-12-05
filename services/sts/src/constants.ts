@@ -260,7 +260,66 @@ export const MINTING_FOLDER = '/ci/minting';
  */
 export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
 
-export const MINTING_SECRET_NAMES: readonly string[] = [CLOUDFLARE_MINTING_TOKEN_SECRET];
+/**
+ * The Kilo Maintainer App's private key, PEM-encoded, in `MINTING_FOLDER`. STS signs the App JWT
+ * itself with it; no bundle carries it. It replaces the `KILOCODE_MAINTAINER_APP_KEY` bundle
+ * secret one caller at a time (README "GitHub App installation tokens").
+ */
+export const GITHUB_APP_PRIVATE_KEY_SECRET = 'KILOCODE_MAINTAINER_APP_PRIVATE_KEY';
+
+/**
+ * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
+ * in `MINTING_FOLDER` and never grantable in any bundle policy.
+ */
+export const DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_APP_PASSWORD';
+export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
+
+export const MINTING_SECRET_NAMES: readonly string[] = [
+  CLOUDFLARE_MINTING_TOKEN_SECRET,
+  GITHUB_APP_PRIVATE_KEY_SECRET,
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+];
+
+/**
+ * The GitHub Apps STS signs installation tokens for, by the policy's name. `clientId` is the App's
+ * public client id and the JWT's `iss`; `owner` and `slug` bind the resolved installation to this
+ * App, so a key for another App cannot mint.
+ */
+export const GITHUB_APP_INSTALLATIONS = {
+  'kilo-maintainer': {
+    clientId: 'Iv23liaoCOSZgYYc58tR',
+    owner: 'Kilo-Org',
+    slug: 'kilo-maintainer',
+  },
+} as const;
+
+export type GithubAppInstallationConfig =
+  (typeof GITHUB_APP_INSTALLATIONS)[keyof typeof GITHUB_APP_INSTALLATIONS];
+
+/** Bound on one GitHub API request. */
+export const GITHUB_FETCH_TIMEOUT_MS = 8_000;
+
+/**
+ * The GitHub App token object gives up on a mint that took longer than this from the moment STS
+ * called it: a key read and at most two GitHub calls, 8 seconds each.
+ */
+export const GITHUB_APP_TOKEN_MINT_BUDGET_MS = 25_000;
+
+/** STS stops waiting for the GitHub App token object after this long, past its own budget. */
+export const GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS = 30_000;
+
+/** A failed mint: the caller retries after this many seconds. */
+export const GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS = 30;
+
+/** A GitHub App token request body is a repository and permission subset; above this it is refused. */
+export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
+
+/** A mint row stays this long: the hourly limit is the only reader. */
+export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
+
+/** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
+export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
 
 /**
  * Staging and production STS mint in one Cloudflare account (the single `account_id` in
@@ -444,3 +503,40 @@ export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Request body limit for DB migration lease issue/revoke endpoints. */
+export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;
+
+/** One Postgres connect or statement step gives up after this long. */
+export const DB_MIGRATION_LEASE_STEP_TIMEOUT_MS = 8_000;
+
+/**
+ * The DB migration lease object gives up on an issuance that took longer than this from when STS
+ * called it: a minting secret read (at most 8 s) and one Postgres create call (at most 8 s).
+ */
+export const DB_MIGRATION_LEASE_ISSUE_BUDGET_MS = 20_000;
+
+/** STS stops waiting for the DB migration lease object after this long, past its own budget. */
+export const DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS = 25_000;
+
+/** Retry-After seconds returned on transient DB migration lease failures. */
+export const DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS = 30;
+
+/** Base retry delay for an owed role drop; doubles per failure up to the cap. */
+export const DB_MIGRATION_LEASE_DROP_RETRY_MS = 30_000;
+export const DB_MIGRATION_LEASE_DROP_RETRY_CAP_MS = 60 * 60 * 1000;
+
+/** How long past expiry the alarm retries an owed drop before marking the lease `unconfirmed`. */
+export const DB_MIGRATION_LEASE_DROP_CLEANUP_MS = 24 * 60 * 60 * 1000;
+
+/** Maximum owed drops attempted per alarm invocation. */
+export const DB_MIGRATION_LEASE_DROPS_PER_ALARM = 5;
+
+/** How long ended DB migration lease rows stay in DO SQLite for revoke idempotency and limits. */
+export const DB_MIGRATION_LEASE_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Failed DB migration lease attempts allowed per GitHub run attempt within an hour. */
+export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN = 5;
+
+/** Failed DB migration lease attempts allowed per workload within an hour. */
+export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR = 30;

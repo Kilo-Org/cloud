@@ -874,9 +874,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_GATEWAY_INFERENCE_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI, MOBILE, EXTENSION, BFF],
+    allowedClients: [CLI, MOBILE, EXTENSION, BFF, THIRD_PARTY_CLIENTS],
     subjects: { kind: 'any_user' },
-    thirdPartySafe: false,
+    thirdPartySafe: true,
     stepUp: false,
     patEligible: true,
     privileged: false,
@@ -885,7 +885,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegable: false,
     issuance: 'grant',
     delegatesTo: [],
-    consentText: null,
+    consentText:
+      'Run AI requests as you, using models, routers, and provider keys available to you or your organization. This may spend Kilo credits or incur provider charges.',
   },
   // Kilo MCP (design 5.9). A third-party grant names its consent family in `sid`, not a session.
   [KILO_MCP_CATALOG_READ_SCOPE]: {

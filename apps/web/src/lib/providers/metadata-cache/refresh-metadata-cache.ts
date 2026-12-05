@@ -35,7 +35,7 @@ const PROVIDER_MODELS_CONCURRENCY = 3;
 const MODEL_ENDPOINTS_CONCURRENCY_PER_GATEWAY = 8;
 const REFRESH_BUDGET_MS = 180_000;
 const ESCAPED_NUL_PATTERN = /(?:^|[^\\])(?:\\\\)*\\u0000/;
-const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+export const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_LOGGED_STALE_ENTRIES = 10;
 
 const GATEWAY_MODEL_LISTS = [
@@ -188,6 +188,65 @@ function warnAboutStaleEntries(staleEntries: StaleMetadataEntry[]) {
   console.warn(
     `[refresh-metadata-cache] ${sources} failed to refresh and more than a day out of date: ${listed.join(', ')}${remaining > 0 ? `, and ${remaining} more` : ''}`
   );
+}
+
+export type StaleMetadataCacheSources = {
+  count: number;
+  oldestUpdatedAt: Date | null;
+  sources: StaleMetadataEntry[];
+};
+
+// Rows of sources the refresh no longer fetches, such as the endpoints of a removed model, are
+// never updated again, so staleness is only reported for sources the next refresh will fetch.
+// Like the refresh, a catalog or provider-models source without a row is stale, but a model's
+// endpoints source without one is not.
+async function currentSourceUrls() {
+  const providers = (await readStoredMetadata(openRouterProvidersSource, db)) ?? [];
+  const groups = await readModelEndpointsGroups();
+  return {
+    required: [
+      ...catalogSources().map(source => source.url),
+      ...providers.map(provider => openRouterProviderModelsSource(provider.name).url),
+    ],
+    optional: groups.flatMap(group => group.sources.map(source => source.url)),
+  };
+}
+
+export async function findStaleMetadataCacheSources(
+  now: Date,
+  limit: number
+): Promise<StaleMetadataCacheSources> {
+  const [rows, current] = await Promise.all([
+    db
+      .select({
+        url: ai_gateway_metadata_cache.url,
+        updated_at: ai_gateway_metadata_cache.updated_at,
+      })
+      .from(ai_gateway_metadata_cache),
+    currentSourceUrls(),
+  ]);
+  const updatedAtByUrl = new Map(rows.map(row => [row.url, parseIsoTimestamp(row.updated_at)]));
+  const isStale = (updatedAt: Date | null | undefined) =>
+    !updatedAt || now.getTime() - updatedAt.getTime() >= METADATA_CACHE_STALE_AFTER_MS;
+
+  const stale: StaleMetadataEntry[] = [
+    ...current.required.map(url => ({ url, updatedAt: updatedAtByUrl.get(url) ?? null })),
+    ...current.optional.flatMap(url => {
+      const updatedAt = updatedAtByUrl.get(url);
+      return updatedAt ? [{ url, updatedAt }] : [];
+    }),
+  ]
+    .filter(entry => isStale(entry.updatedAt))
+    .toSorted(
+      (a, b) =>
+        (a.updatedAt?.getTime() ?? Number.NEGATIVE_INFINITY) -
+          (b.updatedAt?.getTime() ?? Number.NEGATIVE_INFINITY) || a.url.localeCompare(b.url)
+    );
+  return {
+    count: stale.length,
+    oldestUpdatedAt: stale.find(entry => entry.updatedAt)?.updatedAt ?? null,
+    sources: stale.slice(0, limit),
+  };
 }
 
 export async function refreshMetadataCache() {

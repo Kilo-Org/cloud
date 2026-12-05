@@ -810,9 +810,14 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
   workspace is no longer the one the commands were run on. Every list is non-fatal: each failure
   (kind, index, redacted command text, exit code or timeout, bounded redacted output tail) is
   collected, the next command still runs, and
-  `session.ready` reports up to 20 as `commandFailures`. The Sandbox DO logs only kind, index, exit
-  code, termination reason and elapsed time, and stores a note of at most 2000 characters for the
-  route's attempt. The first prompt delivered after that preparation carries the note in its
+  `session.ready` reports up to 20 as `commandFailures`. The Sandbox DO logs kind, index, exit
+  code, termination reason and elapsed time, plus a diagnostic identity derived from the redacted
+  command already in that frame: its length, the failure kind for exit 2, 126 or 127, and a fixed
+  program label only when the first word is a known tool. Those fields group similar failures, not
+  exact commands: different commands with the same program, kind and length share a group, and an
+  unknown tool stays unnamed. No command text, output or digest is logged. The Sandbox DO also
+  stores a note of at most 2000 characters for the route's attempt. The first prompt delivered
+  after that preparation carries the note in its
   server-owned `context`, ahead of any existing context, which is never cut to make room; the note is consumed only after that prompt is handed to the wrapper.
   The Session DO records each command step under the `session_setup_commands` or `start_commands`
   phase, labelled with the kind and redacted command text; clients derive one row
@@ -1819,10 +1824,14 @@ or disabled. The wrapper receives only a session-bound runtime credential proxy 
 legacy Kilo broker capability and direct-token execution paths are retired. Git credential
 containment and managed SCM direct-token paths keep their existing behavior.
 
-Managed SCM request-body inspection uses a growable buffer capped by each caller's byte limit
-and a 30-second total read deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON
-inspection is capped at 16,000 bytes. An unavailable replay body keeps the single-forward path.
-The reader inspects a clone and preserves the original request body for forwarding.
+Managed SCM request-body inspection pre-checks `Content-Length` (rejecting oversized bodies before
+allocating, capping initial allocation at 64 KiB, growing only as bytes arrive, and rejecting
+mismatched declared lengths on EOF), trims buffers to exact length, recomputes `Content-Length`
+when forwarding buffered bodies, and applies each caller's byte limit and a 30-second total read
+deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON inspection is capped at 16,000
+bytes; `kgh2` GraphQL JSON body forwarding is capped at 6 MiB. An unavailable replay body keeps the
+single-forward path. The reader inspects a clone and preserves the original request body for
+forwarding.
 
 ### Managed SCM containment inventory
 
@@ -1844,7 +1853,7 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 
 | Case | Current authority and transport |
 |---|---|
-| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. No broker method, repository-path, or body restriction. |
+| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. |
 | GitHub operations | REST/PR, GraphQL, identity, upload/npm, Git read/write, LFS, archive requests, and runner operations pass destination validation. Redirects still need separate admission. |
 | GitHub credential selection | Native installation and selected-user sources retain their current identity pins and renewal checks. User-source failure never falls back to installation authority. Installation tokens select repository names but do not narrow App permissions, including organization-level permissions. Selected-user tokens have no broker-side cross-repository path fence. |
 | Legacy GitHub `kgh1` | Legacy unbound capabilities no longer redeem; the credential broker accepts only container-bound `kgh2` values. |

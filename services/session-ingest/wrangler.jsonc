@@ -37,6 +37,10 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
+    // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
+    // binding whose `props.caller` names it and refuse the shared key. Restore
+    // `legacy-and-binding` only to roll back a sender that still sends the secret.
+    "SESSION_INGEST_CALLER_ACCEPT": "binding-only",
     // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
     // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
     "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
@@ -144,7 +148,9 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-ingest.yaml grants NEXTAUTH_SECRET, INTERNAL_API_SECRET and SESSION_SHARE_JWT_SECRET.
+    // session-ingest.yaml grants NEXTAUTH_SECRET and SESSION_SHARE_JWT_SECRET. INTERNAL_API_SECRET
+    // has no production read: a shared-key rollback must restore the grant first, since the
+    // retained Secrets Store binding is no runtime fallback.
     {
       "binding": "STS",
       "service": "sts",

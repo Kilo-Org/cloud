@@ -14,6 +14,7 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -31,9 +32,7 @@ import {
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_GIT_TOKEN_SERVICE_ROUTES,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -314,12 +313,8 @@ describe('STS scope registry', () => {
       'security-sync': {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
-      'github-relay': {
-        scopes: [
-          'github-relay:migration-proxy.read',
-          'github-relay:migration-proxy.mint',
-          'github-relay:migration-proxy.mint-proof',
-        ],
+      'github-app-relay': {
+        scopes: ['github-app-relay:sts.github-app-mint'],
       },
       bouncer: {
         scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
@@ -402,6 +397,7 @@ describe('STS scope registry', () => {
           'cloud-agent-next:byoc-runtime-identity.read',
           'cloud-agent-next:byoc-snapshot-build.start',
           'cloud-agent-next:byoc-snapshot-build.cleanup',
+          'cloud-agent-next:byoc.aws-setup',
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
           'cloud-agent-next:org-pending-interactions.forward',
@@ -468,13 +464,7 @@ describe('STS scope registry', () => {
     ['security-sync:manual-sync.enqueue', 'security-sync', STS_SECURITY_SYNC_MANUAL_SYNC],
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
-    ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
-    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
-    [
-      'github-relay:migration-proxy.mint-proof',
-      'github-relay',
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-    ],
+    ['github-app-relay:sts.github-app-mint', 'github-app-relay', STS_GITHUB_APP_RELAY_STS_MINT],
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],
@@ -677,6 +667,7 @@ describe('STS scope registry', () => {
       'cloud-agent-next',
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
     ],
+    ['cloud-agent-next:byoc.aws-setup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP],
     ['cloud-agent-next:streams.close', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE],
     [
       'cloud-agent-next:widget-approval-key.read',

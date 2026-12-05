@@ -105,6 +105,7 @@ export function classifyControlPlaneFailure(
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'credential_upgrade_required':
     case 'repository_access_failed':
+    case 'github_installation_token_rejected':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'billing_blocked':
       return { stage: 'pre_dispatch', code: 'payment_required' };

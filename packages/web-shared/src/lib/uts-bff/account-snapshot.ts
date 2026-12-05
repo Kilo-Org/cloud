@@ -33,7 +33,10 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  hasPendingDeletionRequest,
+  isBlockedAccount,
+} from '@kilocode/web-shared/lib/user/account-status';
 import { readUserAuthorityVersion, webAuthorityEnabled } from './web-authority-outbox';
 import { getWebCopyRpId } from './account-import-config';
 import {
@@ -51,9 +54,6 @@ import {
 import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
-
-// The resend window outlives both a sign-in code and its confirmation reservation.
-const DELETION_INTENT_HOLD_MS = 60 * 60_000;
 
 type SnapshotMode = 'manual' | 'bulk' | 'mirror';
 type Company = NonNullable<AccountImportRequest['sso_authority']>;
@@ -96,11 +96,14 @@ export type AccountSnapshotRefusal =
 
 export type AccountSnapshotResult =
   | { outcome: 'snapshot'; snapshot: AccountImportRequest }
-  | AccountSnapshotRefusal;
+  | AccountSnapshotRefusal
+  // The tick's deadline ended a registration readback; the account was not evaluated.
+  | { outcome: 'budget_exhausted' };
 type SnapshotRead = AccountSnapshotResult | { outcome: 'needs_registration' };
 export type WebMirrorSnapshotResult =
   | { outcome: 'snapshot'; snapshot: WebMirrorImportRequest }
-  | AccountSnapshotRefusal;
+  | AccountSnapshotRefusal
+  | { outcome: 'budget_exhausted' };
 type MirrorRead = WebMirrorSnapshotResult | { outcome: 'needs_registration' };
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
@@ -156,6 +159,7 @@ function identityFor(
         providerAccountId: row.provider_account_id,
         email: row.email,
         createdAt: new Date(row.created_at).toISOString(),
+        observed: row.uts_import_proof !== null,
       },
       continuityProofFor(row.uts_import_proof),
       continuity
@@ -270,6 +274,7 @@ async function readQualifiedSnapshot(
   const first = await readSnapshot(userId, mode, continuity);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
+  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
   if (result.status === 'unavailable') {
     return {
       outcome: 'temporarily_unavailable',
@@ -339,13 +344,7 @@ function readSnapshot(
         if (mirror) return deletion(version);
         return { outcome: 'no_available_account', reason: 'account_deletion_in_progress' } as const;
       }
-      const requestedAt = Date.parse(user.account_deletion_requested_at ?? '');
-      if (
-        user.account_deletion_requested_at &&
-        (mode !== 'bulk' ||
-          !Number.isFinite(requestedAt) ||
-          Date.now() - requestedAt < DELETION_INTENT_HOLD_MS)
-      ) {
+      if (hasPendingDeletionRequest(user)) {
         return { outcome: 'no_available_account', reason: 'account_deletion_requested' } as const;
       }
       // Receipt cleanup and disabling producers do not retire an accepted correction obligation.
@@ -422,7 +421,10 @@ function readSnapshot(
       const checks = { needsRegistration: false, refreshesPrimary: false, primaryEmail };
       const preserveLegacySubjects = mirror || webAuthorityEnabled();
       for (const row of methods) {
-        if (mirror && row.provider === 'linkedin') continue;
+        // Until LinkedIn is approved, the mirror leaves its methods out as before, rather than
+        // refusing every account that has one; once approved it maps like any continuity provider.
+        if (mirror && row.provider === 'linkedin' && !continuity.approvedProviders.has('linkedin'))
+          continue;
         if (
           mirror &&
           row.provider === 'workos' &&
@@ -467,6 +469,9 @@ function readSnapshot(
           continue;
         const identity = identityFor(row, continuity, checks);
         if (mirror && identity === 'unverified_email_method') continue;
+        // A row linked before Web's current registration stays out of the mirror, as before the
+        // registration proof, instead of refusing the whole account.
+        if (mirror && identity === 'proof_required_before_registration') continue;
         if (typeof identity === 'string') {
           if (identity === 'uts_registration_unavailable') {
             return { outcome: 'temporarily_unavailable', reason: identity, retryAfterMs: 0 };

@@ -5,23 +5,34 @@ import {
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
+  STS_DB_MIGRATION_LEASE_HTTP_PATH,
+  STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
+  STS_GITHUB_APP_TOKEN_HTTP_PATH,
   STS_STALE_HEADER,
   bundleResultHttpStatus,
   cloudflareDeployTokenResultHttpStatus,
   cloudflareDeployTokenRevokeResultHttpStatus,
+  dbMigrationLeaseResultHttpStatus,
+  dbMigrationLeaseRevokeResultHttpStatus,
+  githubAppTokenResultHttpStatus,
   mintResultHttpStatus,
   type BundleRequest,
   type BundleResult,
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
+  type DbMigrationLeaseResult,
+  type DbMigrationLeaseRevokeResult,
+  type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { recordDenial } from './audit/denials';
 import { serveBundle } from './broker';
 import {
   BUNDLE_REQUEST_MAX_BODY_BYTES,
+  DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
+  GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
@@ -29,10 +40,16 @@ import {
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
 import {
+  recordDbMigrationLeaseDenial,
+  serveDbMigrationLease,
+  serveDbMigrationLeaseRevoke,
+} from './db-migration-leases/serve';
+import {
   recordDeployTokenDenial,
   serveDeployToken,
   serveDeployTokenRevoke,
 } from './deploy-tokens/serve';
+import { recordGithubAppTokenDenial, serveGithubAppToken } from './github-app-tokens/serve';
 import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
@@ -45,7 +62,6 @@ import {
   type IdentityProvider,
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
-import { holdsMigrationRun } from './policy/schema';
 import type { PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import {
@@ -86,8 +102,6 @@ let gateCache: { environment: string; gate: WebhookGate } | null = null;
 
 /**
  * Provider discovery and key sets are cached in the verifier, so one instance serves the isolate.
- * A trigger-only policy (`migration-run`) is left out: its job's token opens no route here, only
- * `attestGithubRun` with the migration proxy's audience.
  */
 let verifierCache: { key: string; policies: PolicyIndex; instance: IdentityVerifier } | null = null;
 
@@ -122,7 +136,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policies: policies.all().filter(policy => !holdsMigrationRun(policy)),
+    policies: policies.all(),
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
@@ -527,6 +541,21 @@ export function deployTokenRevokeResponse(result: CloudflareDeployTokenRevokeRes
   return noStoreJson(result, cloudflareDeployTokenRevokeResultHttpStatus(result));
 }
 
+/** Maps a GitHub App token answer to its HTTP response; exported for the response-shape tests. */
+export function githubAppTokenResponse(result: GithubAppTokenResult): Response {
+  return noStoreJson(result, githubAppTokenResultHttpStatus(result));
+}
+
+/** Maps a DB migration lease answer to its HTTP response; exported for response-shape tests. */
+export function dbMigrationLeaseResponse(result: DbMigrationLeaseResult): Response {
+  return noStoreJson(result, dbMigrationLeaseResultHttpStatus(result));
+}
+
+/** Maps a DB migration lease revoke answer to its HTTP response. */
+export function dbMigrationLeaseRevokeResponse(result: DbMigrationLeaseRevokeResult): Response {
+  return noStoreJson(result, dbMigrationLeaseRevokeResultHttpStatus(result));
+}
+
 function noStoreJson(result: object, status: number): Response {
   const headers = new Headers({ 'cache-control': 'no-store', 'content-type': 'application/json' });
   if ('retryAfterSeconds' in result) headers.set('retry-after', String(result.retryAfterSeconds));
@@ -762,6 +791,65 @@ export async function handleRequest(
             waitUntil,
           }),
         respond: deployTokenRevokeResponse,
+      }
+    );
+  }
+  if (request.method === 'POST' && pathname === STS_GITHUB_APP_TOKEN_HTTP_PATH) {
+    const { policies } = authority;
+    return await oidcRoute<GithubAppTokenResult>(request, env, ctx, config, policies, {
+      route: 'github app token',
+      maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
+      emptyBodyIsObject: true,
+      denyIdentity: (subject, reason, waitUntil) =>
+        recordGithubAppTokenDenial(env, config, subject, waitUntil, reason),
+      serve: (caller, body, waitUntil) =>
+        serveGithubAppToken(env, config, {
+          caller: { ...caller, identity: caller.provider },
+          request: body,
+          policies,
+          waitUntil,
+        }),
+      respond: githubAppTokenResponse,
+    });
+  }
+  if (request.method === 'POST' && pathname === STS_DB_MIGRATION_LEASE_HTTP_PATH) {
+    const { policies } = authority;
+    return await oidcRoute<DbMigrationLeaseResult>(request, env, ctx, config, policies, {
+      route: 'db migration lease',
+      maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
+      emptyBodyIsObject: true,
+      denyIdentity: (subject, reason, waitUntil) =>
+        recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason),
+      serve: (caller, body, waitUntil) =>
+        serveDbMigrationLease(env, config, {
+          caller: { ...caller, identity: caller.provider },
+          request: body,
+          policies,
+          waitUntil,
+        }),
+      respond: dbMigrationLeaseResponse,
+    });
+  }
+  if (request.method === 'POST' && pathname === STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH) {
+    return await oidcRoute<DbMigrationLeaseRevokeResult>(
+      request,
+      env,
+      ctx,
+      config,
+      authority.policies,
+      {
+        route: 'db migration lease revoke',
+        maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
+        emptyBodyIsObject: false,
+        denyIdentity: (subject, reason, waitUntil) =>
+          recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason),
+        serve: (caller, body, waitUntil) =>
+          serveDbMigrationLeaseRevoke(env, config, {
+            caller: { ...caller, identity: caller.provider },
+            request: body,
+            waitUntil,
+          }),
+        respond: dbMigrationLeaseRevokeResponse,
       }
     );
   }

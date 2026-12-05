@@ -21,8 +21,9 @@
     "API_URL": "https://app.kilo.ai",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.kilosessions.ai",
     // Scoped STS per call (prepare/update/balance scopes): the token travels in the request, so a
-    // cloud-agent-next rollout cannot leave a window without the caller's credential. `binding`
-    // relies on call-time props and is kept only for rollback. src/cloud-agent-next-caller-auth.ts.
+    // cloud-agent-next rollout cannot leave a window without the caller's credential. Production
+    // is pinned to `sts`; `binding` relies on call-time props, which the receiver no longer
+    // admits, so it remains only as a non-production arm. src/cloud-agent-next-caller-auth.ts.
     "CLOUD_AGENT_NEXT_CALLER_AUTH": "sts",
     "CODE_REVIEW_STATUS_CALLBACK_AUTH": "sts",
     "STS_ENVIRONMENT": "production",
@@ -30,8 +31,9 @@
   "services": [
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS
     // authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-code-review-worker.yaml grants only the canonical names. See README.md for the pinned
-    // production rollback version. Status-write token mode is controlled separately.
+    // kilo-code-review-worker.yaml grants the two canonical names it reads and no shared internal
+    // secret, since production pins the caller to `sts`. See README.md for the pinned production
+    // rollback version. Status-write token mode is controlled separately.
     {
       "binding": "STS",
       "service": "sts",

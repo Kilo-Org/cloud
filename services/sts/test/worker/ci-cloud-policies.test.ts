@@ -31,7 +31,10 @@ type Expected = {
   workflow: string;
   events: string[];
   secrets: string[];
+  /** The top-level workflows whose runs may call the job, when the policy pins them. */
+  callers?: string[];
   mint?: { audience: string; scope: string };
+  dynamic?: Record<string, unknown>[];
   /** Inside D53_M112_CI_BUNDLE_CARVE_OUT. */
   carveOut: boolean;
 };
@@ -39,16 +42,22 @@ type Expected = {
 /** The stage job's GitHub environment for each Vercel environment and project, and its token. */
 const VERCEL_STAGE = (
   [
-    ['production', 'app', 'VERCEL_TOKEN_APP'],
-    ['production', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY'],
-    ['production', 'ai-gateway-secure-proxy', 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY'],
-    ['staging', 'app', 'VERCEL_TOKEN_APP'],
-    ['staging', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY'],
+    ['production', 'app', 'VERCEL_TOKEN_APP', 'deploy-production.yml'],
+    ['production', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY', 'deploy-production.yml'],
+    [
+      'production',
+      'ai-gateway-secure-proxy',
+      'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
+      'deploy-ai-gateway-secure-proxy.yml',
+    ],
+    ['staging', 'app', 'VERCEL_TOKEN_APP', 'deploy-staging.yml'],
+    ['staging', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY', 'deploy-staging.yml'],
   ] as const
-).map(([target, project, token]) => ({
+).map(([target, project, token, caller]) => ({
   environment: `${target}-vercel-${project}`,
   workload: `ci-vercel-stage-${target}-${project}`,
   token,
+  caller,
 }));
 const VERCEL_PROJECT_TOKENS = [
   'VERCEL_TOKEN_APP',
@@ -67,6 +76,7 @@ const EXPECTED: Expected[] = [
         ? ['workflow_dispatch']
         : CARVE_OUT_EVENTS,
     secrets: [stage.token],
+    callers: [stage.caller],
     carveOut: true,
   })),
   {
@@ -76,6 +86,7 @@ const EXPECTED: Expected[] = [
     workflow: 'promote-vercel-deployment.yml',
     events: CARVE_OUT_EVENTS,
     secrets: ['VERCEL_TOKEN', 'AXIOM_ANNOTATION_TOKEN'],
+    callers: ['deploy-production.yml', 'redeploy-web.yml', 'deploy-ai-gateway-secure-proxy.yml'],
     carveOut: true,
   },
   {
@@ -85,6 +96,7 @@ const EXPECTED: Expected[] = [
     workflow: 'decide-vercel-apps.yml',
     events: CARVE_OUT_EVENTS,
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
+    callers: ['deploy-production.yml', 'deploy-staging.yml'],
     carveOut: false,
   },
   {
@@ -94,6 +106,7 @@ const EXPECTED: Expected[] = [
     workflow: 'promote-vercel-deployment.yml',
     events: ['workflow_dispatch'],
     secrets: ['VERCEL_TOKEN'],
+    callers: ['deploy-ai-gateway-secure-proxy.yml'],
     carveOut: true,
   },
   {
@@ -120,7 +133,18 @@ const EXPECTED: Expected[] = [
     environment: 'release-kilo-mcp',
     workflow: 'kilo-mcp-release.yml',
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    callers: ['deploy-production.yml'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 4,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -129,7 +153,7 @@ const EXPECTED: Expected[] = [
     environment: 'production-catalog-merge',
     workflow: 'kilo-mcp-catalog.yml',
     events: ['push'],
-    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
@@ -139,7 +163,17 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'extension-store-release.yml',
     events: ['workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 4,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -148,7 +182,17 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
-    secrets: ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: ['EXPO_TOKEN'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 6,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -166,7 +210,7 @@ const EXPECTED: Expected[] = [
     environment: 'release-catalog-notes',
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
-    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
@@ -176,22 +220,48 @@ const EXPECTED: Expected[] = [
     environment: 'release-catalog-notes',
     workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
-    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
-    workload: 'ci-deploy-pages-dev',
+    // The rewrite job's PR create, in its own environment so the bundle that runs
+    // the rewrite script never carries the App key.
+    workload: 'ci-kilo-app-changelog-pr',
     stsEnvironment: 'production',
-    environment: 'deploy-pages-dev',
-    workflow: 'sync-pages-secrets.yml',
+    environment: 'kilo-app-changelog-pr',
+    workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
-    secrets: [
-      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
-      'PAGES_KILO_EXCHANGE_SECRET',
-      'PAGES_SLACK_BOT_TOKEN',
-      'PAGES_SLACK_SIGNING_SECRET',
-      'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN',
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read', pull_requests: 'write' },
+        maxPerHour: 4,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    // The only policy that accepts `issue_comment`: the janitor approval opens a
+    // review with the App token, because the repository refuses a GITHUB_TOKEN
+    // approve and the janitor PR's author is kilo-code-bot.
+    workload: 'ci-meta-janitor-approve',
+    stsEnvironment: 'production',
+    environment: 'meta-janitor-approve',
+    workflow: 'meta-janitor-approve.yml',
+    events: ['issue_comment'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { pull_requests: 'write' },
+        maxPerHour: 12,
+      },
     ],
     carveOut: false,
   },
@@ -202,6 +272,15 @@ const EXPECTED: Expected[] = [
     workflow: 'uts-production-migrations.yml',
     events: ['push', 'workflow_dispatch'],
     secrets: ['UTS_MIGRATION_DB_PASSWORD'],
+    dynamic: [
+      {
+        grant: 'db-migration-lease',
+        target: 'uts',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 60,
+      },
+    ],
     carveOut: false,
   },
 ];
@@ -218,10 +297,11 @@ const GITHUB_ENVIRONMENTS = [
   'release-kilo-mcp',
   'release-expo-preflight',
   'release-catalog-notes',
+  'kilo-app-changelog-pr',
+  'meta-janitor-approve',
   'kilo-mcp-release',
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
-  'deploy-pages-dev',
   'uts-production-migrations',
   'copilot',
   'scheduled-deploy-production',
@@ -230,11 +310,24 @@ const GITHUB_ENVIRONMENTS = [
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;
 
+/**
+ * The top-level workflow a job file runs under, for the pinned policies: the first listed caller
+ * of the policy that runs that job in that environment. A file no expected policy names runs
+ * itself, as a directly dispatched workflow does.
+ */
+function callerFor(environment: string | undefined, file: string): string {
+  return (
+    EXPECTED.find(policy => policy.workflow === file && policy.environment === environment)
+      ?.callers?.[0] ?? file
+  );
+}
+
 function claims(
   environment: string | undefined,
   file: string,
   event: string,
-  ref = MAIN
+  ref = MAIN,
+  callerFile = callerFor(environment, file)
 ): Record<string, string> {
   const repository = `repo:Kilo-Org@${OWNER_ID}/cloud@${REPOSITORY_ID}`;
   return {
@@ -250,7 +343,7 @@ function claims(
     ref,
     event_name: event,
     job_workflow_ref: pinned(file, ref),
-    workflow_ref: pinned(file, ref),
+    workflow_ref: pinned(callerFile, ref),
     run_id: '4242',
   };
 }
@@ -298,7 +391,9 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
           policy.secrets.length > 0
       );
     expect(shipped.map(policy => policy.workload).sort()).toEqual(
-      EXPECTED.map(policy => policy.workload).sort()
+      EXPECTED.filter(expected => expected.secrets.length > 0)
+        .map(expected => expected.workload)
+        .sort()
     );
     for (const expected of EXPECTED) {
       const policy = policyIndex.get(expected.stsEnvironment, expected.workload);
@@ -308,7 +403,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         secrets: expected.secrets,
         audiences: expected.mint ? [expected.mint.audience] : [],
         scopes: expected.mint ? [expected.mint.scope] : [],
-        dynamic: [],
+        dynamic: expected.dynamic ?? [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/cloud',
@@ -414,6 +509,38 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
           `${policy.workload} in ${environment ?? 'no environment'}`
         ).toBe(true);
       }
+    }
+  });
+
+  it('refuses a caller the policy does not pin, and a missing caller', async () => {
+    const { verify } = await fixture('production');
+    for (const [workload, file, event, environment] of [
+      ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
+      [
+        'ci-vercel-decision',
+        'decide-vercel-apps.yml',
+        'workflow_run',
+        'production-vercel-decision',
+      ],
+      ['ci-kilo-mcp-release', 'kilo-mcp-release.yml', 'workflow_run', 'release-kilo-mcp'],
+    ] as const) {
+      const base = claims(environment, file, event);
+      expect(base.workflow_ref).not.toBe(pinned(file));
+      const wrong = await verify({
+        ...base,
+        workflow_ref: pinned('stale-prs', 'refs/heads/main'),
+      });
+      expect(wrong, workload).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'mismatch' } },
+      });
+      const { workflow_ref: _missing, ...withoutCaller } = base;
+      expect(await verify(withoutCaller), workload).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'missing' } },
+      });
     }
   });
 
@@ -645,12 +772,16 @@ ${overrides.extra ?? ''}`;
       ).toThrow(/workflow_run|accepts only refs\/heads\/main/);
     });
 
-    // A dynamic grant takes the policy out of the carve-out; migration-run would make it a
-    // trigger-only policy, which holds no secret, so the loader refuses it either way.
+    // A dynamic grant takes the policy out of the carve-out, so it accepts workflow_run alone.
     it('refuses a carve-out policy with a dynamic grant', () => {
-      expect(load(carveOutPolicy({ extra: 'dynamic:\n  - grant: migration-run' }))).toThrow(
-        'a policy with dynamic migration-run holds nothing else'
-      );
+      expect(
+        load(
+          carveOutPolicy({
+            extra:
+              'dynamic:\n  - grant: github-app-token\n    installation: kilo-maintainer\n    repositories: [Kilo-Org/cloud]\n    permissions:\n      contents: read\n    maxPerHour: 1',
+          })
+        )
+      ).toThrow(/workflow_run/);
     });
 
     it('refuses a carve-out policy with no event', () => {

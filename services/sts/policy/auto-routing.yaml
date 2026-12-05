@@ -3,9 +3,13 @@
 # web:usage.classifier.record token over its `STS` SecretsBroker binding (WEB_INTERNAL_AUTH=sts),
 # and it reads the Auto Routing Benchmark's routing tables (src/benchmark-origin.ts) with an
 # auto-routing-benchmark:routing-tables.read token over the same binding.
-# It reads its runtime secrets over the same binding. All five resolve from /shared:
-# INTERNAL_API_SECRET, NEXTAUTH_SECRET, OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and
-# AUTO_ROUTING_DECISION_SECRET.
+# It reads its runtime secrets over the same binding. Four resolve from /shared:
+# NEXTAUTH_SECRET, OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and AUTO_ROUTING_DECISION_SECRET.
+# Production pins every sender edge to `sts` (STS_ENVIRONMENT=production for the benchmark and
+# web edges, AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH=sts for the gateway edge), so no route reads
+# INTERNAL_API_SECRET there. Local `pnpm dev` reads it from the loopback broker; a rollback that
+# re-admits the shared key must restore this grant first, because the Worker reads every secret
+# over STS and the retained Secrets Store binding is no runtime fallback.
 workload: auto-routing
 environments:
   - production
@@ -13,7 +17,6 @@ identity:
   kind: worker-binding
 secrets:
   - AUTO_ROUTING_DECISION_SECRET
-  - INTERNAL_API_SECRET
   - NEXTAUTH_SECRET
   - O11Y_CF_AE_API_TOKEN
   - OPENROUTER_API_KEY

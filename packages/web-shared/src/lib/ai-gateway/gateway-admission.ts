@@ -103,7 +103,7 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * `gatewayValidatedBotRateLimitRejection` charges the account afterwards.
  */
 export async function gatewayAccountRateLimitRejection(
-  request: NextRequest,
+  request: Pick<Request, 'headers' | 'url'>,
   ipAddress: string | undefined,
   gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
@@ -111,6 +111,7 @@ export async function gatewayAccountRateLimitRejection(
   try {
     if (
       gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-cimd' ||
       gatewayBearer?.kind === 'uts-ci' ||
       gatewayBearer?.kind === 'uts-watch' ||
       gatewayBearer?.kind === 'uts-ci-bot' ||

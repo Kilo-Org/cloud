@@ -22,6 +22,7 @@ import type {
   AuthRequest,
   AuthorizationError,
   ClientInfo,
+  OAuthHelpers,
 } from '@cloudflare/workers-oauth-provider';
 import {
   AUTH_PATHS,
@@ -195,6 +196,14 @@ function errorRedirect(error: AuthorizationError): Response {
   return response;
 }
 
+/**
+ * `@cloudflare/workers-oauth-provider` injects `OAUTH_PROVIDER` into the env it hands to this
+ * handler. It is not a wrangler.jsonc binding, so the generated `Env` omits it.
+ */
+function oauthProvider(env: Env): OAuthHelpers {
+  return (env as Env & { OAUTH_PROVIDER: OAuthHelpers }).OAUTH_PROVIDER;
+}
+
 async function handleAuthorize(request: Request, env: Env, deps: ConsentDeps): Promise<Response> {
   if (request.method !== 'GET') {
     return errorPage('invalid_request', 'Use GET for /authorize.');
@@ -203,7 +212,7 @@ async function handleAuthorize(request: Request, env: Env, deps: ConsentDeps): P
 
   let authRequest: AuthRequest;
   try {
-    authRequest = await env.OAUTH_PROVIDER.parseAuthRequest(request);
+    authRequest = await oauthProvider(env).parseAuthRequest(request);
   } catch (error) {
     if (!isAuthorizationError(error)) throw error;
     deps.analytics?.oauthSignIn({
@@ -217,7 +226,7 @@ async function handleAuthorize(request: Request, env: Env, deps: ConsentDeps): P
     return error.redirectUri ? errorRedirect(error) : errorPage(error.code, error.description);
   }
 
-  const client = await env.OAUTH_PROVIDER.lookupClient(authRequest.clientId);
+  const client = await oauthProvider(env).lookupClient(authRequest.clientId);
   if (!client) {
     deps.analytics?.oauthSignIn({
       phase: 'failed',
@@ -449,7 +458,7 @@ async function handleOrgPicker(request: Request, env: Env, deps: ConsentDeps): P
     return errorPage('invalid_request', STALE_REQUEST_MESSAGE);
   }
 
-  const client: ClientInfo | null = await env.OAUTH_PROVIDER.lookupClient(
+  const client: ClientInfo | null = await oauthProvider(env).lookupClient(
     record.authRequest.clientId
   );
   const clientName = client?.clientName ?? 'your MCP client';
@@ -584,8 +593,8 @@ async function handleOrgPicker(request: Request, env: Env, deps: ConsentDeps): P
       // `401 invalid_client`, which no MCP client re-authorizes on. Renewing
       // before the code is minted keeps a renewal failure retryable, exactly
       // like a failed completion.
-      await env.OAUTH_PROVIDER.updateClient(record.authRequest.clientId, {});
-      ({ redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+      await oauthProvider(env).updateClient(record.authRequest.clientId, {});
+      ({ redirectTo } = await oauthProvider(env).completeAuthorization({
         request: record.authRequest,
         userId: record.kiloUserId,
         metadata: { clientName },

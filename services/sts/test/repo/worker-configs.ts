@@ -29,10 +29,9 @@ export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = [
 type Grant = readonly [worker: string, resource: string];
 
 /**
- * Each STS deployment produces only to its own environment's STS audit queue, each UTS mint
- * deployment (its audit outbox relay) only to its environment's UTS audit queue, and each migration
- * proxy deployment only to its environment's migration proxy audit queue. The relay trusts the
- * queue a batch arrives on to name its producer, so no producer shares a queue with another.
+ * Each STS deployment produces only to its own environment's STS audit queue, and each UTS mint
+ * deployment (its audit outbox relay) only to its environment's UTS audit queue. The relay trusts
+ * the queue a batch arrives on to name its producer, so no producer shares a queue with another.
  */
 export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
   ['sts', 'kilo-audit'],
@@ -45,10 +44,6 @@ export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
   ['uts-local', 'kilo-audit-uts-local'],
   // services/uts/wrangler.test.jsonc, which only the Workers test pool runs.
   ['uts-test', 'kilo-audit-uts-local'],
-  // The migration proxy (services/migration-proxy, design Q64a): its own queue per environment.
-  ['migration-proxy', 'kilo-audit-migration-proxy'],
-  ['migration-proxy-staging', 'kilo-audit-migration-proxy-staging'],
-  ['migration-proxy-local', 'kilo-audit-migration-proxy-local'],
 ];
 
 /**
@@ -68,12 +63,6 @@ export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
-  ['audit-relay', 'kilo-audit-migration-proxy'],
-  ['audit-relay', 'kilo-audit-migration-proxy-dlq'],
-  ['audit-relay-staging', 'kilo-audit-migration-proxy-staging'],
-  ['audit-relay-staging', 'kilo-audit-migration-proxy-staging-dlq'],
-  ['audit-relay-local', 'kilo-audit-migration-proxy-local'],
-  ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
 ];
 
 export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
@@ -83,9 +72,6 @@ export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
-  ['audit-relay', 'kilo-audit-migration-proxy-dlq'],
-  ['audit-relay-staging', 'kilo-audit-migration-proxy-staging-dlq'],
-  ['audit-relay-local', 'kilo-audit-migration-proxy-local-dlq'],
 ];
 
 // No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
@@ -153,12 +139,6 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   ['uts-login-rotation', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
-  // The migration proxy holds an audit queue producer grant under these names, so only its own
-  // configs may deploy as them: services/migration-proxy/test/fixtures/e2e/wrangler.jsonc is the
-  // `migration-proxy-local` config.
-  ['migration-proxy', 'migration-proxy'],
-  ['migration-proxy-staging', 'migration-proxy'],
-  ['migration-proxy-local', 'migration-proxy-local'],
 ]);
 
 /**
@@ -198,6 +178,8 @@ export const STS_CLASS_NAMES: readonly string[] = [
   'TokenKeySetDO',
   'LeaseDO',
   'DeployTokenDO',
+  'GithubAppTokenDO',
+  'DbMigrationLeaseDO',
 ];
 
 // Prefix matches, wider than the deployment lists on purpose: a binding to a name that only looks
@@ -976,9 +958,8 @@ function grantProblem(
 
 /**
  * A queue message carries no producer identity, so the audit relay takes the producer from the
- * queue a batch arrives on: an STS queue may carry only `sts:<env>:` streams with STS sources, a
- * UTS queue only the 8 `uts:<env>:` shard streams with UTS sources, and a migration proxy queue only
- * `migration-proxy:<env>:` streams with migration proxy sources. That holds only while each
+ * queue a batch arrives on: an STS queue may carry only `sts:<env>:` streams with STS sources, and
+ * a UTS queue only the 8 `uts:<env>:` shard streams with UTS sources. That holds only while each
  * audit queue has exactly one producer per environment, which these grants enforce. A foreign
  * consumer (or dead-letter target) would take batches from the relay.
  */
@@ -1303,6 +1284,15 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         if (!hyperdrive.has(replica)) {
           problems.push(
             `${block.where}: LEASE_REPLICA_SWEEP_BINDINGS names ${replica}, which is no Hyperdrive binding of this block`
+          );
+        }
+      }
+      for (const [targetName, targetConfig] of Object.entries(
+        vars.data.DB_MIGRATION_LEASE_TARGETS
+      )) {
+        if (targetConfig?.mode === 'hyperdrive' && !hyperdrive.has(targetConfig.binding)) {
+          problems.push(
+            `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} names ${targetConfig.binding}, which is no Hyperdrive binding of this block`
           );
         }
       }

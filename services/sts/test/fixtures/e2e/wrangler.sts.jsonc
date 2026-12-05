@@ -30,9 +30,11 @@
     "MANAGER_PROJECT_SLUG": "e2e-project",
     "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
+    "MINTING_MANAGER_IDENTITY_ID": "",
+    "MINTING_MANAGER_IDENTITY_MODE": "off",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
-    "MIGRATION_PROXY_AUDIENCE": "",
+    "GITHUB_APP_RELAY_URL": "",
     "CF_DEPLOY_ACCOUNT_ID": "e2e0000000000000000000000000acc1",
     // Empty: only replica-sweep-check.ts sweeps, passing `--var` and the binding's local
     // connection string (CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_LEASE_SWEEP_REPLICA_E2E).

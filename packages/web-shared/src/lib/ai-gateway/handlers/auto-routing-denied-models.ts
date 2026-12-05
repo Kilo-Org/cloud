@@ -29,10 +29,21 @@ const metadataUrl = `https://ai-gateway.kilo.ai/.well-known/oauth-protected-reso
 const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
 let verifier: Verifier<false> | undefined;
 
+/**
+ * The credential families this route admits. A Vercel production deployment is pinned to
+ * `sts-only` whatever `AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT` says: the Auto Routing
+ * Worker has sent only its scoped token since the sender switch, so a stale, missing or invalid
+ * value must not re-open the shared secret. Staging, previews, local development and tests keep
+ * the configured value, so they still exercise the rollback.
+ */
+function credentialAcceptMode(): string | undefined {
+  return process.env.VERCEL_ENV === 'production'
+    ? 'sts-only'
+    : process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
+}
+
 export function handleAutoRoutingDeniedModelsMetadata(): Response {
-  const mode = internalCredentialAcceptance(
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT
-  );
+  const mode = internalCredentialAcceptance(credentialAcceptMode());
   if (!mode?.sts || process.env.VERCEL_ENV !== 'production')
     return new Response(null, { status: 404 });
   return Response.json(
@@ -77,9 +88,7 @@ async function legacyCheck(
 }
 
 async function authorize(request: NextRequest): Promise<Response | null> {
-  const mode = internalCredentialAcceptance(
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT
-  );
+  const mode = internalCredentialAcceptance(credentialAcceptMode());
   if (mode === null) return Response.json({ error: 'server_misconfigured' }, { status: 500 });
   if (!mode.legacy && !mode.sts) return unauthorized();
   const authorization = request.headers.get('authorization');

@@ -1,4 +1,5 @@
-import type { ChannelOutcome, EmailTransport } from '../../notices/transports';
+import { type EmailBlock, emailHtml } from '../../notices/email-layout';
+import type { ChannelOutcome, EmailMessage, EmailTransport } from '../../notices/transports';
 import { mailgunEmail } from '../../notices/transports';
 import {
   type MailSettings,
@@ -86,18 +87,43 @@ function mailResultOf(outcome: ChannelOutcome): MailResult {
   }
 }
 
-/** The sign-in email as plain text: the link, the code when there is one, and the expiry. */
-export function signInEmailText(message: SignInEmail): string {
+const IF_NOT_ASKED =
+  'If you did not ask to sign in, ignore this email. Do not forward it to anyone.';
+
+/**
+ * The sign-in email: the link, the code when there is one, and the expiry, as plain text and as
+ * HTML in Web's email layout (the button and code box of Web's sign-in emails). Neither part names
+ * the address or anything else about the account.
+ */
+export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
   const until = `${message.expiresAt.toISOString().slice(11, 16)} UTC`;
-  const lines = ['Open this link to sign in to Kilo:', '', message.link, ''];
+  const lead = 'Open this link to sign in to Kilo:';
+  const codeLead = 'Or enter this code on the sign-in page:';
+  const expiry =
+    message.code === null
+      ? `The link works for 10 minutes, until ${until}.`
+      : `The link and the code work for 10 minutes, until ${until}.`;
+  const text = [lead, '', message.link, ''];
+  const body: EmailBlock[] = [
+    { kind: 'paragraph', text: lead },
+    { kind: 'link', label: 'Sign in to Kilo', href: message.link },
+  ];
   if (message.code !== null) {
-    lines.push(`Or enter this code on the sign-in page: ${message.code}`, '');
-    lines.push(`The link and the code work for 10 minutes, until ${until}.`);
-  } else {
-    lines.push(`The link works for 10 minutes, until ${until}.`);
+    text.push(`${codeLead} ${message.code}`, '');
+    body.push({ kind: 'code', lead: codeLead, code: message.code });
   }
-  lines.push('', 'If you did not ask to sign in, ignore this email. Do not forward it to anyone.');
-  return lines.join('\n');
+  text.push(expiry, '', IF_NOT_ASKED);
+  return {
+    subject: 'Sign in to Kilo',
+    text: text.join('\n'),
+    html: emailHtml({
+      title: 'Sign in to Kilo',
+      body,
+      note: { lead: 'Security Notice:', text: expiry },
+      footer: [IF_NOT_ASKED],
+      year: message.expiresAt.getUTCFullYear(),
+    }),
+  };
 }
 
 /**
@@ -127,13 +153,7 @@ export function emailSignIn(
       delivery: {
         kind: 'mailgun',
         mailer: async message =>
-          mailResultOf(
-            await transport({
-              to: [message.to],
-              subject: 'Sign in to Kilo',
-              text: signInEmailText(message),
-            })
-          ),
+          mailResultOf(await transport({ to: [message.to], ...signInEmail(message) })),
         turnstile: turnstileCheck(mail.turnstile, new URL(issuer).hostname, fetcher),
         siteKey: mail.turnstile.siteKey,
         recipients: mail.recipients,

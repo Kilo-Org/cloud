@@ -1,12 +1,22 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
-import { UTS_MINT_DEPLOYMENTS, type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  GATEWAY_CI_BOTS,
+  GATEWAY_CI_BOT_WORKLOADS,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_MINT_DEPLOYMENTS,
+  type UtsEnvironment,
+  utsScopeEntry,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { experimental_readRawConfig } from 'wrangler';
+import { importContinuityFor } from '../../src/subjects/import-continuity';
 import {
   FEED_CONFIG,
   FEED_MAX_LOG_SAMPLING_RATE,
@@ -962,9 +972,10 @@ describe('the UTS configs themselves', () => {
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
-    expect(production).toMatchObject({
-      status: 'on',
-      policies: expect.arrayContaining([
+    if (production.status !== 'on') throw new Error(`production: ${production.status}`);
+    expect(production.policies).toHaveLength(2 + GATEWAY_CI_BOT_WORKLOADS.length);
+    expect(production.policies).toEqual(
+      expect.arrayContaining([
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',
@@ -984,8 +995,15 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
-      ]),
-    });
+        ...GATEWAY_CI_BOT_WORKLOADS.map(workload => ({
+          workload,
+          account: GATEWAY_CI_BOTS[workload].accountId,
+          org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          scopes: ['kilo-gateway:inference'],
+          lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
+        })),
+      ])
+    );
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
       mint,
@@ -1078,15 +1096,82 @@ describe('the UTS configs themselves', () => {
     expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
-  it('configures Apple credentials for production with its sign-in switch off', () => {
+  it('configures Apple credentials for production with its sign-in switch on', () => {
     const mint = configAt(MINT_CONFIG).config;
     expect(mint.vars).toMatchObject({
-      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
       SIGNIN_APPLE_TEAM_ID: expect.any(String),
       SIGNIN_APPLE_KEY_ID: expect.any(String),
     });
     expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
+  });
+
+  it('attests the five registrations for account copy, each at its evidence digest', async () => {
+    const vars = Object.fromEntries(
+      Object.entries(
+        z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars)
+      ).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    );
+    const evidence = z
+      .record(z.string(), z.unknown())
+      .parse(
+        JSON.parse(
+          readFileSync(join(repoRoot, 'services/uts/import-continuity-evidence.json'), 'utf8')
+        )
+      );
+    const continuity = importContinuityFor(
+      vars,
+      {
+        environment: 'production',
+        endpoints: UTS_ENDPOINTS.production,
+        jurisdiction: 'eu',
+        relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
+        extensionReleaseClient: false,
+        managerBaseUrl: null,
+        loginRotation: { status: 'off' },
+      },
+      async () => ({
+        status: 'read',
+        values: {
+          SIGNIN_APPLE_PRIVATE_KEY: 'fixture',
+          SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'fixture',
+          SIGNIN_OPENAI_CLIENT_SECRET: 'fixture',
+          SIGNIN_ANACONDA_CLIENT_SECRET: 'fixture',
+          SIGNIN_LINKEDIN_CLIENT_SECRET: 'fixture',
+        },
+      })
+    );
+    const read = await continuity.read();
+    const shared = ['apple', 'anthropic', 'openai', 'linkedin'] as const;
+    for (const provider of [...shared, 'anaconda'] as const) {
+      const digest = createHash('sha256').update(JSON.stringify(evidence[provider])).digest('hex');
+      expect(read[provider]).toMatchObject({
+        status: 'attested',
+        pair: { utsRegistrationVersion: `sha256:${digest}` },
+      });
+    }
+    for (const provider of shared) {
+      const result = read[provider];
+      expect(result).toMatchObject({ pair: { basis: 'same_registration' } });
+      if (result?.status === 'attested') expect(result.pair.legacy).toEqual(result.pair.uts);
+    }
+    // UTS has its own Anaconda client; the issuer's public subjects carry over from Web's client.
+    expect(read.anaconda).toMatchObject({
+      pair: {
+        basis: 'public_oidc_subject',
+        legacy: {
+          issuer: 'https://auth.anaconda.com/api/auth',
+          clientId: '8272288e-e862-4a1d-b31f-f06974b24c3f',
+        },
+        uts: {
+          issuer: 'https://auth.anaconda.com/api/auth',
+          clientId: vars.SIGNIN_ANACONDA_CLIENT_ID,
+        },
+      },
+    });
+    expect(vars.SIGNIN_ANACONDA_CLIENT_ID).not.toBe('8272288e-e862-4a1d-b31f-f06974b24c3f');
+    expect(read.gitlab).toEqual({ status: 'unattested' });
   });
 
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {

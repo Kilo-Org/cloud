@@ -11,17 +11,19 @@ import { logger } from './util/logger';
 import { getSecretValue } from './util/secret';
 
 /**
- * The three secrets this Worker reads. Each name is its Secrets Store binding and its manager and
- * STS bundle name. STS resolves a name from `/workloads/cloudflare-webhook-agent-ingest` first,
- * then `/shared` (design 4.2); all three live in `/shared`.
+ * The three names the reader knows. `INTERNAL_API_SECRET` serves only the `development` legacy
+ * control API from its own Secrets Store binding: production authenticates that API with a scoped
+ * STS token (#13809), so the policy grants the other two. Each name is its Secrets Store binding
+ * and its manager and STS bundle name. STS resolves a name from
+ * `/workloads/cloudflare-webhook-agent-ingest` first, then `/shared` (design 4.2).
  */
 export type WebhookSecretName = 'INTERNAL_API_SECRET' | 'CALLBACK_TOKEN_SECRET' | 'NEXTAUTH_SECRET';
 
-/** Where the three secrets are read: the STS bundle, or the Worker's own bindings. */
+/** Where a secret is read: the STS bundle, or the Worker's own bindings. */
 export type WebhookSecretsSource = 'secrets-store' | 'sts';
 
 /**
- * `ENVIRONMENT` fixes where every read of the three secrets goes. `production` reads the bundle
+ * `ENVIRONMENT` fixes where every read of the three names goes. `production` reads the bundle
  * over the `STS` service binding and never falls back to the Secrets Store. `development` (the
  * local-only `env.dev`) reads its own bindings, `.dev.vars` strings included. Any other value, an
  * absent one included, reads neither and refuses.

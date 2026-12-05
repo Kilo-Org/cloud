@@ -1,0 +1,346 @@
+import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+} from '@kilocode/sts-contracts';
+import { describe, expect, it } from 'vitest';
+import {
+  GithubAppTokens,
+  RELAY_AUTHORIZATION_HEADER,
+  classifyGithubFailure,
+  type GithubRelayAuth,
+} from '../../src/github/app-tokens';
+
+type Seen = {
+  method: string;
+  url: string;
+  authorization: string | null;
+  relayAuthorization: string | null;
+  userAgent: string | null;
+};
+
+function client(
+  answer: number | 'throw' | ((url: string, init?: RequestInit) => Response),
+  options: { baseUrl?: string; relayAuth?: GithubRelayAuth } = {}
+): { tokens: GithubAppTokens; seen: Seen[] } {
+  const seen: Seen[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const headers = new Headers(init?.headers);
+    seen.push({
+      method: init?.method ?? 'GET',
+      url,
+      authorization: headers.get('authorization'),
+      relayAuthorization: headers.get(RELAY_AUTHORIZATION_HEADER),
+      userAgent: headers.get('user-agent'),
+    });
+    if (answer === 'throw') throw new TypeError('network');
+    if (typeof answer === 'function') return answer(url, init);
+    return new Response(null, { status: answer });
+  }) as typeof fetch;
+  return {
+    tokens: new GithubAppTokens(
+      options.baseUrl ?? 'https://api.github.com',
+      fetchImpl,
+      options.relayAuth
+    ),
+    seen,
+  };
+}
+
+describe('GitHub 403/429 failure classification', () => {
+  it.each([
+    [
+      403,
+      'Although you appear to have the correct authorization credentials, the Kilo-Org organization has an IP allow list enabled',
+      'ip_allow_list',
+    ],
+    [403, 'This installation has been suspended', 'installation_suspended'],
+    [
+      403,
+      'You have exceeded a secondary rate limit. Please wait a few minutes.',
+      'secondary_rate_limit',
+    ],
+    [403, 'You have triggered an abuse detection mechanism.', 'secondary_rate_limit'],
+    [403, 'API rate limit exceeded for app', 'rate_limit'],
+    [403, 'Resource not accessible by integration', 'forbidden'],
+    [403, undefined, 'forbidden'],
+    [429, 'You have exceeded a secondary rate limit.', 'secondary_rate_limit'],
+    [429, 'Too many requests', 'rate_limit'],
+    [500, 'IP allow list', 'other'],
+  ] as const)('classifies status %s (%s) as %s', (status, message, expected) => {
+    expect(classifyGithubFailure(status, message)).toBe(expected);
+  });
+});
+
+describe('installation lookup and mint 403 classification', () => {
+  it('classifies a 403 IP allow list on installation lookup as not_configured with cause ip_allow_list', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'The Kilo-Org organization has an IP allow list enabled.' },
+        { status: 403 }
+      )
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'not_configured',
+      problem: 'ip_allow_list',
+      httpStatus: 403,
+      cause: 'ip_allow_list',
+    });
+  });
+
+  it('classifies a 403 secondary rate limit on installation lookup as transient unavailable', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'You have exceeded a secondary rate limit.' },
+        { status: 403, headers: { 'retry-after': '45' } }
+      )
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 45_000,
+      httpStatus: 403,
+      cause: 'secondary_rate_limit',
+    });
+  });
+
+  it('classifies a 403 IP allow list on access_tokens as refused with cause ip_allow_list', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'The Kilo-Org organization has an IP allow list enabled.' },
+        { status: 403 }
+      )
+    );
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        Date.now()
+      )
+    ).toEqual({
+      status: 'refused',
+      reason: 'not_configured',
+      httpStatus: 403,
+      cause: 'ip_allow_list',
+    });
+  });
+
+  it('classifies a 403 secondary rate limit on access_tokens as transient unavailable', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'You have exceeded a secondary rate limit.' },
+        { status: 403, headers: { 'retry-after': '75' } }
+      )
+    );
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        Date.now()
+      )
+    ).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 75_000,
+      httpStatus: 403,
+      cause: 'secondary_rate_limit',
+    });
+  });
+});
+
+describe('relay routing and auth handling', () => {
+  it('sends Kilo-Relay-Authorization to the relay base URL for installation, mint and revoke', async () => {
+    const now = Date.now();
+    const upstreamHeaders = { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE };
+    const { tokens, seen } = client(
+      (url, init) => {
+        if (init?.method === 'DELETE') {
+          return new Response(null, { status: 204, headers: upstreamHeaders });
+        }
+        if (url.endsWith('/orgs/Kilo-Org/installation')) {
+          return Response.json(
+            {
+              id: 109297838,
+              app_slug: 'kilo-maintainer',
+              account: { login: 'Kilo-Org' },
+            },
+            { headers: upstreamHeaders }
+          );
+        }
+        return Response.json(
+          {
+            token: 'ghs_relayed',
+            expires_at: new Date(now + 3600_000).toISOString(),
+            permissions: { contents: 'read', metadata: 'read' },
+            repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+            repository_selection: 'selected',
+          },
+          { status: 201, headers: upstreamHeaders }
+        );
+      },
+      {
+        baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+        relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+      }
+    );
+    const lookup = await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer');
+    expect(lookup).toEqual({ status: 'ok', installation: { installationId: 109297838 } });
+    const created = await tokens.createInstallationToken(
+      'app-jwt',
+      109297838,
+      ['Kilo-Org/kilocode'],
+      { contents: 'read' },
+      now
+    );
+    expect(created.status).toBe('created');
+    expect(await tokens.revokeInstallationToken('ghs_relayed')).toBe(true);
+    expect(seen).toEqual([
+      {
+        method: 'GET',
+        url: 'https://github-app-relay.kiloapps.io/sts-github-app/orgs/Kilo-Org/installation',
+        authorization: 'Bearer app-jwt',
+        relayAuthorization: 'Bearer sts-relay-jwt',
+        userAgent: 'kilo-sts',
+      },
+      {
+        method: 'POST',
+        url: 'https://github-app-relay.kiloapps.io/sts-github-app/app/installations/109297838/access_tokens',
+        authorization: 'Bearer app-jwt',
+        relayAuthorization: 'Bearer sts-relay-jwt',
+        userAgent: 'kilo-sts',
+      },
+      {
+        method: 'DELETE',
+        url: 'https://github-app-relay.kiloapps.io/sts-github-app/installation/token',
+        authorization: 'token ghs_relayed',
+        relayAuthorization: 'Bearer sts-relay-jwt',
+        userAgent: 'kilo-sts',
+      },
+    ]);
+  });
+
+  it('evicts the cached relay token and reports unavailable relay_refused on a relay 401', async () => {
+    const invalidated: string[] = [];
+    const { tokens } = client(
+      () =>
+        Response.json(
+          { error: 'invalid_token' },
+          {
+            status: 401,
+            headers: {
+              [GITHUB_RELAY_ERROR_HEADER]: 'expired',
+              'www-authenticate':
+                'Bearer resource_metadata="https://github-app-relay.kiloapps.io/.well-known/oauth-protected-resource"',
+            },
+          }
+        ),
+      {
+        baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+        relayAuth: {
+          token: async () => 'stale-sts-jwt',
+          invalidate: token => invalidated.push(token),
+        },
+      }
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 401,
+      cause: 'relay_refused',
+    });
+    expect(invalidated).toEqual(['stale-sts-jwt']);
+  });
+
+  it('treats an old relay 403 {"error":"not_allowed"} without upstream provenance header as unavailable relay_refused', async () => {
+    const { tokens } = client(() => Response.json({ error: 'not_allowed' }, { status: 403 }), {
+      baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+      relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+    });
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 403,
+      cause: 'relay_refused',
+    });
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        Date.now()
+      )
+    ).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 403,
+      cause: 'relay_refused',
+    });
+  });
+
+  it('classifies a relayed 403 with GitHub upstream provenance header as a GitHub refusal', async () => {
+    const { tokens } = client(
+      () =>
+        Response.json(
+          { message: 'The Kilo-Org organization has an IP allow list enabled.' },
+          {
+            status: 403,
+            headers: { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE },
+          }
+        ),
+      {
+        baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+        relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+      }
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'not_configured',
+      problem: 'ip_allow_list',
+      httpStatus: 403,
+      cause: 'ip_allow_list',
+    });
+  });
+
+  it('returns unavailable relay_refused without calling fetch when no relay token can be minted', async () => {
+    const { tokens, seen } = client(200, {
+      baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+      relayAuth: { token: async () => null, invalidate: () => undefined },
+    });
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: null,
+      cause: 'relay_refused',
+    });
+    expect(await tokens.revokeInstallationToken('ghs_synthetic')).toBe(false);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('installation token revocation', () => {
+  it.each([
+    [204, true],
+    [404, false],
+    [500, false],
+  ] as const)('answers %s as %s', async (status, expected) => {
+    const { tokens, seen } = client(status);
+    expect(await tokens.revokeInstallationToken('ghs_synthetic')).toBe(expected);
+    expect(seen).toEqual([
+      {
+        method: 'DELETE',
+        url: 'https://api.github.com/installation/token',
+        authorization: 'token ghs_synthetic',
+        relayAuthorization: null,
+        userAgent: 'kilo-sts',
+      },
+    ]);
+  });
+
+  it('answers false when GitHub cannot be reached', async () => {
+    const { tokens } = client('throw');
+    expect(await tokens.revokeInstallationToken('ghs_synthetic')).toBe(false);
+  });
+});

@@ -99,7 +99,7 @@
   "vars": {
     "WEB_BASE_URL": "https://app.kilo.ai",
     "WORKER_ENV": "production",
-    "KILO_MCP_AUTHORIZATION_SERVER": "legacy",
+    "KILO_MCP_AUTHORIZATION_SERVER": "uts",
     // Server-side PostHog capture key (src/analytics.ts). It is a worker var,
     // never a client bundle, and it is deliberately absent from the `env.dev`
     // vars below so local/dev runs do not send (the web non-production

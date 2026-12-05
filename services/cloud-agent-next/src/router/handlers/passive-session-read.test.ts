@@ -130,6 +130,22 @@ describe.each([
     expect(kiloRequest).toHaveBeenCalledExactlyOnceWith({ name: operation });
   });
 
+  it('keeps a session without a runtime registration null without replay', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { caller, kiloRequest } = fixture();
+    kiloRequest.mockResolvedValue(failure('not_found', 'Session not found'));
+
+    await expect(caller[procedure]({ cloudAgentSessionId: sessionId })).resolves.toBeNull();
+    expect(kiloRequest).toHaveBeenCalledExactlyOnceWith({ name: operation });
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: 'passive_read_session_absent',
+        procedure,
+        code: 'not_found',
+      })
+    );
+  });
+
   it.each([
     { result: failure('not_ready', 'Wrapper request timed out'), failureClass: 'wrapper_timeout' },
     { result: failure('timeout', 'Native request timed out'), failureClass: 'timeout' },

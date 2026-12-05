@@ -51,6 +51,10 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: jest.fn(),
+  buildAutoModelCatalogEntry: (model: { id: string; name: string }) => ({
+    id: model.id,
+    name: model.name,
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
@@ -65,6 +69,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
 }));
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  connection: jest.fn(async () => undefined),
+}));
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server',
+  () => ({ getModelsByProviderSnapshot: jest.fn() })
+);
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
@@ -77,12 +89,15 @@ import { resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
+import { GET as modelsByProvider } from './models-by-provider/route';
+import { POST as validateModel } from './models/validate/route';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   defineTestUserInsert,
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  auto_routing_custom_routers,
   blacklisted_domains,
   kilocode_users,
   organization_memberships,
@@ -134,12 +149,16 @@ const { addUserByokAvailability, getUserByokProviderIds } = jest.requireMock(
 const { getAvailableModelsForOrganization } = jest.requireMock(
   '@kilocode/web-shared/lib/organizations/organization-models'
 );
+const { getModelsByProviderSnapshot } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server'
+);
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
 const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 const originalGatewayMode = process.env.KILO_GATEWAY_BEARER_ACCEPT;
 const originalBenchmarkMode = process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
 const originalWatchCatalogMode = process.env.WATCH_CATALOG_BEARER_ACCEPT;
+const originalVercelEnv = process.env.VERCEL_ENV;
 const INFERENCE_SCOPE = 'kilo-gateway:inference';
 const BENCHMARK_GATEWAY_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 const BENCHMARK_API_SCOPE = 'kilo-api:benchmark-catalog.read';
@@ -248,6 +267,8 @@ describe('gateway models audience authentication', () => {
     else process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = originalBenchmarkMode;
     if (originalWatchCatalogMode === undefined) delete process.env.WATCH_CATALOG_BEARER_ACCEPT;
     else process.env.WATCH_CATALOG_BEARER_ACCEPT = originalWatchCatalogMode;
+    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercelEnv;
   });
 
   beforeEach(() => {
@@ -255,6 +276,7 @@ describe('gateway models audience authentication', () => {
     delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
     delete process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
     delete process.env.WATCH_CATALOG_BEARER_ACCEPT;
+    delete process.env.VERCEL_ENV;
     delete process.env.KILO_GATEWAY_CI_INFERENCE;
     currentHeaders = new Headers();
     mockHeaders.mockImplementation(() => currentHeaders);
@@ -1014,6 +1036,69 @@ describe('gateway models audience authentication', () => {
     expect(malformed.retryAfter).not.toBeUndefined();
   });
 
+  test('CIMD can list and validate the private models available to its account', async () => {
+    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    const user = await insertTestUser();
+    await db.insert(auto_routing_custom_routers).values({
+      owned_by_user_id: user.id,
+      slug: 'fixture-private',
+      name: 'Private fixture',
+      base_router: 'efficient',
+      mode: 'best_accuracy',
+      entries: [{ kind: 'gateway', model: 'public/model' }],
+      default_entry_key: 'gateway:public/model',
+    });
+    const managed = { slug: 'managed', models: [{ slug: 'public/model' }] };
+    const byok = { slug: 'byok', byokOnly: true, models: [{ slug: 'private/byok' }] };
+    getModelsByProviderSnapshot.mockResolvedValue({
+      providers: [managed, byok],
+      total_providers: 2,
+      total_models: 2,
+    });
+    mockUtsTransport.mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...fixture.transport({ available: true, list: emptyRevocationList() }),
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+            ? { requiresSession: false, patEligible: true }
+            : null,
+      },
+    });
+    const privateModelIds = ['private/byok', 'kilo-auto/custom/fixture-private'];
+    const token = await fixture.token({
+      sub: user.id,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: INFERENCE_SCOPE,
+      client_id: 'https://client.example.com/oauth/client.json',
+    });
+    const response = await modelsRequest(token);
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.map((model: { id: string }) => model.id)).toEqual([
+      'public/model',
+      ...privateModelIds,
+    ]);
+    const providerResponse = await modelsByProvider(
+      new NextRequest('http://localhost/api/v1/models-by-provider', { headers: currentHeaders })
+    );
+    expect(providerResponse.status).toBe(200);
+    expect(await providerResponse.json()).toMatchObject({
+      providers: [managed, byok],
+      total_models: 2,
+    });
+    for (const modelId of privateModelIds) {
+      const answer = await validateModel(
+        new NextRequest('http://localhost/api/v1/models/validate', {
+          method: 'POST',
+          headers: currentHeaders,
+          body: JSON.stringify({ modelId }),
+        })
+      );
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({ valid: true });
+    }
+  });
+
   test('Benchmark bot tokens reach only their own catalog, under a current direct membership', async () => {
     const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
     const domain = 'benchmark-catalog.invalid';
@@ -1335,6 +1420,119 @@ describe('gateway models audience authentication', () => {
       await expect(
         resolveGatewayBearer(new Headers({ authorization: `Bearer ${wrongToken}` }), 'ci-chat')
       ).resolves.toMatchObject({ kind: 'refused', auth: { authFailedResponse: { status: 403 } } });
+    }
+  });
+
+  test('pins both bot catalogs on a production deployment and keeps other deployments configurable', async () => {
+    const organizationId = DEFAULT_BENCHMARK_ORG_ID;
+    for (const userId of [DEFAULT_BENCHMARK_USER_ID, BOUNCER_WATCH_BOT.userId]) {
+      await db
+        .insert(kilocode_users)
+        .values(defineTestUserInsert({ id: userId, is_bot: true }))
+        .onConflictDoNothing({ target: kilocode_users.id });
+      await db
+        .insert(organization_memberships)
+        .values({ organization_id: organizationId, kilo_user_id: userId, role: 'member' })
+        .onConflictDoNothing();
+    }
+    await db
+      .insert(organizations)
+      .values({ id: organizationId, name: 'Pinned bot catalog fixture' })
+      .onConflictDoNothing({ target: organizations.id });
+    mockUtsTransport.mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...fixture.transport({ available: true, list: emptyRevocationList() }),
+        scopeRegistry: (audience, scope) =>
+          (audience === KILO_API_AUDIENCE &&
+            (scope === KILO_API_WATCH_CATALOG_SCOPE || scope === BENCHMARK_API_SCOPE)) ||
+          (audience === KILO_GATEWAY_AUDIENCE && scope === BENCHMARK_GATEWAY_SCOPE)
+            ? { requiresSession: false, patEligible: false }
+            : null,
+      },
+    });
+    const claims = { org: organizationId, bot_user: true };
+    const watchCatalog = await fixture.token({
+      ...claims,
+      sub: BOUNCER_WATCH_BOT.userId,
+      client_id: BOUNCER_WATCH_BOT.workload,
+      req: BOUNCER_WATCH_BOT.workload,
+      aud: KILO_API_AUDIENCE,
+      scope: KILO_API_WATCH_CATALOG_SCOPE,
+    });
+    const benchmarkClaims = {
+      ...claims,
+      sub: DEFAULT_BENCHMARK_USER_ID,
+      client_id: 'auto-routing-benchmark',
+      req: 'auto-routing-benchmark',
+    };
+    const benchmarkGateway = await fixture.token({
+      ...benchmarkClaims,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: BENCHMARK_GATEWAY_SCOPE,
+    });
+    const benchmarkCatalog = await fixture.token({
+      ...benchmarkClaims,
+      aud: KILO_API_AUDIENCE,
+      scope: BENCHMARK_API_SCOPE,
+    });
+    const orgRequest = (token: string) =>
+      organizationModels(
+        new NextRequest(`http://localhost/api/v1/organizations/${organizationId}/models`, {
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-kilocode-organizationid': organizationId,
+          },
+        }),
+        { params: Promise.resolve({ id: organizationId }) }
+      );
+    const gatewayRequest = (token: string) =>
+      models(
+        new NextRequest('http://localhost/api/v1/models', {
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-kilocode-organizationid': organizationId,
+          },
+        })
+      );
+    const acceptNames = ['WATCH_CATALOG_BEARER_ACCEPT', 'BENCHMARK_CATALOG_BEARER_ACCEPT'] as const;
+    const configure = (acceptance: string | undefined) => {
+      for (const name of acceptNames) {
+        if (acceptance === undefined) delete process.env[name];
+        else process.env[name] = acceptance;
+      }
+    };
+
+    process.env.VERCEL_ENV = 'production';
+    for (const acceptance of [undefined, 'legacy', 'invalid']) {
+      configure(acceptance);
+      for (const [response, expected] of [
+        [await orgRequest(watchCatalog), { data: [{ id: 'organization/model' }] }],
+        [await gatewayRequest(benchmarkGateway), { data: [{ id: 'organization/model' }] }],
+        [await orgRequest(benchmarkCatalog), { data: [{ id: 'organization/model' }] }],
+      ] as const) {
+        expect({ acceptance, status: response.status }).toEqual({ acceptance, status: 200 });
+        await expect(response.json()).resolves.toEqual(expected);
+      }
+    }
+
+    process.env.VERCEL_ENV = 'preview';
+    configure(undefined);
+    for (const response of [
+      await orgRequest(watchCatalog),
+      await gatewayRequest(benchmarkGateway),
+      await orgRequest(benchmarkCatalog),
+    ]) {
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_token' });
+    }
+    configure('legacy-and-uts');
+    for (const response of [
+      await orgRequest(watchCatalog),
+      await gatewayRequest(benchmarkGateway),
+      await orgRequest(benchmarkCatalog),
+    ]) {
+      expect(response.status).toBe(200);
     }
   });
 

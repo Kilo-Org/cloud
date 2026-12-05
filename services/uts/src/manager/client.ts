@@ -147,8 +147,12 @@ export class ManagerClient {
 
   async #fetch(input: URL | string, init: RequestInit): Promise<Response> {
     try {
+      // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is
+      // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
+      // a failure, so the Bearer token is never sent on to the redirect's target.
       return await this.fetcher(input, {
         ...init,
+        redirect: 'manual',
         signal: AbortSignal.timeout(MANAGER_FETCH_TIMEOUT_MS),
       });
     } catch (error) {

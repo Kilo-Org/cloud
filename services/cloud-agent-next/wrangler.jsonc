@@ -78,8 +78,11 @@
     // deployment of its own.
     "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
-    // SESSION_INGEST_CALLER_AUTH is unset (legacy, X-Internal-Secret): set `binding` only once
-    // Session Ingest authorizes the SESSION_INGEST binding's props.caller. src/session-ingest-caller-auth.ts.
+    // Scoped session calls and the history export send no credential: Session Ingest authorizes
+    // the SESSION_INGEST binding's props.caller. `env.dev` leaves it unset, so local `pnpm dev`
+    // keeps the legacy secret, because the local receiver's caller acceptance stays `legacy-only`.
+    // Rollback is `legacy`. src/session-ingest-caller-auth.ts.
+    "SESSION_INGEST_CALLER_AUTH": "binding",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
@@ -106,14 +109,11 @@
     // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
     // mode above must already be live. src/middleware/auth.ts.
     "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
-    // Inbound service credentials (decision D59), each edge independent: the Code Review binding
-    // caller and the tRPC guard with its balance bypasses. `legacy-and-*` keeps every legacy
-    // caller admitted while the named credential is verified; unset one to return that edge to
-    // legacy-only (rollback). The Hono `/internal/*` routes take only STS in production and have
-    // no selector here. src/internal-caller-auth.ts, src/internal-route-auth.ts and
-    // src/internal-service-auth.ts.
-    "INTERNAL_API_CALLER_ACCEPT": "legacy-and-binding",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // Inbound service credential (decision D59) of the tRPC internal guard and both balance
+    // bypasses: production takes only a scoped STS token. The development profile below keeps the
+    // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
+    // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",

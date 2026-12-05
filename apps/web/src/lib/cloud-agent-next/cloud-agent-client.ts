@@ -21,6 +21,7 @@ import * as z from 'zod';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -632,6 +633,19 @@ export function rethrowCloudAgentInterruptError(error: unknown): never {
 }
 
 /**
+ * A stored-secret refusal answers a valid request: it tells the user to use the
+ * secrets in the compute environment that stores them. prepareSession shows it
+ * to the user, so it is not a failure to report.
+ */
+function isNetworkSecretStoreRejection(err: unknown): boolean {
+  return (
+    err instanceof TRPCClientError &&
+    readCloudAgentErrorFields(err).code === 'BAD_REQUEST' &&
+    isNetworkSecretStoreRejectionMessage(err.message)
+  );
+}
+
+/**
  * Check if an error indicates insufficient credits (402 Payment Required).
  */
 function isInsufficientCreditsError(err: unknown): boolean {
@@ -848,6 +862,18 @@ type CloudAgentNextTRPCClient = {
     mutate: (input: { environmentId: string }) => Promise<unknown>;
   };
 };
+
+/**
+ * The Worker's answer when it keeps no runtime state for a session. This is a
+ * normal absence for a removed or legacy session, not a failed read.
+ */
+function isMissingWorkerSession(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
+    error.message === 'Session not found'
+  );
+}
 
 /**
  * Options for configuring the cloud agent client
@@ -1119,16 +1145,47 @@ export class CloudAgentNextClient {
   ): Promise<GetSessionOutput> {
     return this.request(
       'getSession',
-      () =>
-        this.client.getSession.query(
-          {
-            cloudAgentSessionId,
-            ...(organizationId === undefined ? {} : { organizationId }),
-            ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-          },
-          organizationId === undefined ? undefined : { context: { organizationId } }
-        ),
+      () => this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId),
       { cloudAgentSessionId }
+    );
+  }
+
+  /**
+   * Read session state when the caller treats a session the Worker no longer
+   * keeps as a value. The exact absence returns null without a Sentry report;
+   * every other failure stays reportable.
+   */
+  async getSessionIfPresent(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput | null> {
+    try {
+      return await this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId);
+    } catch (error) {
+      if (isMissingWorkerSession(error)) {
+        return null;
+      }
+      captureException(error, {
+        tags: { source: 'cloud-agent-next-client', endpoint: 'getSession' },
+        extra: { cloudAgentSessionId },
+      });
+      throw error;
+    }
+  }
+
+  private querySession(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput> {
+    return this.client.getSession.query(
+      {
+        cloudAgentSessionId,
+        ...(organizationId === undefined ? {} : { organizationId }),
+        ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+      },
+      organizationId === undefined ? undefined : { context: { organizationId } }
     );
   }
 
@@ -1398,18 +1455,20 @@ export class CloudAgentNextClient {
         throw new InsufficientCreditsError();
       }
 
-      captureException(normalizedError, {
-        tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
-        extra: {
-          kilocodeOrganizationId: input.kilocodeOrganizationId,
-          cloneFromKiloSessionId: input.cloneFromKiloSessionId,
-          operationKey: input.operationKey,
-          createdOnPlatform: input.createdOnPlatform,
-          clientProvenance: input.clientProvenance,
-          model: input.model,
-          mode: input.mode,
-        },
-      });
+      if (!isNetworkSecretStoreRejection(normalizedError)) {
+        captureException(normalizedError, {
+          tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+          extra: {
+            kilocodeOrganizationId: input.kilocodeOrganizationId,
+            cloneFromKiloSessionId: input.cloneFromKiloSessionId,
+            operationKey: input.operationKey,
+            createdOnPlatform: input.createdOnPlatform,
+            clientProvenance: input.clientProvenance,
+            model: input.model,
+            mode: input.mode,
+          },
+        });
+      }
       throw normalizedError;
     }
   }

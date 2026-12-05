@@ -9,6 +9,8 @@ import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
 import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
 import ciCommunityDashboardCronPolicy from '../../policy/ci-community-dashboard-cron.yaml';
+import ciDbMigrateAppStagingPolicy from '../../policy/ci-db-migrate-app-staging.yaml';
+import ciDbMigrateAppPolicy from '../../policy/ci-db-migrate-app.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
 import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-dashboard.yaml';
@@ -16,7 +18,6 @@ import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yam
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
-import ciDeployPagesDevPolicy from '../../policy/ci-deploy-pages-dev.yaml';
 import ciHandbookKiloReviewPolicy from '../../policy/ci-handbook-kilo-review.yaml';
 import ciHandbookWeeklyDigestPolicy from '../../policy/ci-handbook-weekly-digest.yaml';
 import ciKiloBenchDeepswePolicy from '../../policy/ci-kilo-bench-deepswe.yaml';
@@ -24,6 +25,7 @@ import ciKiloBenchEvalPolicy from '../../policy/ci-kilo-bench-eval.yaml';
 import ciKiloBenchFrontierPolicy from '../../policy/ci-kilo-bench-frontier.yaml';
 import ciKiloBenchSmokePolicy from '../../policy/ci-kilo-bench-smoke.yaml';
 import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
+import ciKiloAppChangelogPrPolicy from '../../policy/ci-kilo-app-changelog-pr.yaml';
 import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
 import ciKiloDesktopBuildPolicy from '../../policy/ci-kilo-desktop-build.yaml';
@@ -32,11 +34,11 @@ import ciKiloDesktopReleaseProductionPolicy from '../../policy/ci-kilo-desktop-r
 import ciKiloDesktopSentryPreviewPolicy from '../../policy/ci-kilo-desktop-sentry-preview.yaml';
 import ciKiloDesktopSentryProductionPolicy from '../../policy/ci-kilo-desktop-sentry-production.yaml';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
+import ciMetaJanitorApprovePolicy from '../../policy/ci-meta-janitor-approve.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
-import ciKilocodeLandingReviewPolicy from '../../policy/ci-kilocode-landing-review.yaml';
 import ciKilocodeDocsSyncPolicy from '../../policy/ci-kilocode-docs-sync.yaml';
 import ciKilocodeV2PortTrackerPolicy from '../../policy/ci-kilocode-v2-port-tracker.yaml';
 import ciKilocodeLandingReviewBotPolicy from '../../policy/ci-kilocode-landing-review-bot.yaml';
@@ -72,7 +74,6 @@ import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
-import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
 import notificationsPolicy from '../../policy/notifications.yaml';
@@ -117,6 +118,8 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
   'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
   'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
+  'ci-kilo-app-changelog-pr.yaml': ciKiloAppChangelogPrPolicy,
+  'ci-meta-janitor-approve.yaml': ciMetaJanitorApprovePolicy,
   'ci-kilo-desktop-build.yaml': ciKiloDesktopBuildPolicy,
   'ci-kilo-desktop-release-preview.yaml': ciKiloDesktopReleasePreviewPolicy,
   'ci-kilo-desktop-release-production.yaml': ciKiloDesktopReleaseProductionPolicy,
@@ -129,7 +132,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-deploy-community-dashboard.yaml': ciDeployCommunityDashboardPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
-  'ci-deploy-pages-dev.yaml': ciDeployPagesDevPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
   'ci-handbook-weekly-digest.yaml': ciHandbookWeeklyDigestPolicy,
   'ci-kilo-bench-deepswe.yaml': ciKiloBenchDeepswePolicy,
@@ -139,7 +141,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
-  'ci-kilocode-landing-review.yaml': ciKilocodeLandingReviewPolicy,
   'ci-kilocode-docs-sync.yaml': ciKilocodeDocsSyncPolicy,
   'ci-kilocode-v2-port-tracker.yaml': ciKilocodeV2PortTrackerPolicy,
   'ci-kilocode-landing-review-bot.yaml': ciKilocodeLandingReviewBotPolicy,
@@ -166,8 +167,9 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
+  'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
+  'ci-db-migrate-app-staging.yaml': ciDbMigrateAppStagingPolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
-  'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,

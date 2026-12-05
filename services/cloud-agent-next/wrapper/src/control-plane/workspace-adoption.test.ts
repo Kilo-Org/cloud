@@ -89,7 +89,7 @@ describe('refreshAdoptedRepository failures', () => {
       expect(failure).toMatchObject({
         subtype: 'git_clone_timeout',
         message: `Repository clone timed out (git ${command})`,
-        gitFailure: 'matcher=timeout http=none operation=clone route=managed',
+        gitFailure: 'matcher=timeout http=none operation=clone route=managed termination=timeout',
       });
     });
   }

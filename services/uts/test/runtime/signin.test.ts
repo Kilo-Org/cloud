@@ -376,6 +376,29 @@ describe('passkey ceremonies', () => {
     });
   });
 
+  it('takes the autofill flag only on the sign-in ceremony, counting it in the autofill window', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),
+    });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'sign_in', autofill: true }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    const registration = await handlePasskeyOptions(
+      pageJson(
+        '/signin/passkey/options',
+        { ceremony: 'registration', autofill: true },
+        { cookie: COOKIE }
+      ),
+      store.deps
+    );
+    expect(registration.status).toBe(400);
+    expect(await errorOf(registration)).toBe('invalid_request');
+    expect(store.calls).toHaveLength(1);
+  });
+
   it('give registration options for the session with a resident key and the passkeys to exclude', async () => {
     const handle = crypto.getRandomValues(new Uint8Array(32));
     const existing = crypto.getRandomValues(new Uint8Array(32));
@@ -794,6 +817,16 @@ describe('device verification page', () => {
     );
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Set-Cookie')).toBeNull();
+    // Its Back link returns to the same continuation, which still hands the code over.
+    const back = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(
+      await unavailable.text()
+    )?.[1];
+    expect(back).toBe(`/device?flow=${flow}`);
+    const retried = await handleDevicePage(
+      withCookies(new URL(back ?? '', location).href, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+    );
+    expect(await retried.text()).toContain('data-code="BCDF-GHJK"');
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {

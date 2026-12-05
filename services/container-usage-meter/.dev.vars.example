@@ -11,10 +11,10 @@ KILOCODE_BACKEND_BASE_URL=http://localhost:3000
 # @override
 CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=""
 
-# wrangler.jsonc is production, whose WORKER_ENV reads INTERNAL_API_SECRET only
-# through STS, which local dev does not run. `development` keeps local reads on
-# the Secrets Store binding `pnpm dev:env` seeds (src/secrets.ts); `@override`
-# keeps a WORKER_ENV in .env.local from being copied here.
+# wrangler.jsonc is production, which sends the balance-alert STS token and reads
+# no secret. `development` keeps the legacy header on the Secrets Store binding
+# `pnpm dev:env` seeds (src/secrets.ts); `@override` keeps a WORKER_ENV in
+# .env.local from being copied here.
 # @override
 WORKER_ENV=development
 

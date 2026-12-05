@@ -21,6 +21,7 @@ import {
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import type { Env } from './types.js';
 
 const SECRET = 'test-internal-secret';
 
@@ -55,6 +56,7 @@ type TestEnv = {
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  STS?: Env['STS'];
 };
 
 async function call(
@@ -90,8 +92,8 @@ describe('INTERNAL_ROUTES', () => {
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(9);
-    expect(new Set(labels).size).toBe(9);
+    expect(labels).toHaveLength(10);
+    expect(new Set(labels).size).toBe(10);
   });
 });
 
@@ -159,6 +161,12 @@ describe('requireInternalApi in production', () => {
       PRODUCTION
     );
     expect(response.status).toBe(400);
+  });
+
+  it('refuses the shared secret on the AWS setup route too', async () => {
+    const response = await call('byocAwsSetup', { 'x-internal-api-key': SECRET }, PRODUCTION);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toBe('admitted');
   });
 
   it('advertises the route scopes without any selector', async () => {

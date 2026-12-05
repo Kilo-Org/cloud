@@ -103,6 +103,7 @@ function validate(workflow) {
   assert.deepEqual(workflow.on.push?.branches, ['main'], 'push must remain main-only');
   assert.equal(workflow.on.schedule?.length, 1, 'exactly one scheduled run must resume a hold');
   assert.match(workflow.on.schedule[0].cron, /^\S+ \S+ \S+ \S+ \S+$/, 'schedule must carry a cron');
+  assert.deepEqual(workflow.permissions, {}, 'top-level permissions must grant no write default');
 
   const checkChanges = workflow.jobs['check-changes'];
   const check = step(workflow, 'check-changes', 'check');
@@ -170,29 +171,12 @@ function validate(workflow) {
   const mint = step(workflow, 'check-changes', 'mint-notes');
   assert.ok(mint, 'check-changes: the notes token mint step (id mint-notes) is missing');
   assert.equal(mint['continue-on-error'], true, 'a failed mint must not fail the release');
-  assert.equal(
-    mint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
-    'the selected service bearer never receives the legacy mint key'
-  );
-  const mintKey = step(workflow, 'check-changes', 'sts-notes');
+  assert.equal(mint.if, "steps.check.outputs.should_build == 'true'");
+  assert.equal(mint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
   assert.equal(workflow.jobs['check-changes'].environment.name, 'release-catalog-notes');
   assert.equal(workflow.jobs['check-changes'].permissions['id-token'], 'write');
   assert.match(workflow.jobs['check-changes'].if, /github\.ref == 'refs\/heads\/main'/);
-  assert.deepEqual(mintKey.with, {
-    workload: 'ci-kilo-app-release-notes',
-    secrets: 'MCP_CATALOG_TOKEN_SECRET',
-  });
-  assert.equal(
-    mintKey.if,
-    "steps.check.outputs.should_build == 'true' && vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'"
-  );
-  assert.match(mint.if, /steps\.sts-notes\.outcome == 'success'/);
-  assert.equal(
-    mint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}"
-  );
-  assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
   assert.match(notes.run, /env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL/);
   const checkChangesSteps = workflow.jobs['check-changes'].steps;
   assert.ok(
@@ -375,6 +359,11 @@ function validate(workflow) {
     'the schedule and manual paths must keep the in-workflow suite'
   );
   assert.deepEqual(
+    workflow.jobs.validate.permissions,
+    { contents: 'read' },
+    'validate must receive only contents: read'
+  );
+  assert.deepEqual(
     [...(workflow.jobs.validate.needs ?? [])].sort(),
     ['check-changes', 'reuse'],
     'the in-workflow suite must read the gate decision'
@@ -430,11 +419,9 @@ function validate(workflow) {
     'validate must depend on check-changes'
   );
 
-  // The Expo family flag selects scoped bundles or the original GitHub secret.
-  // The install job cannot request OIDC, and STS failure never falls back.
-  const stsCondition = "vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'";
-  const selectedExpoToken =
-    "${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}";
+  // The Expo bundle is the only source of EXPO_TOKEN. The install job cannot
+  // request OIDC, and a failed read never falls back to a stored secret.
+  const selectedExpoToken = '${{ steps.sts.outputs.EXPO_TOKEN }}';
   // The preflight holds EXPO_TOKEN alone, so the build's release bundle can
   // later carry the release App key without the preflight receiving it.
   const tokenJobs = {
@@ -462,10 +449,10 @@ function validate(workflow) {
     assert.equal(read.with?.workload, expected.workload, `${jobName}: the workload is scoped`);
     assert.deepEqual(
       read.with?.secrets.trim().split('\n'),
-      jobName === 'preflight' ? ['EXPO_TOKEN'] : ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+      ['EXPO_TOKEN'],
       `${jobName}: only required keys are requested`
     );
-    assert.equal(read.if, stsCondition, `${jobName}: the read is behind the family switch`);
+    assert.equal(read.if, undefined, `${jobName}: the read runs in the main-only job`);
     assert.equal(
       read['continue-on-error'],
       undefined,
@@ -481,11 +468,19 @@ function validate(workflow) {
       );
     }
   }
-  const appKey =
-    "${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}";
   for (const id of ['marker-token', 'release-token']) {
-    assert.equal(step(workflow, 'build-and-submit', id).with['private-key'], appKey);
+    const mint = step(workflow, 'build-and-submit', id);
+    assert.equal(mint.uses, './.github/actions/sts-github-app-token');
+    assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+    assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
   }
+  // The token cannot leave the job that mints it: the action masks it and the
+  // runner drops a masked job output, so open-pr mints its own.
+  assert.equal(
+    workflow.jobs['build-and-submit'].outputs.pr_token,
+    undefined,
+    'a masked token must never be a job output'
+  );
 
   // The store identity is read from the built IPA after the build and before the
   // upload, so a mismatched artifact fails before the stores.
@@ -601,16 +596,21 @@ function validate(workflow) {
     /branch=kilo-app-version-bump-\$NEW/,
     'the bump step must record the branch it created'
   );
+  // cloud main requires signed commits on every PR head: the branch commit is
+  // created through the API, never pushed as a local object.
+  const bumpCommit = bumpJob.steps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
+  assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
+  assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
+  for (const item of bumpJob.steps) {
+    assert.doesNotMatch(item.run ?? '', /\bgit (?:push|commit)\b/, item.name);
+  }
 
   const changelog = workflow.jobs.changelog;
   assert.ok(changelog, 'the changelog job is missing');
   for (const need of ['check-changes', 'bump-version', 'build-and-submit']) {
     assert.ok((changelog.needs ?? []).includes(need), `changelog must need ${need}`);
   }
-  // Opening or refreshing the PR needs pull-requests: write; the assignee is an
-  // Issues API operation.
-  assert.equal(changelog.permissions?.['pull-requests'], 'write');
-  assert.equal(changelog.permissions?.issues, 'write');
 
   const writeIndex = changelog.steps.findIndex(item =>
     /kilo-app-release-notes\.mjs write/.test(item.run ?? '')
@@ -639,12 +639,13 @@ function validate(workflow) {
     /--land "origin:\$BRANCH"/,
     'the section must land on the version-bump branch'
   );
-  assert.match(write.run, /--version "\$\{\{ needs\.check-changes\.outputs\.version \}\}"/);
-  assert.match(write.run, /--ios-build "\$\{\{ needs\.build-and-submit\.outputs\.ios_build \}\}"/);
-  assert.match(
-    write.run,
-    /--android-build "\$\{\{ needs\.build-and-submit\.outputs\.android_build \}\}"/
-  );
+  assert.equal(write.env?.VERSION, '${{ needs.check-changes.outputs.version }}');
+  assert.equal(write.env?.IOS_BUILD, '${{ needs.build-and-submit.outputs.ios_build }}');
+  assert.equal(write.env?.ANDROID_BUILD, '${{ needs.build-and-submit.outputs.android_build }}');
+  assert.match(write.run, /--version "\$VERSION"/);
+  assert.match(write.run, /--ios-build "\$IOS_BUILD"/);
+  assert.match(write.run, /--android-build "\$ANDROID_BUILD"/);
+  assert.ok(!write.run.includes('${{'), 'changelog shell must read values from env, never ${{');
   // A branch that was merged during the build must not lose the section: it is
   // carried to the pending branch, and the land step publishes whether it
   // landed so the PR step is skipped.
@@ -661,18 +662,60 @@ function validate(workflow) {
     'the land step must report a landed section'
   );
 
+  // The token cannot cross jobs: the App action masks it and the runner drops a
+  // masked job output. So the job that opens the PR mints its own, and the job
+  // that lands the section — which runs repository code — holds no PR scope.
+  assert.equal(changelog.permissions?.['pull-requests'], undefined);
+  assert.equal(changelog.permissions?.issues, undefined);
+  assert.equal(
+    changelog.steps.some(item => /\bgh pr create\b/.test(item.run ?? '')),
+    false,
+    'the changelog job must not open the PR'
+  );
+  assert.equal(changelog.outputs.landed, '${{ steps.land.outputs.landed }}');
+  assert.equal(workflow.jobs['build-and-submit'].outputs.pr_token, undefined);
+
+  const open = workflow.jobs['open-pr'];
+  assert.ok(open, 'the open-pr job is missing');
+  for (const need of ['check-changes', 'bump-version', 'build-and-submit', 'changelog']) {
+    assert.ok((open.needs ?? []).includes(need), `open-pr must need ${need}`);
+  }
   // The PR is opened or refreshed only after the section landed, so the version
   // line and the section are on the branch together before a human merges.
-  const prIndex = changelog.steps.findIndex(item => /\bgh pr create\b/.test(item.run ?? ''));
-  const pr = changelog.steps[prIndex];
-  assert.ok(pr, 'the changelog job must open the version-bump PR');
-  assert.ok(prIndex > writeIndex, 'the changelog must land the section before it opens the PR');
-  assert.equal(
-    pr.if,
-    "steps.land.outputs.landed == 'true'",
+  assert.match(
+    open.if,
+    /needs\.changelog\.outputs\.landed == 'true'/,
     'the PR must not be opened when the section did not land'
   );
-  assert.match(pr.run, /\bgh pr edit\b/, 'an already open PR must be refreshed, not duplicated');
+  assert.match(open.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(open.environment, 'release');
+  assert.equal(open.permissions?.['id-token'], 'write');
+  assert.equal(open.permissions?.['pull-requests'], 'write');
+  assert.equal(open.permissions?.issues, 'write');
+  assert.equal(open.outputs, undefined, 'no token leaves the job');
+  assert.equal(
+    open.steps.some(item => item.uses === './.github/actions/sts-bundle'),
+    false,
+    'open-pr mints its token directly from STS'
+  );
+  const openMint = open.steps.find(item => item.id === 'token');
+  assert.equal(openMint.uses, './.github/actions/sts-github-app-token');
+  assert.equal(openMint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(openMint.with.permissions.trim(), 'contents: read\npull_requests: write');
+  for (const item of open.steps) {
+    assert.doesNotMatch(
+      item.run ?? '',
+      /\b(?:pnpm|npm|npx|yarn|node|bun)\b/,
+      `open-pr must run no repository code: ${item.name}`
+    );
+  }
+  const pr = open.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  assert.ok(pr, 'open-pr must open the version-bump PR');
+  assert.match(
+    pr.run,
+    /gh pr edit "\$PR" --body-file "\$RUNNER_TEMP\/kilo-app-bump-pr\.md"/,
+    'an already open PR must be refreshed, not duplicated'
+  );
   // The lookup asks for the head repository relationship and keeps only a PR
   // that comes from this repository before it refreshes anything.
   assert.match(
@@ -689,23 +732,41 @@ function validate(workflow) {
     pr.run.indexOf('gh pr list') < pr.run.indexOf('gh pr edit'),
     'the version-bump PR must be selected before it is refreshed'
   );
-  // This job checks out main, and `gh pr create` reads the head from the
-  // checked-out branch when --head is absent: the API then refuses the PR with
-  // "No commits between main and main" and the version bump is never offered.
+  // This job checks out the workflow commit, and `gh pr create` reads the head
+  // from the checked-out commit when --head is absent: the API then refuses the
+  // PR with "No commits between main and main" and the version bump is never
+  // offered.
   assert.match(
     pr.run,
     /gh pr create[\s\S]*?--head "\$BRANCH"/,
-    'the version-bump PR must name the branch it carries, not the checked-out main'
+    'the version-bump PR must name the branch it carries, not the checked-out commit'
   );
   assert.equal(
     pr.env?.BRANCH,
     '${{ needs.bump-version.outputs.branch }}',
     'the PR step must receive the branch as an environment value'
   );
+  assert.equal(pr.env?.OLD, '${{ needs.check-changes.outputs.version }}');
+  assert.equal(
+    pr.env?.HEAD_SHA,
+    '${{ needs.changelog.outputs.head }}',
+    'the body reports the head the land verified'
+  );
+  assert.equal(pr.env?.FILES, '${{ needs.changelog.outputs.files }}');
   assert.ok(
     !/\$\{\{\s*needs\.bump-version\.outputs\.branch\s*\}\}/.test(pr.run),
     'the branch must never be interpolated into the PR shell'
   );
+  // The create uses the App token: the repository refuses a GITHUB_TOKEN
+  // pull-request create. The assignee is not part of that refusal, so it keeps
+  // GITHUB_TOKEN and this job's Issues scope.
+  assert.equal(
+    pr.env?.PR_TOKEN,
+    '${{ steps.token.outputs.token }}',
+    'the PR create must use the token this job minted'
+  );
+  assert.match(pr.run, /GH_TOKEN="\$PR_TOKEN" gh pr create/, 'the create runs with the App token');
+  assert.match(pr.run, /gh pr edit "\$PR_URL" --add-assignee iscekic/);
 }
 
 test('the release workflow gates the build on the upload cap and lands the changelog section', () => {
@@ -799,6 +860,17 @@ test('release retries preserve shipped sections on a bump branch without a PR', 
         /\$\{\{\s*steps\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
         (_, id, key) => outputs[id][key]
       );
+      // The bump commit is created through the GitHub API so GitHub signs it, so
+      // this fixture makes the same branch locally: the test covers the land
+      // retries, and the validator above pins the API commit.
+      if (/createCommitOnBranch/.test(body)) {
+        const branch = outputs.bump.branch;
+        git('checkout', '-b', branch);
+        git('add', '.');
+        git('commit', '-m', `bump ${branch}`);
+        git('push', 'origin', branch);
+        continue;
+      }
       const result = run(
         body,
         item['working-directory'] ? join(repo, item['working-directory']) : repo
@@ -884,12 +956,18 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const areaSource = new URL('../apps/mobile/src/components/changelog-areas.json', import.meta.url);
   const areaPath = 'apps/mobile/src/components/changelog-areas.json';
   const outputs = {
-    'check-changes': { version: '1.0.13' },
+    'check-changes': { version: '1.0.13', notes: '- a shipped change (#91)' },
+    'bump-version': { branch },
     'build-and-submit': { ios_build: '43', android_build: '43' },
   };
-  const body = land.run.replaceAll(
-    /\$\{\{\s*needs\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
-    (_, job, key) => outputs[job][key]
+  const stepEnv = Object.fromEntries(
+    Object.entries(land.env ?? {}).map(([name, value]) => [
+      name,
+      String(value).replaceAll(
+        /\$\{\{\s*needs\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
+        (_, job, key) => outputs[job][key]
+      ),
+    ])
   );
   const git = (cwd, args) =>
     execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -935,15 +1013,13 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const runLand = repo => {
     writeFileSync(output, '');
     try {
-      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', body], {
+      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', land.run], {
         cwd: repo,
         env: {
           ...process.env,
+          ...stepEnv,
           GITHUB_OUTPUT: output,
           RUNNER_TEMP: runnerTemp,
-          BRANCH: branch,
-          NOTES: '- a shipped change (#91)',
-          PENDING: 'kilo-app-changelog-pending',
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
@@ -1508,6 +1584,16 @@ test('the mobile build tooling runs the EAS CLI the workspace installs', () => {
     readLockfile()
   );
 });
+// The one step that opens the version-bump PR. It lives in open-pr, never in
+// the job that runs repository code.
+function openPrStep(workflow) {
+  const job = workflow.jobs['open-pr'];
+  assert.ok(job, 'the open-pr job is missing');
+  const create = job.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  assert.ok(create, 'open-pr must hold the gh pr create step');
+  return create;
+}
+
 const mutations = {
   'change detection keeps CHANGELOG.md': workflow => {
     const check = step(workflow, 'check-changes', 'check');
@@ -1680,7 +1766,7 @@ const mutations = {
     const job = workflow.jobs['build-and-submit'];
     job.needs = job.needs.filter(need => need !== 'reuse');
   },
-  'the release reads the secret under the STS switch': workflow => {
+  'the release keeps a stored-secret fallback': workflow => {
     const consumer = workflow.jobs.preflight.steps.find(item => item.env?.EXPO_TOKEN);
     consumer.env.EXPO_TOKEN = '${{ steps.sts.outputs.EXPO_TOKEN || secrets.EXPO_TOKEN }}';
   },
@@ -1772,32 +1858,28 @@ const mutations = {
       run: 'gh pr create --base main --title x --body y',
     });
   },
-  'the changelog opens the PR before the section lands': workflow => {
-    const steps = workflow.jobs.changelog.steps;
-    const index = steps.findIndex(item => /\bgh pr create\b/.test(item.run ?? ''));
-    steps.unshift(...steps.splice(index, 1));
+  'the PR is opened before the section lands': workflow => {
+    const open = workflow.jobs['open-pr'];
+    open.needs = (open.needs ?? []).filter(need => need !== 'changelog');
   },
-  'the changelog opens the PR even when the section did not land': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
-    delete pr.if;
+  'the PR is opened even when the section did not land': workflow => {
+    const open = workflow.jobs['open-pr'];
+    open.if = open.if.replace("needs.changelog.outputs.landed == 'true' && ", '');
   },
-  'the changelog never refreshes an open PR': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
-    pr.run = pr.run.replace(/\bgh pr edit\b/, 'true');
+  'the PR is never refreshed when one is open': workflow => {
+    const pr = openPrStep(workflow);
+    pr.run = pr.run.replace('gh pr edit "$PR" --body-file', 'true "$PR" --body-file');
   },
-  'the changelog opens the PR on the checked-out branch': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  'the PR is opened on the checked-out commit': workflow => {
+    const pr = openPrStep(workflow);
     pr.run = pr.run.replace(/(gh pr create[\s\S]*?)--head "\$BRANCH" \\\n/, '$1');
   },
-  'the changelog refreshes any PR on the branch': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
-    pr.run = pr.run.replace(
-      `--json number,isCrossRepository \\\n  --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'`,
-      "--json number --jq '.[0].number // empty'"
-    );
+  'the PR lookup keeps any branch head': workflow => {
+    const pr = openPrStep(workflow);
+    pr.run = pr.run.replace('--json number,isCrossRepository', '--json number');
   },
-  'the changelog refreshes a cross-repository PR': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  'the PR lookup keeps a cross-repository PR': workflow => {
+    const pr = openPrStep(workflow);
     pr.run = pr.run.replace('select(.isCrossRepository | not)', 'select(true)');
   },
   'the changelog drops the pending carry': workflow => {
@@ -1847,6 +1929,12 @@ const mutations = {
   },
   'push widens beyond main': workflow => {
     workflow.on.push.branches = ['main', 'release'];
+  },
+  'top-level workflow grants contents write': workflow => {
+    workflow.permissions = { contents: 'write' };
+  },
+  'validate receives write permission': workflow => {
+    workflow.jobs.validate.permissions = { contents: 'write' };
   },
 };
 
@@ -1930,30 +2018,17 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   assert.equal(history.on.push, undefined, 'a push must never rewrite the shipped notes');
   const job = history.jobs.rewrite;
   assert.equal(job.permissions.contents, 'write');
-  assert.equal(job.permissions['pull-requests'], 'write');
-  assert.equal(job.permissions.issues, 'write', 'the PR assignee needs issues: write');
+  assert.equal(job.permissions['pull-requests'], undefined, 'the rewrite holds no PR scope');
+  assert.equal(job.permissions.issues, undefined);
   assert.equal(job.permissions['id-token'], 'write');
   assert.equal(job.environment.name, 'release-catalog-notes');
   assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
   const jobSteps = job.steps;
-  const mintKey = jobSteps.find(item => item.id === 'sts-notes');
-  assert.deepEqual(mintKey.with, {
-    workload: 'ci-kilo-app-changelog-history',
-    secrets: 'MCP_CATALOG_TOKEN_SECRET',
-  });
-  assert.equal(mintKey.if, "vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'");
-  assert.equal(mintKey['continue-on-error'], undefined);
   const mint = jobSteps.find(item => item.id === 'mint');
   assert.ok(mint, 'the history workflow must mint its own token');
   assert.equal(mint['continue-on-error'], true);
-  assert.equal(
-    mint.env.MCP_CATALOG_TOKEN_SECRET,
-    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}"
-  );
-  assert.equal(
-    mint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}"
-  );
+  assert.equal(mint.if, undefined);
+  assert.equal(mint.env, undefined, 'the mint reads no shared secret');
   assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
 
   const rewrite = jobSteps.find(item =>
@@ -1972,13 +2047,66 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   assert.match(rewrite.run, /\[ "\$status" -ne 3 \][\s\S]*exit "\$status"/);
   assert.match(rewrite.run, />> "\$GITHUB_STEP_SUMMARY"/);
 
-  const open = jobSteps.find(item => item.run?.includes('gh pr create'));
-  assert.ok(open, 'the history workflow must open the changelog PR');
-  assert.equal(open.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
-  assert.match(open.run, /apps\/mobile\/CHANGELOG\.md/);
+  // The PR is opened by a job that runs no repository code and mints its own
+  // token: a job output drops a masked value, so the token cannot cross jobs.
+  assert.equal(
+    jobSteps.some(item => /\bgh pr create\b/.test(item.run ?? '')),
+    false,
+    'the rewrite job must not open the PR'
+  );
   assert.ok(
-    jobSteps.indexOf(mint) < jobSteps.indexOf(rewrite) &&
-      jobSteps.indexOf(rewrite) < jobSteps.indexOf(open),
-    'the history workflow must mint, rewrite, then open the PR'
+    jobSteps.indexOf(mint) < jobSteps.indexOf(rewrite),
+    'the history workflow must mint, then rewrite'
+  );
+  // cloud main requires signed commits: the rewrite branch is a commit GitHub
+  // creates through the API, never a forced push of a local object.
+  const rewriteCommit = jobSteps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
+  assert.ok(rewriteCommit, 'the rewrite must create its commit through the GitHub API');
+  assert.equal(rewriteCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(rewriteCommit.run, /expectedHeadOid: \$parent/);
+  assert.match(rewriteCommit.run, /git\/refs\/heads\/\$BRANCH/, 'the branch is replaced at main');
+  assert.doesNotMatch(rewriteCommit.run, /\bgit (?:push|commit)\b/);
+  const openJob = history.jobs['open-pr'];
+  assert.ok(openJob, 'the history workflow needs an open-pr job');
+  assert.deepEqual(openJob.needs, ['rewrite']);
+  assert.equal(openJob.environment.name, 'kilo-app-changelog-pr');
+  assert.equal(openJob.permissions['id-token'], 'write');
+  assert.equal(openJob.permissions['pull-requests'], 'write');
+  assert.equal(openJob.permissions.issues, 'write');
+  assert.equal(
+    openJob.steps.some(item => item.uses === './.github/actions/sts-bundle'),
+    false,
+    'open-pr mints its token directly from STS'
+  );
+  const appMint = openJob.steps.find(
+    item => item.uses === './.github/actions/sts-github-app-token'
+  );
+  assert.ok(appMint, 'open-pr must mint its PR token from STS');
+  assert.equal(appMint.if, undefined, 'the STS mint has no legacy arm in this workflow');
+  assert.equal(appMint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(appMint.with.permissions.trim(), 'contents: read\npull_requests: write');
+  for (const item of openJob.steps) {
+    assert.doesNotMatch(
+      item.run ?? '',
+      /\b(?:pnpm|npm|npx|yarn|node|bun)\b/,
+      `open-pr must run no repository code: ${item.name}`
+    );
+  }
+  const open = openJob.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  assert.ok(open, 'the history workflow must open the changelog PR');
+  assert.equal(open.env.PR_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.match(open.run, /apps\/mobile\/CHANGELOG\.md/);
+  assert.match(open.run, /GH_TOKEN="\$PR_TOKEN" gh pr create[\s\S]*?--head "\$BRANCH"/);
+  assert.match(open.run, /gh pr edit "\$PR_URL" --add-assignee iscekic/);
+  assert.match(
+    open.run,
+    /git ls-remote --exit-code --heads origin "refs\/heads\/\$BRANCH" > \/dev\/null \|\| status=\$\?/,
+    'the branch lookup captures the exit status'
+  );
+  assert.match(open.run, /if \[ "\$status" -eq 2 \]/, 'only a missing ref means nothing to land');
+  assert.match(
+    open.run,
+    /\[ "\$status" -eq 0 \] \|\| exit "\$status"/,
+    'a lookup failure fails the job instead of reporting success'
   );
 });

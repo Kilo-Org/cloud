@@ -10,7 +10,7 @@ import { createUtsImportContinuityReader } from './account-import-provider-regis
 import { classifyUtsImport, type SourceRefusal } from './account-import-source';
 
 const PAGE_SIZE = 100;
-const MAX_PAGES_PER_TICK = 10;
+const MAX_PAGES_PER_TICK = 30;
 type ScanState = 'finished' | 'advanced' | 'contended' | 'budget' | 'registration_unavailable';
 
 export async function scanUtsAccounts(
@@ -84,12 +84,17 @@ export async function scanUtsAccounts(
         refusals: { [source.reason]: 1 },
       } as const;
     }
+    if (source.outcome === 'budget_exhausted') return { ...empty, state: 'budget' } as const;
     if (source.outcome === 'snapshot') {
       eligible++;
       admissionIds.push(row.id);
     } else {
       refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
-      // Leave eligibility to the next fresh snapshot once the challenge has expired.
+      // Admit refusals a later pass clears on its own: a deletion hold that expires, a mailbox
+      // proof a Web sign-in records, and a primary proof a newer observation replaces. A correction
+      // obligation is durable instead of time-based: it clears only when the correction commits or
+      // its originating method is removed, and the drain (account-import-drain.ts) reloads the
+      // snapshot after this scan advances its cursor and rechecks the obligation then.
       if (
         source.reason === 'account_deletion_requested' ||
         source.reason === 'mailbox_proof_pending' ||

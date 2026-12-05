@@ -19,7 +19,6 @@ import { createTrpcContext } from './trpc-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
-import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
 import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
@@ -122,11 +121,6 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
-import {
-  SECRET_EXPORT_PATH,
-  exportSecrets,
-} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
-
 const app = new Hono<HonoContext>();
 
 const SnapshotBuildOwnerSchema = byocVercelOwnerSchema;
@@ -1252,7 +1246,6 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
-app.use('/trpc/*', internalCallerMiddleware);
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
 
@@ -1327,12 +1320,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
 }
 
 const worker = {
-  fetch(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    if (!incoming.url.endsWith(SECRET_EXPORT_PATH)) return serve(incoming, env, ctx);
-    return exportSecrets(incoming, env, 'workers/cloud-agent-next').then(
-      response => response ?? serve(incoming, env, ctx)
-    );
-  },
+  fetch: serve,
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);

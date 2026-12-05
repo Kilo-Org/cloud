@@ -412,11 +412,12 @@ console.log(JSON.stringify(events));
     }
     const workflow = await readFile(resolve('../../.github/workflows/deploy-workers.yml'), 'utf8');
     // Every deploy path carries the same Cloud Agent wiring: the manual and matrix
-    // jobs for both credential sources, plus the STS-only ordered job.
-    expect(workflow.match(/name: Upload Cloud Agent Sentry source maps/g)).toHaveLength(5);
-    expect(
-      workflow.match(/SENTRY_AUTH_TOKEN: \$\{\{ secrets\.SENTRY_AUTH_TOKEN \}\}/g)
-    ).toHaveLength(5);
+    // jobs for both credential sources, plus the STS-only ordered job. Each stages
+    // its maps for the isolated STS uploader and keeps no legacy secret upload.
+    expect(workflow.match(/name: Stage Cloud Agent Sentry source maps/g)).toHaveLength(5);
+    expect(workflow.match(/name: Hand over Cloud Agent Sentry source maps/g)).toHaveLength(5);
+    expect(workflow).not.toContain('Upload Cloud Agent Sentry source maps');
+    expect(workflow).not.toContain('SENTRY_AUTH_TOKEN');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_ORG');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_PROJECT');
     expect(workflow.match(/steps\.runtime\.outputs\.command/g)).toHaveLength(18);

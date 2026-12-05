@@ -28,8 +28,8 @@ import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worke
  * Readers declare one of two map shapes and both are checked the same way: `BINDINGS` (the
  * canonical name an STS reader asks for) and the earlier `SECRETS_STORE_BINDINGS`, which main's
  * `notifications` reader still uses, so a sibling batch that has not renamed its map yet is
- * checked instead of failing the parse. `migration-proxy` and `bouncer-watch` have no
- * `src/secrets.ts` here (`bouncer-watch` lives in another repository); `o11y`, `audit-relay` and
+ * checked instead of failing the parse. `bouncer-watch` has no `src/secrets.ts` here (it lives
+ * in another repository); `o11y`, `audit-relay` and
  * `cloudflare-webhook-agent-ingest` declare no map at all — their names are a type union, one name
  * per binding, no table to copy — so their own suites cover them.
  */
@@ -83,6 +83,27 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
   'wrangler.toml': true,
 };
 
+/**
+ * Names a reader still maps while its shipped policy grants no such secret. All four keep
+ * `INTERNAL_API_SECRET` for a non-production shared-key arm: `session-ingest` for local `pnpm dev`
+ * (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing` for its
+ * sender switches, `kilo-code-review-worker` for its `legacy` caller arm and `user-data-export`
+ * for its `INTERNAL_CREDENTIAL_ACCEPT` shared-key admission arm. Production pins every one of
+ * those to STS, so the policy grants nothing.
+ */
+const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
+  'session-ingest': ['INTERNAL_API_SECRET'],
+  'auto-routing': ['INTERNAL_API_SECRET'],
+  'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
+  'user-data-export': ['INTERNAL_API_SECRET'],
+};
+
+/** Names a shipped policy keeps for a deployment the current reader does not serve (rollback). */
+const ROLLBACK_ONLY_POLICY_NAMES: Readonly<Record<string, readonly string[]>> = {
+  // The previous Attribution deployment still needs its old bundle name during rollback.
+  'kilo-ai-attribution': ['ADMIN_SECRET'],
+};
+
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */
 function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, string> } {
   const byDir = new Map<string, WorkerConfig>();
@@ -123,15 +144,43 @@ describe('policy secrets match the reader that serves them', () => {
     // the only place that can pin them.
     if (reader === undefined) continue;
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
-      const names = reader.map(([stsName]) => stsName);
-      // The previous Attribution deployment still needs its old bundle name during rollback.
-      if (policy.workload === 'kilo-ai-attribution') names.push('ADMIN_SECRET');
-      // The previous Session Sync deployment still reads the shared internal secret for its
-      // erasure route during rollback.
-      if (policy.workload === 'session-sync') names.push('INTERNAL_API_SECRET');
+      const names = reader
+        .map(([stsName]) => stsName)
+        .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name))
+        .concat(ROLLBACK_ONLY_POLICY_NAMES[policy.workload] ?? []);
       expect(names.sort()).toEqual([...policy.secrets].sort());
     });
   }
+
+  it('keeps every local-only reader name while its reader still declares it', () => {
+    const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>
+      names
+        .filter(name => !(readerOf.get(workload) ?? []).some(([declared]) => declared === name))
+        .map(name => `${workload}:${name}`)
+    );
+    expect(unknown).toEqual([]);
+  });
+
+  it('keeps every rollback-only policy name while its policy still grants it', () => {
+    const granted = new Map(policies.map(({ policy }) => [policy.workload, policy.secrets]));
+    const unknown = Object.entries(ROLLBACK_ONLY_POLICY_NAMES).flatMap(([workload, names]) =>
+      names
+        .filter(name => !(granted.get(workload) ?? []).includes(name))
+        .map(name => `${workload}:${name}`)
+    );
+    expect(unknown).toEqual([]);
+  });
+
+  // A Worker with no bundle reader is skipped above, so a re-granted secret would go unnoticed.
+  it.each(['container-usage-meter', 'cloudflare-security-sync'])(
+    'grants %s no secret while it declares no bundle reader',
+    workload => {
+      const entry = policies.find(candidate => candidate.policy.workload === workload);
+      if (entry === undefined) throw new Error(`no shipped policy for ${workload}`);
+      expect(entry.policy.environments).toEqual(['production']);
+      expect(entry.policy.secrets).toEqual([]);
+    }
+  );
 
   for (const [workload, reader] of readerOf) {
     it(`${workload} maps each lookup name to a secret of its own manifest`, () => {

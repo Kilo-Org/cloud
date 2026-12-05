@@ -454,6 +454,36 @@ describe('scoped browser binding selection', () => {
   });
 });
 
+test('a missing credential publishes only for the authority account', async () => {
+  const { result, row } = await bootstrap();
+  const binding = responsePair(result);
+  const live = await publish(row, NEW_GENERATION, binding);
+  const account = live.row.user_id;
+  if (account === null) throw new Error('Expected the published account');
+
+  const sameGeneration = '00000000-0000-4000-8000-000000000003';
+  mockReturning.mockResolvedValueOnce([{ generation: sameGeneration }]);
+  const same = await publishBrowserAuthority(
+    live.row,
+    'issue',
+    { ...publication(sameGeneration), userId: account },
+    true,
+    binding
+  );
+  expect(same).not.toBeNull();
+
+  const otherGeneration = '00000000-0000-4000-8000-000000000004';
+  mockReturning.mockResolvedValueOnce([{ generation: otherGeneration }]);
+  const other = await publishBrowserAuthority(
+    live.row,
+    'issue',
+    publication(otherGeneration),
+    true,
+    binding
+  );
+  expect(other).toBeNull();
+});
+
 test('issuer hard expiry, not cookie maximum, can settle the original UTS authority', async () => {
   const { result, row } = await bootstrap();
   const binding = responsePair(result);
@@ -509,6 +539,42 @@ test('a missing local JWT can only settle through the binding/generation fence',
   expect(selected).toEqual({ kind: 'recoverable', authority: live.row, retirement: 'local' });
 });
 
+test('a signed-out NextAuth generation ends only through its own live NextAuth row', async () => {
+  const { result, row } = await bootstrap();
+  const binding = responsePair(result);
+  const live = await publish(row, NEW_GENERATION, binding);
+  const header = `${binding}; ${responsePair(live.result)}`;
+  mockLimit.mockResolvedValueOnce([live.row]);
+  const selected = await readBrowserAuthority(header, true);
+  if (selected.kind !== 'current') throw new Error('Expected the live NextAuth generation');
+  const retired: BrowserAuthority = {
+    ...live.row,
+    state: 'ended',
+    generation: '00000000-0000-4000-8000-000000000004',
+    family: null,
+    user_id: null,
+    credential_hash: null,
+  };
+  mockUpdate.mockClear();
+  mockReturning.mockResolvedValueOnce([retired]);
+  const recovered = await recoverBrowserAuthority(selected, header, true);
+  expect(recovered?.authority).toBe(retired);
+  expect(recovered?.setCookies.map(cookie => cookie.split('=')[0])).toEqual([
+    `__Host-kilo-web-authority-${NEW_GENERATION}`,
+  ]);
+  expect(mockUpdate.mock.lastCall?.[0]).toMatchObject({
+    state: 'ended',
+    family: null,
+    user_id: null,
+    credential_hash: null,
+  });
+  const where = mockUpdateWhere.mock.lastCall?.[0];
+  if (where === undefined) throw new Error('Expected a fenced end');
+  expect(new PgDialect().sqlToQuery(where).params).toEqual(
+    expect.arrayContaining([row.binding_hash, NEW_GENERATION, 'live', 'nextauth'])
+  );
+});
+
 test.each(['absent', 'present', 'probe failure'])(
   'cleanup and deletion use the owning connection: %s',
   async stage => {
@@ -541,7 +607,7 @@ test.each(['absent', 'present', 'probe failure'])(
     expect(globalExecute).not.toHaveBeenCalled();
     expect(transaction.execute).toHaveBeenCalledTimes(2);
     expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 3 : 0);
-    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 1 : 0);
+    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 2 : 0);
   }
 );
 

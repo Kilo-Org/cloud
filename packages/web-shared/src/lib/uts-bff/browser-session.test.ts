@@ -300,6 +300,90 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
+  test('a beforeExchange refusal keeps the established session and never calls UTS', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const callsBefore = uts.calls.length;
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      }),
+      // A rollback after the flow started refuses before the exchange, which is what rotates the
+      // old handle inside UTS.
+      async () => false
+    );
+    expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
+    expect(uts.calls.length).toBe(callsBefore);
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
+  test('an ordinary callback refuses before rotating the existing approved UTS handle', async () => {
+    const prior = await signIn();
+    const pending = start('/profile?tab=account');
+    const [handle] = prior.session.value.split('.');
+    const code = uts.issueCode(
+      SUBJECT,
+      REDIRECT_URI,
+      createHash('sha256').update(pending.verifier).digest('base64url'),
+      undefined,
+      { sessionHandle: handle }
+    );
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code, state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      undefined,
+      async subject => subject !== SUBJECT
+    );
+    expect(outcome).toMatchObject({
+      kind: 'stage_refused',
+      userId: SUBJECT,
+      returnTo: '/profile?tab=account',
+    });
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
+  test('a reauth defers the prior end, so a failed publication leaves the old session usable', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      })
+    );
+    expect(outcome.kind).toBe('signed_in');
+    if (outcome.kind !== 'signed_in') throw new Error('expected signed_in');
+    const priorHandle = parseSetCookie(prior.sessionCookie).value.split('.')[0];
+    expect(outcome.priorHandlesToEnd).toEqual([priorHandle]);
+    // Publication has not happened yet; the old session is still the live one.
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
     const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');
@@ -688,37 +772,14 @@ describe('completeBrowserSignIn', () => {
     expect(uts.calls.map(call => call.path)).toEqual(['/token', '/account/browser-sessions/end']);
   });
 
-  test('a new sign-in ends the session the browser held before', async () => {
+  test('a new sign-in defers the end of the session the browser held before', async () => {
     const first = await signIn();
     const second = await signIn(SUBJECT, first.sessionCookie);
     const [firstHandle] = first.session.value.split('.');
-    expect(uts.sessions.get(firstHandle)?.ended).toBe(true);
+    expect(second.outcome.priorHandlesToEnd).toEqual([firstHandle]);
+    expect(uts.sessions.get(firstHandle)?.ended).toBe(false);
+    expect(uts.calls.map(call => call.path)).not.toContain('/account/browser-sessions/end');
     expect(second.session.value).not.toBe(first.session.value);
-  });
-
-  test.each([
-    [403, { error: 'invalid_client' }],
-    [200, {}],
-  ] as const)('a non-authoritative prior end (%i) withholds all cookies', async (status, body) => {
-    const first = await signIn();
-    const pending = start();
-    uts.failNext('/account/browser-sessions/end', status, body);
-
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${first.sessionCookie}; next-auth.session-token=a`,
-      }),
-      admitAll
-    );
-
-    expect(outcome).toEqual({
-      kind: 'retry',
-      reason: 'prior_session_unresolved',
-      retryAfterSeconds: null,
-      setCookies: [],
-    });
   });
 
   test('an unconfirmed end of a refused new session withholds all cookies', async () => {

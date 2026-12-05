@@ -1,8 +1,10 @@
 import { TOKEN_SIGNER_SHARDS } from '../constants';
 import type { Env, StsConfig } from '../env';
 import type { BundleDO } from './BundleDO';
+import type { DbMigrationLeaseDO } from './DbMigrationLeaseDO';
 import type { DenialDO } from './DenialDO';
 import type { DeployTokenDO } from './DeployTokenDO';
+import type { GithubAppTokenDO } from './GithubAppTokenDO';
 import type { LeaseDO } from './LeaseDO';
 import type { RefresherDO } from './RefresherDO';
 import type { SignerDO } from './SignerDO';
@@ -68,6 +70,30 @@ export function getLeaseStub(env: Env, config: StsConfig): DurableObjectStub<Lea
  */
 export function getDeployTokenStub(env: Env, config: StsConfig): DurableObjectStub<DeployTokenDO> {
   const namespace = scoped(config, env.STS_DEPLOY_TOKEN_DO);
+  return namespace.getByName(config.environment);
+}
+
+/**
+ * The environment's GitHub App token object: its mint ledger and the
+ * `sts:<environment>:github-app-tokens` stream.
+ */
+export function getGithubAppTokenStub(
+  env: Env,
+  config: StsConfig
+): DurableObjectStub<GithubAppTokenDO> {
+  const namespace = scoped(config, env.STS_GITHUB_APP_TOKEN_DO);
+  return namespace.getByName(config.environment);
+}
+
+/**
+ * The environment's DB migration lease object: its ephemeral login ledger, expiry drop alarm, and
+ * the `sts:<environment>:db-migration-leases` stream.
+ */
+export function getDbMigrationLeaseStub(
+  env: Env,
+  config: StsConfig
+): DurableObjectStub<DbMigrationLeaseDO> {
+  const namespace = scoped(config, env.STS_DB_MIGRATION_LEASE_DO);
   return namespace.getByName(config.environment);
 }
 

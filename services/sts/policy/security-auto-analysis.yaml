@@ -3,15 +3,15 @@
 # event to the web app's /api/internal/security-agent/notifications with a
 # web:security-notifications.lifecycle token over its `STS` SecretsBroker binding
 # (WEB_INTERNAL_AUTH=sts). It reads its runtime secrets over the same binding; production reads
-# STS only and has no fallback to the Secrets Store. All three names resolve from /shared:
-# INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET.
+# STS only and has no fallback to the Secrets Store. Both names resolve from /shared:
+# CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET. INTERNAL_API_SECRET is not granted: only the
+# development Secrets Store binding serves the legacy lifecycle push.
 workload: security-auto-analysis
 environments:
   - production
 identity:
   kind: worker-binding
 secrets:
-  - INTERNAL_API_SECRET
   - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
 audiences:

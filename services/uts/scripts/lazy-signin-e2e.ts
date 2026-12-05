@@ -201,6 +201,10 @@ async function open(page: Page, identity: Identity) {
     timeout: 60_000,
   });
   const name = identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn';
+  // LinkedIn sits under the page's "Other sign-in options" disclosure.
+  if (identity.provider !== 'google') {
+    await page.locator('summary', { hasText: 'Other sign-in options' }).click();
+  }
   const [callback] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -529,7 +533,7 @@ try {
         await noLink(context, linkedin, 1, 1);
         await page.getByRole('link', { name: 'Back' }).click();
         await page.getByLabel('Email address').fill(linkedin.email);
-        await page.getByRole('button', { name: 'Email me a sign-in link and code' }).click();
+        await page.getByRole('button', { name: 'Continue with email' }).click();
         await page.getByRole('heading', { name: 'Check your email' }).waitFor();
         const outbox = await fetch(
           `${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`,

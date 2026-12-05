@@ -162,6 +162,7 @@ environmentGrants:
       - cloud-agent-next:byoc-runtime-identity.read
       - cloud-agent-next:byoc-snapshot-build.start
       - cloud-agent-next:byoc-snapshot-build.cleanup
+      - cloud-agent-next:byoc.aws-setup
       - cloud-agent-next:streams.close
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
@@ -210,7 +211,6 @@ environmentGrants:
       - BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
       - BOT_TOKEN_MINT_SECRET
       - BYOK_ENCRYPTION_KEY
-      - BYOK_KMS_SERVICE_TOKEN
       - BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY
       - CALLBACK_TOKEN_SECRET
       - CF_ANALYTICS_ENGINE_TOKEN
@@ -252,11 +252,9 @@ environmentGrants:
       - LINEAR_WEBHOOK_SECRET
       - LINKEDIN_CLIENT_SECRET
       - MAILGUN_API_KEY
-      - MCP_CATALOG_TOKEN_SECRET
       - MILVUS_TOKEN
       - MISTRAL_API_KEY
       - NEXTAUTH_SECRET
-      - O11Y_KILO_GATEWAY_CLIENT_SECRET
       - OPENAI_CHATGPT_API_KEY
       - OPENAI_CLIENT_SECRET
       - OPENROUTER_API_KEY

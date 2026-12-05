@@ -6,5 +6,6 @@ export * from './token';
 export * from './scopes';
 export * from './lease';
 export * from './deploy-token';
+export * from './github-app-token';
 export * from './canary';
-export * from './migration';
+export * from './db-migration-lease';

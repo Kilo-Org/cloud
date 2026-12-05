@@ -41,10 +41,12 @@ export type WebCodeInput = {
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
   recovery?: { subject: string; freshAfter: Date };
+  inspect?: true;
 };
 
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
+  | { outcome: 'inspected'; subject: string }
   | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
 
 export type HandleInput = {

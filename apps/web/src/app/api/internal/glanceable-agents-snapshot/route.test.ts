@@ -8,6 +8,7 @@ import {
 } from '@kilocode/app-shared/home-widget';
 import { kilocode_users } from '@kilocode/db/schema';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
@@ -65,6 +66,22 @@ function request(): NextRequest {
     method: 'POST',
     headers: { 'x-internal-secret': 'glanceable-snapshot-secret' },
     body: JSON.stringify({ userId: 'oauth/user-1', organizationId: 'org-1' }),
+  });
+}
+
+/**
+ * The error `listActiveSessions` throws when its answer budget expires: a
+ * service-unavailable TRPC error with an `AnswerBudgetError` cause. The real
+ * producer's shape is asserted in `active-sessions-list.deadline.test.ts`, so
+ * this fixture only has to match the contract the route consumes.
+ */
+function answerBudgetExpiry(): TRPCError {
+  const cause = new Error('live cloud-agent candidates exceeded the active-sessions budget');
+  cause.name = ANSWER_BUDGET_ERROR_NAME;
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Active sessions took too long to resolve',
+    cause,
   });
 }
 
@@ -158,6 +175,50 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
     expect(await response.json()).toEqual({ error: 'Snapshot temporarily unavailable' });
     expect(console.error).not.toHaveBeenCalled();
     expect(mockAccountLookup).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 and warns once for a retryable answer-budget expiry', async () => {
+    // The active-sessions list reports its own budget expiry in its structured
+    // event; this route must classify the same failure as retryable instead of
+    // reporting it as an unexpected defect.
+    mockedBuild.mockRejectedValue(answerBudgetExpiry());
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Snapshot temporarily unavailable' });
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'glanceable_agents_snapshot_outcome',
+        reason: 'active_sessions_budget_exhausted',
+        stage: 'snapshot',
+        status: 503,
+      })
+    );
+    expect(console.error).not.toHaveBeenCalled();
+    expect(mockAccountLookup).not.toHaveBeenCalled();
+  });
+
+  it('answers 500 at error level for a service-unavailable failure without an answer-budget cause', async () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session ingest is unavailable',
+    });
+    mockedBuild.mockRejectedValue(error);
+
+    await expect(POST(request())).rejects.toBe(error);
+
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'glanceable_agents_snapshot_outcome',
+        reason: 'unexpected_failure',
+        stage: 'snapshot',
+        status: 500,
+      })
+    );
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -1,4 +1,3 @@
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_WEB_COMPUTE_BALANCE_ALERT,
   productionWebInternalAuth,
@@ -11,8 +10,7 @@ export async function notifyOrganizationBalanceAlert(
   env: Pick<Cloudflare.Env, 'KILOCODE_BACKEND_BASE_URL'> &
     ContainerUsageMeterSecretsEnv &
     WebInternalAuthEnv,
-  organizationId: string,
-  ctx?: SecretsExecutionContext
+  organizationId: string
 ): Promise<void> {
   try {
     // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
@@ -22,7 +20,7 @@ export async function notifyOrganizationBalanceAlert(
       STS_WEB_COMPUTE_BALANCE_ALERT,
       {
         header: 'X-Internal-Secret',
-        secret: () => readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET', ctx),
+        secret: () => readContainerUsageMeterSecret(env),
       }
     );
     if (credential.kind === 'unavailable') {

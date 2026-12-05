@@ -12,15 +12,18 @@ set -euo pipefail
 
 container="${UTS_PG_CONTAINER:-uts-store-postgres}"
 port="${UTS_PG_PORT:-55432}"
-image="postgres:17.12"
+default_image="postgres:17.12"
+# OCI index digest for postgres:17.12, used by the CI service container.
+pinned_image="postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+image="${UTS_PG_IMAGE:-$default_image}"
 superuser_password="uts-local-superuser"
 
 case "${1:-}" in
   up)
     if docker container inspect "$container" >/dev/null 2>&1; then
       running_image="$(docker container inspect --format '{{.Config.Image}}' "$container")"
-      if [[ "$running_image" != "$image" ]]; then
-        echo "$container runs $running_image, not $image; run '$0 down' first" >&2
+      if [[ "$running_image" != "$default_image" && "$running_image" != "$pinned_image" && "$running_image" != "$image" ]]; then
+        echo "$container runs $running_image, not $default_image (or $pinned_image); run '$0 down' first" >&2
         exit 1
       fi
     else

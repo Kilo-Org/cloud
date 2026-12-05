@@ -335,7 +335,7 @@ const RECEIVER_EDGES = {
     ],
   },
   mcp_catalog_token: {
-    switch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
+    nonProductionSwitch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [
@@ -357,7 +357,7 @@ const RECEIVER_EDGES = {
     ],
   },
   benchmark_bot_mint: {
-    switch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
+    nonProductionSwitch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
     legacyHeaders: [],
     grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
   },
@@ -433,7 +433,7 @@ const RECEIVER_EDGES = {
     ],
   },
   models_health: {
-    switch: 'MODELS_HEALTH_RECEIVER_AUTH',
+    nonProductionSwitch: 'MODELS_HEALTH_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [

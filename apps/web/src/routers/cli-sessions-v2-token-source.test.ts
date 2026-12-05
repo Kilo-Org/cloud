@@ -32,6 +32,7 @@ jest.mock('@/lib/auth/native-admission', () => ({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSession,
     getPreparationAttempts: jest.fn(async () => []),
     deleteSession: mockDeleteCloudAgentSession,
   })),

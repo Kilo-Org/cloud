@@ -2,8 +2,10 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretsBroker } from '../../src/broker';
 import { BundleDO } from '../../src/dos/BundleDO';
+import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
 import { DenialDO } from '../../src/dos/DenialDO';
 import { DeployTokenDO } from '../../src/dos/DeployTokenDO';
+import { GithubAppTokenDO } from '../../src/dos/GithubAppTokenDO';
 import { LeaseDO } from '../../src/dos/LeaseDO';
 import { RefresherDO } from '../../src/dos/RefresherDO';
 import { SignerDO } from '../../src/dos/SignerDO';
@@ -12,8 +14,10 @@ import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import {
   getBundleId,
   getBundleStub,
+  getDbMigrationLeaseStub,
   getDenialStub,
   getDeployTokenStub,
+  getGithubAppTokenStub,
   getLeaseStub,
   getRefresherStub,
   getSignerStub,
@@ -89,6 +93,18 @@ const surfaces: Record<string, Surface> = {
     stub: () => getDeployTokenStub(env, config),
     internal: [['mintingCredential', []]],
   },
+  GithubAppTokenDO: {
+    prototype: GithubAppTokenDO.prototype,
+    rpc: ['alarm', 'mint'],
+    stub: () => getGithubAppTokenStub(env, config),
+    internal: [['privateKeyForMint', []]],
+  },
+  DbMigrationLeaseDO: {
+    prototype: DbMigrationLeaseDO.prototype,
+    rpc: ['alarm', 'issue', 'revoke'],
+    stub: () => getDbMigrationLeaseStub(env, config),
+    internal: [['resolveConnection', ['app']]],
+  },
   TokenSignerDO: {
     prototype: TokenSignerDO.prototype,
     rpc: ['alarm', 'getJwks', 'mint'],
@@ -108,7 +124,7 @@ const surfaces: Record<string, Surface> = {
   // No binding to it in this pool; test/runtime calls its former `mintAuthority` over one.
   SecretsBroker: {
     prototype: SecretsBroker.prototype,
-    rpc: ['attestGithubRun', 'getBundle', 'lease', 'mintTokens', 'revokeLease'],
+    rpc: ['getBundle', 'lease', 'mintTokens', 'revokeLease'],
     stub: null,
     internal: [],
   },

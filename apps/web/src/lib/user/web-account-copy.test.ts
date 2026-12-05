@@ -23,7 +23,7 @@ import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authorit
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import {
   acquireUtsImportDrain,
-  claimUtsImport,
+  claimUtsImportBatch,
   releaseUtsImportDrain,
   settleUtsImport,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -229,13 +229,13 @@ it('does not let completion of a claimed copy erase a newer committed marker', a
   const lease = await acquireUtsImportDrain();
   if (!lease) throw new Error('Expected to own the import lease');
   try {
-    const claim = await claimUtsImport(lease, { mode: 'canary', userId: id });
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
     if (!claim) throw new Error('Expected to claim the initial marker');
     await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
     await expect(
       settleUtsImport(lease, claim, { status: 'completed', reason: 'imported' }, 0)
     ).resolves.toBe('pending');
-    const next = await claimUtsImport(lease, { mode: 'canary', userId: id });
+    const [next] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
     expect(next?.sourceVersion).toBeGreaterThan(claim.sourceVersion ?? 0);
     if (!next) throw new Error('Expected to claim the newer marker');
     await expect(

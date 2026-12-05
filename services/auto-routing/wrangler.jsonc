@@ -79,7 +79,8 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its five secrets. The Secrets Store bindings remain for rollback.
+  // auto-routing.yaml grants its four secrets. The Secrets Store bindings remain but serve no
+  // read; a shared-key rollback must restore the revoked INTERNAL_API_SECRET grant first.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },
     {
@@ -96,6 +97,10 @@
       "id": "4316b8db31e347e19cfadad1b6386ad5",
     },
   ],
+  // The Secrets Store bindings below stay bound but no longer serve a read. The
+  // INTERNAL_API_SECRET_PROD entry outlives the revoked policy grant: a rollback that re-admits
+  // the shared key must restore it in services/sts/policy/auto-routing.yaml first. Every entry
+  // stays until the separate deletion pass.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET_PROD",

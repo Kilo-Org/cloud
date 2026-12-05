@@ -1925,13 +1925,28 @@ must name `bot-internal-benchmark`, the default benchmark organization, both
 `kilo-gateway:benchmark-catalog.read` (the CLI proxy's two model-list aliases)
 and `kilo-api:benchmark-catalog.read` (the executable organization model list),
 and a lifetime of 600 seconds. Each mint requests just one of these scopes and
-its audience. The AI Gateway must already serve `BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts`
-with authenticated UTS feed access and a live bot membership. Confirm both
+its audience. The AI Gateway must already serve that catalog with authenticated
+UTS feed access and a live bot membership: a Vercel production deployment pins
+both bot catalog routes to `legacy-and-uts` in code and ignores any configured
+`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
+non-production deployments still read those variables. Confirm both
 catalog reads and check that active runs use the default bot and organization
 before switching the Worker. A mint or admission failure does not retry
 through Web.
 
-The paid case capability still authorizes inference. For `/admin/debug-cli`,
+The paid case capability still authorizes inference. Production sets
+`BENCHMARK_CASE_GATEWAY_AUTH=sts`, so the forward to the Gateway's
+`/api/v1/internal/benchmark/case-inference` carries the scoped
+`ai-gateway:benchmark-case.inference` STS token as its `Authorization` bearer.
+Both arms send the same `x-kilo-benchmark-assignment` header, which is the
+assignment as base64url JSON and is not independently signed: the bearer
+authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
+the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
+(`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
+travels to the Gateway. Production's Gateway receiver is `sts-only`, so unsetting
+the switch needs a Gateway deployment that admits the HMAC again first; off
+production that receiver returns `503 admission_unavailable` on the STS arm and
+accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
 `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
 credentials for chat (`kilo-gateway:inference`), model discovery
 (`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
@@ -1944,8 +1959,10 @@ debug runs; the proxy refuses the decision call without contacting the worker.
 Before enabling split debug, set `BENCHMARK_BOT_TOKEN_SOURCE=uts` and grant
 the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
 for `KILO_GATEWAY_BEARER_ACCEPT` and `KILO_API_BEARER_ACCEPT` so existing
-multi-audience tokens still work; use `legacy-and-uts` for the separate
-`BENCHMARK_CATALOG_BEARER_ACCEPT` selector. Keep Web minting available until
+multi-audience tokens still work; a Vercel production deployment pins the
+separate `BENCHMARK_CATALOG_BEARER_ACCEPT` and `WATCH_CATALOG_BEARER_ACCEPT`
+selectors to `legacy-and-uts` in code, and every other deployment sets them
+explicitly. Keep Web minting available until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire Web minting. For rollback, restore Web minting

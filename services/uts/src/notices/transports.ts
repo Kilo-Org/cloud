@@ -33,6 +33,8 @@ export type EmailMessage = {
   to: readonly string[];
   subject: string;
   text: string;
+  /** The same message in Web's email layout (`./email-layout`). */
+  html: string;
 };
 
 export type PushTransport = (message: PushMessage) => Promise<ChannelOutcome>;
@@ -150,13 +152,13 @@ export type MailgunConfig = {
 };
 
 /**
- * Email through Mailgun's messages API, as plain text only, so no message holds an HTML anchor.
- * Tracking is off, so Mailgun rewrites nothing into a link. `recipient-variables` makes Mailgun send
- * each address its own message. Mailgun reads `to` as an address list, so a recipient that is not
- * a plain addr-spec in any letter case (`isMailAddress`) is dropped before the call (a display
- * name or a comma could otherwise reach another mailbox), as `guardedEmail` drops an address the
- * recipient rule refuses; a message left with no address is `no_target`. `fetcher` is the global
- * `fetch` in a Worker and a fake in tests.
+ * Email through Mailgun's messages API, as a plain-text part and an HTML part in Web's email
+ * layout. Tracking is off, so Mailgun rewrites no link and adds no pixel. `recipient-variables`
+ * makes Mailgun send each address its own message. Mailgun reads `to` as an address list, so a
+ * recipient that is not a plain addr-spec in any letter case (`isMailAddress`) is dropped before
+ * the call (a display name or a comma could otherwise reach another mailbox), as `guardedEmail`
+ * drops an address the recipient rule refuses; a message left with no address is `no_target`.
+ * `fetcher` is the global `fetch` in a Worker and a fake in tests.
  */
 export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): EmailTransport {
   const url = `${config.baseUrl}/v3/${encodeURIComponent(config.domain)}/messages`;
@@ -178,6 +180,7 @@ export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): Emai
     form.set('recipient-variables', JSON.stringify(Object.fromEntries(to.map(a => [a, {}]))));
     form.set('subject', message.subject);
     form.set('text', message.text);
+    form.set('html', message.html);
     form.set('o:tracking', 'no');
     form.set('o:tracking-clicks', 'no');
     form.set('o:tracking-opens', 'no');

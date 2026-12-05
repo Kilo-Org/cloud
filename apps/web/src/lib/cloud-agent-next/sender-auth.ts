@@ -40,7 +40,12 @@ function localStsIssuer(): string | null {
 }
 
 function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
-  const mode = getEnvVariable(variable);
+  // The confirmed production deployment is pinned to scoped STS: no switch value, and no absent
+  // switch, can return it to the shared key. Staging, previews and local development read it.
+  const mode =
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'
+      ? 'sts'
+      : getEnvVariable(variable);
   if (mode === '' || mode === 'legacy') return 'legacy';
   if (mode !== 'sts') throw new Error(`${variable} must be legacy or sts`);
   if ((process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {

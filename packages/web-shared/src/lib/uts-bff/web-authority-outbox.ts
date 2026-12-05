@@ -473,7 +473,10 @@ async function enqueue(
           sql`, `
         )})
         AND q.source_version < v.source_version
-        AND (q.body ? 'released' OR (q.lease_id IS NULL AND q.body @> '{"prewrite_domain_conflict":true}'::jsonb))
+        AND (q.body ? 'released'
+          OR (q.lease_id IS NULL
+            AND (q.body @> '{"prewrite_domain_conflict":true}'::jsonb
+              OR q.body @> '{"prewrite_connection_conflict":true}'::jsonb)))
         AND NOT v.deleted
     `);
   } else if (rows.some(row => row.kind === 'email')) {

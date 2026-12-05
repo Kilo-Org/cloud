@@ -174,8 +174,8 @@ async function readRuntimeSessionFromWorker(
   });
   const client = createCloudAgentNextClient(token);
   return organizationId === null
-    ? client.getSession(cloudAgentSessionId)
-    : client.getSession(cloudAgentSessionId, organizationId);
+    ? client.getSessionIfPresent(cloudAgentSessionId)
+    : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
 }
 
 const privateTranscriptPathFields = new Set([
@@ -1158,10 +1158,16 @@ export const cliSessionsV2Router = createTRPCRouter({
 
     let parentCloudAgentSessionId: string | undefined;
     try {
-      parentCloudAgentSessionId = useUts
-        ? await readPersonalUtsSessionParent(ctx, anchorSessionId)
-        : (await readRuntimeSessionFromWorker(ctx, input.organizationId, anchorSessionId))
-            .parentCloudAgentSessionId;
+      if (useUts) {
+        parentCloudAgentSessionId = await readPersonalUtsSessionParent(ctx, anchorSessionId);
+      } else {
+        const runtime = await readRuntimeSessionFromWorker(
+          ctx,
+          input.organizationId,
+          anchorSessionId
+        );
+        parentCloudAgentSessionId = runtime?.parentCloudAgentSessionId;
+      }
     } catch (error) {
       if (
         (useUts && error instanceof TRPCError && error.code === 'FORBIDDEN') ||

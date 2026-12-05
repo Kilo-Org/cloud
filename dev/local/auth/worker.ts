@@ -62,11 +62,18 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // loopback, which that sender refuses, so the dropped switch falls back to the
       // shared secret.
       BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
+      // Production sends the Gateway's paid case-inference credential from STS; the local
+      // STS grant carries only the Web scopes, so the dropped switch keeps the shared
+      // capability secret.
+      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
     },
   },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
     vars: {
+      // wrangler.jsonc declares production at the top level; the local profile must not pin the
+      // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
+      ENVIRONMENT: 'development',
       BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
       CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
@@ -116,6 +123,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
+      // Production accepts the Cloud Agent Next binding props; local has no Cloud Agent Next
+      // caller, so keep the pre-cutover shared-key arm.
+      SESSION_INGEST_CALLER_ACCEPT: 'legacy-only',
       // The shared receiver reads its STS settings as staging here and is given no canonical
       // resource origin, so the strict production value would answer every web-route request
       // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
@@ -260,7 +270,10 @@ export function renderLocalWorker(
     vars.SECRETS_SOURCE = 'sts';
     vars.SECRETS_COMPARE_ENABLED = 'false';
   }
-  if (local.feed) vars.USER_BEARER_ACCEPT = 'uts-only';
+  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
+  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
+  // acceptance so local sessions can export and the Web relay can mint a ticket.
+  if (local.feed && service !== 'session-ingest') vars.USER_BEARER_ACCEPT = 'uts-only';
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;

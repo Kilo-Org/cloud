@@ -233,10 +233,7 @@ const PREDEPLOY =
   'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ] && ' +
   '[ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi';
 
-const SENTRY_SOURCE =
-  "vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE']";
-
-test('Cloud Agent source-map uploads are best-effort without masking build or deploy failures', () => {
+test('Cloud Agent source maps stage for the STS uploader without masking build or deploy failures', () => {
   for (const [job, selector] of [
     ['deploy-manual', 'inputs.worker'],
     ['deploy-changed', 'matrix.worker'],
@@ -245,17 +242,19 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     const steps = workers.jobs[job].steps;
     const deploy = steps.find(step => step.id === (selector ? 'deploy' : 'deploy-cloud-agent'));
     const retry = steps.find(step => step.name?.endsWith('(retry)'));
-    const maps = steps.find(step => step.name === 'Upload Cloud Agent Sentry source maps');
-    assert.equal(maps['continue-on-error'], true);
-    const worker = selector ? ` && ${selector} == 'services/cloud-agent-next'` : '';
+    const stage = steps.find(step => step.id === 'sentry-stage');
     assert.equal(
-      maps.if,
-      `(${SENTRY_SOURCE} != 'sts' || github.ref != 'refs/heads/main')${worker}`
+      steps.some(step => step.name === 'Upload Cloud Agent Sentry source maps'),
+      false,
+      `${job} keeps no legacy Sentry upload`
     );
-    assert.doesNotMatch(maps.if ?? '', /always\(|failure\(/);
-    assert.ok(steps.indexOf(maps) > steps.indexOf(retry));
-    assert.match(maps.run, /^pnpm run sentry:sourcemaps \|\| .*::warning::.*exit 1;/);
-    assert.equal(maps.env.SENTRY_AUTH_TOKEN, '${{ secrets.SENTRY_AUTH_TOKEN }}');
+    assert.equal(stage['continue-on-error'], true);
+    const worker = selector ? ` && ${selector} == 'services/cloud-agent-next'` : '';
+    assert.equal(stage.if, `github.ref == 'refs/heads/main'${worker}`);
+    assert.doesNotMatch(stage.if ?? '', /always\(|failure\(/);
+    assert.ok(steps.indexOf(stage) > steps.indexOf(retry));
+    assert.match(stage.run, /pnpm run sentry:sourcemaps "\$stage"/);
+    assert.doesNotMatch(JSON.stringify(stage), /SENTRY_AUTH_TOKEN|secrets\./);
     assert.equal(retry.if, `steps.${deploy.id}.outcome == 'failure'`);
     assert.equal(retry['continue-on-error'], undefined);
     assert.equal(deploy['continue-on-error'], true);
@@ -289,26 +288,15 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   assert.deepEqual(callers, ['deploy-workers.yml:upload-cloud-agent-sentry']);
   const caller = workers.jobs['upload-cloud-agent-sentry'];
   assert.deepEqual(caller.needs.toSorted(), jobs.toSorted());
-  const enabled = `${SENTRY_SOURCE} == 'sts' && github.ref == 'refs/heads/main'`;
-  assert.ok(caller.if.includes(`${enabled} &&`));
+  assert.ok(caller.if.includes("github.ref == 'refs/heads/main' &&"));
+  assert.doesNotMatch(caller.if, /SENTRY_CI_SECRET_SOURCE|secrets\./);
   assert.equal(caller.secrets, undefined);
-  for (const [target_environment, source] of [
-    ['production', 'sts'],
-    ['staging', 'secret'],
-  ]) {
-    assert.equal(
-      evaluateExpression(SENTRY_SOURCE, {
-        inputs: { target_environment },
-        vars: { SENTRY_CI_SECRET_SOURCE: 'sts', SENTRY_CI_SECRET_SOURCE_STAGING: 'secret' },
-      }),
-      source
-    );
-  }
   for (const id of jobs) {
     const { steps } = workers.jobs[id];
     const stage = steps.find(step => step.id === 'sentry-stage');
     const handoff = steps.find(step => step.name === 'Hand over Cloud Agent Sentry source maps');
-    assert.ok(stage.if.startsWith(enabled));
+    assert.match(stage.if, /^github\.ref == 'refs\/heads\/main'/);
+    assert.doesNotMatch(stage.if, /SENTRY_CI_SECRET_SOURCE/);
     assert.match(stage.run, /pnpm run sentry:sourcemaps "\$stage"/);
     assert.match(stage.run, /GITHUB_RUN_ID.*GITHUB_RUN_ATTEMPT.*SOURCE_SHA/);
     assert.doesNotMatch(JSON.stringify(stage), /SENTRY_AUTH_TOKEN|sts-bundle/);
@@ -343,7 +331,6 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
     evaluateExpression(caller.if, {
       cancelled: false,
       github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
-      vars: { SENTRY_CI_SECRET_SOURCE: 'sts' },
       inputs: {
         target_environment: 'production',
         worker_matrix: '["services/cloud-agent-next","services/kilo-ops"]',
@@ -1122,8 +1109,8 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
   }
 });
 
-test('Vercel callers do not forward repository deployment credentials', () => {
-  for (const document of [production, redeploy, secureProxy]) {
+test('Vercel callers and the reusable workflows carry no legacy secret', () => {
+  for (const document of [production, staging, redeploy, secureProxy]) {
     for (const [id, job] of Object.entries(document.jobs)) {
       if (
         !/\/(decide-vercel-apps|stage-vercel-deployment|promote-vercel-deployment)\.yml$/.test(
@@ -1131,9 +1118,19 @@ test('Vercel callers do not forward repository deployment credentials', () => {
         )
       )
         continue;
-      assert.equal(job.with.use_sts, true, id);
+      assert.equal(job.with.use_sts, undefined, id);
+      assert.equal(job.with.vercel_project_id_var, undefined, id);
       assert.equal(job.secrets, undefined, id);
     }
+  }
+  for (const name of [
+    'decide-vercel-apps',
+    'stage-vercel-deployment',
+    'promote-vercel-deployment',
+  ]) {
+    const reusable = workflow(name);
+    assert.equal(reusable.on.workflow_call.secrets, undefined, `${name} declares no secret`);
+    assert.equal(reusable.on.workflow_call.inputs.use_sts, undefined, `${name} has no selector`);
   }
 });
 
@@ -1169,8 +1166,6 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
     CLOUDFLARE_API_TOKEN: 'deploy-fixture',
     CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: 'r2-id-fixture',
     CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: 'r2-key-fixture',
-    SENTRY_AUTH_TOKEN: 'sentry-fixture',
-    KILO_MAINTAINER_APP_SECRET: 'release-fixture',
   };
   const evaluate = (raw, context) =>
     runInNewContext(
@@ -1183,50 +1178,28 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
         ),
       context
     );
-  const names = Object.keys(secrets).filter(name => name !== 'KILO_MAINTAINER_APP_SECRET');
+  const names = Object.keys(secrets);
   assert.deepEqual(Object.keys(workers.on.workflow_call.secrets), names);
-  for (const [pipeline, environment, sentry] of [
-    [production, 'PRODUCTION', 'SENTRY_CI_SECRET_SOURCE'],
-    [staging, 'STAGING', 'SENTRY_CI_SECRET_SOURCE_STAGING'],
+  for (const [pipeline, environment] of [
+    [production, 'PRODUCTION'],
+    [staging, 'STAGING'],
   ]) {
     assert.equal(pipeline.jobs['detect-workers'].secrets, undefined);
     const inputs = pipeline.jobs['deploy-workers'].secrets;
     assert.deepEqual(Object.keys(inputs), names);
-    for (const [
-      source,
-      global,
-      sentrySource,
-      cloudAgent,
-      ordered,
-      ref,
-      delivered,
-      sync = false,
-    ] of [
-      ['sts', '', 'sts', true, false, 'main', []],
-      ['sts', '', 'secret', true, false, 'main', ['SENTRY_AUTH_TOKEN']],
-      ['', 'sts', 'sts', false, false, 'main', []],
-      ['secret', 'sts', 'secret', false, false, 'main', ['CLOUDFLARE_API_TOKEN']],
-      ['secret', '', 'secret', true, false, 'main', names],
-      ['secret', '', 'sts', true, false, 'branch', names],
-      ['secret', '', 'secret', false, false, 'main', ['SENTRY_AUTH_TOKEN'], true],
-      ['sts', '', 'sts', false, false, 'main', [], true],
-      [
-        'secret',
-        '',
-        'secret',
-        false,
-        true,
-        'main',
-        environment === 'PRODUCTION'
-          ? ['CLOUDFLARE_API_TOKEN', 'SENTRY_AUTH_TOKEN']
-          : ['CLOUDFLARE_API_TOKEN'],
-      ],
+    for (const [source, global, cloudAgent, ordered, delivered, sync = false] of [
+      ['sts', '', true, false, []],
+      ['', 'sts', true, false, []],
+      ['secret', 'sts', false, false, ['CLOUDFLARE_API_TOKEN']],
+      ['secret', '', true, false, names],
+      ['secret', '', false, false, [], true],
+      ['sts', '', false, false, [], true],
+      ['secret', '', false, true, ['CLOUDFLARE_API_TOKEN']],
     ]) {
       const context = {
         vars: {
           DEPLOY_TOKEN_SOURCE: global,
           [`DEPLOY_TOKEN_SOURCE_${environment}`]: source,
-          [sentry]: sentrySource,
         },
         needs: {
           'detect-workers': {
@@ -1240,7 +1213,7 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
           },
         },
         contains: (text, part) => text.includes(part),
-        github: { ref: `refs/heads/${ref}` },
+        github: { ref: 'refs/heads/main' },
         secrets,
       };
       for (const [name, raw] of Object.entries(inputs)) {
@@ -1270,21 +1243,10 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
       assert.equal(evaluate(inputs.CLOUDFLARE_API_TOKEN, context), expected);
     }
   }
-  const release = production.jobs['kilo-mcp-release'].secrets;
-  assert.deepEqual(Object.keys(release), ['KILO_MAINTAINER_APP_SECRET']);
+  assert.equal(production.jobs['kilo-mcp-release'].secrets, undefined);
   const tag = workflow('kilo-mcp-release');
-  assert.equal(tag.on.workflow_call.secrets.KILO_MAINTAINER_APP_SECRET.required, false);
-  for (const source of ['', 'secret', 'sts']) {
-    const context = { vars: { CLOUD_MCP_RELEASE_KEY_SOURCE: source }, secrets };
-    assert.equal(
-      evaluate(release.KILO_MAINTAINER_APP_SECRET, context),
-      source === 'sts' ? '' : secrets.KILO_MAINTAINER_APP_SECRET
-    );
-    assert.equal(
-      evaluate(tag.jobs.tag.environment, context),
-      source === 'sts' ? 'release-kilo-mcp' : 'release'
-    );
-  }
+  assert.equal(tag.on.workflow_call.secrets, undefined);
+  assert.equal(tag.jobs.tag.environment, 'release-kilo-mcp');
 });
 
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
@@ -1293,7 +1255,6 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   assert.match(stageAiGateway.if, /should_deploy == 'true'/);
   assert.equal(stageAiGateway.with.target_environment, 'production');
   assert.equal(stageAiGateway.with.vercel_project, 'ai-gateway');
-  assert.equal(stageAiGateway.with.vercel_project_id_var, 'VERCEL_PROJECT_ID_AI_GATEWAY');
   assert.equal(stageAiGateway.with.vercel_cli_artifact, '${{ needs.vercel-cli.outputs.artifact }}');
   assert.equal(stageAiGateway.with.vercel_cli_sha256, '${{ needs.vercel-cli.outputs.sha256 }}');
   assert.equal(stageAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
@@ -1301,7 +1262,6 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
   assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate', 'vercel-cli']);
   assert.deepEqual(promoteAiGateway.with, {
-    use_sts: true,
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
     axiom_annotation_dataset: 'vercel',
     axiom_expected_project: 'kilocode-ai-gateway',
@@ -1313,7 +1273,6 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   assert.deepEqual(deployAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
   assert.equal(deployAiGateway.with.target_environment, 'staging');
   assert.equal(deployAiGateway.with.vercel_project, 'ai-gateway');
-  assert.equal(deployAiGateway.with.vercel_project_id_var, 'VERCEL_PROJECT_ID_AI_GATEWAY');
   assert.equal(
     deployAiGateway.with.vercel_cli_artifact,
     '${{ needs.vercel-cli.outputs.artifact }}'
@@ -1324,13 +1283,17 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   // Neither pipeline's Workers read anything the Vercel deploys produce, so both
   // start with the gate and the matrix lookup rather than with those deploys.
   // record-deployment below still requires the Vercel legs and the Worker deploy.
-  for (const [name, deployment] of [
-    ['production', production],
-    ['staging', staging],
+  for (const [name, deployment, expectedNeeds] of [
+    [
+      'production',
+      production,
+      ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
+    ],
+    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
   ]) {
     assert.deepEqual(
       [...deployment.jobs['deploy-workers'].needs].sort(),
-      ['check-changes', 'db-gate', 'detect-workers'],
+      expectedNeeds,
       `${name} Worker deploy waits only for its own inputs`
     );
     assert.doesNotMatch(
@@ -1366,9 +1329,8 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(appGate.on.workflow_call.inputs.source_sha.required, true);
   // The decision takes no override: an app stages only when its inputs changed.
   assert.equal(appGate.on.workflow_call.inputs.force, undefined);
-  // The tokens stay optional: a run without them stages both apps.
-  assert.equal(appGate.on.workflow_call.secrets.VERCEL_APP_TOKEN.required, false);
-  assert.equal(appGate.on.workflow_call.secrets.VERCEL_AI_GATEWAY_TOKEN.required, false);
+  // The bundle is the only token source: the workflow declares no secret.
+  assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const job of ['verify', 'decide']) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
     assert.equal(appGate.jobs[job]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
@@ -1409,23 +1371,17 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(bundle.uses, './.github/actions/sts-bundle');
   assert.equal(bundle.with.workload, 'ci-vercel-decision');
   assert.equal(bundle.with.secrets, 'VERCEL_TOKEN_APP\nVERCEL_TOKEN_AI_GATEWAY\n');
-  assert.equal(bundle.if, 'inputs.use_sts');
+  assert.equal(bundle.if, undefined);
   assert.ok(verifySteps.indexOf(fingerprint) < verifySteps.indexOf(bundle));
   assert.ok(verifySteps.indexOf(bundle) < verifySteps.indexOf(live));
   assert.equal(live.env.WORKFLOW_FINGERPRINT, '${{ steps.fingerprint.outputs.sha }}');
   assert.match(live.run, /--workflow-sha "\$WORKFLOW_FINGERPRINT"/);
   assert.match(live.run, /no fingerprint for the running stage workflow/);
 
-  // The token source is explicit: `sts` reads only the bundle, anything else
-  // reads only the legacy secrets, and a failing bundle never falls through.
-  assert.equal(
-    live.env.APP_TOKEN,
-    "${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_APP || !inputs.use_sts && secrets.VERCEL_APP_TOKEN || '' }}"
-  );
-  assert.equal(
-    live.env.AI_GATEWAY_TOKEN,
-    "${{ inputs.use_sts && steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || !inputs.use_sts && secrets.VERCEL_AI_GATEWAY_TOKEN || '' }}"
-  );
+  // The bundle is the only token source, and a failing read never falls through
+  // to a stored secret.
+  assert.equal(live.env.APP_TOKEN, '${{ steps.bundle.outputs.VERCEL_TOKEN_APP }}');
+  assert.equal(live.env.AI_GATEWAY_TOKEN, '${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY }}');
   assert.equal(live.env.APP_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_APP }}');
   assert.equal(live.env.AI_GATEWAY_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}');
   assert.equal(live.env.TARGET_ENVIRONMENT, '${{ inputs.target_environment }}');
@@ -1752,6 +1708,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
       'stage-ai-gateway': 'skipped',
       'promote-ai-gateway': 'skipped',
     },
+    { 'deploy-github-app-relay': 'skipped' },
   ]) {
     assert.equal(
       run(productionRecord, skipped),
@@ -1765,6 +1722,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'stage-ai-gateway': 'failure' },
     { 'promote-ai-gateway': 'failure' },
     { 'deploy-workers': 'failure' },
+    { 'deploy-github-app-relay': 'failure' },
     { 'db-gate': 'failure' },
     { should_deploy: 'false' },
   ]) {
@@ -1827,17 +1785,25 @@ test('one direct database gate per deployment: production and staging hold the c
   ).run;
   assert.equal(dbGateInstall, ciDrizzleInstall);
 
-  // Production keeps one direct gate with the credential and no OIDC token.
+  // Production keeps one db-gate job behind the DB_MIGRATION_CREDENTIAL_SOURCE selector
+  // (defaulting to POSTGRES_URL secret, or STS-issued short-lived lease when set to 'lease').
   const productionDbJobs = Object.keys(production.jobs).filter(
-    job => !production.jobs[job].uses && production.jobs[job].env?.POSTGRES_URL
+    job =>
+      !production.jobs[job].uses &&
+      (production.jobs[job].env?.POSTGRES_URL ||
+        production.jobs[job].steps?.some(step => step.env?.POSTGRES_URL))
   );
   assert.deepEqual(productionDbJobs, ['db-gate'], 'production must gate the database with one job');
   const productionGate = production.jobs['db-gate'];
   assert.equal(productionGate.environment, 'production');
   assert.equal(productionGate['timeout-minutes'], 45);
-  assert.equal(productionGate.permissions, undefined, 'production gate mints nothing');
-  assert.equal(productionGate.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.deepEqual(productionGate.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(productionGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(
+    productionGate.env.POSTGRES_URL,
+    undefined,
+    'POSTGRES_URL is scoped to DB steps only'
+  );
   const productionSteps = productionGate.steps;
   assert.equal(
     productionSteps.filter(step => step.uses === blacksmithCheckout).length,
@@ -1848,6 +1814,12 @@ test('one direct database gate per deployment: production and staging hold the c
   const productionCheckout = productionSteps.find(step => step.uses === blacksmithCheckout);
   assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(productionCheckout.with.lfs, undefined, 'production db-gate checkout skips LFS');
+  const productionIssue = productionSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode !== 'revoke'
+  );
+  const productionRevoke = productionSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode === 'revoke'
+  );
   const productionStartup = productionSteps.findIndex(
     step => step.name === 'Check production DB startup path'
   );
@@ -1855,7 +1827,26 @@ test('one direct database gate per deployment: production and staging hold the c
     step => step.name === 'Run Drizzle migrations'
   );
   const productionInstall = productionSteps.findIndex(step => step.run === dbGateInstall);
-  assert.ok(productionInstall < productionStartup && productionStartup < productionMigrate);
+  assert.ok(
+    productionInstall < productionIssue &&
+      productionIssue < productionStartup &&
+      productionStartup < productionMigrate &&
+      productionMigrate < productionRevoke
+  );
+  assert.equal(
+    productionSteps[productionIssue].if,
+    "vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'"
+  );
+  assert.equal(productionSteps[productionIssue].with.target, 'app');
+  assert.equal(productionSteps[productionIssue].with['sts-url'], 'https://sts.kiloapps.io');
+  assert.equal(
+    productionSteps[productionRevoke].if,
+    "always() && steps.db-lease.outputs.LEASE_ID != ''"
+  );
+  const expectedUrlExpr =
+    "${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}";
+  assert.equal(productionSteps[productionStartup].env.POSTGRES_URL, expectedUrlExpr);
+  assert.equal(productionSteps[productionMigrate].env.POSTGRES_URL, expectedUrlExpr);
   assert.match(productionSteps[productionStartup].run, /scripts\/check-production-db-startup\.ts/);
   assert.equal(
     productionSteps[productionMigrate].run,
@@ -1868,14 +1859,14 @@ test('one direct database gate per deployment: production and staging hold the c
     'production has no proxy path'
   );
 
-  // Staging keeps the same direct gate with the staging credential and no OIDC token.
+  // Staging keeps the same dual-mode gate backed by sts-staging.
   const stagingGate = staging.jobs['db-gate'];
   assert.equal(stagingGate.needs, 'check-changes');
   assert.equal(stagingGate.environment, 'staging');
   assert.equal(stagingGate['timeout-minutes'], 15);
-  assert.equal(stagingGate.permissions, undefined, 'the staging gate mints nothing');
-  assert.equal(stagingGate.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.deepEqual(stagingGate.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(stagingGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(stagingGate.env.POSTGRES_URL, undefined, 'POSTGRES_URL is scoped to DB steps only');
   assert.equal(staging.jobs['db-gate-selector'], undefined, 'staging has no selector');
   assert.equal(staging.jobs['db-gate-proxy'], undefined, 'staging has no proxy path');
   const stagingSteps = stagingGate.steps;
@@ -1883,23 +1874,39 @@ test('one direct database gate per deployment: production and staging hold the c
   assert.equal(stagingSteps.filter(step => step.run === dbGateInstall).length, 1);
   const stagingCheckout = stagingSteps.find(step => step.uses === blacksmithCheckout);
   assert.equal(stagingCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
-  assert.equal(stagingCheckout.with.lfs, undefined, 'the staging gate checkout skips LFS');
+  assert.equal(stagingCheckout.with.lfs, undefined, 'staging db-gate checkout skips LFS');
   assert.equal(
     stagingCheckout.with['persist-credentials'],
     false,
     'the staging gate keeps no token'
+  );
+  const stagingIssue = stagingSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode !== 'revoke'
+  );
+  const stagingRevoke = stagingSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode === 'revoke'
   );
   const stagingStartup = stagingSteps.findIndex(
     step => step.name === 'Check staging DB startup path'
   );
   const stagingMigrate = stagingSteps.findIndex(step => step.name === 'Run Drizzle migrations');
   const stagingInstall = stagingSteps.findIndex(step => step.run === dbGateInstall);
-  assert.ok(stagingInstall < stagingStartup && stagingStartup < stagingMigrate);
+  assert.ok(
+    stagingInstall < stagingIssue &&
+      stagingIssue < stagingStartup &&
+      stagingStartup < stagingMigrate &&
+      stagingMigrate < stagingRevoke
+  );
+  assert.equal(stagingSteps[stagingIssue].if, "vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'");
+  assert.equal(stagingSteps[stagingIssue].with.target, 'app');
+  assert.equal(stagingSteps[stagingIssue].with['sts-url'], 'https://sts-staging.kiloapps.io');
+  assert.equal(stagingSteps[stagingRevoke].if, "always() && steps.db-lease.outputs.LEASE_ID != ''");
+  assert.equal(stagingSteps[stagingStartup].env.POSTGRES_URL, expectedUrlExpr);
+  assert.equal(stagingSteps[stagingMigrate].env.POSTGRES_URL, expectedUrlExpr);
   assert.match(stagingSteps[stagingStartup].run, /scripts\/check-production-db-startup\.ts/);
   assert.equal(stagingSteps[stagingMigrate].run, 'NODE_ENV=production pnpm run drizzle migrate');
   assert.equal(stagingSteps[stagingMigrate].if, undefined);
   assert.doesNotMatch(JSON.stringify(stagingGate), /migration proxy/i);
-
   // Counterweight to the skipped LFS above: the web build itself keeps its
   // objects, because next.config.mjs fails on the kilo-anim pointer file.
   const buildCheckout = ci.jobs['build'].steps.find(step =>
@@ -2072,6 +2079,11 @@ test('staging and production Worker changes use independent deployment baselines
   assert.match(workers.jobs['detect-changes'].if, /inputs\.worker_matrix == ''/);
   const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix');
   assert.match(detect.run, /has_named_environment "\$dir\/wrangler\.jsonc"/);
+  assert.deepEqual(detect.env, {
+    BASE_SHA: '${{ inputs.base_sha }}',
+    TARGET_ENVIRONMENT: '${{ inputs.target_environment }}',
+  });
+  assert.ok(!detect.run.includes('${{'), 'detect-changes must pass inputs through env');
   for (const [name, deployment] of [
     ['production', production],
     ['staging', staging],
@@ -2270,6 +2282,11 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
       `a skipped ${dependency} must block the Worker deploy`
     );
   }
+  assert.equal(
+    deployRuns({ 'deploy-github-app-relay': 'skipped' }),
+    true,
+    'an unchanged GitHub relay must not block the Worker deploy'
+  );
   // A failed lookup skips detection, and a skipped detection skips the deploy.
   assert.equal(deployRuns({ 'check-changes': 'failure', 'detect-workers': 'skipped' }), false);
   assert.equal(deployRuns({ should_deploy: 'false' }), false);
@@ -2486,6 +2503,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       base_sha: deployedSha,
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
+      github_app_relay_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
@@ -3028,14 +3046,11 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const probeUrl = `https://probe.vercel.app"; touch ${marker}; echo "`;
     const stagedSha = 'c0ffee'.repeat(6) + 'c0ff';
 
-    // The repository variables, secrets and step outputs both arms read. The
-    // STS arm's outputs are absent unless the test supplies them, so a missing
-    // output exercises the no-fallback path.
+    // The repository variables and step outputs the STS reads expose. A step
+    // output is absent unless the test supplies it, so a missing output
+    // exercises the no-fallback path.
     const contextFor = ({
-      productionSource = 'legacy',
-      stagingSource = 'legacy',
       target = 'production',
-      ref = 'refs/heads/main',
       stsToken,
       stsAxiom,
       deploymentUrl = probeUrl,
@@ -3043,16 +3058,8 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       annotationDataset = 'kilocode-app',
     } = {}) => ({
       vars: {
-        VERCEL_CI_SECRET_SOURCE: productionSource,
-        VERCEL_CI_SECRET_SOURCE_STAGING: stagingSource,
         VERCEL_ORG_ID: 'team_test',
-        VERCEL_PROJECT_ID_APP: 'prj_legacy',
         VERCEL_PROJECT_ID_APP_STS: 'prj_sts',
-      },
-      secrets: {
-        VERCEL_PROJECT_TOKEN: 'legacy-token',
-        VERCEL_TOKEN: 'legacy-token',
-        AXIOM_ANNOTATION_TOKEN: 'legacy-axiom',
       },
       steps: {
         sts: {
@@ -3069,106 +3076,62 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         'vercel-cli-cache': { outputs: { 'cache-hit': 'false' } },
       },
       inputs: {
-        use_sts:
-          (target === 'staging' ? stagingSource : productionSource) === 'sts' &&
-          ref === 'refs/heads/main',
         target_environment: target,
         vercel_project: 'app',
-        vercel_project_id_var: 'VERCEL_PROJECT_ID_APP',
         source_sha: sourceSha,
         deployment_url: deploymentUrl,
         axiom_annotation_dataset: annotationDataset,
       },
-      github: { ref, sha: sourceSha },
+      github: { ref: 'refs/heads/main', sha: sourceSha },
     });
 
-    // Reads a step's env value as the runner evaluates it.
+    // Reads a step's env value as the runner evaluates it, where a missing
+    // expression renders as the empty string.
     const envValue = (raw, context) => {
       const match = raw.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
       assert.ok(match, `the env value must be one expression: ${raw}`);
-      return evaluate(match[1], context);
+      return evaluate(match[1], context) ?? '';
     };
 
     const promote = workflow('promote-vercel-deployment');
     const promoteStep = findStep(promote, 'Promote Vercel deployment');
-    const promotedLegacy = runStep({
+    const promoted = runStep({
       document: promote,
       name: 'Promote Vercel deployment',
-      context: contextFor(),
+      context: contextFor({ stsToken: 'sts-token' }),
     });
-    assert.equal(promotedLegacy.status, 0, promotedLegacy.stderr);
+    assert.equal(promoted.status, 0, promoted.stderr);
     assert.equal(markerExists(marker), false, 'the step passes the URL verbatim');
-    const promoteIndex = promotedLegacy.argv.indexOf('promote');
-    assert.ok(promoteIndex >= 0, `the stub must run promote: ${promotedLegacy.argv.join(' | ')}`);
+    const promoteIndex = promoted.argv.indexOf('promote');
+    assert.ok(promoteIndex >= 0, `the stub must run promote: ${promoted.argv.join(' | ')}`);
     assert.equal(
-      promotedLegacy.argv[promoteIndex + 1],
+      promoted.argv[promoteIndex + 1],
       probeUrl,
       'the deployment URL arrives as one argv element'
     );
-    assert.ok(
-      promotedLegacy.argv.includes('--token=legacy-token'),
-      'the legacy arm promotes with the legacy secret'
-    );
-    assert.ok(promotedLegacy.argv.includes('--scope=kilocode'), 'the scope stays on the command');
+    assert.ok(promoted.argv.includes('--token=sts-token'), 'promotion uses the bundle token');
+    assert.ok(promoted.argv.includes('--scope=kilocode'), 'the scope stays on the command');
     assert.equal(
-      promotedLegacy.argv.find(entry => entry.startsWith('BIN ')),
-      `BIN ${promotedLegacy.handedOverBin}`,
-      'rollback uses the same verified CLI'
+      promoted.argv.find(entry => entry.startsWith('BIN ')),
+      `BIN ${promoted.handedOverBin}`,
+      'promotion uses the verified CLI'
     );
 
-    // The STS arm runs the handed-over CLI with the bundle token, on main only.
-    const promotedSts = runStep({
-      document: promote,
-      name: 'Promote Vercel deployment',
-      context: contextFor({ productionSource: 'sts', stsToken: 'sts-token' }),
-    });
-    assert.equal(promotedSts.status, 0, promotedSts.stderr);
-    assert.ok(promotedSts.argv.includes('--token=sts-token'), 'the STS arm uses the bundle');
+    // A missing bundle output leaves the token empty: there is no fallback.
     assert.equal(
-      promotedSts.argv.find(entry => entry.startsWith('BIN ')),
-      `BIN ${promotedSts.handedOverBin}`,
-      'the STS arm runs the handed-over CLI'
+      envValue(promoteStep.stepEnv.VERCEL_TOKEN, contextFor({ stsToken: 'sts-token' })),
+      'sts-token'
     );
-    const promotedOffMain = runStep({
-      document: promote,
-      name: 'Promote Vercel deployment',
-      context: contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' }),
-    });
-    assert.equal(promotedOffMain.status, 0, promotedOffMain.stderr);
-    assert.ok(
-      promotedOffMain.argv.includes('--token=legacy-token'),
-      'a run off main keeps the legacy secret even with the flag set'
-    );
-
-    // A missing STS output never falls back to the legacy secret in the STS arm.
-    assert.equal(
-      envValue(promoteStep.stepEnv.VERCEL_TOKEN, contextFor({ productionSource: 'sts' })),
-      ''
-    );
-    assert.equal(envValue(promoteStep.stepEnv.VERCEL_TOKEN, contextFor()), 'legacy-token');
+    assert.equal(envValue(promoteStep.stepEnv.VERCEL_TOKEN, contextFor()), '');
 
     // Annotation reads its token only when a dataset is requested, and a
     // failed read skips the annotation instead of falling back.
     const promoteSteps = promote.jobs.promote.steps;
     const tokenRead = promoteSteps.find(step => step.id === 'sts');
     const axiomRead = promoteSteps.find(step => step.id === 'sts_axiom');
-    const annotated = contextFor({ productionSource: 'sts' });
-    const unannotated = contextFor({ productionSource: 'sts', annotationDataset: '' });
-    const verifyPromotionRead = condition => {
-      assert.equal(evaluate(condition, annotated), true);
-      assert.equal(evaluate(condition, unannotated), true);
-      assert.equal(evaluate(condition, contextFor({ productionSource: 'secret' })), false);
-      assert.equal(evaluate(condition, contextFor({ productionSource: '' })), false);
-      assert.equal(
-        evaluate(condition, contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' })),
-        false
-      );
-    };
-    verifyPromotionRead(tokenRead.if);
-    assert.throws(
-      () => verifyPromotionRead("github.ref == 'refs/heads/main'"),
-      assert.AssertionError
-    );
+    const annotated = contextFor({ stsToken: 'sts-token', stsAxiom: 'sts-axiom' });
+    const unannotated = contextFor({ stsToken: 'sts-token', annotationDataset: '' });
+    assert.equal(tokenRead.if, undefined, 'the promote token read runs on every call');
     assert.equal(envValue(promote.jobs.promote.environment, annotated), 'production');
     assert.equal(
       envValue(promote.jobs.promote.environment, unannotated),
@@ -3179,14 +3142,13 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.equal(tokenRead.with.secrets, 'VERCEL_TOKEN');
     assert.equal(tokenRead['continue-on-error'], undefined, 'the promote token read fails closed');
     assert.equal(axiomRead['continue-on-error'], true, 'a failed annotation read only skips');
-    assert.match(axiomRead.if, /inputs\.axiom_annotation_dataset != ''/);
+    assert.equal(axiomRead.if, "inputs.axiom_annotation_dataset != ''");
     const annotate = findStep(promote, 'Annotate production deployment in Axiom');
     assert.equal(
-      envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor({ productionSource: 'sts' })),
-      '',
-      'a missing annotation token never falls back to the legacy secret'
+      envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor({ stsAxiom: 'sts-axiom' })),
+      'sts-axiom'
     );
-    assert.equal(envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor()), 'legacy-axiom');
+    assert.equal(envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor()), '');
 
     // The secure proxy promotes without annotation: no dataset, no Axiom secret.
     const securePromote = secureProxy.jobs['promote-secure-proxy'];
@@ -3220,18 +3182,21 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 
     const stageStep = findStep(stage, 'Stage Vercel deployment');
     assert.equal(
-      envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor({ productionSource: 'sts' })),
-      '',
-      'a missing stage token never falls back to the legacy secret'
+      envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor({ stsToken: 'sts-token' })),
+      'sts-token'
     );
-    assert.equal(envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor()), 'legacy-token');
     assert.equal(
-      envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor({ productionSource: undefined })),
-      'legacy-token',
-      'an unset family variable is the legacy arm'
+      envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor()),
+      '',
+      'a missing bundle output never falls back to a stored secret'
+    );
+    assert.equal(
+      envValue(stageStep.stepEnv.VERCEL_PROJECT_ID, contextFor()),
+      'prj_sts',
+      'the project id comes from the resolved project'
     );
     // The stage job reads its bundle from the run-commit action before the
-    // deployed commit reaches the runner, and only in the STS arm.
+    // deployed commit reaches the runner.
     const stageSteps = stage.jobs.stage.steps;
     const sideCheckout = stageSteps.findIndex(step => step.with?.path === 'sts-action');
     const stageRead = stageSteps.findIndex(step => step.id === 'sts');
@@ -3250,19 +3215,19 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     );
     assert.equal(stageFingerprint['working-directory'], 'sts-action');
     assert.equal(stageSteps[stageRead].uses, './sts-action/.github/actions/sts-bundle');
-    assert.equal(stageSteps[stageRead].if, "inputs.use_sts && github.ref == 'refs/heads/main'");
+    assert.equal(stageSteps[stageRead].if, undefined);
     assert.equal(stageSteps[stageRead]['continue-on-error'], undefined);
 
     const staged = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      context: contextFor(),
+      context: contextFor({ stsToken: 'sts-token' }),
       deployOutput: 'Vercel CLI 59.5.0\nhttps://probe-deployment.vercel.app',
     });
     assert.equal(staged.status, 0, staged.stderr);
     assert.equal(staged.output, 'deployment_url=https://probe-deployment.vercel.app\n');
-    assert.ok(staged.argv.includes('--token=legacy-token'));
-    assert.ok(staged.argv.includes('PROJECT prj_legacy'), 'the legacy arm uses its project var');
+    assert.ok(staged.argv.includes('--token=sts-token'));
+    assert.ok(staged.argv.includes('PROJECT prj_sts'), 'the stage uses the resolved project id');
     // The deployment carries the commit it built and the fingerprint of the
     // stage workflow that built it, so the app gate can refuse a deployment
     // built by a different workflow revision.
@@ -3278,27 +3243,21 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.ok(staged.argv.includes('--prod'));
     assert.ok(staged.argv.includes('--skip-domain'));
 
-    // The STS arm runs the handed-over CLI with the bundle project token.
-    const stagedSts = runStep({
+    // A missing bundle output stops the stage instead of using a stored secret.
+    const refused = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      context: contextFor({ productionSource: 'sts', stsToken: 'sts-token' }),
-      deployOutput: 'https://probe-sts.vercel.app',
+      context: contextFor(),
+      deployOutput: 'https://probe-refused.vercel.app',
     });
-    assert.equal(stagedSts.status, 0, stagedSts.stderr);
-    assert.ok(stagedSts.argv.includes('--token=sts-token'));
-    assert.ok(stagedSts.argv.includes('PROJECT prj_sts'));
-    assert.equal(
-      stagedSts.argv.find(entry => entry.startsWith('BIN ')),
-      `BIN ${stagedSts.handedOverBin}`
-    );
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.output, '');
 
-    // A staging deploy stamps the same commit without the production-only flags,
-    // and switches on its own variable.
+    // A staging deploy stamps the same commit without the production-only flags.
     const stagingStep = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      context: contextFor({ target: 'staging' }),
+      context: contextFor({ target: 'staging', stsToken: 'sts-token' }),
       deployOutput: 'https://probe-staging.vercel.app',
     });
     assert.equal(stagingStep.status, 0, stagingStep.stderr);
@@ -3308,53 +3267,25 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     );
     assert.ok(stagingStep.argv.includes('--target=staging'));
     assert.ok(!stagingStep.argv.includes('--prod'));
-    assert.ok(
-      stagingStep.argv.includes('--token=legacy-token'),
-      'production sts does not switch staging'
-    );
+    assert.ok(stagingStep.argv.includes('--token=sts-token'));
     assert.equal(
       stagingStep.argv.find(entry => entry.startsWith('BIN ')),
       `BIN ${stagingStep.handedOverBin}`
     );
-    const stagingStsStep = runStep({
-      document: stage,
-      name: 'Stage Vercel deployment',
-      context: contextFor({ stagingSource: 'sts', target: 'staging', stsToken: 'sts-token' }),
-      deployOutput: 'https://probe-staging-sts.vercel.app',
-    });
-    assert.equal(stagingStsStep.status, 0, stagingStsStep.stderr);
-    assert.ok(stagingStsStep.argv.includes('--token=sts-token'));
-    assert.equal(
-      stagingStsStep.argv.find(entry => entry.startsWith('BIN ')),
-      `BIN ${stagingStsStep.handedOverBin}`
-    );
 
-    // The job's GitHub environment picks the fence of the arm it runs.
+    // The job's GitHub environment names the per-project fence around its read.
     const stageJob = stage.jobs.stage;
     const environment = stageJob.environment.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
     assert.ok(environment, 'the stage environment is one expression');
-    assert.equal(evaluate(environment[1], contextFor()), 'production');
-    assert.equal(
-      evaluate(environment[1], contextFor({ productionSource: 'sts' })),
-      'production-vercel-app'
-    );
-    assert.equal(evaluate(environment[1], contextFor({ target: 'staging' })), 'staging');
-    assert.equal(
-      evaluate(environment[1], contextFor({ target: 'staging', stagingSource: 'sts' })),
-      'staging-vercel-app'
-    );
-    assert.equal(
-      evaluate(environment[1], contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' })),
-      'production',
-      'off main the flag keeps the legacy environment'
-    );
+    assert.equal(evaluate(environment[1], contextFor()), 'production-vercel-app');
+    assert.equal(evaluate(environment[1], contextFor({ target: 'staging' })), 'staging-vercel-app');
 
     // Anything but a full SHA would poison the stamp the gate reads back.
     for (const bad of ['', 'main', '5ab290ae']) {
       const unstamped = runStep({
         document: stage,
         name: 'Stage Vercel deployment',
-        context: contextFor({ sourceSha: bad }),
+        context: contextFor({ sourceSha: bad, stsToken: 'sts-token' }),
         deployOutput: 'https://probe.vercel.app',
       });
       assert.notEqual(unstamped.status, 0, `a stage with source sha "${bad}" must fail`);
@@ -3368,7 +3299,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const fallback = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      context: contextFor({ sourceSha: '' }),
+      context: contextFor({ sourceSha: '', stsToken: 'sts-token' }),
       githubSha: runnerSha,
       deployOutput: 'https://probe-fallback.vercel.app',
     });
@@ -3378,7 +3309,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const rejected = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      context: contextFor(),
+      context: contextFor({ stsToken: 'sts-token' }),
       deployOutput: `https://probe.vercel.app; touch ${marker}`,
     });
     assert.notEqual(rejected.status, 0, 'the stage step accepts only a single https host');
@@ -3393,7 +3324,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const substituted = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      context: contextFor(),
+      context: contextFor({ stsToken: 'sts-token' }),
       deployOutput: 'https://probe.vercel.app$(id)',
     });
     assert.notEqual(substituted.status, 0, 'the stage step accepts only a single https host');
@@ -3407,7 +3338,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only Vercel stage, promotion, decision, Worker deploy and MCP release may hold OIDC', () => {
+test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP release may hold OIDC', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
@@ -3432,12 +3363,18 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
         ...bundles.map(id => [id, 'write']),
         ...(name === 'production' || name === 'staging'
           ? [
+              ['db-gate', 'write'],
               ['decide-apps', 'write'],
               ['deploy-workers', 'write'],
               ['detect-workers', 'write'],
             ]
           : []),
-        ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
+        ...(name === 'production'
+          ? [
+              ['deploy-github-app-relay', 'write'],
+              ['kilo-mcp-release', 'write'],
+            ]
+          : []),
       ].sort(),
       `${name} jobs with id-token`
     );
@@ -3467,7 +3404,6 @@ const mcpCatalog = workflow('kilo-mcp-catalog');
 const STS_TWINS = [
   [workers, 'deploy-manual'],
   [workers, 'deploy-changed'],
-  [runtimePublish, 'publish'],
 ];
 const ORDERED_WORKER_DEPLOYS = [
   'deploy-session-ingest-sts',
@@ -3476,11 +3412,9 @@ const ORDERED_WORKER_DEPLOYS = [
   'deploy-uts-sts',
   'deploy-uts-feed-after-uts-sts',
 ];
-// Workers use their target's switch; runtime publication and the catalog index select independently.
+// Workers use their target's switch; runtime publication and the catalog index always use STS.
 const WORKERS_TOKEN_SOURCE =
   "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
-const RUNTIME_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_RUNTIME';
-const CATALOG_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_CATALOG';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
   'Checkout publisher tooling from the workflow revision',
@@ -3531,14 +3465,6 @@ function asSecretJob(job) {
   return copy;
 }
 
-/** The switch a file's twins compare against 'sts'. */
-const tokenSource = file => {
-  if (file === workers) return WORKERS_TOKEN_SOURCE;
-  if (file === runtimePublish) return RUNTIME_TOKEN_SOURCE;
-  assert.equal(file, mcpCatalog);
-  return CATALOG_TOKEN_SOURCE;
-};
-
 test('each STS twin is its deploy job plus only the token steps', () => {
   for (const [file, id] of STS_TWINS) {
     const job = file.jobs[id];
@@ -3549,7 +3475,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped.
-    assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
+    assert.ok(job.if.endsWith(` (${WORKERS_TOKEN_SOURCE}) != 'sts'`), `${id} condition: ${job.if}`);
     assert.equal(twin.if.replace(/ == 'sts'$/, " != 'sts'"), job.if, `${id}-sts condition`);
   }
 });
@@ -3685,8 +3611,6 @@ const satisfiedConditions = {
     'deploy-session-ingest-sts': { result: 'success' },
     'deploy-session-sync-sts': { result: 'success' },
     'deploy-uts-sts': { result: 'success' },
-    admit: { outputs: { needed: 'true' } },
-    'catalog-merge': { outputs: { catalog: 'true' } },
   },
 };
 
@@ -3699,7 +3623,7 @@ function jobRuns(job, { vars, target_environment }) {
   return value !== '' && value !== false && value !== undefined && value !== null;
 }
 
-test('the deploy-token switch isolates Worker targets, runtime publication and the catalog index', () => {
+test('the deploy-token switch isolates Worker targets, and the runtime and catalog jobs always use STS', () => {
   // Only Worker deploys fall back to the repository-wide switch.
   const selected = (vars, target_environment) =>
     (target_environment === 'staging'
@@ -3726,25 +3650,12 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
       { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
     ],
     ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
-    ['runtime sts', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'sts' }],
-    ['runtime rollback', { DEPLOY_TOKEN_SOURCE_RUNTIME: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
-    ['catalog sts', { DEPLOY_TOKEN_SOURCE_CATALOG: 'sts' }],
-    ['catalog rollback', { DEPLOY_TOKEN_SOURCE_CATALOG: 'secret', DEPLOY_TOKEN_SOURCE: 'sts' }],
   ];
-  const pairs = [...STS_TWINS, [mcpCatalog, 'catalog-index']];
-  for (const [file, id] of pairs) {
-    // runtime-publish and kilo-mcp-catalog are production only: no target environment reaches them.
-    const targets = file === workers ? ['production', 'staging'] : ['production'];
-    for (const target_environment of targets) {
+  for (const [file, id] of STS_TWINS) {
+    for (const target_environment of ['production', 'staging']) {
       for (const [name, vars] of VAR_SETS) {
         const where = `${id} with ${name} for ${target_environment}`;
-        const source =
-          file === runtimePublish
-            ? vars.DEPLOY_TOKEN_SOURCE_RUNTIME
-            : file === mcpCatalog
-              ? vars.DEPLOY_TOKEN_SOURCE_CATALOG
-              : selected(vars, target_environment);
-        const wantSts = source?.toLowerCase() === 'sts';
+        const wantSts = selected(vars, target_environment).toLowerCase() === 'sts';
         assert.equal(
           jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),
           wantSts,
@@ -3758,6 +3669,19 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
       }
     }
   }
+  // Runtime publication and the catalog index retired their stored-token path and its switch.
+  for (const file of [runtimePublish, mcpCatalog]) {
+    assert.doesNotMatch(
+      JSON.stringify(file),
+      /DEPLOY_TOKEN_SOURCE_(RUNTIME|CATALOG)/,
+      `${file.name} selects no token source`
+    );
+    assert.doesNotMatch(
+      JSON.stringify(file),
+      STORED_DEPLOY_SECRET,
+      `${file.name} reads no stored deploy secret`
+    );
+  }
 });
 
 const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
@@ -3769,9 +3693,7 @@ test('runtime publication shares one queue and waits for the STS slot without ch
     queue: 'max',
     'cancel-in-progress': false,
   });
-  for (const id of ['publish', 'publish-sts']) {
-    assert.equal(runtimePublish.jobs[id].concurrency, undefined);
-  }
+  assert.equal(runtimePublish.jobs['publish-sts'].concurrency, undefined);
   const { steps } = runtimePublish.jobs['publish-sts'];
   const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
   const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
@@ -3794,6 +3716,26 @@ test('runtime publication shares one queue and waits for the STS slot without ch
   const revoke = steps.at(-1);
   assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
   assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
+});
+
+test('runtime publication keeps the environment, admission and exact-SHA contract STS verifies', () => {
+  const publish = runtimePublish.jobs['publish-sts'];
+  // STS verifies the GitHub environment at mint time; a mismatch is refused.
+  assert.equal(publish.environment, 'cloud-agent-runtime-publication');
+  assert.equal(publish.needs, 'admit');
+  assert.equal(
+    publish.if,
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')"
+  );
+  const handoff = publish.steps.find(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  assert.equal(handoff['working-directory'], 'services/cloud-agent-next');
+  assert.equal(handoff.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.equal(
+    handoff.run,
+    'pnpm runtime:publish --bucket "$RUNTIME_R2_BUCKET" --source-sha "$SOURCE_SHA"'
+  );
 });
 
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
@@ -3836,6 +3778,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   const deployers = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     ...ORDERED_WORKER_DEPLOYS.map(id => [workers, id]),
+    [runtimePublish, 'publish-sts'],
     [mcpCatalog, 'catalog-index-sts'],
   ];
   for (const file of [workers, runtimePublish, mcpCatalog]) {
@@ -3857,18 +3800,32 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
-        if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
-          assert.ok(job.if.endsWith(` (${tokenSource(file)}) == 'sts'`), `${id} runs only on sts`);
+        if (file === workers && !ORDERED_WORKER_DEPLOYS.includes(id)) {
+          assert.ok(
+            job.if.endsWith(` (${WORKERS_TOKEN_SOURCE}) == 'sts'`),
+            `${id} runs only on sts`
+          );
+        }
+        if (file !== workers) {
+          assert.doesNotMatch(
+            JSON.stringify(job.if),
+            /DEPLOY_TOKEN_SOURCE/,
+            `${id} switches no token source`
+          );
         }
       } else if (STORED_DEPLOY_SECRET.test(text)) {
-        // P2-9: a stored deploy secret sits only in a job that `sts` skips.
-        assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} is skipped on sts`);
+        // P2-9: a stored deploy secret sits only in a Worker job that `sts` skips.
+        assert.equal(file, workers, `${id} keeps no stored deploy secret`);
+        assert.ok(
+          job.if.endsWith(` (${WORKERS_TOKEN_SOURCE}) != 'sts'`),
+          `${id} is skipped on sts`
+        );
       }
     }
   }
   for (const [file, id] of deployers) {
     const steps = file.jobs[id].steps;
-    if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
+    if (file === workers && !ORDERED_WORKER_DEPLOYS.includes(id)) {
       assert.equal(
         steps[0].name,
         'Check DEPLOY_TOKEN_SOURCE',
@@ -3877,7 +3834,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       // The step validates the same value the condition compared.
       assert.equal(
         steps[0].env.DEPLOY_TOKEN_SOURCE,
-        `\${{ ${tokenSource(file)} }}`,
+        `\${{ ${WORKERS_TOKEN_SOURCE} }}`,
         `${id} checks the switch it ran on`
       );
       assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
@@ -4025,7 +3982,7 @@ function excludedWorkerDirs() {
       .slice(detect.indexOf('EXCLUDED=('), detect.indexOf(')\n', detect.indexOf('EXCLUDED=(')))
       .matchAll(/^\s+(services\/[a-z0-9-/]+)/gm),
   ].map(match => match[1]);
-  assert.ok(excluded.includes('services/migration-proxy'), 'the exclusion list was read');
+  assert.ok(excluded.includes('services/kiloclaw'), 'the exclusion list was read');
   return excluded;
 }
 
@@ -4343,7 +4300,7 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
       },
       inputs: { ...defaults, ...inputs },
       needs: { [pinned]: { result: pinResult } },
-      vars: { DEPLOY_TOKEN_SOURCE_PRODUCTION: tokenSource, SENTRY_CI_SECRET_SOURCE: 'sts' },
+      vars: { DEPLOY_TOKEN_SOURCE_PRODUCTION: tokenSource },
       cancelled: false,
     };
     return Object.entries(workers.jobs)
@@ -4829,4 +4786,530 @@ test('Cloud Agent deploy requires every selected prerequisite to succeed', () =>
   const upload = workers.jobs['upload-cloud-agent-sentry'];
   assert.ok(upload.needs.includes('deploy-cloud-agent-after-dependencies-sts'));
   assert.match(upload.if, /inputs\.deploy_cloud_agent_after_session_sync == 'true'/);
+});
+
+test('deploy-github-app-relay deploys only on relay changes, keyless via WIF, before STS', () => {
+  assert.equal(
+    gate.on.workflow_call.outputs.github_app_relay_changed.value,
+    '${{ jobs.check.outputs.github_app_relay_changed }}'
+  );
+  assert.equal(
+    gate.jobs.check.outputs.github_app_relay_changed,
+    '${{ steps.changes.outputs.github_app_relay_changed }}'
+  );
+
+  const relayJob = production.jobs['deploy-github-app-relay'];
+  assert.ok(relayJob, 'production workflow defines deploy-github-app-relay');
+  assert.equal(relayJob.needs, 'check-changes');
+  assert.equal(relayJob.environment, 'production-github-app-relay');
+  assert.deepEqual(relayJob.permissions, {
+    contents: 'read',
+    'id-token': 'write',
+  });
+  assert.match(relayJob.if, /github\.repository == 'Kilo-Org\/cloud'/);
+  assert.match(relayJob.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.should_deploy == 'true'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.github_app_relay_changed == 'true'/);
+
+  const authStep = relayJob.steps.find(step =>
+    step.uses?.startsWith('google-github-actions/auth@')
+  );
+  assert.ok(authStep, 'deploy-github-app-relay uses google-github-actions/auth');
+  assert.match(authStep.uses, /^google-github-actions\/auth@[0-9a-f]{40}$/);
+  assert.equal(
+    authStep.with.workload_identity_provider,
+    '${{ vars.GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER }}'
+  );
+  assert.equal(
+    authStep.with.service_account,
+    '${{ vars.GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT }}'
+  );
+  assert.equal(authStep.with.credentials_json, undefined, 'no JSON keys');
+
+  const gcloudStep = relayJob.steps.find(step =>
+    step.uses?.startsWith('google-github-actions/setup-gcloud@')
+  );
+  assert.ok(gcloudStep, 'deploy-github-app-relay uses google-github-actions/setup-gcloud');
+  assert.match(gcloudStep.uses, /^google-github-actions\/setup-gcloud@[0-9a-f]{40}$/);
+
+  const installStep = relayJob.steps.find(step => step.name === 'Install relay dependencies');
+  assert.ok(installStep);
+  assert.match(installStep.run, /--ignore-scripts/);
+
+  const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub App relay');
+  assert.ok(deployStep);
+  assert.equal(deployStep.run, 'bash services/github-app-relay/deploy/deploy.sh');
+
+  assert.ok(
+    production.jobs['deploy-workers'].needs.includes('deploy-github-app-relay'),
+    'deploy-workers (including STS) waits for deploy-github-app-relay'
+  );
+  assert.ok(
+    production.jobs['record-deployment'].needs.includes('deploy-github-app-relay'),
+    'record-deployment waits for deploy-github-app-relay'
+  );
+});
+
+test('check-deployment-changes sets github_app_relay_changed only for relay sources, deploy files, or its workspace deps', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'relay-gate-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runGate = baseSha => {
+    const outputPath = join(directory, '.git', 'test-output');
+    const summaryPath = join(directory, '.git', 'test-summary');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    const head = git('rev-parse', 'HEAD');
+    const ciRuns = JSON.stringify({
+      workflow_runs: [
+        {
+          head_sha: head,
+          head_branch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          created_at: '2026-12-05T00:00:00Z',
+        },
+      ],
+    });
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `gh() {
+          if [[ "$2" == *workflows/ci.yml/runs* ]]; then
+            printf '%s\\n' "$CI_RUNS"
+          elif [[ "$2" == */statuses* ]]; then
+            echo success
+          else
+            printf '123\\t%s\\n' "$BASE_SHA"
+          fi
+        }\n${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GITHUB_REPOSITORY: 'example/repo',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          BASE_SHA: baseSha,
+          CI_RUNS: ciRuns,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => line.split('='))
+    );
+  };
+
+  try {
+    git('init', '-q');
+    for (const dir of [
+      'apps/web',
+      'services/github-app-relay/src',
+      'services/github-app-relay/deploy',
+      'services/github-app-relay/test',
+      'packages/sts-contracts/src',
+      'packages/verify/src',
+    ]) {
+      mkdirSync(join(directory, dir), { recursive: true });
+    }
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 1;\n');
+    writeFileSync(
+      join(directory, 'services/github-app-relay/src/main.ts'),
+      'export const b = 1;\n'
+    );
+    writeFileSync(join(directory, 'services/github-app-relay/deploy/deploy.sh'), 'echo hi\n');
+    writeFileSync(join(directory, 'services/github-app-relay/README.md'), '# Relay\n');
+    writeFileSync(join(directory, 'services/github-app-relay/test/relay.test.ts'), 'test\n');
+    writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 1;\n');
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 1;\n');
+    const base = commit('initial');
+
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 2;\n');
+    const webOnly = commit('web change');
+    assert.equal(runGate(base).should_deploy, 'true');
+    assert.equal(runGate(base).github_app_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-app-relay/README.md'), '# Relay v2\n');
+    const docsOnly = commit('relay docs');
+    assert.equal(runGate(webOnly).github_app_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-app-relay/test/relay.test.ts'), 'test v2\n');
+    const testOnly = commit('relay test');
+    assert.equal(runGate(docsOnly).github_app_relay_changed, 'false');
+
+    writeFileSync(
+      join(directory, 'services/github-app-relay/src/main.ts'),
+      'export const b = 2;\n'
+    );
+    const relaySrc = commit('relay src');
+    assert.equal(runGate(testOnly).should_deploy, 'true');
+    assert.equal(runGate(testOnly).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'services/github-app-relay/deploy/deploy.sh'), 'echo hi2\n');
+    const relayDeploy = commit('relay deploy');
+    assert.equal(runGate(relaySrc).should_deploy, 'true');
+    assert.equal(runGate(relaySrc).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 2;\n');
+    const contracts = commit('sts-contracts');
+    assert.equal(runGate(relayDeploy).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 2;\n');
+    const verifyChange = commit('verify');
+    assert.equal(runGate(contracts).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    const lockfileOnly = commit('lockfile only');
+    assert.equal(runGate(verifyChange).should_deploy, 'true');
+    assert.equal(runGate(verifyChange).github_app_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'pnpm-workspace.yaml'), 'packages:\n  - services/*\n');
+    const catalogOnly = commit('catalog only');
+    assert.equal(runGate(lockfileOnly).should_deploy, 'true');
+    assert.equal(runGate(lockfileOnly).github_app_relay_changed, 'true');
+
+    mkdirSync(join(directory, 'patches'), { recursive: true });
+    writeFileSync(join(directory, 'patches', 'jose.patch'), 'diff --git a/x b/x\n');
+    commit('patch only');
+    assert.equal(runGate(catalogOnly).should_deploy, 'true');
+    assert.equal(runGate(catalogOnly).github_app_relay_changed, 'true');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires legacy unit after health check, and rolls back on failure', () => {
+  const scriptPath = fileURLToPath(
+    new URL('../services/github-app-relay/deploy/deploy.sh', import.meta.url)
+  );
+  const syntax = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+
+  const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
+  try {
+    const relayDir = join(fixture, 'services', 'github-app-relay');
+    mkdirSync(join(relayDir, 'dist'), { recursive: true });
+    mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
+    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'github-app-relay.service'),
+      '[Unit]\nDescription=relay\n'
+    );
+    const copiedScript = join(relayDir, 'deploy', 'deploy.sh');
+    writeFileSync(copiedScript, readFileSync(scriptPath, 'utf8'), { mode: 0o755 });
+
+    const bin = join(fixture, 'bin');
+    mkdirSync(bin);
+    const logFile = join(fixture, 'calls.log');
+    writeFileSync(
+      join(bin, 'gcloud'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf 'gcloud %s\\n' "$*" >> "$CALLS_LOG"
+if [[ "$2" == "ssh" ]]; then
+  if [[ "$*" == *"server.mjs.rollback"* && "$*" != *"sha256sum --check"* ]]; then
+    printf 'ROLLBACK_EXECUTED\\n' >> "$CALLS_LOG"
+  fi
+  if [[ "$*" == *"Removed retired legacy github-relay.service unit."* ]]; then
+    printf 'LEGACY_FINALIZED\\n' >> "$CALLS_LOG"
+  fi
+  cat > /dev/null
+fi
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"/healthz"* ]]; then
+  printf '%s' "$FAKE_HEALTH"
+else
+  printf '%s' "$FAKE_REFUSAL"
+fi
+`,
+      { mode: 0o755 }
+    );
+    const fakeKey = join(fixture, 'fake-key');
+    writeFileSync(fakeKey, 'fake', { mode: 0o600 });
+
+    const runDeploy = (health, refusal) => {
+      writeFileSync(logFile, '');
+      const result = spawnSync('bash', [copiedScript], {
+        cwd: fixture,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CALLS_LOG: logFile,
+          FAKE_HEALTH: health,
+          FAKE_REFUSAL: refusal,
+          GCLOUD_BIN: join(bin, 'gcloud'),
+          CURL_BIN: join(bin, 'curl'),
+          RELAY_SKIP_BUILD: 'true',
+          RELAY_SSH_KEY_FILE: fakeKey,
+          RELAY_HEALTH_ATTEMPTS: '2',
+          RELAY_HEALTH_SLEEP_SECONDS: '0',
+          RELAY_EXTERNAL_HEALTH_ATTEMPTS: '2',
+          RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS: '0',
+        },
+      });
+      return { result, log: readFileSync(logFile, 'utf8') };
+    };
+
+    const ok = runDeploy('ok', '403');
+    assert.equal(ok.result.status, 0, ok.result.stderr);
+    assert.match(ok.result.stdout, /GitHub App relay deployed and verified/);
+    assert.match(ok.log, /gcloud compute scp .*--tunnel-through-iap/);
+    assert.match(ok.log, /LEGACY_FINALIZED/);
+    assert.doesNotMatch(ok.log, /ROLLBACK_EXECUTED/);
+
+    const badHealth = runDeploy('502', '403');
+    assert.equal(badHealth.result.status, 1);
+    assert.match(badHealth.log, /ROLLBACK_EXECUTED/);
+    assert.doesNotMatch(badHealth.log, /LEGACY_FINALIZED/);
+
+    const badRefusal = runDeploy('ok', '500');
+    assert.equal(badRefusal.result.status, 1);
+    assert.match(badRefusal.log, /ROLLBACK_EXECUTED/);
+    assert.doesNotMatch(badRefusal.log, /LEGACY_FINALIZED/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.service across failed first cutover and failed retry', () => {
+  const scriptPath = fileURLToPath(
+    new URL('../services/github-app-relay/deploy/deploy.sh', import.meta.url)
+  );
+  const fixture = mkdtempSync(join(tmpdir(), 'relay-cutover-harness-'));
+  try {
+    const relayDir = join(fixture, 'services', 'github-app-relay');
+    mkdirSync(join(relayDir, 'dist'), { recursive: true });
+    mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
+    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'github-app-relay.service'),
+      '[Unit]\nDescription=github-app-relay\n'
+    );
+    const copiedScript = join(relayDir, 'deploy', 'deploy.sh');
+    writeFileSync(copiedScript, readFileSync(scriptPath, 'utf8'), { mode: 0o755 });
+
+    const vmRoot = join(fixture, 'vm');
+    const vmHome = join(vmRoot, 'home');
+    const optDir = join(vmRoot, 'opt', 'github-app-relay');
+    const systemdDir = join(vmRoot, 'etc', 'systemd', 'system');
+    const caddyDir = join(vmRoot, 'etc', 'caddy');
+    const stateDir = join(vmRoot, 'state');
+    for (const dir of [vmHome, systemdDir, caddyDir, stateDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(systemdDir, 'github-relay.service'), '[Unit]\nDescription=legacy\n');
+    writeFileSync(join(caddyDir, 'Caddyfile'), 'github-relay.kiloapps.io {}\n');
+    writeFileSync(join(stateDir, 'active-github-relay'), '1');
+    writeFileSync(join(stateDir, 'enabled-github-relay'), '1');
+    writeFileSync(join(stateDir, 'active-caddy'), '1');
+
+    const bin = join(fixture, 'bin');
+    mkdirSync(bin);
+    // Fake sudo executes the command directly in the sandboxed VM environment.
+    writeFileSync(join(bin, 'sudo'), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'journalctl'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'caddy'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    // Stateful fake systemctl tracks active/enabled unit state on disk.
+    writeFileSync(
+      join(bin, 'systemctl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+cmd="$1"; shift
+case "$cmd" in
+  daemon-reload) exit 0 ;;
+  is-active)
+    [[ "$1" == "--quiet" ]] && shift
+    test -f "$VM_STATE_DIR/active-$1"
+    ;;
+  enable)
+    now=false
+    if [[ "\${1:-}" == "--now" ]]; then now=true; shift; fi
+    touch "$VM_STATE_DIR/enabled-$1"
+    if [[ "$now" == "true" ]]; then touch "$VM_STATE_DIR/active-$1"; fi
+    ;;
+  disable)
+    now=false
+    if [[ "\${1:-}" == "--now" ]]; then now=true; shift; fi
+    rm -f "$VM_STATE_DIR/enabled-$1"
+    if [[ "$now" == "true" ]]; then rm -f "$VM_STATE_DIR/active-$1"; fi
+    ;;
+  restart|reload)
+    touch "$VM_STATE_DIR/active-$1"
+    ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    // Fake curl handles both remote loopback /healthz and runner external HTTPS checks.
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"http://127.0.0.1:8080/healthz"* ]]; then
+  if [[ -f "$VM_STATE_DIR/active-github-app-relay" ]]; then
+    printf '%s' "$FAKE_LOOPBACK_NEW"
+  elif [[ -f "$VM_STATE_DIR/active-github-relay" ]]; then
+    printf 'ok'
+  else
+    printf 'down'
+  fi
+elif [[ "$*" == *"/healthz"* ]]; then
+  printf '%s' "$FAKE_EXTERNAL_HEALTH"
+else
+  printf '%s' "$FAKE_EXTERNAL_REFUSAL"
+fi
+`,
+      { mode: 0o755 }
+    );
+    // Fake gcloud executes scp into VM_HOME and runs ssh commands locally in the fake VM.
+    writeFileSync(
+      join(bin, 'gcloud'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+sub="$2"
+if [[ "$sub" == "scp" ]]; then
+  args=("$@")
+  dest="\${args[\${#args[@]}-1]}"
+  rel="\${dest#*:}"
+  mkdir -p "$VM_HOME/$rel"
+  for ((i=0; i<\${#args[@]}-1; i++)); do
+    if [[ -f "\${args[$i]}" ]]; then
+      cp "\${args[$i]}" "$VM_HOME/$rel/"
+    fi
+  done
+elif [[ "$sub" == "ssh" ]]; then
+  cmd=""
+  for arg in "$@"; do
+    case "$arg" in
+      --command=*) cmd="\${arg#--command=}" ;;
+    esac
+  done
+  HOME="$VM_HOME" PATH="$FAKE_BIN:$PATH" bash -c "$cmd"
+fi
+`,
+      { mode: 0o755 }
+    );
+    const fakeKey = join(fixture, 'fake-key');
+    writeFileSync(fakeKey, 'fake', { mode: 0o600 });
+
+    const runHarness = (loopbackNew, externalHealth, externalRefusal) =>
+      spawnSync('bash', [copiedScript], {
+        cwd: fixture,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          FAKE_BIN: bin,
+          VM_HOME: vmHome,
+          VM_STATE_DIR: stateDir,
+          FAKE_LOOPBACK_NEW: loopbackNew,
+          FAKE_EXTERNAL_HEALTH: externalHealth,
+          FAKE_EXTERNAL_REFUSAL: externalRefusal,
+          GCLOUD_BIN: join(bin, 'gcloud'),
+          CURL_BIN: join(bin, 'curl'),
+          RELAY_OPT_DIR: optDir,
+          RELAY_SYSTEMD_DIR: systemdDir,
+          RELAY_CADDY_DIR: caddyDir,
+          RELAY_SKIP_BUILD: 'true',
+          RELAY_SSH_KEY_FILE: fakeKey,
+          RELAY_HEALTH_ATTEMPTS: '1',
+          RELAY_HEALTH_SLEEP_SECONDS: '0',
+          RELAY_EXTERNAL_HEALTH_ATTEMPTS: '1',
+          RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS: '0',
+        },
+      });
+
+    // 1. Fail first cutover during remote loopback verification.
+    const failLoopback1 = runHarness('500', 'ok', '403');
+    assert.equal(failLoopback1.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
+    assert.equal(existsSync(join(stateDir, 'enabled-github-relay')), true);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), false);
+    assert.equal(existsSync(join(systemdDir, 'github-app-relay.service')), false);
+    assert.equal(existsSync(join(optDir, 'server.mjs')), false);
+    assert.equal(
+      readFileSync(join(caddyDir, 'Caddyfile'), 'utf8'),
+      'github-relay.kiloapps.io {}\n'
+    );
+
+    // 2. Fail retry on external HTTPS check (e.g. ACME timeout) after first failed cutover.
+    const failExternalRetry = runHarness('ok', '502', '403');
+    assert.equal(failExternalRetry.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
+    assert.equal(existsSync(join(stateDir, 'enabled-github-relay')), true);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), false);
+    assert.equal(existsSync(join(systemdDir, 'github-app-relay.service')), false);
+    assert.equal(existsSync(join(optDir, 'server.mjs')), false);
+    assert.equal(existsSync(join(optDir, 'server.mjs.previous')), false);
+    assert.equal(
+      readFileSync(join(caddyDir, 'Caddyfile'), 'utf8'),
+      'github-relay.kiloapps.io {}\n'
+    );
+
+    // 3. Third attempt fails again after external rollback — legacy relay must still stay active.
+    const failThirdRetry = runHarness('ok', '502', '403');
+    assert.equal(failThirdRetry.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
+    assert.equal(existsSync(join(optDir, 'server.mjs')), false);
+
+    // 4. Successful cutover retires legacy unit and activates github-app-relay.
+    const cutoverOk = runHarness('ok', 'ok', '403');
+    assert.equal(cutoverOk.status, 0, cutoverOk.stderr);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), true);
+    assert.equal(existsSync(join(stateDir, 'active-github-relay')), false);
+    assert.equal(existsSync(join(systemdDir, 'github-relay.service')), false);
+    assert.equal(
+      readFileSync(join(optDir, 'server.mjs'), 'utf8'),
+      'console.log("app-relay-v1");\n'
+    );
+
+    // 5. Post-cutover failed update rolls back to previous github-app-relay server.mjs.
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v2-bad");\n');
+    const postCutoverFail = runHarness('ok', '502', '403');
+    assert.equal(postCutoverFail.status, 1);
+    assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), true);
+    assert.equal(
+      readFileSync(join(optDir, 'server.mjs'), 'utf8'),
+      'console.log("app-relay-v1");\n'
+    );
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });

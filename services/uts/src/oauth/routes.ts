@@ -339,10 +339,13 @@ export function oauthService(
 async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<Response> {
   try {
     return (await requestSession(request, deps)) === null
-      ? signInPage(signInChoices(deps.methods, UTS_PASSKEYS_PAGE_PATH))
+      ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
       : passkeysPage(deps.config.relyingParty.rpId);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'passkeys_page') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'passkeys_page') === 'retryable',
+      UTS_PASSKEYS_PAGE_PATH
+    );
   }
 }
 
@@ -350,10 +353,13 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
 async function handleSignedInPage(request: Request, deps: SignInDeps): Promise<Response> {
   try {
     return (await requestSession(request, deps)) === null
-      ? signInPage(signInChoices(deps.methods, UTS_SIGNED_IN_PATH))
+      ? signInPage(signInChoices(deps.methods, request, UTS_SIGNED_IN_PATH))
       : messagePage('Signed in', 'You are signed in to Kilo. You can close this page.', 200, null);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signed_in_page') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'signed_in_page') === 'retryable',
+      UTS_SIGNED_IN_PATH
+    );
   }
 }
 

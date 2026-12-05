@@ -2,10 +2,15 @@ import {
   AudienceSchema,
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
+  DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
+  DbMigrationLeaseTargetSchema,
+  GithubAppPermissionMapSchema,
+  GithubRepositoryNameSchema,
   LEASE_GRANT_MAX_TTL_SECONDS,
   LEASE_MIN_TTL_SECONDS,
   LeaseGrantSchema,
-  MIGRATION_RUN_GRANT,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   ScopeSchema,
@@ -24,6 +29,7 @@ import {
   CLOUDFLARE_DEPLOY_PINS,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  GITHUB_APP_INSTALLATIONS,
   MINTING_FOLDER,
   MINTING_SECRET_NAMES,
 } from '../constants';
@@ -33,7 +39,7 @@ const StableIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const NumericIdSchema = z.string().regex(/^[0-9]{1,20}$/);
 const RefSchema = z.string().regex(/^refs\/[A-Za-z0-9._/-]{1,200}$/);
 /** GitHub's own limits: an owner name of up to 39 characters, a repository name of up to 100. */
-const GithubRepositorySchema = z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/);
+const GithubRepositorySchema = GithubRepositoryNameSchema;
 /** Plain names only, so the token's `sub` carries the name as written, with nothing escaped. */
 const GithubEnvironmentSchema = z.string().regex(/^[A-Za-z0-9._-]{1,255}$/);
 /**
@@ -50,12 +56,21 @@ export const JobWorkflowRefSchema = z
 /**
  * The events a GitHub policy may accept, an allowlist (kilocode CI design 3.1). Every event a fork
  * author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
- * `pull_request_review`, `discussion`, `merge_group` and the rest) is in no list, so no policy can
- * accept it. `workflow_run` runs with the base repository's privileges after a run that a pull
- * request, even a fork's, may have started, and its token names the default branch whatever that
- * run was, so a policy that accepts it accepts nothing else and grants no production.
+ * `pull_request_review`, `discussion`, `merge_group` and the rest) is refused, with one pinned
+ * exception: `issue_comment` is listed by `ci-meta-janitor-approve` alone
+ * (`CI_META_JANITOR_BUNDLE_EXCEPTION`), which a comment from `kilo-code-bot[bot]` starts and which
+ * `githubProblems` admits only for that whole policy. `workflow_run` runs with the base
+ * repository's privileges after a run that a pull request, even a fork's, may have started, and its
+ * token names the default branch whatever that run was, so a policy that accepts it accepts nothing
+ * else and grants no production.
  */
-export const GITHUB_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'] as const;
+export const GITHUB_EVENTS = [
+  'push',
+  'schedule',
+  'workflow_dispatch',
+  'workflow_run',
+  'issue_comment',
+] as const;
 const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length);
 
 /** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
@@ -132,6 +147,12 @@ export const GithubIdentitySchema = z.strictObject({
   events: GithubEventListSchema,
   /** Require the listed workflow to run directly, not as or through a reusable workflow. */
   directWorkflow: z.literal(true).optional(),
+  /**
+   * The top-level workflows whose runs may call a listed `jobWorkflowRefs` entry: the token's
+   * `workflow_ref` must equal one of them. For a directly dispatched workflow the two are the
+   * same file. Absent: any caller on a listed ref may use the policy.
+   */
+  callerWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32).optional(),
   /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
   jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
@@ -258,8 +279,8 @@ function hasDuplicates(values: readonly string[]): boolean {
 /**
  * D53/M112 (manager ruling M112, 2026-11-27, extending Igor's D53): the Kilo-Org/cloud workflow
  * files whose secret-bundle policies may accept `workflow_run`, alone or with `schedule` and
- * `workflow_dispatch`, and grant production. D53 admits those triggers for trigger-only and
- * deploy-grant policies; these three jobs already receive the same values as stored GitHub secrets
+ * workflow_dispatch`, and grant production. D53 admits those triggers for deploy-grant policies;
+ * these three jobs already receive the same values as stored GitHub secrets
  * on the same triggers, run main's workflow code in a GitHub environment that admits main alone,
  * and read no input from the upstream run beyond what their own guards check. A policy uses the
  * carve-out only when it is a Kilo-Org/cloud policy (ids below) on `refs/heads/main`, binds a
@@ -302,9 +323,38 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
   );
 }
 
-/** M64: only the protected Cloud MCP release tag job may use this App-key bundle. */
+/** Exact comparison of a policy's one `github-app-token` grant against a pinned exception. */
+function matchesPinnedGithubAppGrant(
+  policy: Policy,
+  expected: {
+    installation: GithubAppInstallationName;
+    repositories: readonly string[];
+    permissions: Readonly<Record<string, 'read' | 'write'>>;
+  }
+): boolean {
+  if (policy.dynamic.length !== 1) return false;
+  const entry = githubAppTokenGrant(policy);
+  if (entry === undefined) return false;
+  if (entry.installation !== expected.installation) return false;
+  if (!sameList(entry.repositories, expected.repositories)) return false;
+  const actualKeys = Object.keys(entry.permissions).sort();
+  const expectedKeys = Object.keys(expected.permissions).sort();
+  if (!sameList(actualKeys, expectedKeys)) return false;
+  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+  return expectedKeys.every(key => permissions[key] === expected.permissions[key]);
+}
+
+const KILO_MCP_RELEASE_APP_GRANT = {
+  installation: 'kilo-maintainer',
+  repositories: ['Kilo-Org/cloud'],
+  permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+} as const;
+
+/** M64: only the protected Cloud MCP release workflow called by deploy-production may use this exception. */
 function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
   const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
+  const grantsMatch =
+    policy.secrets.length === 0 && matchesPinnedGithubAppGrant(policy, KILO_MCP_RELEASE_APP_GRANT);
   return (
     policy.workload === 'ci-kilo-mcp-release' &&
     identity.repository === cloud.repository &&
@@ -316,15 +366,17 @@ function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdent
     identity.jobWorkflowRefs.length === 1 &&
     identity.jobWorkflowRefs[0] ===
       'Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main' &&
+    identity.callerWorkflowRefs !== undefined &&
+    sameList(identity.callerWorkflowRefs, [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+    ]) &&
     sameList(identity.events, CARVE_OUT_EVENTS) &&
     identity.jobWorkflowEvents === undefined &&
     policy.environments.length === 1 &&
     policy.environments[0] === 'production' &&
-    policy.secrets.length === 1 &&
-    policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY' &&
+    grantsMatch &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
-    policy.dynamic.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
   );
 }
@@ -360,6 +412,58 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
   },
 ] as const;
+
+/**
+ * The one policy that accepts `issue_comment`: the meta-janitor approval, which a comment from
+ * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so trusted parties do
+ * not alone start the event; the workflow itself refuses every comment that is not the bot's exact
+ * SHA-bound signal, and this entry pins the whole policy: one workload, one repository and its
+ * ids, one GitHub environment, one ref, one workflow file, one event and one pinned
+ * `github-app-token` grant, with no bundle secret, token or environment grant. `githubProblems`
+ * refuses `issue_comment` for every other policy, so adding an event here never widens another one.
+ */
+export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
+  {
+    workload: 'ci-meta-janitor-approve',
+    repository: 'Kilo-Org/cloud',
+    repositoryId: '1145038391',
+    repositoryOwnerId: '201822503',
+    environment: 'meta-janitor-approve',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
+    events: ['issue_comment'],
+    environments: ['production'],
+    githubAppToken: {
+      installation: 'kilo-maintainer',
+      repositories: ['Kilo-Org/cloud'],
+      permissions: { pull_requests: 'write' },
+    },
+  },
+] as const;
+
+/** True for the policy inside one `CI_META_JANITOR_BUNDLE_EXCEPTION` entry. */
+function usesMetaJanitorException(policy: Policy, identity: GithubIdentity): boolean {
+  return CI_META_JANITOR_BUNDLE_EXCEPTION.some(exception => {
+    const grantsMatch =
+      policy.secrets.length === 0 && matchesPinnedGithubAppGrant(policy, exception.githubAppToken);
+    return (
+      policy.workload === exception.workload &&
+      identity.repository === exception.repository &&
+      identity.repositoryId === exception.repositoryId &&
+      identity.repositoryOwnerId === exception.repositoryOwnerId &&
+      identity.environment === exception.environment &&
+      sameList(identity.refs, exception.refs) &&
+      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
+      sameList(identity.events, exception.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      sameList(policy.environments, exception.environments) &&
+      grantsMatch &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
+    );
+  });
+}
 
 /** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
 function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): boolean {
@@ -503,30 +607,120 @@ export const CloudflareDeployGrantSchema = z.strictObject({
 
 export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
 
+export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
+
+/** The most mints a grant may allow per hour, and per GitHub run attempt under `maxPerRun`. */
+export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
+export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
+/** The most disjoint `github-app-token` entries one policy may list. */
+export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
+/** The GitHub App installations STS signs for, by the name a policy uses. */
+export const GITHUB_APP_INSTALLATION_NAMES = ['kilo-maintainer'] as const;
+export type GithubAppInstallationName = (typeof GITHUB_APP_INSTALLATION_NAMES)[number];
+
 /**
- * The grant of a trigger-only policy (design Q64a): its GitHub job may start a migration run
- * through the migration proxy, which asks `attestGithubRun`, and nothing else. No other field: the
- * proxy holds the database login, never the job.
+ * A permission whose `write` level lets its holder create a credential or grant that outlives the
+ * one-hour token (API-token and secret stores, member and role administration, account keys), so
+ * no grant may ask for it. Reads of these names are allowed.
  */
-const MigrationRunGrantSchema = z.strictObject({ grant: z.literal(MIGRATION_RUN_GRANT) });
+export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly string[] = [
+  'administration',
+  'dependabot_secrets',
+  'environments',
+  'gpg_keys',
+  'keys',
+  'members',
+  'organization_administration',
+  'organization_custom_org_roles',
+  'organization_custom_roles',
+  'organization_secrets',
+  'organization_self_hosted_runners',
+  'organization_user_blocking',
+  'secrets',
+];
 
-export type MigrationRunGrant = z.infer<typeof MigrationRunGrantSchema>;
+/**
+ * One GitHub App installation-token grant: the installation STS signs for, the exact repositories
+ * the token may reach and the exact permissions it may carry. A caller may request a subset,
+ * never more, and GitHub caps the token's life at one hour. No wildcard is expressible: the
+ * repository list is explicit and the permission names come from GitHub's own list.
+ */
+export const GithubAppTokenGrantSchema = z.strictObject({
+  grant: z.literal(GITHUB_APP_TOKEN_GRANT),
+  installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
+  permissions: GithubAppPermissionMapSchema,
+  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING),
+  /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
+  maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
+});
 
+export type GithubAppTokenGrant = z.infer<typeof GithubAppTokenGrantSchema>;
+
+export const DB_MIGRATION_LEASE_GRANT = 'db-migration-lease';
+
+/** Ceilings on CI database migration lease grants. */
+export const DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING = 4;
+export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
+
+/**
+ * Q71 carve-out for CI database migration leases (decided by Igor 2026-12-05):
+ * `deploy-production.yml` and `deploy-staging.yml` run `db-gate` on `workflow_run`, `schedule`,
+ * and `workflow_dispatch` on `refs/heads/main` inside their protected GitHub environments, where
+ * they previously read long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
+ * migration-only login is strictly narrower than the stored secret it replaces. A policy uses
+ * this carve-out only when it matches the exact Kilo-Org/cloud ids, environment, main ref,
+ * workflow file, and holds ONLY the `db-migration-lease` grant for `app`.
+ */
+export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
+  repository: 'Kilo-Org/cloud',
+  repositoryId: '1145038391',
+  repositoryOwnerId: '201822503',
+  entries: [
+    {
+      environment: 'production',
+      stsEnvironment: 'production',
+      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      target: 'app',
+    },
+    {
+      environment: 'staging',
+      stsEnvironment: 'staging',
+      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
+      target: 'app',
+    },
+  ],
+} as const;
+
+/**
+ * One CI database migration lease grant: the target database (`app` or `uts`), the maximum lease
+ * lifetime (default 15 minutes), and per-run / per-hour issuance limits.
+ */
+export const DbMigrationLeaseGrantSchema = z.strictObject({
+  grant: z.literal(DB_MIGRATION_LEASE_GRANT),
+  target: DbMigrationLeaseTargetSchema,
+  ttlSeconds: z
+    .number()
+    .int()
+    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
+    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
+    .default(DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS),
+  maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
+  maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(60),
+});
+
+export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
   LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
-  MigrationRunGrantSchema,
+  GithubAppTokenGrantSchema,
+  DbMigrationLeaseGrantSchema,
 ]);
 
 export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
 
 export function isLeaseDynamicGrant(entry: DynamicGrant): entry is LeaseDynamicGrant {
   return LeaseGrantSchema.safeParse(entry.grant).success;
-}
-
-/** True for a trigger-only policy: one that holds the `migration-run` grant. */
-export function holdsMigrationRun(policy: Policy): boolean {
-  return policy.dynamic.some(entry => entry.grant === MIGRATION_RUN_GRANT);
 }
 
 /** The policy's lease entry for `grant`, or undefined when it lists none. */
@@ -541,6 +735,25 @@ export function leaseDynamicGrant(
 export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | undefined {
   return policy.dynamic.find(
     (entry): entry is CloudflareDeployGrant => entry.grant === CLOUDFLARE_DEPLOY_GRANT
+  );
+}
+
+/** Every GitHub App installation-token entry of the policy, in declaration order. */
+export function githubAppTokenGrants(policy: Policy): GithubAppTokenGrant[] {
+  return policy.dynamic.filter(
+    (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
+  );
+}
+
+/** The policy's first GitHub App installation-token entry, or undefined when it lists none. */
+export function githubAppTokenGrant(policy: Policy): GithubAppTokenGrant | undefined {
+  return githubAppTokenGrants(policy)[0];
+}
+
+/** The policy's DB migration lease entry, or undefined when it lists none. */
+export function dbMigrationLeaseGrant(policy: Policy): DbMigrationLeaseGrant | undefined {
+  return policy.dynamic.find(
+    (entry): entry is DbMigrationLeaseGrant => entry.grant === DB_MIGRATION_LEASE_GRANT
   );
 }
 
@@ -570,7 +783,7 @@ export const PolicySchema = z.strictObject({
    */
   dynamic: z
     .array(DynamicGrantSchema)
-    .max(LeaseGrantSchema.options.length + 2)
+    .max(LeaseGrantSchema.options.length + GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 3)
     .default([]),
   environmentGrants: z
     .partialRecord(
@@ -671,20 +884,47 @@ export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
 /**
  * Dynamic grants (design 6.3): at most one entry per grant, lease lifetimes within the grant's
  * ceiling, and each grant only for the identity it was built for. `replica-read` serves Workers in
- * the account (bouncer-watch); `cloudflare-deploy` and `migration-run` serve GitHub jobs.
+ * the account (bouncer-watch); `cloudflare-deploy` serves GitHub jobs.
  */
 function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   const problems: string[] = [];
-  if (hasDuplicates(policy.dynamic.map(entry => entry.grant))) {
+  const singleGrants = policy.dynamic
+    .filter(entry => entry.grant !== GITHUB_APP_TOKEN_GRANT)
+    .map(entry => entry.grant);
+  if (hasDuplicates(singleGrants)) {
     problems.push('dynamic lists a grant twice');
+  }
+  const appGrants = githubAppTokenGrants(policy);
+  if (appGrants.length > GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: at most ${GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY} entries per policy`
+    );
+  }
+  const seenAppRepos = new Set<string>();
+  for (const entry of appGrants) {
+    const entryRepos = new Set(entry.repositories.map(repository => repository.toLowerCase()));
+    for (const lower of entryRepos) {
+      if (seenAppRepos.has(lower)) {
+        const repository =
+          entry.repositories.find(candidate => candidate.toLowerCase() === lower) ?? lower;
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository ${repository} appears in more than one grant`
+        );
+      }
+      seenAppRepos.add(lower);
+    }
   }
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {
       problems.push(...cloudflareDeployProblems(policy, entry, pins));
       continue;
     }
-    if (entry.grant === MIGRATION_RUN_GRANT) {
-      problems.push(...migrationRunProblems(policy));
+    if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
+      problems.push(...githubAppTokenProblems(policy, entry));
+      continue;
+    }
+    if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
+      problems.push(...dbMigrationLeaseProblems(policy, entry));
       continue;
     }
     const ceiling = LEASE_GRANT_MAX_TTL_SECONDS[entry.grant];
@@ -707,38 +947,134 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
 }
 
 /**
- * A trigger-only policy (design Q64a): a GitHub job bound to a protected GitHub environment (a
- * production one accepts `refs/heads/main` alone, checked with the other GitHub rules) that may
- * start a migration run and hold nothing else: no secret, token grant, other dynamic grant or
- * environment grant. A token of its job then opens nothing at STS but `attestGithubRun`.
+ * True for a policy inside `Q71_DB_MIGRATION_LEASE_CARVE_OUT`: a Kilo-Org/cloud app migration
+ * policy bound to `deploy-production.yml` (`production`) or `deploy-staging.yml` (`staging`) on
+ * `refs/heads/main`, accepting nothing beyond `workflow_run`, `schedule`, and `workflow_dispatch`,
+ * and holding ONLY its `db-migration-lease` grant.
  */
-function migrationRunProblems(policy: Policy): string[] {
+function usesDbMigrationLeaseCarveOut(policy: Policy, identity: GithubIdentity): boolean {
+  const carveOut = Q71_DB_MIGRATION_LEASE_CARVE_OUT;
+  const grant = dbMigrationLeaseGrant(policy);
+  if (grant === undefined) return false;
+  return (
+    identity.repository === carveOut.repository &&
+    identity.repositoryId === carveOut.repositoryId &&
+    identity.repositoryOwnerId === carveOut.repositoryOwnerId &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.events.every(event => CARVE_OUT_EVENTS.includes(event)) &&
+    identity.jobWorkflowEvents === undefined &&
+    policy.environments.length === 1 &&
+    policy.dynamic.length === 1 &&
+    policy.secrets.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    carveOut.entries.some(
+      entry =>
+        entry.environment === identity.environment &&
+        entry.stsEnvironment === policy.environments[0] &&
+        entry.jobWorkflowRef === identity.jobWorkflowRefs[0] &&
+        entry.target === grant.target
+    )
+  );
+}
+
+/**
+ * A CI database migration lease serves only a GitHub job bound to a protected GitHub environment
+ * on `refs/heads/main`, in every STS environment. `workflow_run` is admitted only for the pinned
+ * `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows.
+ */
+function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
   if (identity.kind !== 'github-oidc') {
-    problems.push(`dynamic ${MIGRATION_RUN_GRANT} is only for a github-oidc policy`);
+    problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT} is only for a github-oidc policy`);
   } else {
     if (identity.environment === undefined) {
       problems.push(
-        `a github-oidc policy with dynamic ${MIGRATION_RUN_GRANT} must bind identity.environment`
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} must bind identity.environment`
       );
     }
-    // In every environment: the job only triggers a run of what is on `main`, so no other ref has
-    // a reason to trigger one.
     if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
       problems.push(
-        `a github-oidc policy with dynamic ${MIGRATION_RUN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+    const listsWorkflowRun =
+      identity.events.includes('workflow_run') ||
+      Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+        events.includes('workflow_run')
+      );
+    if (listsWorkflowRun && !usesDbMigrationLeaseCarveOut(policy, identity)) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} accepts workflow_run only for the pinned migration deploy workflows`
+      );
+    }
+  }
+  if (entry.maxPerRun > entry.maxPerHour) {
+    problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT}: maxPerRun is above maxPerHour`);
+  }
+  return problems;
+}
+
+/**
+ * A GitHub App installation-token grant serves only a GitHub job bound to a protected GitHub
+ * environment on `main`: the token can write where the App is installed, so the same main-only
+ * gate as every deploy grant applies in every STS environment. No grant may hold a permission
+ * whose write level can mint or grant a credential that outlives the one-hour token, and every
+ * list is explicit (the schema refuses a wildcard).
+ */
+function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
+  const problems: string[] = [];
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') {
+    problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc policy`);
+  } else {
+    if (identity.environment === undefined) {
+      problems.push(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} must bind identity.environment`
+      );
+    }
+    if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
+      problems.push(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+  }
+  if (hasDuplicates(entry.repositories)) {
+    problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  }
+  // One org-wide installation serves every repository, so a listed repository must belong to it:
+  // GitHub's access-token body names only bare repository names within that owner.
+  const owner = GITHUB_APP_INSTALLATIONS[entry.installation].owner;
+  for (const repository of entry.repositories) {
+    if (repository.slice(0, repository.indexOf('/')) !== owner) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository ${repository} is not owned by ${owner}, the installation's owner`
       );
     }
   }
   if (
-    policy.secrets.length > 0 ||
-    policy.audiences.length > 0 ||
-    policy.scopes.length > 0 ||
-    policy.dynamic.length > 1 ||
-    Object.keys(policy.environmentGrants).length > 0
+    identity.kind === 'github-oidc' &&
+    !usesKiloMcpReleaseBundleException(policy, identity) &&
+    (identity.events.includes('workflow_run') ||
+      Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+        events.includes('workflow_run')
+      ))
   ) {
-    problems.push(`a policy with dynamic ${MIGRATION_RUN_GRANT} holds nothing else`);
+    problems.push(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+  }
+  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+  for (const [name, level] of Object.entries(permissions)) {
+    if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+      );
+    }
   }
   return problems;
 }
@@ -937,6 +1273,9 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   if (hasDuplicates(identity.jobWorkflowRefs)) {
     problems.push('identity.jobWorkflowRefs contains a duplicate');
   }
+  if (identity.callerWorkflowRefs !== undefined && hasDuplicates(identity.callerWorkflowRefs)) {
+    problems.push('identity.callerWorkflowRefs contains a duplicate');
+  }
   if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');
   if (identity.jobWorkflowEvents !== undefined) {
     const overrides = Object.entries(identity.jobWorkflowEvents);
@@ -956,18 +1295,29 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
       }
     }
   }
-  // Q71 carve-out (Igor, 2026-11-27): a trigger-only policy holds nothing a token could read; its
-  // job only asks the migration proxy to apply what is on `main`, which the proxy checks itself
-  // (design Q64a). So it alone may list workflow_run with other events and grant production.
-  // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may too.
+  // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may list
+  // workflow_run with other events and grant production.
   // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
   // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
-    holdsMigrationRun(policy) ||
     usesCloudflareDeployCarveOut(policy, identity) ||
+    usesDbMigrationLeaseCarveOut(policy, identity) ||
     usesCiBundleCarveOut(policy, identity) ||
     usesKiloMcpReleaseBundleException(policy, identity) ||
     usesVercelDecisionException(policy, identity);
+  // `issue_comment` is startable by anyone who can comment on a public pull request, so only the
+  // pinned meta-janitor approval policy lists it; every other policy that lists it, in `events` or
+  // in a `jobWorkflowEvents` override, fails to load.
+  const listsIssueComment =
+    identity.events.includes('issue_comment') ||
+    Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+      events.includes('issue_comment')
+    );
+  if (listsIssueComment && !usesMetaJanitorException(policy, identity)) {
+    problems.push(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
+  }
   if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
     problems.push('a github-oidc policy that accepts workflow_run accepts no other event');
   }
@@ -986,6 +1336,22 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.callerWorkflowRefs !== undefined) {
+    if (identity.repoContextRef !== undefined || identity.directWorkflow === true) {
+      problems.push(
+        'identity.callerWorkflowRefs cannot be combined with repoContextRef or directWorkflow'
+      );
+    }
+    for (const entry of identity.callerWorkflowRefs) {
+      if (!entry.startsWith(workflowPrefix)) {
+        problems.push(`caller workflow ${entry} is not a workflow file of ${identity.repository}`);
+      }
+      const ref = entry.slice(entry.indexOf('@') + 1);
+      if (!identity.refs.includes(ref)) {
+        problems.push(`caller workflow ${entry} runs on a ref that identity.refs does not list`);
+      }
+    }
+  }
   if (identity.repoContextRef !== undefined) {
     if (identity.directWorkflow === true) {
       problems.push('identity.repoContextRef cannot be combined with directWorkflow');

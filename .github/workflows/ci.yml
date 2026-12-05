@@ -750,6 +750,7 @@ jobs:
           scripts/inherit-secret-bindings.test.mjs
           scripts/r2-temp-credentials.test.mjs
           scripts/sts-bundle-action.test.mjs
+          scripts/sts-github-app-token.test.mjs
           scripts/cloud-agent-e2e-workflow.test.mjs
           scripts/ci/mcp-catalog-token.test.mjs
 
@@ -1154,7 +1155,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1166,7 +1167,7 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis:7
+        image: redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 # redis:7
         options: >-
           --tmpfs /data
           --health-cmd "redis-cli ping"
@@ -1174,7 +1175,7 @@ jobs:
           --health-timeout 5s
           --health-retries 25
       redis-http:
-        image: hiett/serverless-redis-http:0.0.10
+        image: hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678 # hiett/serverless-redis-http:0.0.10
         env:
           SRH_MODE: env
           SRH_TOKEN: example_token
@@ -1241,7 +1242,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1253,7 +1254,7 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis:7
+        image: redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 # redis:7
         options: >-
           --tmpfs /data
           --health-cmd "redis-cli ping"
@@ -1261,7 +1262,7 @@ jobs:
           --health-timeout 5s
           --health-retries 25
       redis-http:
-        image: hiett/serverless-redis-http:0.0.10
+        image: hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678 # hiett/serverless-redis-http:0.0.10
         env:
           SRH_MODE: env
           SRH_TOKEN: example_token
@@ -1599,7 +1600,7 @@ jobs:
     # service container.
     services:
       postgres:
-        image: ${{ matrix.part == 'other' && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ matrix.part == 'other' && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1821,7 +1822,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1892,7 +1893,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:17.12
+        image: postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 # postgres:17.12
         env:
           POSTGRES_PASSWORD: uts-local-superuser
           # The suite clones a database per test file and runs the files in
@@ -1951,6 +1952,8 @@ jobs:
         run: pnpm --filter cloudflare-uts test:postgres
 
       - name: Exercise the UTS migration gate over local TLS
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           sudo install -d -m 0755 /usr/local/libexec/kilo
           sudo ln -s "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node

@@ -83,6 +83,12 @@ test('uses the selected WorkOS key and rejects a missing selected key before cal
     });
     await getWorkOsClient();
     expect(constructor).toHaveBeenLastCalledWith('selected-workos-test-key');
+    // A caller that passes a budget forwards it; a caller without one keeps the one-argument form.
+    await getWorkOsClient({ timeout: 5_000, maxRetries: 0 });
+    expect(constructor).toHaveBeenLastCalledWith('selected-workos-test-key', {
+      timeout: 5_000,
+      maxRetries: 0,
+    });
     const calls = constructor.mock.calls.length;
 
     installServerSecretRead(async () => {

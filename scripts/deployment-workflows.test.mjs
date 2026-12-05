@@ -4025,7 +4025,7 @@ function excludedWorkerDirs() {
       .slice(detect.indexOf('EXCLUDED=('), detect.indexOf(')\n', detect.indexOf('EXCLUDED=(')))
       .matchAll(/^\s+(services\/[a-z0-9-/]+)/gm),
   ].map(match => match[1]);
-  assert.ok(excluded.includes('services/migration-proxy'), 'the exclusion list was read');
+  assert.ok(excluded.includes('services/kiloclaw'), 'the exclusion list was read');
   return excluded;
 }
 

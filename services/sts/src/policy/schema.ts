@@ -7,7 +7,6 @@ import {
   LEASE_GRANT_MAX_TTL_SECONDS,
   LEASE_MIN_TTL_SECONDS,
   LeaseGrantSchema,
-  MIGRATION_RUN_GRANT,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   ScopeSchema,
@@ -276,8 +275,8 @@ function hasDuplicates(values: readonly string[]): boolean {
 /**
  * D53/M112 (manager ruling M112, 2026-11-27, extending Igor's D53): the Kilo-Org/cloud workflow
  * files whose secret-bundle policies may accept `workflow_run`, alone or with `schedule` and
- * `workflow_dispatch`, and grant production. D53 admits those triggers for trigger-only and
- * deploy-grant policies; these three jobs already receive the same values as stored GitHub secrets
+ * workflow_dispatch`, and grant production. D53 admits those triggers for deploy-grant policies;
+ * these three jobs already receive the same values as stored GitHub secrets
  * on the same triggers, run main's workflow code in a GitHub environment that admits main alone,
  * and read no input from the upstream run beyond what their own guards check. A policy uses the
  * carve-out only when it is a Kilo-Org/cloud policy (ids below) on `refs/heads/main`, binds a
@@ -416,8 +415,8 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
 
 /**
  * The one policy that accepts `issue_comment`: the meta-janitor approval, which a comment from
- * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so the event is not a
- * trigger-only event; the workflow itself refuses every comment that is not the bot's exact
+ * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so trusted parties do
+ * not alone start the event; the workflow itself refuses every comment that is not the bot's exact
  * SHA-bound signal, and this entry pins the whole policy: one workload, one repository and its
  * ids, one GitHub environment, one ref, one workflow file, one event and one secret, with no
  * token, dynamic or environment grant. `githubProblems` refuses `issue_comment` for every other
@@ -662,31 +661,16 @@ export const GithubAppTokenGrantSchema = z.strictObject({
 
 export type GithubAppTokenGrant = z.infer<typeof GithubAppTokenGrantSchema>;
 
-/**
- * The grant of a trigger-only policy (design Q64a): its GitHub job may start a migration run
- * through the migration proxy, which asks `attestGithubRun`, and nothing else. No other field: the
- * proxy holds the database login, never the job.
- */
-const MigrationRunGrantSchema = z.strictObject({ grant: z.literal(MIGRATION_RUN_GRANT) });
-
-export type MigrationRunGrant = z.infer<typeof MigrationRunGrantSchema>;
-
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
   LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
   GithubAppTokenGrantSchema,
-  MigrationRunGrantSchema,
 ]);
 
 export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
 
 export function isLeaseDynamicGrant(entry: DynamicGrant): entry is LeaseDynamicGrant {
   return LeaseGrantSchema.safeParse(entry.grant).success;
-}
-
-/** True for a trigger-only policy: one that holds the `migration-run` grant. */
-export function holdsMigrationRun(policy: Policy): boolean {
-  return policy.dynamic.some(entry => entry.grant === MIGRATION_RUN_GRANT);
 }
 
 /** The policy's lease entry for `grant`, or undefined when it lists none. */
@@ -843,7 +827,7 @@ export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
 /**
  * Dynamic grants (design 6.3): at most one entry per grant, lease lifetimes within the grant's
  * ceiling, and each grant only for the identity it was built for. `replica-read` serves Workers in
- * the account (bouncer-watch); `cloudflare-deploy` and `migration-run` serve GitHub jobs.
+ * the account (bouncer-watch); `cloudflare-deploy` serves GitHub jobs.
  */
 function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   const problems: string[] = [];
@@ -880,10 +864,6 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     }
     if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
       problems.push(...githubAppTokenProblems(policy, entry));
-      continue;
-    }
-    if (entry.grant === MIGRATION_RUN_GRANT) {
-      problems.push(...migrationRunProblems(policy));
       continue;
     }
     const ceiling = LEASE_GRANT_MAX_TTL_SECONDS[entry.grant];
@@ -961,43 +941,6 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
       );
     }
-  }
-  return problems;
-}
-
-/**
- * A trigger-only policy (design Q64a): a GitHub job bound to a protected GitHub environment (a
- * production one accepts `refs/heads/main` alone, checked with the other GitHub rules) that may
- * start a migration run and hold nothing else: no secret, token grant, other dynamic grant or
- * environment grant. A token of its job then opens nothing at STS but `attestGithubRun`.
- */
-function migrationRunProblems(policy: Policy): string[] {
-  const problems: string[] = [];
-  const { identity } = policy;
-  if (identity.kind !== 'github-oidc') {
-    problems.push(`dynamic ${MIGRATION_RUN_GRANT} is only for a github-oidc policy`);
-  } else {
-    if (identity.environment === undefined) {
-      problems.push(
-        `a github-oidc policy with dynamic ${MIGRATION_RUN_GRANT} must bind identity.environment`
-      );
-    }
-    // In every environment: the job only triggers a run of what is on `main`, so no other ref has
-    // a reason to trigger one.
-    if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
-      problems.push(
-        `a github-oidc policy with dynamic ${MIGRATION_RUN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
-      );
-    }
-  }
-  if (
-    policy.secrets.length > 0 ||
-    policy.audiences.length > 0 ||
-    policy.scopes.length > 0 ||
-    policy.dynamic.length > 1 ||
-    Object.keys(policy.environmentGrants).length > 0
-  ) {
-    problems.push(`a policy with dynamic ${MIGRATION_RUN_GRANT} holds nothing else`);
   }
   return problems;
 }
@@ -1218,14 +1161,11 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
       }
     }
   }
-  // Q71 carve-out (Igor, 2026-11-27): a trigger-only policy holds nothing a token could read; its
-  // job only asks the migration proxy to apply what is on `main`, which the proxy checks itself
-  // (design Q64a). So it alone may list workflow_run with other events and grant production.
-  // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may too.
+  // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may list
+  // workflow_run with other events and grant production.
   // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
   // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
-    holdsMigrationRun(policy) ||
     usesCloudflareDeployCarveOut(policy, identity) ||
     usesCiBundleCarveOut(policy, identity) ||
     usesKiloMcpReleaseBundleException(policy, identity) ||

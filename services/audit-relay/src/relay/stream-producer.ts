@@ -16,15 +16,13 @@ import {
  * * `kilo-audit-uts[-staging|-local]`: only `uts:<environment>:<0-7>`, one of the 8 UTS audit
  *   shards, with every event `source` equal to `kilo:uts:<environment>`;
  * * `kilo-audit[-staging|-local]`: only `sts:<environment>:<rest>` with `kilo:sts:<environment>`;
- * * `kilo-audit-migration-proxy[-staging|-local]` (design Q66): only
- *   `migration-proxy:<environment>:<rest>` with `kilo:migration-proxy:<environment>`.
  * * Credential issuance has a separate queue, DLQ and exact stream for each enrolled producer.
  *
  * A dead-letter queue (`<queue>-dlq`) names the same producer as its queue.
  */
 
 type Producer = {
-  kind: 'uts' | 'sts' | 'migration-proxy';
+  kind: 'uts' | 'sts';
   environment: 'production' | 'staging' | 'development';
 };
 
@@ -88,9 +86,6 @@ const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
   // The local UTS runs as `development` (`services/uts/wrangler.dev.jsonc`) and names that
   // environment in its streams and sources.
   ['kilo-audit-uts-local', { kind: 'uts', environment: 'development' }],
-  ['kilo-audit-migration-proxy', { kind: 'migration-proxy', environment: 'production' }],
-  ['kilo-audit-migration-proxy-staging', { kind: 'migration-proxy', environment: 'staging' }],
-  ['kilo-audit-migration-proxy-local', { kind: 'migration-proxy', environment: 'staging' }],
 ]);
 
 const UTS_SHARD = /^[0-7]$/;

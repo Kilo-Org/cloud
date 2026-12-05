@@ -1784,9 +1784,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
-    'github-relay:migration-proxy.read': 'staging-only relay',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
@@ -1794,6 +1791,11 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
+    'github-relay:migration-proxy.read': 'migration proxy retired; relay routes removed next',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]:
+      'migration proxy retired; relay routes removed next',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]:
+      'migration proxy retired; relay routes removed next',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
@@ -2137,16 +2139,6 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
     const staging = policyFor('staging', 'web');
     expect(staging?.audiences ?? []).not.toContain('ai-attribution');
     expect(staging?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual([]);
-  });
-});
-
-describe('GitHub relay installation mint', () => {
-  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
-      .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
   });
 });
 

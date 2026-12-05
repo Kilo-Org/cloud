@@ -28,8 +28,8 @@ import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worke
  * Readers declare one of two map shapes and both are checked the same way: `BINDINGS` (the
  * canonical name an STS reader asks for) and the earlier `SECRETS_STORE_BINDINGS`, which main's
  * `notifications` reader still uses, so a sibling batch that has not renamed its map yet is
- * checked instead of failing the parse. `migration-proxy` and `bouncer-watch` have no
- * `src/secrets.ts` here (`bouncer-watch` lives in another repository); `o11y`, `audit-relay` and
+ * checked instead of failing the parse. `bouncer-watch` has no `src/secrets.ts` here (it lives
+ * in another repository); `o11y`, `audit-relay` and
  * `cloudflare-webhook-agent-ingest` declare no map at all — their names are a type union, one name
  * per binding, no table to copy — so their own suites cover them.
  */

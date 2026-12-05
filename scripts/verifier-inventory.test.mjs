@@ -107,8 +107,8 @@ const SURFACES = [
   {
     entry: 'services/github-relay',
     dir: 'services/github-relay',
-    // Verifies the migration proxy's STS service token for the github-relay
-    // audience (its only caller); it holds no GitHub credential of its own.
+    // Verifies the STS service token of the github-relay audience; it holds no
+    // GitHub credential of its own.
     evidence: [
       ['services/github-relay/src/main.ts', 'verify-library'],
       ['services/github-relay/src/relay.ts', 'verify-library'],

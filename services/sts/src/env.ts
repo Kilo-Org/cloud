@@ -29,16 +29,6 @@ const RevokedKidsSchema = z
   .pipe(z.array(KidSchema));
 
 /**
- * The audience a GitHub job's token for the migration proxy carries (README "Migration run
- * attestation"): the proxy's own URL, so such a token never verifies on another route, and a token
- * for STS never attests a run. Empty: this environment attests no run.
- */
-const MigrationProxyAudienceSchema = z.union([
-  z.literal(''),
-  z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
-]);
-
-/**
  * The Hyperdrive bindings of the replicas the lease object sweeps (README "Replica sessions"): a
  * comma list of binding names, each `LEASE_SWEEP_` and capitals, digits or `_`; empty sweeps none.
  * Each named binding must exist in the same block of `wrangler.jsonc` (repo check).
@@ -92,7 +82,6 @@ export const EnvVarsSchema = z.object({
    */
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
-  MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
   JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
@@ -145,8 +134,6 @@ export type StsConfig = {
   mintingIdentityMode: MintingIdentityMode;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
-  /** The audience `attestGithubRun` verifies with, or null when this environment attests none. */
-  migrationProxyAudience: string | null;
   /**
    * The Cloudflare account STS mints CI deploy tokens in, or null when this environment mints
    * none (every deploy-token request answers `unavailable`).
@@ -175,7 +162,6 @@ export type Env = {
   MINTING_MANAGER_IDENTITY_MODE: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
-  MIGRATION_PROXY_AUDIENCE: string;
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
@@ -222,9 +208,6 @@ function managerConfig(
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): StsConfig {
   const vars = EnvVarsSchema.parse(env);
-  if (vars.MIGRATION_PROXY_AUDIENCE === vars.STS_ISSUER) {
-    throw new Error('MIGRATION_PROXY_AUDIENCE must differ from STS_ISSUER');
-  }
   if (vars.MINTING_MANAGER_IDENTITY_MODE === 'on' && vars.MINTING_MANAGER_IDENTITY_ID === '') {
     throw new Error('MINTING_MANAGER_IDENTITY_MODE is on but MINTING_MANAGER_IDENTITY_ID is empty');
   }
@@ -242,8 +225,6 @@ export function readConfig(env: Env): StsConfig {
         : managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
     mintingIdentityMode: vars.MINTING_MANAGER_IDENTITY_MODE,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
-    migrationProxyAudience:
-      vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
     replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
     jwksSnapshotKeyVersion:

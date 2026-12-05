@@ -73,7 +73,6 @@ import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
-import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
 import notificationsPolicy from '../../policy/notifications.yaml';
@@ -169,7 +168,6 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
-  'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,

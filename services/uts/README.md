@@ -2310,7 +2310,7 @@ rotated that login.
    handshake test from a Worker against the environment's direct host must pass first. The job
    never connects with `rejectUnauthorized: false`; if the test fails, the alternatives are a host
    whose certificate chains to a public root, or running the `ALTER` where the Supabase CA can be
-   pinned (for example the migration proxy's Container), each recorded in design Q88.
+   pinned (for example inside a Container), each recorded in design Q88.
 2. **A config edit under load.** The local end-to-end run does not go through Hyperdrive: its
    clients open their own connections with the stand-in config's login. How a Hyperdrive pool
    behaves when its config's login changes is not verified here, so a real `PATCH` of a staging
@@ -2775,7 +2775,7 @@ deployments from `main` only and has no required reviewers. The `build` job inst
 launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
 nothing. It installs the committed target (`production-migration-target.json`,
 pinning the project reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA
-file `services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies
+file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
 the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 `scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
 `scripts/migrate.sh`; it never prints either.

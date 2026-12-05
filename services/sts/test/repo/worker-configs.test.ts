@@ -574,7 +574,6 @@ describe('worker config rules', () => {
       MINTING_MANAGER_IDENTITY_MODE: 'off',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
       CF_DEPLOY_ACCOUNT_ID: '',
       LEASE_REPLICA_SWEEP_BINDINGS: '',
     };
@@ -596,15 +595,12 @@ describe('worker config rules', () => {
         sts({
           ...vars,
           MANAGER_PROJECT_SLUG: 'kilo-project',
-          MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
     ).toEqual([]);
     for (const bad of [
       { MANAGER_PROJECT_SLUG: 'Kilo Project' },
-      { MIGRATION_PROXY_AUDIENCE: 'http://migration-proxy-staging.kiloapps.io' },
-      { MIGRATION_PROXY_AUDIENCE: 'migration-proxy-staging' },
       { CF_DEPLOY_ACCOUNT_ID: 'cfat_not-an-account-id' },
       { LEASE_REPLICA_SWEEP_BINDINGS: 'REPLICA' },
       { LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_A,LEASE_SWEEP_A' },
@@ -635,7 +631,6 @@ describe('worker config rules', () => {
       MINTING_MANAGER_IDENTITY_MODE: 'off',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
       CF_DEPLOY_ACCOUNT_ID: '',
       LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_EU_WEST, LEASE_SWEEP_EU_NORTH',
     };

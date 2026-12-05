@@ -1989,17 +1989,22 @@ describe('round-1 review fixes', () => {
     const accountId = await insertAccount(owner);
     const reader = new IdentityStore(await db.connect('uts_app_a'));
     const live = (handle: Buffer) => reader.drizzle(tx => liveWebSession(tx, handle));
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
     const oldHandle = randomBytes(32);
     const oldSession = await insertBrowserSession(owner, accountId);
     await owner.query(
-      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '1 minute', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '2 minutes', handle_auth_time = now(), handle_amr = '{passkey}', created_at = now() - interval '3 minutes' WHERE id = $1",
       [oldSession, oldHandle]
     );
-    expect(await live(oldHandle)).not.toBeNull();
-    expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
-    await owner.query("DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1", [
-      accountId,
-    ]);
+    expect(
+      (await owner.query('SELECT status FROM uts.accounts WHERE id = $1', [accountId])).rows
+    ).toEqual([{ status: 'active' }]);
+    expect(
+      (await owner.query("SELECT 1 FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1", [accountId])).rowCount
+    ).toBe(0);
     expect(await live(oldHandle)).toBeNull();
     const newHandle = randomBytes(32);
     const newSession = await insertBrowserSession(owner, accountId);

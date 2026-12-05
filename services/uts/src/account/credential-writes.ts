@@ -15,7 +15,11 @@ import {
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
-import { lockAccount, lockMembership } from '../subjects/authority-locks';
+import {
+  lockAccount,
+  lockMembership,
+  lockOrganizationAuthorityShared,
+} from '../subjects/authority-locks';
 import { orgRequirementMet } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
@@ -358,7 +362,7 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return 'invalid_session';
-  if (!(await lockMember(tx, accountId, orgId, true, holder))) return 'not_org_admin';
+  if (!(await hasOrgRole(tx, accountId, orgId, holder, true))) return 'not_org_admin';
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks?.length) {
     await auditGateRefusal(tx, input, holder, 'bot_key_keep');
@@ -379,6 +383,8 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   if (key.lapsed) return 'lapsed';
   await lockAccountSession(tx, input);
   if (!(await accountSession(tx, input).limit(1))[0]) return 'invalid_session';
+  await lockOrganizationAuthorityShared(tx, orgId);
+  if (!(await lockMember(tx, accountId, orgId, true, holder))) return 'not_org_admin';
   await tx
     .update(keys)
     .set({ status: 'kept', keptBy: accountId, keptAt: now })

@@ -921,6 +921,45 @@ describe('member removal', () => {
     }
   });
 
+  it('refuses a keep when the organization starts requiring SSO while it waits for the key', async () => {
+    const { orgId, admin } = await organization();
+    const key = await createdBotKey(admin, orgId);
+    await owner.query(
+      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
+      [key.id]
+    );
+    const holder = await db.connectAsOwner();
+    const keeper = await secondConnection();
+    await holder.query('BEGIN');
+    try {
+      await holder.query('SELECT id FROM uts.org_bot_keys WHERE id = $1 FOR UPDATE', [key.id]);
+      const keep = keeper.account.keepBotKey({ environment, ...admin, orgId, keyId: key.id });
+      const settled = Promise.allSettled([keep]);
+      try {
+        await waitUntilBlocked(keeper.pid);
+        await holder.query(
+          `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+           VALUES ($1, 'required', 1)
+           ON CONFLICT (org_id) DO UPDATE SET enforcement = 'required'`,
+          [orgId]
+        );
+        await holder.query('COMMIT');
+      } finally {
+        await holder.query('ROLLBACK');
+        await settled;
+      }
+      expect(await keep).toBe('not_org_admin');
+      expect(
+        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows
+      ).toEqual([{ status: 'flagged' }]);
+      expect(
+        (await auditRows(admin.accountId)).filter(row => row.type === 'ai.kilo.uts.bot_key.kept')
+      ).toEqual([]);
+    } finally {
+      await holder.query('ROLLBACK');
+    }
+  });
+
   it('revokes an org-bound PAT whose create was still open when the removal arrived', async () => {
     const { orgId, member } = await organization();
     const creator = await db.connect('uts_app_a');

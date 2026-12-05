@@ -308,9 +308,7 @@ async function resolve(
     return outcome;
   };
   const goesToSso =
-    input.provider !== 'workos' &&
-    input.provider !== 'passkey' &&
-    (await ssoRequiredFor(subject));
+    input.provider !== 'workos' && input.provider !== 'passkey' && (await ssoRequiredFor(subject));
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome !== 'snapshot') {

@@ -434,12 +434,7 @@ jobs:
   # Only the upload job can read the Sentry bundle; it does not install or run build packages.
   # A failed sibling Worker does not invalidate the Cloud Agent leg's own handoff.
   upload-cloud-agent-sentry:
-    needs:
-      [
-        deploy-manual-sts,
-        deploy-changed-sts,
-        deploy-cloud-agent-after-dependencies-sts,
-      ]
+    needs: [deploy-manual-sts, deploy-changed-sts, deploy-cloud-agent-after-dependencies-sts]
     if: >-
       !cancelled() &&
       github.repository == 'Kilo-Org/cloud' &&

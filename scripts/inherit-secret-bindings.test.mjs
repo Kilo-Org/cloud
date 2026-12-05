@@ -174,7 +174,10 @@ for (const [name, bindings, detail] of [
     const source = config();
     const result = await run(source, 'production', { list: LIST, bindings });
     assert.equal(result.code, 1);
-    assert.match(result.stdout, /^::error::.*deploy this change with a token that may write the Secrets Store/);
+    assert.match(
+      result.stdout,
+      /^::error::.*deploy this change with a token that may write the Secrets Store/
+    );
     assert.ok(result.stdout.includes(detail), result.stdout);
     assert.equal(result.written, source);
   });

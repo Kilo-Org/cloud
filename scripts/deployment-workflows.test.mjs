@@ -267,9 +267,7 @@ test('Cloud Agent source maps stage for the STS uploader without masking build o
 test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   const file = 'cloud-agent-sentry-sourcemaps.yml';
   const jobs = Object.keys(workers.jobs).filter(id =>
-    /^(?:deploy-manual-sts|deploy-changed-sts|deploy-cloud-agent-after-dependencies-sts)$/.test(
-      id
-    )
+    /^(?:deploy-manual-sts|deploy-changed-sts|deploy-cloud-agent-after-dependencies-sts)$/.test(id)
   );
   assert.equal(jobs.length, 3);
   const callers = readdirSync(new URL('../.github/workflows/', import.meta.url))
@@ -3409,11 +3407,7 @@ const ORDERED_WORKER_DEPLOYS = [
   'deploy-uts-sts',
   'deploy-uts-feed-after-uts-sts',
 ];
-const WORKER_DEPLOY_JOBS = [
-  'deploy-manual-sts',
-  'deploy-changed-sts',
-  ...ORDERED_WORKER_DEPLOYS,
-];
+const WORKER_DEPLOY_JOBS = ['deploy-manual-sts', 'deploy-changed-sts', ...ORDERED_WORKER_DEPLOYS];
 const STORED_DEPLOY_SECRET = /secrets\.(CLOUDFLARE_API_TOKEN|CLOUD_AGENT_RUNTIME_R2_)/;
 
 test('every Worker deploy is STS-only, with no token switch or stored deploy secret', () => {

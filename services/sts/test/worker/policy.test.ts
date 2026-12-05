@@ -1805,6 +1805,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
     'web:uts-sign-in.resolve': 'UTS exact Web account lookup',
+    'web:uts-sign-in.create': 'UTS first-time Web account creation',
     'uts:bot-token.mint': 'UTS',
     'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',

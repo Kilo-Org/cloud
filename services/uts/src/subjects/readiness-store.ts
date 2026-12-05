@@ -9,8 +9,7 @@ import type { IdentityStore, UtsDb } from '../db/client';
 import { webAuthorityReadiness } from '../db/schema';
 
 /** The receiver accepts one clock-skew margin beyond the window a sender may claim. */
-const leaseSeconds =
-  (UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS) / 1000;
+const leaseSeconds = (UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS) / 1000;
 
 export function freshReadiness(db: UtsDb, environment: string, generation?: number) {
   return db

@@ -48,9 +48,7 @@ function connectSubjectDeps(
     rpId: config.relyingParty.rpId,
     subjects: work =>
       withIdentityStore(connectionString, context, store =>
-        work(
-          identityStoreSubjects(store, importContinuity, additionalBulkProviders, true)
-        )
+        work(identityStoreSubjects(store, importContinuity, additionalBulkProviders, true))
       ),
     publish: feedPublisher(env, config, context),
   };

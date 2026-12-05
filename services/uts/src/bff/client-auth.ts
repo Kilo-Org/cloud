@@ -277,5 +277,3 @@ export async function verifyBrowserRecoveryRequest(
 export async function browserRecoveryCodeChallenge(request: string) {
   return encodeBase64Url(await sha256(`kilo-web-recovery-code:v1\0${request}`));
 }
-
-

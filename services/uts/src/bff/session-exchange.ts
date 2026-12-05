@@ -211,5 +211,3 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   });
   return { outcome: 'issued', ...minted, orgRole: authority.role, orgId: code.orgId };
 }
-
-

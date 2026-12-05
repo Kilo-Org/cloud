@@ -1015,16 +1015,11 @@ describe('the UTS configs themselves', () => {
         };
       });
     expect(
-      utsConfigProblems(
-        edited({ STS_URL: STS_ISSUERS.staging }, { STS_URL: STS_ISSUERS.staging })
-      )
+      utsConfigProblems(edited({ STS_URL: STS_ISSUERS.staging }, { STS_URL: STS_ISSUERS.staging }))
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (top level): STS_URL`)]);
     expect(
       utsConfigProblems(
-        edited(
-          { STS_URL: STS_ISSUERS.production },
-          { STS_URL: 'http://localhost:8825' }
-        )
+        edited({ STS_URL: STS_ISSUERS.production }, { STS_URL: 'http://localhost:8825' })
       )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.staging): STS_URL`)]);
   });

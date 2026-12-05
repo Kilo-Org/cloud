@@ -79,11 +79,7 @@ describe('internal bot provisioning', () => {
     );
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({ error: 'account_unusable' });
-    const unavailable = await handleInternalBotAccount(
-      request({ bot: 'benchmark' }),
-      verify,
-      null
-    );
+    const unavailable = await handleInternalBotAccount(request({ bot: 'benchmark' }), verify, null);
     expect(unavailable.status).toBe(503);
   });
 });

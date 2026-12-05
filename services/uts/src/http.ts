@@ -404,8 +404,7 @@ export async function handleRequest(
     const workspaceRuntimeEnabled = botEnabled || automationEnabled;
     if (botIssue && !workspaceRuntimeEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore =
-      config.environment !== 'staging' || delegationOperation === 'revoke';
+    const needsBotStore = config.environment !== 'staging' || delegationOperation === 'revoke';
     const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'

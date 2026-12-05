@@ -277,4 +277,3 @@ export function patLookupsInFlight(env: Env): number {
     ? MAX_PAT_LOOKUPS_IN_FLIGHT
     : Math.min(MAX_PAT_LOOKUPS_IN_FLIGHT, 3 * connections);
 }
-

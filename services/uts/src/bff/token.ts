@@ -18,11 +18,7 @@ import {
 } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import { needsStepUp } from '../scopes/policy';
-import {
-  browserSessionHandleOfExchange,
-  isRandomCredential,
-  sha256,
-} from '../token/credentials';
+import { browserSessionHandleOfExchange, isRandomCredential, sha256 } from '../token/credentials';
 import { tokenResponseBody } from '../token/mint';
 import {
   type ClientAuthentication,

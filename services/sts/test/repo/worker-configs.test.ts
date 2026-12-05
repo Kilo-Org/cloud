@@ -173,7 +173,6 @@ describe('repository Worker configs', () => {
     // Wrangler inherits no vars into a named environment, so the top level is production's.
     expect(worker?.config.vars).toMatchObject({
       ENVIRONMENT: 'production',
-      AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://ai-attribution.kiloapps.io',
     });

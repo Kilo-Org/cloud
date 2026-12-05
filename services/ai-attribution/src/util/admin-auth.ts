@@ -6,7 +6,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import { logger } from './logger';
 import { readAiAttributionSecret, requestContext } from '../secrets';
 import type { HonoContext } from '../ai-attribution.worker';
@@ -88,13 +87,9 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
   }
 
   // Every `/admin/*` route the Worker serves has an STS contract, so this branch sees only a
-  // method/path pair the receiver does not register; it keeps the legacy check, and a mode that
-  // no longer admits the legacy secret refuses it.
-  const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
-  if (acceptance === null) {
-    return c.json({ success: false, error: 'server_misconfigured' }, 500);
-  }
-  if (!acceptance.legacy) {
+  // method/path pair the receiver does not register. Production admits only STS
+  // (`adminReceiverEnv`), so it refuses; a local development request keeps the legacy secret.
+  if (c.env.ENVIRONMENT === 'production') {
     return c.json({ success: false, error: 'Unauthorized' }, 401, NO_STORE);
   }
   const refusal = await legacyAdminCheck(c);

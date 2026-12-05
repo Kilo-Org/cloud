@@ -19,7 +19,6 @@ import { createTrpcContext } from './trpc-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
-import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
 import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
@@ -1247,7 +1246,6 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
-app.use('/trpc/*', internalCallerMiddleware);
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
 

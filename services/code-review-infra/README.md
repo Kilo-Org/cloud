@@ -36,9 +36,8 @@ deployment reads `CLOUD_AGENT_NEXT_CALLER_AUTH`:
 Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
 shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
 and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
-Cloud Agent Next checks native props before customer JWT lookup on `prepareSession`,
-`updateSession`, and skip requests on `initiateFromKilocodeSessionV2` and `sendMessageV2`.
-The binding does not authorize other internal procedures or `/internal/*` routes.
+Cloud Agent Next has retired its native-binding admission, so `binding` is refused there; use
+`sts` wherever the receiver admits STS, or `legacy`/unset outside production.
 
 `sts` keeps the URL transport and sends the scoped service token for each call over the `STS`
 binding instead: `cloud-agent-next:session.prepare` for `prepareSession`,
@@ -49,13 +48,12 @@ bypass workload to match the action's). The customer bearer and skip flag stay u
 failed mint sends nothing. `services/sts/policy/kilo-code-review-worker.yaml` grants the three
 scopes to this workload.
 
-Prefer `sts` over `binding`: the binding's props travel in this Worker's own deployment, so a
+Use `sts`, not `binding`: the binding's props travel in this Worker's own deployment, so a
 callee rollout can leave a window where they are not delivered, and the callee then refuses
 every call with `Invalid or missing internal API key`. The STS token travels in the request, so
-neither Worker's rollout affects it. `binding` and `legacy` remain only as non-production
-rollback arms; `binding` needs the receiver's `INTERNAL_API_CALLER_ACCEPT` set to
-`legacy-and-binding`, and `sts` needs `INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is
-`legacy-and-sts`). Keep the shared-key path while web, webhook ingestion, or security analysis
+neither Worker's rollout affects it. `legacy` remains only as a non-production rollback arm;
+`sts` needs the receiver's `INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is
+`sts-only`). Keep the shared-key path while web, webhook ingestion, or security analysis
 still uses it.
 
 ### Production secret rollback

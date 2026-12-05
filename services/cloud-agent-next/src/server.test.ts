@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
-import { authMiddleware } from './middleware/auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
   mintControlLogUploadGrant,
@@ -2900,48 +2899,6 @@ describe('server /internal/streams/close', () => {
   });
 });
 
-describe('early tRPC internal caller admission', () => {
-  it.each([
-    { path: 'prepareSession', bypass: false, props: {}, status: 401 },
-    { path: 'updat%65Session', bypass: false, props: { caller: 'web' }, status: 401 },
-    {
-      path: 'prepareSession',
-      bypass: false,
-      props: { caller: 'kilo-code-review-worker', extra: true },
-      status: 401,
-    },
-    {
-      path: 'initiateFromKilocodeSessionV2',
-      bypass: true,
-      props: { caller: 'web' },
-      status: 400,
-    },
-  ])('refuses $path before JWT or body work', async ({ path, bypass, props, status }) => {
-    vi.mocked(authMiddleware).mockClear();
-    const request = new Request(`https://worker.test/trpc/${path}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${signKiloToken()}`,
-        'content-type': 'application/json',
-        'x-kilo-caller': 'kilo-code-review-worker',
-        ...(bypass ? { 'x-skip-balance-check': 'true' } : {}),
-      },
-      body: 'not JSON',
-    });
-    const clone = vi.spyOn(request, 'clone');
-    const response = await worker.fetch(
-      request,
-      { ...createEnv(), INTERNAL_API_CALLER_ACCEPT: 'binding-only' } as unknown as Env,
-      { props } as ExecutionContext
-    );
-
-    expect(response.status).toBe(status);
-    expect(authMiddleware).not.toHaveBeenCalled();
-    expect(clone).not.toHaveBeenCalled();
-    expect(request.bodyUsed).toBe(false);
-  });
-});
-
 describe('server /internal/widgets/approval-key', () => {
   const cloudAgentSessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const kiloSessionId = 'ses_0123456789abcdefghijklmnop';
@@ -2990,7 +2947,7 @@ describe('server /internal/widgets/approval-key', () => {
       const { env, getPendingInteractions } = envWithPending([{ id: 'per_widget_1' }]);
       const response = await worker.fetch(
         approvalKeyRequest(body, null),
-        { ...env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' } as unknown as Env,
+        { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' } as unknown as Env,
         { props } as ExecutionContext
       );
       expect(response.status).toBe(401);

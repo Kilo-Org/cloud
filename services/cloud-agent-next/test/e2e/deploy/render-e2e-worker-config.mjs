@@ -351,6 +351,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     // production manifest has no selector and always reads STS.
     ENVIRONMENT: 'e2e',
     SECRETS_SOURCE: 'secrets-store',
+    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   };
   // Without its hostname the Worker has no address, so it must not inherit

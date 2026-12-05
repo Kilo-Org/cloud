@@ -173,18 +173,11 @@ async function stsCheck(
   return null;
 }
 
-/**
- * Cloud Agent routes whose Web sender still sends the legacy shared secret. Production admits both
- * credentials for them until the sender switches to STS; every other route takes STS only. Remove
- * a route here in the same change that switches its Web sender.
- */
-const LEGACY_SENDER_ROUTES: Partial<Record<InternalRoute, true>> = { byocAwsSetup: true };
-
-function internalRoutesAcceptance(env: Env, route: InternalRoute) {
-  if (env.ENVIRONMENT !== 'production') {
-    return credentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT);
-  }
-  return credentialAcceptance(LEGACY_SENDER_ROUTES[route] ? 'legacy-and-sts' : 'sts-only');
+/** Production admits only STS on every route; other environments read their own selector. */
+function internalRoutesAcceptance(env: Env) {
+  return credentialAcceptance(
+    env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT
+  );
 }
 
 /**
@@ -195,7 +188,7 @@ export async function requireInternalApi(
   c: Context<HonoContext>,
   route: InternalRoute
 ): Promise<Response | null> {
-  const acceptance = internalRoutesAcceptance(c.env, route);
+  const acceptance = internalRoutesAcceptance(c.env);
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
@@ -221,8 +214,8 @@ export async function requireInternalApi(
  */
 export function internalResourceMetadata(env: Env): Response | null {
   const scopes = new Set<string>();
-  for (const route of Object.keys(INTERNAL_ROUTES) as InternalRoute[]) {
-    if (internalRoutesAcceptance(env, route)?.sts) scopes.add(INTERNAL_ROUTES[route].scope);
+  if (internalRoutesAcceptance(env)?.sts) {
+    for (const route of Object.values(INTERNAL_ROUTES)) scopes.add(route.scope);
   }
   if (credentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts) {
     for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);

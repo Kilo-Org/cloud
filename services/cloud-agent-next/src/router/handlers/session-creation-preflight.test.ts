@@ -223,26 +223,6 @@ describe('session creation preflight', () => {
     );
     expect(balanceMock).toHaveBeenCalledOnce();
     balanceMock.mockClear();
-    const bindingContext = {
-      ...scopedContext,
-      codeReviewBindingAction: 'prepareSession' as const,
-      request: new Request('https://fixture.invalid/trpc/prepareSession', {
-        headers: { 'x-skip-balance-check': 'true' },
-      }),
-    };
-    await preflightSessionCreation(creation, bindingContext, 'prepareSession');
-    expect(balanceMock).not.toHaveBeenCalled();
-    const executionCtx = { props: { caller: 'kilo-code-review-worker' }, waitUntil: vi.fn() };
-    await preflightSessionCreation(
-      creation,
-      {
-        ...bindingContext,
-        codeReviewBindingAction: undefined,
-        executionCtx,
-      },
-      'prepareSession'
-    );
-    expect(balanceMock).toHaveBeenCalledOnce();
     parentSpawnContextMock.mockRejectedValueOnce(new Error('parent revoked'));
     assertRepositoryAccessMock.mockClear();
     await expect(

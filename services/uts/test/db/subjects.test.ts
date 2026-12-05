@@ -1988,25 +1988,26 @@ describe('round-1 review fixes', () => {
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
     const reader = new IdentityStore(await db.connect('uts_app_a'));
+    const live = (handle: Buffer) => reader.drizzle(tx => liveWebSession(tx, handle));
     const oldHandle = randomBytes(32);
     const oldSession = await insertBrowserSession(owner, accountId);
     await owner.query(
       "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '1 minute' WHERE id = $1",
       [oldSession, oldHandle]
     );
-    expect(await liveWebSession(reader, oldHandle)).not.toBeNull();
+    expect(await live(oldHandle)).not.toBeNull();
     expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
     await owner.query("DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1", [
       accountId,
     ]);
-    expect(await liveWebSession(reader, oldHandle)).toBeNull();
+    expect(await live(oldHandle)).toBeNull();
     const newHandle = randomBytes(32);
     const newSession = await insertBrowserSession(owner, accountId);
     await owner.query(
       "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second' WHERE id = $1",
       [newSession, newHandle]
     );
-    expect(await liveWebSession(reader, newHandle)).not.toBeNull();
+    expect(await live(newHandle)).not.toBeNull();
   });
 
   it('refuses a WorkOS identity outside the SSO tie, without one, or on an inactive connection', async () => {

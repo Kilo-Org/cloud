@@ -59,7 +59,9 @@ it('refuses direct deletes of live tickets and clearing a consumption stamp', as
   const live = randomHash();
   const consumed = randomHash();
   expect(
-    await store.transaction(tx => issueDiscordStreamTicket(tx, environment, reference, live, rootId))
+    await store.transaction(tx =>
+      issueDiscordStreamTicket(tx, environment, reference, live, rootId)
+    )
   ).toBe(true);
   expect(
     await store.transaction(tx =>

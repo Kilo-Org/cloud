@@ -719,7 +719,9 @@ describe('the relay watermark advance', () => {
       await owner.query('BEGIN');
       const attempts: Promise<boolean>[] = [];
       try {
-        await owner.query('SELECT shard FROM uts.audit_relay_watermarks WHERE shard = 0 FOR UPDATE');
+        await owner.query(
+          'SELECT shard FROM uts.audit_relay_watermarks WHERE shard = 0 FOR UPDATE'
+        );
         attempts.push(first.advance(0, 0n, { txid: target.txid, id: target.id, seq: 1n }));
         await blocked(pids[0]);
         attempts.push(second.advance(0, 0n, { txid: target.txid, id: target.id, seq: 1n }));

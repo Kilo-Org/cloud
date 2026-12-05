@@ -261,11 +261,13 @@ async function capture() {
       exchange: exchangeRace,
       firstRefresh,
       repeatedProof,
-      rotation: rotation.sort((x, y) => x.outcome.localeCompare(y.outcome)).map(result => ({
-        outcome: result.outcome,
-        token_count: result.token_count,
-        feed_count: result.feed_count,
-      })),
+      rotation: rotation
+        .sort((x, y) => x.outcome.localeCompare(y.outcome))
+        .map(result => ({
+          outcome: result.outcome,
+          token_count: result.token_count,
+          feed_count: result.feed_count,
+        })),
       revoke: revoke.map(result => result.feed_count),
       effects: rows[0]?.effects,
     };

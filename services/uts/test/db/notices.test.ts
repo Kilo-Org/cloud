@@ -464,9 +464,10 @@ describe('notice delivery statements', () => {
       })
     ).toEqual({ outcome: 'finished', delivery: 'pending' });
     await expect(
-      app.query("UPDATE uts.notices SET next_attempt_at = now() + interval '5 minutes' WHERE id = $1", [
-        noticeId,
-      ])
+      app.query(
+        "UPDATE uts.notices SET next_attempt_at = now() + interval '5 minutes' WHERE id = $1",
+        [noticeId]
+      )
     ).rejects.toThrow('invalid notice transition');
   });
 

@@ -222,9 +222,9 @@ describe('the retained revocation guards', () => {
     ).toBe('23514');
     const shorten = sql`UPDATE uts.revocations SET feed_expires_at = now() + interval '10 minutes'
       WHERE kind = 'blocked_account' AND subject_id = ${accountId}`;
-    await expect(new IdentityStore(app).transaction(tx => tx.execute(shorten))).rejects.toMatchObject(
-      { sqlState: '23514' }
-    );
+    await expect(
+      new IdentityStore(app).transaction(tx => tx.execute(shorten))
+    ).rejects.toMatchObject({ sqlState: '23514' });
     await expect(
       new IdentityStore(app).transaction(async tx => {
         await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)

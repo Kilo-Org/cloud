@@ -69,7 +69,13 @@ it('serializes workspace retirement against renewal and derivation on two connec
     expect(registered?.deadline).toBeGreaterThan(Math.floor(issuedAt.getTime() / 1000));
     const wrong = { ...binding, operationKey: crypto.randomUUID() };
     expect(
-      await worktreeGrant(storeA, environment, { action: 'renew', binding: wrong }, destination, null)
+      await worktreeGrant(
+        storeA,
+        environment,
+        { action: 'renew', binding: wrong },
+        destination,
+        null
+      )
     ).toBeNull();
 
     const [
@@ -100,17 +106,17 @@ it('serializes workspace retirement against renewal and derivation on two connec
       "SELECT pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || $1::uuid::text, 0))",
       [destination.grantId]
     );
-    const stop = worktreeGrant(storeA, environment, { action: 'revoke', binding }, destination, null);
+    const stop = worktreeGrant(
+      storeA,
+      environment,
+      { action: 'revoke', binding },
+      destination,
+      null
+    );
     let renewal: Promise<unknown> | undefined;
     try {
       await blocked(pa);
-      renewal = worktreeGrant(
-        storeB,
-        environment,
-        { action: 'renew', binding },
-        destination,
-        null
-      );
+      renewal = worktreeGrant(storeB, environment, { action: 'renew', binding }, destination, null);
       await blocked(pb);
     } finally {
       await owner.query('ROLLBACK');

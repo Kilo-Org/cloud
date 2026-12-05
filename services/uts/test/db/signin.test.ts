@@ -1578,9 +1578,7 @@ describe('sign-in row maintenance', () => {
       )
     ).toBe('23514');
     expect(
-      await sqlStateOf(() =>
-        app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [live.id])
-      )
+      await sqlStateOf(() => app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [live.id]))
     ).toBe('23514');
     expect(
       await sqlStateOf(() =>

@@ -375,6 +375,28 @@ describe('the admin routes', () => {
     expect(fetches).toEqual([]);
   });
 
+  it('answers 404 on an unregistered /admin path before the router-query validator', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const unmatched = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/admin/nonexistent?router=invalid',
+      {},
+      env
+    );
+    expect(unmatched.status).toBe(404);
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
+
+    // A registered admin route still validates the query before its handler runs.
+    const registered = await call(
+      workerApp,
+      { method: 'GET', path: '/admin/config?router=invalid' },
+      env,
+      bearer(await token('adminRead'))
+    );
+    expect(registered.status).toBe(400);
+    await expect(registered.json()).resolves.toEqual({ error: 'Invalid router' });
+  });
+
   it('serves /health and answers 404 on an unmatched path without reading the secret', async () => {
     const { env, secretReads } = makeEnv();
     const health = await workerApp.request(

@@ -352,14 +352,23 @@ describe('denied-models service-token admission', () => {
   });
 
   it('keeps the legacy-only default outside confirmed production', async () => {
-    const inferenceScope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
-    const sts = await caseInferenceRequest(DELIVERED);
-    sts.headers.set('authorization', await bearer('auto-routing-benchmark', inferenceScope));
-    // `VERCEL_ENV` is production here, but without the production target the switch is unset, so
-    // the route keeps its legacy check: the token is compared to the shared secret and refused.
-    expect((await handleBenchmarkCaseInference(sts)).status).toBe(401);
-    expect(installedRead).toHaveBeenCalledTimes(1);
-    expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+    // A runner may itself export `VERCEL_TARGET_ENV=production`; the default must not depend on it.
+    const savedTarget = process.env.VERCEL_TARGET_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    try {
+      const inferenceScope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+      const sts = await caseInferenceRequest(DELIVERED);
+      sts.headers.set('authorization', await bearer('auto-routing-benchmark', inferenceScope));
+      // `VERCEL_ENV` is production here, but without the production target the switch is unset,
+      // so the route keeps its legacy check: the token is compared to the shared secret and
+      // refused.
+      expect((await handleBenchmarkCaseInference(sts)).status).toBe(401);
+      expect(installedRead).toHaveBeenCalledTimes(1);
+      expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+    } finally {
+      if (savedTarget === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = savedTarget;
+    }
   });
 
   it('does not advertise an STS challenge when benchmark inference only accepts legacy', async () => {

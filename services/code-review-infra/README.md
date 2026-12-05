@@ -22,8 +22,11 @@ Copy `.dev.vars.example` to `.dev.vars` for local development. Required values a
 - `BACKEND_AUTH_TOKEN`: Token authenticating Next.js requests to this worker.
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
-Public URLs are configured in `wrangler.jsonc`. Every runtime secret read goes through the bundle
-over the `STS` SecretsBroker binding; the Worker reads no plain binding or Secrets Store secret.
+Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
+Production always reads its runtime secrets from the bundle over the `STS` SecretsBroker binding and
+never falls back to the legacy bindings. Outside production, `SECRETS_SOURCE` selects the source:
+`secrets-store` (the bindings above) or `sts` (the bundle); an absent value means `secrets-store`,
+and any other value refuses every read.
 
 ### Cloud Agent Next caller credential
 

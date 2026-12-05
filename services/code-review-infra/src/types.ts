@@ -177,8 +177,13 @@ export interface Env {
   CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
   CLOUD_AGENT_NEXT?: Fetcher;
 
-  // Runtime secrets are read only through `src/secrets.ts`, which reads the STS bundle; this type
-  // binds no secret field so a direct `this.env.<secret>` read fails type-checking.
+  // Runtime secrets, read only through `src/secrets.ts`: production always reads STS, and
+  // `SECRETS_SOURCE` names the source outside production. They are optional so a direct
+  // `this.env.<secret>` read fails type-checking instead of silently skipping the flag.
+  INTERNAL_API_SECRET?: string;
+  CALLBACK_TOKEN_SECRET?: string;
+  BACKEND_AUTH_TOKEN?: string;
+  SECRETS_SOURCE?: string;
   /**
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).

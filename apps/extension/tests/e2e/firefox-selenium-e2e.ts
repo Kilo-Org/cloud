@@ -22,7 +22,7 @@ const packageManifest = z
   .parse(JSON.parse(readFileSync(resolvePath(extensionRoot, 'package.json'), 'utf8')));
 const firefoxZipPath = resolvePath(
   extensionRoot,
-  `.output/kilo-extension-${packageManifest.version}-firefox.zip`
+  `.output-e2e/kilo-extension-${packageManifest.version}-firefox.zip`
 );
 const waitMs = 15_000;
 
@@ -3268,11 +3268,19 @@ const main = async (): Promise<void> => {
   const api = await startKiloApiServer();
 
   try {
-    await runCommand('pnpm', ['run', 'zip:firefox'], {
-      VITE_KILO_API_BASE_URL: api.url,
-    });
+    await runCommand(
+      './node_modules/.bin/wxt',
+      ['zip', '-b', 'firefox', '--mv3', '--mode', 'e2e'],
+      {
+        NODE_ENV: 'production',
+        VITE_KILO_API_BASE_URL: api.url,
+      }
+    );
 
-    const firefoxManifestPath = resolvePath(extensionRoot, '.output/firefox-mv3/manifest.json');
+    const firefoxManifestPath = resolvePath(
+      extensionRoot,
+      '.output-e2e/firefox-mv3-e2e/manifest.json'
+    );
     const firefoxManifest = z
       .object({ permissions: z.array(z.string()).optional() })
       .parse(JSON.parse(readFileSync(firefoxManifestPath, 'utf8')));

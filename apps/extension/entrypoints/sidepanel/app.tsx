@@ -1,7 +1,9 @@
+/* eslint-disable import/max-dependencies -- the release entry composes the panel, its auth states and the account stores */
 import { browser, storage } from '#imports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { legacyCredential } from '@/src/shared/account-credential';
 import { resetAnalyticsUser } from '@/src/shared/analytics';
 import {
   getKiloApiBaseUrl,
@@ -44,7 +46,15 @@ type AuthValidationData =
       readonly status: 'validationError';
     };
 
-export const App = (): JSX.Element => {
+export interface AppProps {
+  /**
+   * Called when this install's legacy session is gone (expired or signed out), so a release
+   * entry can move the side panel to UTS.
+   */
+  readonly onSessionEnded?: () => void;
+}
+
+export const App = ({ onSessionEnded }: AppProps): JSX.Element => {
   const queryClient = useQueryClient();
   const [signedOutMessage, setSignedOutMessage] = useState<string | null>(null);
   const [signedOutError, setSignedOutError] = useState<DescribedFetchError | null>(null);
@@ -94,7 +104,7 @@ export const App = (): JSX.Element => {
 
       if (result.status === 'invalid') {
         // Clear account data (conversations, drafts, and cached agents data) like sign-out; local-agent settings stay. Message returned below.
-        await clearAccountScopedState(queryClient);
+        await clearAccountScopedState(queryClient, null);
         return { message: 'Your session expired. Sign in again.', status: 'signedOut' };
       }
 
@@ -144,8 +154,9 @@ export const App = (): JSX.Element => {
       queryClient.setQueryData(storedAuthQueryKey, undefined);
       signInSourceRef.current = 'stored_session';
       void resetAnalyticsUser({ reason: 'expired' });
+      onSessionEnded?.();
     }
-  }, [authValidationData, queryClient]);
+  }, [authValidationData, onSessionEnded, queryClient]);
 
   useAnalyticsIdentity({
     email:
@@ -162,7 +173,7 @@ export const App = (): JSX.Element => {
     void resetAnalyticsUser({ reason: 'explicit' });
     void (async (): Promise<void> => {
       try {
-        await clearAccountScopedState(queryClient);
+        await clearAccountScopedState(queryClient, null);
       } finally {
         queryClient.setQueryData(storedAuthQueryKey, undefined);
         if (storedAuth !== undefined) {
@@ -171,8 +182,9 @@ export const App = (): JSX.Element => {
           } satisfies AuthValidationData);
         }
       }
+      onSessionEnded?.();
     })();
-  }, [queryClient, storedAuth]);
+  }, [onSessionEnded, queryClient, storedAuth]);
 
   const retrySessionCheck = useCallback((): void => {
     if (storedAuth === undefined) {
@@ -215,7 +227,13 @@ export const App = (): JSX.Element => {
   }
 
   if (authValidationData?.status === 'signedIn') {
-    return <SignedInView auth={authValidationData.auth} onSignOut={signOut} />;
+    return (
+      <SignedInView
+        auth={authValidationData.auth}
+        credential={legacyCredential(authValidationData.auth)}
+        onSignOut={signOut}
+      />
+    );
   }
 
   return (

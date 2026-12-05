@@ -629,6 +629,15 @@ vi.mock('./use-model-preferences', () => ({
 }));
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    apiBaseUrl: 'https://app.kilo.test',
+    identity: 'test-account',
+    tokenFor: () => Promise.resolve('test-token'),
+  }),
+}));
+
+// eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('./agents-provider', () => ({
   useExtensionAgents: () => ({
     manager: mockManager,
@@ -1707,16 +1716,19 @@ describe('agents session view integration', () => {
     expect(mockManager.setCloudAgentModelOverride).not.toHaveBeenCalled();
   });
 
-  it('omits the picker for a remote session whose CLI owns the catalog', async () => {
+  it('waits for the catalog of a remote session whose CLI owns the picker', async () => {
     const { container } = await renderWithPicker('remote', 'v1');
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Send message');
     });
-    expect(container.querySelector('[aria-label="Model"]')).toBeNull();
+    const picker = container.querySelector('[aria-label="Model"]');
+    expect(picker).not.toBeNull();
+    expect(picker?.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Loading models...');
   });
 
-  it('omits the picker until stored auth resolves', async () => {
+  it('renders the picker without a stored legacy session', async () => {
     storedAtomValues['activeSessionType'] = 'cloud-agent';
     storedAtomValues['canSend'] = true;
     const { container } = await renderView();
@@ -1724,6 +1736,6 @@ describe('agents session view integration', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Send message');
     });
-    expect(container.querySelector('[aria-label="Model"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
   });
 });

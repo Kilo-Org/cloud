@@ -13,17 +13,25 @@ import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.he
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { keyUtsImportSubjects } from './account-import-key';
 import { utsAccountOperator } from './account-operator';
-import { drainUtsAccounts, type SendUtsImport } from './account-import-drain';
+import {
+  drainUtsAccounts,
+  UTS_IMPORT_BATCH_CONCURRENCY,
+  type SendUtsImport,
+} from './account-import-drain';
 import { scanUtsAccountPages, scanUtsAccounts } from './account-import-scan';
 import { loadUtsAccountSnapshot } from './account-snapshot';
 import {
   acquireUtsImportDrain,
-  claimUtsImport,
+  claimUtsImportBatch,
   enqueueUtsAccountImport,
   scrubUtsAccountImport,
   settleUtsImport,
 } from './account-import-outbox';
-import { advanceUserAuthorityVersion, withWebAuthorityWriter } from './web-authority-outbox';
+import {
+  advanceUserAuthorityVersion,
+  enqueueUserAuthority,
+  withWebAuthorityWriter,
+} from './web-authority-outbox';
 
 const all = { mode: 'all' } as const;
 const deadline = () => AbortSignal.timeout(10_000);
@@ -413,7 +421,7 @@ it.each(['fresh signal', 'new scan'] as const)(
     await enqueueUtsAccountImport(id);
     const lease = await acquireUtsImportDrain();
     if (!lease) throw new Error('missing lease');
-    const first = await claimUtsImport(lease, all);
+    const [first] = await claimUtsImportBatch(lease, all, 1);
     if (!first) throw new Error('missing claim');
     expect(
       await settleUtsImport(
@@ -428,7 +436,7 @@ it.each(['fresh signal', 'new scan'] as const)(
       expect(await scanUtsAccounts({ ...all, scan: 'new-pass' }, deadline())).toMatchObject({
         queued: 1,
       });
-    expect(await claimUtsImport(lease, all)).toMatchObject({ userId: id, attempts: 1 });
+    expect(await claimUtsImportBatch(lease, all, 1)).toMatchObject([{ userId: id, attempts: 1 }]);
   }
 );
 
@@ -439,10 +447,10 @@ it('keeps a fresh signal behind a refused in-flight claim and never revives fina
   const lease = winners.find(result => result !== null);
   if (!lease) throw new Error('missing winning lease');
   expect(winners.filter(Boolean)).toHaveLength(1);
-  const claim = await claimUtsImport(lease, all);
+  const [claim] = await claimUtsImportBatch(lease, all, 1);
   if (!claim) throw new Error('missing claim');
   await enqueueUtsAccountImport('claim-fixture');
-  expect(await claimUtsImport(lease, all)).toBeNull();
+  expect(await claimUtsImportBatch(lease, all, 1)).toEqual([]);
   expect(
     await settleUtsImport(
       lease,
@@ -451,7 +459,7 @@ it('keeps a fresh signal behind a refused in-flight claim and never revives fina
       0
     )
   ).toBe('pending');
-  const next = await claimUtsImport(lease, all);
+  const [next] = await claimUtsImportBatch(lease, all, 1);
   if (!next) throw new Error('missing replacement claim');
   expect(next.claimId).not.toBe(claim.claimId);
   expect(
@@ -462,7 +470,7 @@ it('keeps a fresh signal behind a refused in-flight claim and never revives fina
     'completed'
   );
   await enqueueUtsAccountImport('claim-fixture');
-  expect(await claimUtsImport(lease, all)).toBeNull();
+  expect(await claimUtsImportBatch(lease, all, 1)).toEqual([]);
   expect(await db.select({ status: outbox.status }).from(outbox)).toEqual([
     { status: 'completed' },
   ]);
@@ -473,7 +481,7 @@ it('reclaims expired leases and prevents an old claim from settling a recovered 
   await enqueueUtsAccountImport('deleted-fixture');
   const oldLease = await acquireUtsImportDrain();
   if (!oldLease) throw new Error('missing claim lease');
-  const oldClaim = await claimUtsImport(oldLease, all);
+  const [oldClaim] = await claimUtsImportBatch(oldLease, all, 1);
   if (!oldClaim) throw new Error('missing original claim');
   await db
     .update(drainState)
@@ -485,7 +493,7 @@ it('reclaims expired leases and prevents an old claim from settling a recovered 
     .where(eq(outbox.user_id, oldClaim.userId));
   const lease = await acquireUtsImportDrain();
   if (!lease) throw new Error('missing replacement lease');
-  const claim = await claimUtsImport(lease, all);
+  const [claim] = await claimUtsImportBatch(lease, all, 1);
   if (!claim) throw new Error('missing replacement claim');
   expect(claim.attempts).toBe(2);
   expect(
@@ -495,7 +503,7 @@ it('reclaims expired leases and prevents an old claim from settling a recovered 
     await settleUtsImport(lease, claim, { status: 'deleted', reason: 'account_missing' }, 0)
   ).toBe('deleted');
   await enqueueUtsAccountImport('deleted-fixture');
-  expect(await claimUtsImport(lease, all)).toBeNull();
+  expect(await claimUtsImportBatch(lease, all, 1)).toEqual([]);
   expect(await db.select({ status: outbox.status }).from(outbox)).toEqual([{ status: 'deleted' }]);
 });
 
@@ -505,7 +513,7 @@ it('records a verified rescan on another connection before the stale refusal set
   await enqueueUtsAccountImport(id);
   const lease = await acquireUtsImportDrain();
   if (!lease) throw new Error('missing lease');
-  const claim = await claimUtsImport(lease, all);
+  const [claim] = await claimUtsImportBatch(lease, all, 1);
   if (!claim) throw new Error('missing claim');
   await db.transaction(
     async older => {
@@ -535,7 +543,7 @@ it('records a verified rescan on another connection before the stale refusal set
       0
     )
   ).toBe('pending');
-  expect(await claimUtsImport(lease, all)).toMatchObject({ userId: id, attempts: 1 });
+  expect(await claimUtsImportBatch(lease, all, 1)).toMatchObject([{ userId: id, attempts: 1 }]);
 });
 
 it('queues a live deletion request during the scan and imports after it expires without a rescan', async () => {
@@ -671,18 +679,21 @@ it('stops the shared drainer on a throttled reply and honors the database-wide c
     status: 429,
     retryAfterMs: 120_000,
   });
+  // Both due rows travel in one wave; both are settled before the drain stops.
   expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
-    claimed_count: 1,
-    retry_count: 1,
-    throttled_count: 1,
+    claimed_count: 2,
+    retry_count: 2,
+    throttled_count: 2,
     sender_failure_count: 0,
   });
   expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ claimed_count: 0 });
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(2);
   const [state] = await db.select().from(drainState);
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
-  const [row] = await db.select().from(outbox).where(eq(outbox.user_id, 'throttle-a'));
-  expect(row.available_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  for (const id of ['throttle-a', 'throttle-b']) {
+    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, id));
+    expect(row.available_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  }
 });
 
 it('preserves a receiver cooldown when deletion clears the in-flight claim', async () => {
@@ -691,6 +702,11 @@ it('preserves a receiver cooldown when deletion clears the in-flight claim', asy
   await seedAccounts([first, second]);
   await enqueueUtsAccountImport(first);
   await enqueueUtsAccountImport(second);
+  // Keep the second row out of this wave so the deleted claim is the only one settled.
+  await db
+    .update(outbox)
+    .set({ available_at: sql`now() + interval '1 hour'` })
+    .where(eq(outbox.user_id, second));
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
     .mockImplementation(async ({ app_user_id }) => {
@@ -740,4 +756,135 @@ it('drains only the pinned account even when other outbox rows are due', async (
   expect(send.mock.calls.map(([body]) => body.app_user_id)).toEqual(['canary-b']);
   const [other] = await db.select().from(outbox).where(eq(outbox.user_id, 'canary-a'));
   expect(other.status).toBe('pending');
+});
+
+
+it('claims a bounded, distinct batch of due accounts under one lease', async () => {
+  const ids = ['batch-a', 'batch-b', 'batch-c', 'batch-d'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('missing lease');
+  const foreignLease = '00000000-4000-8000-000000000000';
+  expect(await claimUtsImportBatch(foreignLease, all, 8)).toEqual([]);
+
+  const first = await claimUtsImportBatch(lease, all, 3);
+  expect(first).toHaveLength(3);
+  expect(new Set(first.map(claim => claim.subjectKey)).size).toBe(3);
+  expect(new Set(first.map(claim => claim.userId)).size).toBe(3);
+  expect(new Set(first.map(claim => claim.claimId)).size).toBe(1);
+  expect(first.every(claim => claim.attempts === 1)).toBe(true);
+
+  const rest = await claimUtsImportBatch(lease, all, 3);
+  expect(rest).toHaveLength(1);
+  expect(ids).toEqual(expect.arrayContaining([...first, ...rest].map(claim => claim.userId)));
+  expect(await claimUtsImportBatch(lease, all, 3)).toEqual([]);
+});
+
+it('keeps a claimed batch clear of an account with an unsettled authority effect', async () => {
+  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  const blocked = 'batch-effect';
+  const clear = 'batch-clear';
+  await withWebAuthorityWriter(async tx => {
+    await seedAccounts([blocked, clear], true, tx);
+    await advanceUserAuthorityVersion(tx, blocked);
+    await enqueueUserAuthority(tx, blocked, {
+      kind: 'end-browser-sessions',
+      body: { actor: `user:${blocked}`, reason: 'sign_out' },
+    });
+  });
+  for (const id of [blocked, clear]) await enqueueUtsAccountImport(id);
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('missing lease');
+  expect((await claimUtsImportBatch(lease, all, 8)).map(claim => claim.userId)).toEqual([clear]);
+});
+
+it('delivers a claimed wave concurrently and settles every row', async () => {
+  const ids = ['wave-a', 'wave-b', 'wave-c'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const arrived = Promise.withResolvers<void>();
+  let inFlight = 0;
+  let peak = 0;
+  const send: SendUtsImport = async () => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    if (inFlight === ids.length) arrived.resolve();
+    await Promise.race([arrived.promise, sleep(2_000)]);
+    inFlight--;
+    return { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 };
+  };
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+    claimed_count: 3,
+    completed_count: 3,
+    retry_count: 0,
+    invariant_failure_count: 0,
+  });
+  expect(peak).toBe(ids.length);
+  expect(await db.select({ status: outbox.status }).from(outbox)).toEqual([
+    { status: 'completed' },
+    { status: 'completed' },
+    { status: 'completed' },
+  ]);
+});
+
+it.each([
+  { label: 'throttle', status: 429, retryAfterMs: 120_000, throttled: 1, senderFailures: 0 },
+  { label: 'sender failure', status: 500, retryAfterMs: 45_000, throttled: 0, senderFailures: 1 },
+] as const)(
+  'settles the wave and claims nothing more after one $label',
+  async ({ status, retryAfterMs, throttled, senderFailures }) => {
+    const ids = Array.from(
+      { length: UTS_IMPORT_BATCH_CONCURRENCY + 2 },
+      (_, index) => `halt-${status}-${index}`
+    );
+    await seedAccounts(ids);
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    const send = jest
+      .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+      .mockImplementation(async ({ app_user_id }) =>
+        app_user_id === ids[0]
+          ? { result: { outcome: 'unavailable' }, status, retryAfterMs }
+          : { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 }
+      );
+    expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+      claimed_count: UTS_IMPORT_BATCH_CONCURRENCY,
+      completed_count: UTS_IMPORT_BATCH_CONCURRENCY - 1,
+      retry_count: 1,
+      throttled_count: throttled,
+      sender_failure_count: senderFailures,
+    });
+    expect(send).toHaveBeenCalledTimes(UTS_IMPORT_BATCH_CONCURRENCY);
+    // The two rows left over stay due, and the recorded cooldown stops a second wave.
+    expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ claimed_count: 0 });
+    expect(send).toHaveBeenCalledTimes(UTS_IMPORT_BATCH_CONCURRENCY);
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(retryAfterMs - 5_000);
+  }
+);
+
+it('settles the active wave and claims nothing more once the deadline aborts', async () => {
+  const ids = Array.from(
+    { length: UTS_IMPORT_BATCH_CONCURRENCY + 1 },
+    (_, index) => `deadline-${index}`
+  );
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const controller = new AbortController();
+  const send: SendUtsImport = async () => {
+    controller.abort();
+    await sleep(5);
+    return { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 };
+  };
+  expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+    claimed_count: UTS_IMPORT_BATCH_CONCURRENCY,
+    completed_count: UTS_IMPORT_BATCH_CONCURRENCY,
+    retry_count: 0,
+  });
+  const rows = await db
+    .select({ userId: outbox.user_id, claimId: outbox.claim_id, status: outbox.status })
+    .from(outbox);
+  expect(rows.filter(row => row.claimId !== null)).toEqual([]);
+  expect(rows.filter(row => row.status === 'completed')).toHaveLength(UTS_IMPORT_BATCH_CONCURRENCY);
+  expect(rows.filter(row => row.status === 'pending')).toHaveLength(1);
 });

@@ -10,7 +10,7 @@ import { createUtsImportContinuityReader } from './account-import-provider-regis
 import { classifyUtsImport, type SourceRefusal } from './account-import-source';
 
 const PAGE_SIZE = 100;
-const MAX_PAGES_PER_TICK = 10;
+const MAX_PAGES_PER_TICK = 30;
 type ScanState = 'finished' | 'advanced' | 'contended' | 'budget' | 'registration_unavailable';
 
 export async function scanUtsAccounts(

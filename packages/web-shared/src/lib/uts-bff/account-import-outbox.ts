@@ -159,7 +159,7 @@ export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
     .where(eq(drainState.lease_id, leaseId));
 }
 
-type Claim = {
+export type UtsImportClaim = {
   subjectKey: string;
   userId: string;
   claimId: string;
@@ -167,12 +167,21 @@ type Claim = {
   sourceVersion: number | null;
 };
 
-export async function claimUtsImport(
+/**
+ * Claim up to `limit` due rows for one dispatch wave in a single statement.
+ *
+ * The `FOR UPDATE SKIP LOCKED` subquery picks and locks the rows, so a concurrent claimer takes
+ * different rows instead of blocking. Every row shares this claim's ID; settlement still fences
+ * each row on its own subject key, claim ID and attempt count.
+ */
+export async function claimUtsImportBatch(
   leaseId: string,
-  scope: UtsImportScope
-): Promise<Claim | null> {
+  scope: UtsImportScope,
+  limit: number
+): Promise<UtsImportClaim[]> {
+  if (limit < 1) return [];
   const claimId = randomUUID();
-  const [row] = await db
+  const rows = await db
     .update(outbox)
     .set({
       claim_id: claimId,
@@ -181,7 +190,7 @@ export async function claimUtsImport(
       signaled_during_claim: false,
     })
     .where(
-      eq(
+      inArray(
         outbox.subject_key,
         db
           .select({ subjectKey: outbox.subject_key })
@@ -210,7 +219,7 @@ export async function claimUtsImport(
             )
           )
           .orderBy(outbox.available_at, outbox.subject_key)
-          .limit(1)
+          .limit(limit)
           .for('update', { skipLocked: true })
       )
     )
@@ -220,9 +229,10 @@ export async function claimUtsImport(
       attempts: outbox.attempts,
       sourceVersion: outbox.source_version,
     });
-  if (!row) return null;
-  if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
-  return { ...row, userId: row.userId, claimId };
+  return rows.map(row => {
+    if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
+    return { ...row, userId: row.userId, claimId };
+  });
 }
 
 type Status = typeof outbox.$inferSelect.status;
@@ -257,7 +267,7 @@ function afterMs(ms: number) {
 
 export async function settleUtsImport(
   leaseId: string,
-  claim: Claim,
+  claim: UtsImportClaim,
   settlement: UtsImportSettlement,
   cooldownMs: number
 ): Promise<Status | null> {

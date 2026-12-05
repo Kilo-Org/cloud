@@ -118,6 +118,34 @@ describe('account import delivery', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each([401, 403] as const)(
+    'keeps a header-only %i refusal when the body read is cancelled',
+    async status => {
+      const controller = new AbortController();
+      const cancelled = vi.fn();
+      let reads = 0;
+      class AbortedBody extends Response {
+        override json(): Promise<unknown> {
+          reads++;
+          return Promise.reject(new Error('aborted'));
+        }
+      }
+      const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => {
+        controller.abort();
+        return new AbortedBody(new ReadableStream({ cancel: cancelled }), { status });
+      });
+      const mint = vi.fn().mockResolvedValue('synthetic-token');
+      const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
+      expect(await account.deliverAccountImport(snapshot, controller.signal)).toEqual({
+        result: { outcome: 'unavailable' },
+        status,
+        retryAfterMs: 0,
+      });
+      expect(reads).toBe(0);
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('treats a body read the caller deadline cancelled as budget exhaustion', async () => {
     const controller = new AbortController();
     class AbortedBody extends Response {

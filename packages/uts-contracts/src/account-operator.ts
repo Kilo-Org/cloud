@@ -129,10 +129,10 @@ export function createUtsAccountOperator({
       return deadline?.aborted ? { kind: 'cancelled' } : { kind: 'failed' };
     }
     const retry = retryAfterMs(response.headers.get('Retry-After'));
-    // A 429 or 5xx reply is the receiver's answer. Reading its body could be cancelled by the same
-    // deadline, so the status and Retry-After are kept without a body read, and the unread stream
-    // is released instead of holding the connection.
-    if (response.status === 429 || response.status >= 500) {
+    // Only a 200 or 409 answer is classified from the body; every other status is decided from its
+    // headers. Reading such a body could be cancelled by the same deadline, so the status and
+    // Retry-After are kept without a read, and the unread stream is released.
+    if (response.status !== 200 && response.status !== 409) {
       void response.body?.cancel().catch(() => {});
       return { kind: 'response', status: response.status, body: null, retryAfterMs: retry };
     }

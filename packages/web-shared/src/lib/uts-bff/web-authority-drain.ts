@@ -556,7 +556,7 @@ async function deliverAuthorityBatch(
       );
       const settled =
         result.state === 'done'
-          ? await settleAcknowledgement(row, leaseId)
+          ? await settleAcknowledgement('state' in prepared ? row : prepared, leaseId)
           : await db
               .update(uts_web_authority_outbox)
               .set(

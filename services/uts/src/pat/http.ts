@@ -10,6 +10,7 @@ import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import { patRecordIsLive, patTouchFailure } from './last-used';
 
 const INFERENCE_TARGET = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
 
@@ -22,6 +23,8 @@ type PatLookupDeps = {
   environment: UtsEnvironment;
   callers: ServiceTokenVerifier;
   lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
+  /** Schedules the display-only `last_used_at` touch; it must not delay or fail the answer. */
+  touch?: (patId: string) => void;
 };
 
 async function readRequest(request: Request, signal: AbortSignal): Promise<unknown> {
@@ -60,8 +63,18 @@ async function serve(
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
 
   const result = await deps.lookup(body.data.hash, INFERENCE_TARGET);
-  if (result.status === 'found' && result.record.expiresAt <= Math.floor(Date.now() / 1000)) {
-    return lookupResponse({ status: 'not_found' });
+  if (result.status === 'found') {
+    if (!patRecordIsLive(result.record, Date.now())) {
+      return lookupResponse({ status: 'not_found' });
+    }
+    // A request past its deadline answers 503 from the race above; it must not record a use.
+    if (!signal.aborted) {
+      try {
+        deps.touch?.(result.record.patId);
+      } catch (error) {
+        patTouchFailure(error);
+      }
+    }
   }
   return lookupResponse(result);
 }

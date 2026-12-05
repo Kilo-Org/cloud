@@ -1902,6 +1902,30 @@ describe('email routes', () => {
     expect(await stale.text()).toBe(await style.text());
   });
 
+  it('anchors the Last used badge to the tile corner, outside its layout row', async () => {
+    const style = await (
+      await handleRequest(
+        new Request(`${ISSUER}${SIGNIN_STYLE_URL}`),
+        env,
+        createExecutionContext()
+      )
+    ).text();
+
+    // The badge is out of flow at the tile's top-right, so its presence never moves the mark
+    // or the label; the tile anchors it and keeps the overhang visible.
+    expect(style).toMatch(/button, \.button \{[^}]*position: relative/);
+    expect(style).toMatch(/button, \.button \{[^}]*overflow: visible/);
+    expect(style).toMatch(/\.badge \{[^}]*position: absolute/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: -0\.5625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-inline-end: 0\.625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*border: 1px solid var\(--border\)/);
+    expect(style).toMatch(/\.badge \{[^}]*background: var\(--card\)/);
+    expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
+    // Stacked tiles keep a full gap, and no rule re-fills the badge for primary buttons.
+    expect(style).toMatch(/\.providers \{ gap: 0\.75rem/);
+    expect(style).not.toMatch(/button:not\(\.button-outline\) \.badge/);
+  });
+
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {
     const { methods, calls } = methodsWith({});
     const token = 'T'.repeat(43);

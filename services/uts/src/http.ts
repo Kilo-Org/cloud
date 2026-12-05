@@ -59,6 +59,7 @@ import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { handlePatLookup } from './pat/http';
+import { patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
   identityStorePatLookup,
@@ -385,6 +386,7 @@ export async function handleRequest(
           patLookupsInFlight(env)
         );
       },
+      touch: patLastUsedTouch(env, ctx),
     });
   }
   const mint = options ?? {

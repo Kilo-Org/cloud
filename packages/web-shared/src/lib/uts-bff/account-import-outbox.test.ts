@@ -758,14 +758,13 @@ it('drains only the pinned account even when other outbox rows are due', async (
   expect(other.status).toBe('pending');
 });
 
-
 it('claims a bounded, distinct batch of due accounts under one lease', async () => {
   const ids = ['batch-a', 'batch-b', 'batch-c', 'batch-d'];
   await seedAccounts(ids);
   for (const id of ids) await enqueueUtsAccountImport(id);
   const lease = await acquireUtsImportDrain();
   if (!lease) throw new Error('missing lease');
-  const foreignLease = '00000000-4000-8000-000000000000';
+  const foreignLease = '00000000-0000-4000-8000-000000000000';
   expect(await claimUtsImportBatch(foreignLease, all, 8)).toEqual([]);
 
   const first = await claimUtsImportBatch(lease, all, 3);

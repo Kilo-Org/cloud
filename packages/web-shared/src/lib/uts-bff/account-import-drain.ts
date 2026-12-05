@@ -282,8 +282,7 @@ export async function drainUtsAccounts(
           } else {
             decision = row.decision;
           }
-          if (decision.pauseMs !== undefined)
-            pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
+          if (decision.pauseMs !== undefined) pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
           const status = await settleUtsImport(
             leaseId,
             row.claim,

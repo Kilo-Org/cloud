@@ -74,7 +74,7 @@ export async function deliverParentWorkspaceCallback(
     !job.payload.cloudAgentSessionId.startsWith('workspace_') ||
     (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
   ) {
-    return { type: 'failed', error: 'Invalid parent workspace callback' };
+    return { type: 'failed', error: 'Invalid parent workspace callback', retryable: false };
   }
 
   try {

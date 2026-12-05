@@ -116,7 +116,7 @@ export async function deliverWorkspaceSessionCallback(
     !job.payload.cloudAgentSessionId.startsWith('workspace_') ||
     (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
   ) {
-    return { type: 'failed', error: 'Invalid workspace session callback' };
+    return { type: 'failed', error: 'Invalid workspace session callback', retryable: false };
   }
 
   try {

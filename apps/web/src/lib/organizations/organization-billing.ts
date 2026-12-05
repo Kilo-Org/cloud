@@ -31,6 +31,7 @@ import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments
 export async function getOrCreateStripeCustomerIdForOrganization(
   organizationId: Organization['id'],
   mockCreateStripeCustomer?: (params: {
+    name: string;
     metadata: { organizationId: string };
   }) => Promise<Stripe.Customer>
 ): Promise<string> {
@@ -62,6 +63,7 @@ export async function getOrCreateStripeCustomerIdForOrganization(
 
     const stripeCustomerFn = mockCreateStripeCustomer || createStripeCustomer;
     const customer = await stripeCustomerFn({
+      name: org.name,
       metadata: { organizationId },
     });
 

@@ -1,6 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
-  getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
@@ -18,10 +17,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 });
 
 import { NextRequest } from 'next/server';
-import {
-  getBrowserSessionState,
-  getUserFromSessionForCredentialIssuance,
-} from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
@@ -30,7 +26,6 @@ import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-brow
 import { GET } from './route';
 
 const state = jest.mocked(getBrowserSessionState);
-const auth = jest.mocked(getUserFromSessionForCredentialIssuance);
 const store = jest.mocked(storeBrowserContinuation);
 const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
@@ -63,8 +58,6 @@ afterAll(() => {
 beforeEach(() => {
   state.mockReset();
   state.mockResolvedValue({ status: 'signed_out' });
-  auth.mockReset();
-  auth.mockResolvedValue({ user: null } as never);
   store.mockReset();
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
@@ -109,7 +102,6 @@ describe('start liveness', () => {
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(`${APP}/profile`);
     expect(response.headers.getSetCookie()).toEqual([]);
-    expect(auth).not.toHaveBeenCalled();
     expect(store).not.toHaveBeenCalled();
   });
 

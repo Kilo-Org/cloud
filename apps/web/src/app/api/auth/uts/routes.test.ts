@@ -71,6 +71,11 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import {
+  browserSessionSetup,
+  startBrowserSignIn,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
@@ -807,19 +812,38 @@ describe('UTS browser session routes', () => {
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
   });
 
-  test('a UTS_BROWSER_SESSIONS rollback stops UTS issuance and keeps the NextAuth fallback', async () => {
+  test('a UTS_BROWSER_SESSIONS rollback stops a pending UTS flow and keeps the NextAuth fallback', async () => {
     const owner = await insertTestUser();
     const signed = await signIn(owner.id);
+    const setup = browserSessionSetup();
+    if (setup === null) throw new Error('Expected a development setup');
+    const pendingStart = startBrowserSignIn(setup, '/profile');
+    const transaction = pendingStart.setCookie.split(';')[0];
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const pendingState = new URL(pendingStart.location).searchParams.get('state') ?? '';
+    const pendingCode = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const pendingCallback = () =>
+      callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code: pendingCode,
+            state: pendingState,
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: { cookie: `${signed.cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
     const before = await readBrowserAuthority(signed.cookie, false);
     if (before.kind !== 'current') throw new Error('Expected the signed-in authority');
-    const mutatingCalls = () =>
-      uts.calls.filter(
-        call =>
-          call.path === '/token' ||
-          call.path.startsWith('/account/') ||
-          call.path.startsWith('/internal/')
-      ).length;
-    const mutatingBefore = mutatingCalls();
+    const callsBefore = uts.calls.length;
     process.env.UTS_BROWSER_SESSIONS = 'off';
     try {
       browserSends(signed.binding);
@@ -830,24 +854,26 @@ describe('UTS browser session routes', () => {
       );
       expect(startOff.status).toBe(404);
       expect(startOff.headers.getSetCookie()).toEqual([]);
-      const callbackOff = await callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({ state: 'unknown', iss: uts.issuer })}`,
-          { headers: { cookie: signed.cookie, 'sec-fetch-site': 'cross-site' } }
-        )
-      );
+      const callbackOff = await pendingCallback();
       expect(callbackOff.status).toBe(404);
       expect(callbackOff.headers.getSetCookie()).toEqual([]);
+      expect(uts.calls.length).toBe(callsBefore);
       const after = await readBrowserAuthority(signed.cookie, false);
-      expect(after).toMatchObject({
-        kind: 'current',
-        authority: {
-          generation: before.authority.generation,
-          credential_hash: before.authority.credential_hash,
-          state: 'live',
-        },
+      expect(after).toEqual(before);
+      const legacyToken = {
+        sub: owner.id,
+        kiloUserId: owner.id,
+        webSessionPepper: await readWebSessionPepper(owner.id),
+      };
+      const legacyCookie = await encode({
+        token: legacyToken,
+        secret: getEnvVariable('NEXTAUTH_SECRET'),
       });
-      expect(mutatingCalls()).toBe(mutatingBefore);
+      browserSends(`next-auth.session-token=${legacyCookie}`);
+      await expect(getBrowserSessionState()).resolves.toMatchObject({
+        status: 'signed_in',
+        family: 'nextauth',
+      });
     } finally {
       process.env.UTS_BROWSER_SESSIONS = 'on';
     }

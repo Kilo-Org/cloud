@@ -1,12 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import {
   checkFirewallRateLimit,
   firewallRateLimitHeaders,
@@ -16,7 +10,10 @@ import {
   findOrganizationMembers,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
-import { isPagesAuthClient } from '@/lib/pages-auth/pages-auth-clients';
+import {
+  PAGES_AUTH_MEMBERS_GRANT,
+  pagesAuthCaller,
+} from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
 import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
 
@@ -62,8 +59,8 @@ function refuse(status: number, error: string) {
  * Searches one organization's members, or confirms one member, for a person
  * signed in to a Pages deployment.
  *
- * A Pages deployment calls this from its server with its secret as a bearer
- * credential and one of:
+ * A Pages deployment calls this from its server with its shared secret or an
+ * STS token for the `pages-dev` workload as a bearer credential, and one of:
  *
  *     { audience, searcher_id, organization_id, proof, query }
  *     { audience, searcher_id, organization_id, proof, member_id }
@@ -99,21 +96,17 @@ export const POST = withRestTiming(
     const input = parsed.data;
     const { audience, searcher_id: searcherId } = input;
 
-    const secret = extractBearerToken(request.headers.get('authorization'));
-    if (!(await isPagesAuthClient(audience, secret))) return refuse(401, 'invalid_client');
+    const caller = await pagesAuthCaller(
+      request,
+      audience,
+      PAGES_AUTH_MEMBERS_GRANT,
+      'pages_auth_organization_members'
+    );
+    if ('refusal' in caller) return caller.refusal;
 
     if (!(await isPagesMemberSearchProofFor(input.proof, { userId: searcherId, audience }))) {
       return refuse(401, 'invalid_proof');
     }
-
-    // The Pages client secret is an internal shared secret: the client check
-    // and the proof both passed, so this acceptance is counted.
-    observeInternalAuth(
-      'web',
-      'pages_auth_organization_members',
-      'legacy_shared_secret',
-      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-    );
 
     const rateLimitHeaders = firewallRateLimitHeaders(request);
 

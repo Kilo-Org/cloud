@@ -9,6 +9,8 @@ import {
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
+  STS_WEB_PAGES_AUTH_EXCHANGE,
+  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
@@ -27,6 +29,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { pagesAuthAcceptance } from '@/lib/pages-auth/pages-auth-accept';
 
 // Both headers carry the same shared secret; the two spellings come from
 // different internal callers and must be accepted interchangeably.
@@ -117,7 +120,7 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 
-function internalMetadataUrl(origin: string): string {
+export function internalMetadataUrl(origin: string): string {
   return `${origin}${INTERNAL_RESOURCE_METADATA_PATH}`;
 }
 
@@ -657,6 +660,12 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
       if (mintRetired && RETIRED_BOT_MINT_SCOPES.includes(grant.scope)) continue;
       scopes.add(grant.scope);
     }
+  }
+  // The pages-auth routes live outside /api/internal but name this document as their challenge, so
+  // it advertises their scopes whenever the receiver admits STS there.
+  if (pagesAuthAcceptance()?.sts === true) {
+    scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
+    scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   }
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;

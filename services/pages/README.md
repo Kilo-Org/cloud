@@ -238,19 +238,18 @@ No secret is in this repository.
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
 | `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Infisical `/shared`, read over the Worker's `STS` binding | Session keyring |
 | `PAGES_KILO_EXCHANGE_SECRET` | Infisical `/workloads/pages-dev`, read over the same binding | Sign-in handoff with the web app |
-| `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` | Worker secrets on `pages-dev` | Slack app credentials |
+| `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` | Infisical `/workloads/pages-dev`, read over the same binding | Slack app credentials |
 | `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
 The Worker binds `sts` at `SecretsBroker` with `props.caller` `pages-dev`, and
-`services/sts/policy/pages-dev.yaml` grants it the session keyring and the
-exchange secret in production, the one environment it deploys. STS reads a name
-from `/workloads/pages-dev` when it is there, else from `/shared`. A new value
-reaches running isolates within about nine minutes: STS refreshes the bundle
-within four minutes and the Worker caches it for five. Rotation needs no deploy.
+`services/sts/policy/pages-dev.yaml` grants it the session keyring, the exchange secret and the two
+Slack keys in production, the one environment it deploys. STS reads a name from
+`/workloads/pages-dev` when it is there, else from `/shared`. A new value reaches running isolates
+within about nine minutes: STS refreshes the bundle within four minutes and the Worker caches it
+for five. Rotation needs no deploy.
 
-The two Slack secrets stay Worker secrets, the migration's Exception #2: no
-binding serves them to code. Set them on the Worker itself; `wrangler deploy`
-keeps the secrets already there, unlike plain vars.
+The Slack secrets are read from the bundle like the other two, so they exist only in Infisical; no
+binding serves them to code any other way.
 
 To rotate the exchange secret, set a new value in both `/workloads/pages-dev`
 and `PAGES_DEV_AUTH_SECRET` in `/workloads/web`. Until both match, sign-in fails

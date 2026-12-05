@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -15,6 +16,11 @@ import {
   type UtsFixtureFeed,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { createDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
+import {
+  verifyServiceToken,
+  webStsDeployment,
+  type WebStsDeployment,
+} from '@/lib/internal-api-auth';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
 import { getUserAuthProviders } from '@/lib/user';
@@ -39,6 +45,13 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
 
 jest.mock('@/lib/user', () => ({
   getUserAuthProviders: jest.fn(),
+}));
+
+jest.mock('@/lib/internal-api-auth', () => ({
+  webStsDeployment: jest.fn(),
+  verifyServiceToken: jest.fn(),
+  internalMetadataUrl: (origin: string) =>
+    `${origin}/.well-known/oauth-protected-resource/api/internal`,
 }));
 
 const mockedFindUserById = jest.mocked(findUserById);
@@ -122,6 +135,7 @@ describe('POST /api/pages-auth/exchange', () => {
       NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
       PAGES_DEV_AUTH_SECRET: DEV_SECRET,
       PAGES_DEV_UTS_AUTH: '',
+      PAGES_AUTH_ACCEPT: 'legacy-only',
     });
     jest.clearAllMocks();
     jest.useFakeTimers();
@@ -869,5 +883,184 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.headers.get('retry-after')).toBe('60');
       expect(mockedFindUserById).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
+  const STS_DEPLOYMENT: WebStsDeployment = {
+    environment: 'production',
+    issuer: 'https://sts.test',
+    origin: 'http://localhost:3000',
+  };
+  const STS_GRANT = {
+    scope: 'web:pages-auth.exchange',
+    workload: 'pages-dev',
+    caller: 'pages',
+  } as const;
+  const VERIFIER = 'v'.repeat(43);
+  const CHALLENGE = crypto.createHash('sha256').update(VERIFIER).digest('base64url');
+
+  function acceptSts() {
+    jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+    jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant: STS_GRANT });
+  }
+
+  function refuseSts() {
+    jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+    jest.mocked(verifyServiceToken).mockResolvedValue({
+      ok: false,
+      response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
+      status: 401,
+      error: 'invalid_credential',
+      reason: 'invalid',
+    });
+  }
+
+  async function scopedCode() {
+    return await createPagesAuthCode({
+      userId: 'user-1',
+      audience: PAGES_DEV,
+      state: STATE,
+      challenge: CHALLENGE,
+    });
+  }
+
+  beforeEach(() => {
+    jest.mocked(webStsDeployment).mockReset();
+    jest.mocked(verifyServiceToken).mockReset();
+    process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
+  });
+
+  test('legacy-and-sts still accepts the shared secret without an STS check', async () => {
+    const response = await exchange({
+      code: await codeFor(),
+      audience: PAGES_DEV,
+      state: STATE,
+    });
+
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+  });
+
+  test('sts-only refuses the shared secret and checks STS instead', async () => {
+    process.env.PAGES_AUTH_ACCEPT = 'sts-only';
+    refuseSts();
+
+    const response = await exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE });
+
+    expect(response.status).toBe(401);
+    expect(webStsDeployment).toHaveBeenCalled();
+    expect(mockedFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('accepts a scoped exchange carrying its origin, verifier and matching challenge', async () => {
+    acceptSts();
+
+    const response = await exchange(
+      {
+        code: await scopedCode(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: VERIFIER,
+      },
+      'sts-bearer'
+    );
+
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).toHaveBeenCalledWith(
+      expect.anything(),
+      STS_DEPLOYMENT,
+      [expect.objectContaining({ scope: 'web:pages-auth.exchange', workload: 'pages-dev' })],
+      expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+    );
+  });
+
+  test('refuses a scoped exchange without its origin or verifier', async () => {
+    acceptSts();
+
+    for (const body of [
+      { code: await scopedCode(), audience: PAGES_DEV, state: STATE, verifier: VERIFIER },
+      {
+        code: await scopedCode(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+      },
+      { token: 'not-a-jwt', audience: PAGES_DEV },
+    ]) {
+      const response = await exchange(body, 'sts-bearer');
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+    }
+    expect(mockedFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('refuses a scoped exchange for another origin', async () => {
+    acceptSts();
+
+    const response = await exchange(
+      {
+        code: await scopedCode(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.example.com',
+        verifier: VERIFIER,
+      },
+      'sts-bearer'
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+  });
+
+  test('refuses a scoped exchange whose verifier does not match the challenge', async () => {
+    acceptSts();
+
+    const response = await exchange(
+      {
+        code: await scopedCode(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: 'w'.repeat(43),
+      },
+      'sts-bearer'
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_code' });
+  });
+
+  test('the legacy contract accepts no origin or verifier', async () => {
+    const response = await exchange(
+      {
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: VERIFIER,
+      },
+      DEV_SECRET
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+  });
+
+  test('an unknown acceptance mode refuses every request with 503', async () => {
+    process.env.PAGES_AUTH_ACCEPT = 'dual';
+
+    for (const secret of [DEV_SECRET, 'sts-bearer', null]) {
+      const response = await exchange(
+        { code: await codeFor(), audience: PAGES_DEV, state: STATE },
+        secret
+      );
+      expect(response.status, String(secret)).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    }
+    expect(webStsDeployment).not.toHaveBeenCalled();
+    expect(verifyServiceToken).not.toHaveBeenCalled();
   });
 });

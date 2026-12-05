@@ -128,6 +128,15 @@ const EXPECTED: Expected[] = [
     carveOut: true,
   },
   {
+    workload: 'ci-cloud-agent-e2e',
+    stsEnvironment: 'production',
+    environment: 'cloud-agent-e2e',
+    workflow: 'cloud-agent-e2e.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['E2E_ACCESS_CLIENT_ID', 'E2E_ACCESS_CLIENT_SECRET'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-mcp-release',
     stsEnvironment: 'production',
     environment: 'release-kilo-mcp',

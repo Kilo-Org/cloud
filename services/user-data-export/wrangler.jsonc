@@ -47,8 +47,8 @@
     "USER_BEARER_ACCEPT": "legacy-and-uts",
     // Inbound dispatch/download accept the shared key or an STS service token
     // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
-    // independent export owner assertion. Unset the three values to return to the shared key
-    // (rollback).
+    // independent export owner assertion. Production requires the STS token whatever this says
+    // (src/index.ts); unset the value to return staging to the shared key (rollback).
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",

@@ -254,9 +254,9 @@ describe('export service and user credentials', () => {
     vi.restoreAllMocks();
   });
 
-  async function fixture() {
+  async function fixture(environment: 'staging' | 'production' = 'staging') {
     const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
-    const issuer = STS_ISSUERS.staging;
+    const issuer = STS_ISSUERS[environment];
     const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
     const key = await exportJWK(publicKey);
     const kid = await calculateJwkThumbprint(key);
@@ -273,7 +273,7 @@ describe('export service and user credentials', () => {
         jti: crypto.randomUUID(),
         scope,
         req: workload,
-        env: 'staging',
+        env: environment,
       })
         .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
         .sign(privateKey);
@@ -305,7 +305,8 @@ describe('export service and user credentials', () => {
     const env = exportEnv({
       ...retiredBinding,
       STS: testSts({ INTERNAL_API_SECRET: sharedKey, NEXTAUTH_SECRET: nextAuth }),
-      STS_ENVIRONMENT: 'staging',
+      WORKER_ENV: environment,
+      STS_ENVIRONMENT: environment,
       STS_RESOURCE_ORIGIN: origin,
     });
     const webDispatch = await mint(STS_USER_DATA_EXPORT_DISPATCH.scope);
@@ -386,6 +387,23 @@ describe('export service and user credentials', () => {
       send('dispatch', 'legacy-and-sts', webDispatch, user, { legacy: true }),
     ]);
     expect(refused.map(response => response.status)).toEqual([403, 403, 401, 401, 401, 400]);
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('requires the STS token in production even when the deployment var admits the shared key', async () => {
+    const { assertion, legacyRead, webDispatch, send } = await fixture('production');
+    const user = await assertion('synthetic-export-owner');
+
+    // Production overrides `legacy-and-sts`, and refuses the shared key without reading it.
+    const legacy = await send('dispatch', 'legacy-and-sts', undefined, user, { legacy: true });
+    expect(legacy.status).toBe(401);
+    expect(legacyRead).not.toHaveBeenCalled();
+
+    // The scoped STS token is admitted; the independent owner assertion is still required.
+    const sts = await send('dispatch', undefined, webDispatch, user);
+    expect(await sts.json()).toEqual({ error: 'Invalid export dispatch' });
+    const withoutSts = await send('dispatch', undefined, undefined, user);
+    expect(withoutSts.status).toBe(401);
     expect(legacyRead).not.toHaveBeenCalled();
   });
 

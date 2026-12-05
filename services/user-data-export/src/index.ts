@@ -136,6 +136,18 @@ async function authenticatedUserId(
   gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
   const route = userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
+  // Production requires the STS service token without a selector, so no deployment mode can admit
+  // the shared key there; staging keeps its own switch. Rollback is a redeploy of this version.
+  const configuredMode = env.INTERNAL_CREDENTIAL_ACCEPT;
+  const admitsLegacy =
+    configuredMode === undefined ||
+    configuredMode === '' ||
+    configuredMode === 'legacy-only' ||
+    configuredMode === 'legacy-and-sts';
+  const receiverEnv: ExportEnv =
+    env.WORKER_ENV === 'production' && admitsLegacy
+      ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
+      : env;
   let internalApiSecret: string | undefined;
   let nextAuthSecret: string | undefined;
   async function checkLegacy(): Promise<Response | null> {
@@ -151,7 +163,7 @@ async function authenticatedUserId(
 
   try {
     if (route === null) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
+      const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
       if (acceptance?.legacy !== true || acceptance.sts) {
         return { status: 'refused', response: new Response(null, { status: 404 }) };
       }
@@ -159,7 +171,7 @@ async function authenticatedUserId(
     } else {
       const refusal = await serviceReceiver.admit(
         request,
-        env,
+        receiverEnv,
         SERVICE_ROUTES[route],
         checkLegacy,
         {

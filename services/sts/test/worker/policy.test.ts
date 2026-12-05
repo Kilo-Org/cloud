@@ -1562,9 +1562,12 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants exactly the production Web runtime secret names to Web', () => {
+  it('grants the production Web secret names plus only the pending revocations', () => {
+    // G5-2F step 1 removed these enrollments first; the policy keeps granting them until the
+    // follow-up PR revokes the grants, so the shipped set is exactly their sum until then.
+    const PENDING_REVOCATIONS = ['O11Y_KILO_GATEWAY_CLIENT_SECRET'] as const;
     expect(policyFor('production', 'web')?.secrets.toSorted()).toEqual(
-      WEB_PRODUCTION_SECRET_NAMES.toSorted()
+      [...WEB_PRODUCTION_SECRET_NAMES, ...PENDING_REVOCATIONS].toSorted()
     );
   });
 

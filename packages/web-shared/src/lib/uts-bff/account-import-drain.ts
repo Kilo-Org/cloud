@@ -11,10 +11,11 @@ import {
   oldestUtsImportSeconds,
   pauseUtsImportDrain,
   releaseUtsImportDrain,
-  settleUtsImports,
+  settleUtsImport,
   type UtsImportClaim,
   type UtsImportConflict,
   type UtsImportSettlement,
+  type UtsImportStatus,
 } from './account-import-outbox';
 import {
   createUtsImportContinuityReader,
@@ -29,7 +30,7 @@ import {
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
 
-/** Rows one tick may claim. The 50 s deadline normally ends a tick first. */
+/** Rows one tick may claim. The 45 s deadline normally ends a tick first. */
 const MAX_BATCH = 10_000;
 /**
  * Deliveries in flight together. UTS runs on Workers and serves small concurrent bursts; its
@@ -387,27 +388,23 @@ export async function drainUtsAccounts(
           }
         }
 
-        // Settle every independent row of the wave at once. One failed settlement must not strand
-        // the rows whose deliveries succeeded.
-        const settling: { row: PlannedImport; decision: Decision }[] = [];
+        // Settle every independent row of the wave. One failed settlement must not strand the
+        // rows whose deliveries succeeded.
         for (const [index, decision] of decisions.entries()) {
-          if (decision !== null) settling.push({ row: planned[index], decision });
-        }
-        const outcomes = await settleUtsImports(
-          leaseId,
-          settling.map(({ row, decision }) => ({
-            claim: row.claim,
-            settlement: decision.settlement,
-            cooldownMs: decision.pauseMs ?? 0,
-          }))
-        );
-        for (const [index, outcome] of outcomes.entries()) {
-          if (outcome.status === 'failed') {
-            recordFailure(outcome.error);
+          if (decision === null) continue;
+          const row = planned[index];
+          let status: UtsImportStatus | null;
+          try {
+            status = await settleUtsImport(
+              leaseId,
+              row.claim,
+              decision.settlement,
+              decision.pauseMs ?? 0
+            );
+          } catch (error) {
+            recordFailure(error);
             continue;
           }
-          const { decision } = settling[index];
-          const status = outcome.status === 'applied' ? outcome.value : null;
           if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
           if (decision.senderFailure) counts.sender_failure_count++;
           if (decision.throttle) counts.throttled_count++;

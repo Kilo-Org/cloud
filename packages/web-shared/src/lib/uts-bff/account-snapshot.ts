@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
@@ -21,6 +21,7 @@ import {
   type WebMirrorImportRequest,
   aaguidOrNull,
   googleEmailIsAuthoritative,
+  type AccountImportContinuityRead,
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
@@ -313,34 +314,49 @@ export async function loadWebAccountMirrors(
     }
   }
   if (unqualified.length > 0) {
-    const registration = await readContinuity();
-    if (registration.status === 'budget_exhausted') {
-      for (const userId of unqualified) results.set(userId, { outcome: 'budget_exhausted' });
-    } else if (registration.status === 'unavailable') {
-      for (const userId of unqualified)
-        results.set(userId, {
-          outcome: 'temporarily_unavailable',
-          reason: 'uts_registration_unavailable',
-          retryAfterMs: registration.retryAfterMs,
-        });
-    } else if (registration.status === 'invalid') {
-      for (const userId of unqualified)
-        results.set(userId, {
-          outcome: 'unsupported_snapshot',
-          reason: 'uts_registration_evidence_invalid',
-        });
-    } else {
-      const qualified = { ...continuity, uts: registration.registrations };
-      for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
-        const reads = await readMirrorSnapshots(chunk, qualified);
-        for (const [index, read] of reads.entries()) {
-          if (read.outcome === 'read_failed') {
-            results.set(chunk[index], read);
+    let registration: AccountImportContinuityRead | null = null;
+    try {
+      registration = await readContinuity();
+    } catch (error) {
+      // A readback that throws fails only the accounts that needed it; qualified peers answer.
+      for (const userId of unqualified) results.set(userId, { outcome: 'read_failed', error });
+    }
+    if (registration !== null) {
+      if (registration.status === 'budget_exhausted') {
+        for (const userId of unqualified) results.set(userId, { outcome: 'budget_exhausted' });
+      } else if (registration.status === 'unavailable') {
+        for (const userId of unqualified)
+          results.set(userId, {
+            outcome: 'temporarily_unavailable',
+            reason: 'uts_registration_unavailable',
+            retryAfterMs: registration.retryAfterMs,
+          });
+      } else if (registration.status === 'invalid') {
+        for (const userId of unqualified)
+          results.set(userId, {
+            outcome: 'unsupported_snapshot',
+            reason: 'uts_registration_evidence_invalid',
+          });
+      } else {
+        const qualified = { ...continuity, uts: registration.registrations };
+        for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
+          let reads: MirrorAccountRead[];
+          try {
+            reads = await readMirrorSnapshots(chunk, qualified);
+          } catch (error) {
+            // A failed qualifying re-read fails only its own accounts; other chunks still answer.
+            for (const userId of chunk) results.set(userId, { outcome: 'read_failed', error });
             continue;
           }
-          if (read.outcome === 'needs_registration')
-            throw new Error('Missing continuity qualification');
-          results.set(chunk[index], read);
+          for (const [index, read] of reads.entries()) {
+            if (read.outcome === 'read_failed') {
+              results.set(chunk[index], read);
+              continue;
+            }
+            if (read.outcome === 'needs_registration')
+              throw new Error('Missing continuity qualification');
+            results.set(chunk[index], read);
+          }
         }
       }
     }
@@ -565,37 +581,31 @@ async function readSnapshotRows(
         rowsFor(rows, membership.userId).membershipRole = membership.role;
     }
   }
-  // PostgreSQL ranks and caps each owner's rows, so a single account cannot make the read carry
-  // its whole history: one row over the cap still decides `too_many_identities`.
-  const rankedMethods = tx
-    .select({
-      kilo_user_id: user_auth_provider.kilo_user_id,
-      provider: user_auth_provider.provider,
-      provider_account_id: user_auth_provider.provider_account_id,
-      email: user_auth_provider.email,
-      hosted_domain: user_auth_provider.hosted_domain,
-      created_at: user_auth_provider.created_at,
-      uts_import_proof: user_auth_provider.uts_import_proof,
-      rowNumber: sql<number>`row_number() OVER (
-          PARTITION BY ${user_auth_provider.kilo_user_id}
-          ORDER BY ${user_auth_provider.created_at}, ${user_auth_provider.provider}, ${user_auth_provider.provider_account_id}
-        )`.as('row_number'),
-    })
-    .from(user_auth_provider)
-    .where(inArray(user_auth_provider.kilo_user_id, ids))
-    .as('ranked_methods');
-  const methods = await tx
-    .select({
-      kilo_user_id: rankedMethods.kilo_user_id,
-      provider: rankedMethods.provider,
-      provider_account_id: rankedMethods.provider_account_id,
-      email: rankedMethods.email,
-      hosted_domain: rankedMethods.hosted_domain,
-      created_at: rankedMethods.created_at,
-      uts_import_proof: rankedMethods.uts_import_proof,
-    })
-    .from(rankedMethods)
-    .where(lte(rankedMethods.rowNumber, METHOD_ROWS));
+  // PostgreSQL reads each owner through its user index and stops at the per-owner limit, so one
+  // account cannot make the read transfer its whole history; one row over the cap still decides
+  // `too_many_identities`. The refusal does not depend on which overflow rows come back.
+  const methods = (
+    await tx.execute<MethodRow>(sql`
+      SELECT method.kilo_user_id, method.provider, method.provider_account_id, method.email,
+             method.hosted_domain, method.created_at, method.uts_import_proof
+      FROM unnest(ARRAY[${sql.join(
+        ids.map(id => sql`${id}`),
+        sql`, `
+      )}]::text[]) AS owner(user_id)
+      CROSS JOIN LATERAL (
+        SELECT ${user_auth_provider.kilo_user_id} AS kilo_user_id,
+               ${user_auth_provider.provider} AS provider,
+               ${user_auth_provider.provider_account_id} AS provider_account_id,
+               ${user_auth_provider.email} AS email,
+               ${user_auth_provider.hosted_domain} AS hosted_domain,
+               ${user_auth_provider.created_at}::text AS created_at,
+               ${user_auth_provider.uts_import_proof} AS uts_import_proof
+        FROM ${user_auth_provider}
+        WHERE ${user_auth_provider.kilo_user_id} = owner.user_id
+        LIMIT ${METHOD_ROWS}
+      ) AS method
+    `)
+  ).rows;
   for (const method of methods) rowsFor(rows, method.kilo_user_id).methods.push(method);
   const holds = await tx
     .select({
@@ -617,41 +627,32 @@ async function readSnapshotRows(
   for (const hold of holds) {
     if (hold.userId !== null) rowsFor(rows, hold.userId).holds.push(hold);
   }
-  const rankedPasskeys = tx
-    .select({
-      kilo_user_id: passkey_credentials.kilo_user_id,
-      credential_id: passkey_credentials.credential_id,
-      public_key: passkey_credentials.public_key,
-      sign_count: passkey_credentials.sign_count,
-      transports: passkey_credentials.transports,
-      device_type: passkey_credentials.device_type,
-      backed_up: passkey_credentials.backed_up,
-      aaguid: passkey_credentials.aaguid,
-      name: passkey_credentials.name,
-      created_at: passkey_credentials.created_at,
-      rowNumber: sql<number>`row_number() OVER (
-          PARTITION BY ${passkey_credentials.kilo_user_id}
-          ORDER BY ${passkey_credentials.created_at}, ${passkey_credentials.credential_id}
-        )`.as('row_number'),
-    })
-    .from(passkey_credentials)
-    .where(inArray(passkey_credentials.kilo_user_id, ids))
-    .as('ranked_passkeys');
-  const passkeys = await tx
-    .select({
-      kilo_user_id: rankedPasskeys.kilo_user_id,
-      credential_id: rankedPasskeys.credential_id,
-      public_key: rankedPasskeys.public_key,
-      sign_count: rankedPasskeys.sign_count,
-      transports: rankedPasskeys.transports,
-      device_type: rankedPasskeys.device_type,
-      backed_up: rankedPasskeys.backed_up,
-      aaguid: rankedPasskeys.aaguid,
-      name: rankedPasskeys.name,
-      created_at: rankedPasskeys.created_at,
-    })
-    .from(rankedPasskeys)
-    .where(lte(rankedPasskeys.rowNumber, passkeyRowLimit));
+  const passkeys = (
+    await tx.execute<PasskeyRow>(sql`
+      SELECT passkey.kilo_user_id, passkey.credential_id, passkey.public_key,
+             passkey.sign_count, passkey.transports, passkey.device_type, passkey.backed_up,
+             passkey.aaguid, passkey.name, passkey.created_at
+      FROM unnest(ARRAY[${sql.join(
+        ids.map(id => sql`${id}`),
+        sql`, `
+      )}]::text[]) AS owner(user_id)
+      CROSS JOIN LATERAL (
+        SELECT ${passkey_credentials.kilo_user_id} AS kilo_user_id,
+               ${passkey_credentials.credential_id} AS credential_id,
+               ${passkey_credentials.public_key} AS public_key,
+               ${passkey_credentials.sign_count} AS sign_count,
+               ${passkey_credentials.transports} AS transports,
+               ${passkey_credentials.device_type} AS device_type,
+               ${passkey_credentials.backed_up} AS backed_up,
+               ${passkey_credentials.aaguid} AS aaguid,
+               ${passkey_credentials.name} AS name,
+               ${passkey_credentials.created_at}::text AS created_at
+        FROM ${passkey_credentials}
+        WHERE ${passkey_credentials.kilo_user_id} = owner.user_id
+        LIMIT ${passkeyRowLimit}
+      ) AS passkey
+    `)
+  ).rows;
   for (const passkey of passkeys) rowsFor(rows, passkey.kilo_user_id).passkeys.push(passkey);
   return rows;
 }

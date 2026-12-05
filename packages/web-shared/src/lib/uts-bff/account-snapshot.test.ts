@@ -1554,6 +1554,36 @@ it('caps provider methods and passkeys per account in one read', async () => {
     for (const [index, id] of inputs.entries()) {
       expect(await loadWebAccountMirror(id, read)).toEqual(batch[index]);
     }
+
+    // The database itself transfers no more than the deciding row per owner.
+    const returned = async (id: string) => {
+      const query = jest.spyOn(Client.prototype, 'query');
+      try {
+        await loadWebAccountMirror(id, read);
+        const settled: unknown[] = [];
+        for (const entry of query.mock.results) {
+          if (entry.type === 'return') settled.push(await Promise.resolve(entry.value));
+        }
+        const rows = settled.flatMap(value => {
+          if (typeof value !== 'object' || value === null || !('rows' in value)) return [];
+          return Array.isArray(value.rows) ? value.rows : [];
+        });
+        return {
+          methods: rows.filter(
+            row => typeof row === 'object' && row !== null && 'provider_account_id' in row
+          ).length,
+          passkeys: rows.filter(
+            row => typeof row === 'object' && row !== null && 'credential_id' in row
+          ).length,
+        };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    expect((await returned(methodsOverLimit.id)).methods).toBeLessThanOrEqual(33);
+    expect((await returned(passkeysOverLimit.id)).passkeys).toBeLessThanOrEqual(
+      UTS_WEB_MIRROR_PASSKEY_LIMIT + 1
+    );
   } finally {
     await db.delete(passkey_credentials).where(inArray(passkey_credentials.kilo_user_id, users));
     await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));

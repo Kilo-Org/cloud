@@ -453,6 +453,23 @@ describe('organization SSO policy', () => {
       reason: 'ambiguous_domain',
     });
   });
+
+  test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
+    const organization = await createOrganization({
+      name: 'Greek Case Organization',
+      sso_domain: 'Example.ΟΣ',
+    });
+
+    // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
+    // (example.ος). The claim matches the query through the database expression, so it stays
+    // authoritative; bucketing by a JavaScript fold would drop it.
+    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
+    expect(authorities.get('Example.Οσ')).toEqual({
+      status: 'required',
+      domain: 'example.οσ',
+      sourceOrganizationId: organization.id,
+    });
+  });
 });
 
 type EffectivePolicyExpectation = {

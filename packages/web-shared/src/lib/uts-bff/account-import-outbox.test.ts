@@ -27,10 +27,7 @@ import {
   releaseUtsImportDrain,
   scrubUtsAccountImport,
   settleUtsImport,
-  settleUtsImports,
   UTS_IMPORT_SPACING_MS,
-  type UtsImportClaim,
-  type UtsImportSettlement,
 } from './account-import-outbox';
 import {
   advanceUserAuthorityVersion,
@@ -186,20 +183,6 @@ async function makeDue(id: string) {
     .update(outbox)
     .set({ available_at: sql`now() - interval '1 second'` })
     .where(eq(outbox.user_id, id));
-}
-
-function claimedFor(claims: UtsImportClaim[], userId: string): UtsImportClaim {
-  const claim = claims.find(entry => entry.userId === userId);
-  if (claim === undefined) throw new Error('missing claim');
-  return claim;
-}
-
-function completedSettlement(claim: UtsImportClaim) {
-  return {
-    claim,
-    settlement: { status: 'completed', reason: 'imported' } as const satisfies UtsImportSettlement,
-    cooldownMs: 0,
-  };
 }
 
 it('keeps the initial copy high-water fixed and captures a later signup outside it', async () => {
@@ -1504,73 +1487,6 @@ it('keeps a receiver cooldown when the paused row fails to settle', async () => 
   }
 });
 
-it('settles no row of a wave whose lease was taken before the settlement', async () => {
-  const ids = ['lease-lost-a', 'lease-lost-b'];
-  await seedAccounts(ids);
-  for (const id of ids) await enqueueUtsAccountImport(id);
-  const lease = await acquireUtsImportDrain();
-  if (!lease) throw new Error('missing lease');
-  const claims = await claimUtsImportBatch(lease, all, 2);
-  expect(claims).toHaveLength(2);
-  // A successor now owns the singleton lease row.
-  const successor = claims[0].claimId;
-  await db.update(drainState).set({ lease_id: successor }).where(eq(drainState.singleton, true));
-
-  expect(await settleUtsImports(lease, claims.map(completedSettlement))).toEqual([
-    { status: 'skipped' },
-    { status: 'skipped' },
-  ]);
-  const rows = await db
-    .select({ userId: outbox.user_id, status: outbox.status, claimId: outbox.claim_id })
-    .from(outbox)
-    .where(inArray(outbox.user_id, ids));
-  expect(rows).toHaveLength(2);
-  expect(rows).toEqual(
-    expect.arrayContaining(
-      claims.map(claim => ({ userId: claim.userId, status: 'pending', claimId: claim.claimId }))
-    )
-  );
-  // The successor's lease stayed untouched.
-  const [state] = await db.select().from(drainState);
-  expect(state.lease_id).toBe(successor);
-});
-
-it('settles the peers of a row whose statement fails inside one wave', async () => {
-  const [rejected, accepted] = ['settle-isolate-bad', 'settle-isolate-good'];
-  await seedAccounts([rejected, accepted]);
-  for (const id of [rejected, accepted]) await enqueueUtsAccountImport(id);
-  const lease = await acquireUtsImportDrain();
-  if (!lease) throw new Error('missing lease');
-  const claims = await claimUtsImportBatch(lease, all, 2);
-  expect(claims).toHaveLength(2);
-  const rejectedClaim = claimedFor(claims, rejected);
-  await db.execute(
-    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_isolated_settlement CHECK (NOT (user_id = 'settle-isolate-bad' AND last_outcome IS NOT NULL))`
-  );
-  try {
-    const outcomes = await settleUtsImports(lease, [
-      completedSettlement(rejectedClaim),
-      completedSettlement(claimedFor(claims, accepted)),
-    ]);
-    expect(outcomes.map(outcome => outcome.status)).toEqual(['failed', 'applied']);
-    expect(outcomes[1]).toEqual({ status: 'applied', value: 'completed' });
-    const rows = await db
-      .select({ userId: outbox.user_id, status: outbox.status, claimId: outbox.claim_id })
-      .from(outbox)
-      .where(inArray(outbox.user_id, [rejected, accepted]));
-    expect(rows).toEqual(
-      expect.arrayContaining([
-        { userId: rejected, status: 'pending', claimId: rejectedClaim.claimId },
-        { userId: accepted, status: 'completed', claimId: null },
-      ])
-    );
-  } finally {
-    await db.execute(
-      sql`ALTER TABLE ${outbox} DROP CONSTRAINT IF EXISTS reject_fixture_isolated_settlement`
-    );
-  }
-});
-
 it('delivers the healthy accounts of a wave when one account cannot be built', async () => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   const [broken, healthy] = ['mirror-build-broken', 'mirror-build-healthy'];
@@ -1600,4 +1516,81 @@ it('delivers the healthy accounts of a wave when one account cannot be built', a
     claim_id: null,
     last_outcome: 'work_budget',
   });
+});
+
+it('delivers qualified accounts when the continuity readback throws', async () => {
+  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  const [qualifying, plain] = ['mirror-readback-throws', 'mirror-readback-plain'];
+  await seedAccounts([qualifying, plain]);
+  await seedContinuityProofs([qualifying]);
+  const restoreEnvironment = stageContinuityEnvironment();
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockRejectedValue(new Error('fixture readback failure'));
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async snapshot => ({
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+      status: 200,
+      retryAfterMs: 0,
+    }));
+  try {
+    for (const id of [plain, qualifying]) await enqueueUtsAccountImport(id);
+    await makeDueInOrder([plain, qualifying]);
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
+      'fixture readback failure'
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].app_user_id).toBe(plain);
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, plain)))[0]).toMatchObject({
+      status: 'completed',
+    });
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, qualifying)))[0]).toMatchObject(
+      { status: 'pending', claim_id: null, last_outcome: 'work_budget' }
+    );
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
+});
+
+it('delivers qualified accounts when the qualifying re-read cannot build one', async () => {
+  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  const [qualifying, plain] = ['mirror-reread-fails', 'mirror-reread-plain'];
+  await seedAccounts([qualifying, plain]);
+  await seedContinuityProofs([qualifying]);
+  const restoreEnvironment = stageContinuityEnvironment();
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockImplementation(async () => {
+      // The account's snapshot stops building between the two reads, so only its re-read throws.
+      await db
+        .update(user_auth_provider)
+        .set({ created_at: 'infinity' })
+        .where(eq(user_auth_provider.kilo_user_id, qualifying));
+      return continuityQualified;
+    });
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async snapshot => ({
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+      status: 200,
+      retryAfterMs: 0,
+    }));
+  try {
+    for (const id of [plain, qualifying]) await enqueueUtsAccountImport(id);
+    await makeDueInOrder([plain, qualifying]);
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].app_user_id).toBe(plain);
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, plain)))[0]).toMatchObject({
+      status: 'completed',
+    });
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, qualifying)))[0]).toMatchObject(
+      { status: 'pending', claim_id: null, last_outcome: 'work_budget' }
+    );
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
 });

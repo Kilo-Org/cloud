@@ -11,7 +11,9 @@ import {
  * `/shared`; `SESSION_SHARE_JWT_SECRET` resolves from `/workloads/session-ingest`.
  * services/sts/policy/session-ingest.yaml grants those two: production admits only the
  * `CLOUD_AGENT_NEXT` Worker binding (#13983), so `INTERNAL_API_SECRET` serves the local
- * `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile only and stays a rollback binding.
+ * `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile only. A rollback that re-admits the shared
+ * key must restore the grant first: every read goes over STS, and the retained Secrets Store
+ * binding is no runtime fallback.
  */
 export const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',

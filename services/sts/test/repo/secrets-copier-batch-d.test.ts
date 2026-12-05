@@ -170,7 +170,7 @@ describe('the secrets copier table for batch D', () => {
       configPath: 'services/session-ingest/wrangler.jsonc',
       names: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],
       // Production admits only the CLOUD_AGENT_NEXT binding, so it reads no shared internal
-      // secret; the retained store entry serves local development and the rollback profile.
+      // secret; the store entry stays until the deletion pass and serves no read.
       retired: ['INTERNAL_API_SECRET_PROD'],
       reader: {
         source: 'legacy',

@@ -139,6 +139,18 @@ describe('passkey fallback markup', () => {
     expect(html).toContain('<div class="stack" data-passkey>');
   });
 
+  it('gives the passkey button the page’s selector-free return path', async () => {
+    const html = await signInPage({
+      ...choices({ email: RECORDING_EMAIL }),
+      returnTo: '/authorize?client_id=kilo-web&connection_id=conn_1',
+    }).text();
+    // A completed passkey sign-in navigates here as a GET: the request without the connection hint
+    // or the picker's explicit choice, so it is approved instead of showing the picker again.
+    expect(html).toContain(
+      'id="passkey-sign-in" data-return-to="/authorize?client_id=kilo-web&amp;connection_id=conn_1"'
+    );
+  });
+
   it('tells a sign-in page without other methods to change the browser', async () => {
     const html = await signInPage(choices({ email: null })).text();
     expect(html).toContain('Update the browser or use another one.</p>');

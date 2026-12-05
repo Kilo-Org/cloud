@@ -298,9 +298,10 @@ function turnstileWidget(siteKey: string, appearance: 'interaction-only' | 'alwa
  * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
  * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script and opens
  * when the browser's last method sits in it), the one address form, the passkey, and the terms
- * line. After a passkey sign-in the script reloads the same URL; a provider, SSO or email sign-in
- * returns to `returnTo`. A browser that cannot use the relying party's passkeys here sees the
- * other methods only (design 5.14). A validated Web SSO hint puts the address form first.
+ * line. After a passkey sign-in the script navigates to `returnTo` (the page's selector-free
+ * request); a provider, SSO or email sign-in returns there too. A browser that cannot use the
+ * relying party's passkeys here sees the other methods only (design 5.14). A validated Web SSO
+ * hint puts the address form first.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
@@ -325,8 +326,12 @@ export function signInPage(choices: SignInChoices): Response {
     );
   }
   if (form !== null && choices.ssoHint === undefined) parts.push(form);
+  // After a passkey sign-in the script navigates to this page's return path, not the page itself:
+  // a picker shown on the way to an unusable connection, or from "Use another sign-in method",
+  // must not come back after the sign-in completes. `returnTo` is already the request without
+  // those hints; the script accepts only a same-origin relative path.
   parts.push(`<div class="stack" data-passkey>
-<button type="button" id="passkey-sign-in"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
+<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
 </div>`);
   const otherMethods = parts.length > 1;
   const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;
@@ -696,6 +701,35 @@ ${confirmationField(selected?.binding)}
     contentSecurityPolicy(formActionFor(redirectUri), null)
   );
   return response;
+}
+
+/**
+ * The IdP-initiated confirmation card (a WorkOS Initiate Login URI arrival): the organization the
+ * named connection belongs to, and one same-origin form that posts the confirmation binding back
+ * to the same authorization URL. Nothing starts from a cross-site GET, so no third-party page can
+ * plant a session; the alternative link returns to the same request without the connection hint,
+ * which shows the ordinary sign-in page.
+ */
+export function idpSsoPage(input: {
+  domains: readonly string[];
+  binding: string;
+  alternative: string;
+  signedIn: boolean;
+}): Response {
+  const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
+  const lead = input.signedIn
+    ? "<p>You are already signed in to Kilo. Continue with your organization's single sign-on?</p>"
+    : `<p>Your organization signs in with <strong>${label}</strong>.</p>`;
+  return page(
+    'Continue to Kilo',
+    'idp-confirm',
+    `${lead}
+<form method="post" id="idp-confirm-form">
+${confirmationField(input.binding)}
+<button type="submit" id="idp-confirm">Continue with ${label} SSO</button>
+</form>
+<p><a href="${escapeHtml(input.alternative)}" class="back-link">Use another sign-in method</a></p>`
+  );
 }
 
 /**

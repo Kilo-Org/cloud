@@ -10,6 +10,7 @@ import {
   type FlowProvider,
   type ProviderIdentity,
   type ProviderSignInStore,
+  type StartFlowResult,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
 import type { NetworkContext } from '../../src/signin/store';
@@ -117,11 +118,18 @@ async function browserSession(accountId: string): Promise<{ id: string; token: s
 }
 
 type Flow = { state: string; binder: string; provider: FlowProvider };
+type StartAttempt = { flow: Flow; result: StartFlowResult };
 
 async function startFlow(
   provider: FlowProvider,
-  options: { intent?: FlowIntent; ssoDomain?: string; returnTo?: string } = {}
-) {
+  options: {
+    intent?: FlowIntent;
+    ssoDomain?: string;
+    ssoConnectionId?: string;
+    ssoConfirmed?: { organizationId: string; domains: readonly string[] };
+    returnTo?: string;
+  } = {}
+): Promise<StartAttempt> {
   const flow: Flow = { state: token(), binder: token(), provider };
   const result = await store.startFlow({
     environment,
@@ -130,6 +138,8 @@ async function startFlow(
     provider,
     intent: options.intent ?? { kind: 'sign_in' },
     ssoDomain: options.ssoDomain ?? null,
+    ssoConnectionId: options.ssoConnectionId ?? null,
+    ssoConfirmed: options.ssoConfirmed ?? null,
     returnTo: options.returnTo ?? '/authorize?client_id=kilo-cli',
   });
   return { flow, result };
@@ -438,24 +448,28 @@ describe('linking inside a session', () => {
 
 describe('WorkOS SSO', () => {
   const orgId = randomUUID();
+  const workosOrg = `org_${randomUUID()}`;
   const domain = `${randomBytes(4).toString('hex')}.example.org`;
   const connection = `conn_${randomBytes(6).toString('hex')}`;
   const optionalOrg = randomUUID();
+  const optionalWorkosOrg = `org_${randomUUID()}`;
   const optionalDomain = `${randomBytes(4).toString('hex')}.example.org`;
   const optionalConnection = `conn_${randomBytes(6).toString('hex')}`;
   const offOrg = randomUUID();
+  const offWorkosOrg = `org_${randomUUID()}`;
   const offDomain = `${randomBytes(4).toString('hex')}.example.org`;
   const offConnection = `conn_${randomBytes(6).toString('hex')}`;
 
   beforeAll(async () => {
-    for (const [org, orgDomain, orgConnection, enforcement] of [
-      [orgId, domain, connection, 'required'],
-      [optionalOrg, optionalDomain, optionalConnection, 'optional'],
-      [offOrg, offDomain, offConnection, 'off'],
+    for (const [org, workosOrganization, orgDomain, orgConnection, enforcement] of [
+      [orgId, workosOrg, domain, connection, 'required'],
+      [optionalOrg, optionalWorkosOrg, optionalDomain, optionalConnection, 'optional'],
+      [offOrg, offWorkosOrg, offDomain, offConnection, 'off'],
     ]) {
       await owner.query(
-        `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
-        [org, orgConnection]
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [org, orgConnection, workosOrganization]
       );
       await owner.query(
         `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
@@ -480,6 +494,290 @@ describe('WorkOS SSO', () => {
       outcome: 'no_sso_connection',
     });
     await ssoFlow();
+  });
+
+  it('starts the connection an IdP tile named, and only one its policy still serves', async () => {
+    // A required org's connection: the exact connection starts without any address.
+    expect((await startFlow('workos', { ssoConnectionId: connection })).result).toEqual({
+      outcome: 'started',
+      workosConnectionId: connection,
+    });
+    // An optional org's connection is served too; the policy decides what the page offers, not
+    // whether the IdP-initiated sign-in may start.
+    expect((await startFlow('workos', { ssoConnectionId: optionalConnection })).result).toEqual({
+      outcome: 'started',
+      workosConnectionId: optionalConnection,
+    });
+    // An `off` policy keeps the connection and its domain but never starts SSO, and an unknown
+    // connection answers exactly like a domain that names none.
+    for (const named of [offConnection, `conn_${randomUUID()}`]) {
+      expect((await startFlow('workos', { ssoConnectionId: named })).result).toEqual({
+        outcome: 'no_sso_connection',
+      });
+    }
+    // Inactive connections and active connections without a verified domain are not served either.
+    const pendingOrg = randomUUID();
+    const pendingConnection = `conn_${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
+      [pendingOrg, pendingConnection]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash)
+       VALUES ($1, $2, 'pending', $3)`,
+      [pendingOrg, `${randomBytes(4).toString('hex')}.example.org`, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [pendingOrg]
+    );
+    expect((await startFlow('workos', { ssoConnectionId: pendingConnection })).result).toEqual({
+      outcome: 'no_sso_connection',
+    });
+    const inactiveConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const inactiveOrg = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, status)
+       VALUES ($1, $2, 'inactive')`,
+      [inactiveOrg, inactiveConnection]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [inactiveOrg, `${randomBytes(4).toString('hex')}.example.org`, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [inactiveOrg]
+    );
+    expect((await startFlow('workos', { ssoConnectionId: inactiveConnection })).result).toEqual({
+      outcome: 'no_sso_connection',
+    });
+  });
+
+  it('shows only the cards of connections the start would serve', async () => {
+    expect(await store.ssoConnectionCard(connection)).toEqual({
+      connectionId: connection,
+      organizationId: workosOrg,
+      domains: [domain],
+    });
+    expect(await store.ssoConnectionCard(optionalConnection)).toEqual({
+      connectionId: optionalConnection,
+      organizationId: optionalWorkosOrg,
+      domains: [optionalDomain],
+    });
+    for (const named of [offConnection, `conn_${randomUUID()}`, 'conn_not_a_connection']) {
+      expect(await store.ssoConnectionCard(named)).toBeUndefined();
+    }
+  });
+
+  it('never offers or starts a connection without a WorkOS organization', async () => {
+    const plainOrg = randomUUID();
+    const plainDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const plainConnection = `conn_${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
+      [plainOrg, plainConnection]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [plainOrg, plainDomain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [plainOrg]
+    );
+    // The card would offer a flow whose return can never name the authority it showed, so it is
+    // never shown, and the named start answers exactly like an unknown connection.
+    expect(await store.ssoConnectionCard(plainConnection)).toBeUndefined();
+    expect((await startFlow('workos', { ssoConnectionId: plainConnection })).result).toEqual({
+      outcome: 'no_sso_connection',
+    });
+    expect(
+      (
+        await startFlow('workos', {
+          ssoConnectionId: plainConnection,
+          ssoConfirmed: { organizationId: 'org_any', domains: [plainDomain] },
+        })
+      ).result
+    ).toEqual({ outcome: 'no_sso_connection' });
+    // The address start still serves the connection: only the card and the named start need the
+    // organization, and an address's domain is its own authority.
+    expect((await startFlow('workos', { ssoDomain: plainDomain })).result).toEqual({
+      outcome: 'started',
+      workosConnectionId: plainConnection,
+    });
+  });
+
+  it('starts only a confirmed authority that the connection still has', async () => {
+    const confirmed = { organizationId: workosOrg, domains: [domain] };
+    expect(
+      (await startFlow('workos', { ssoConnectionId: connection, ssoConfirmed: confirmed })).result
+    ).toEqual({ outcome: 'started', workosConnectionId: connection });
+    // Authority sync changed the organization, and then the verified domains: neither may start
+    // WorkOS for the authority the employee never confirmed.
+    for (const changed of [
+      { ...confirmed, organizationId: `org_${randomUUID()}` },
+      { ...confirmed, domains: [`${randomBytes(4).toString('hex')}.example.org`] },
+      { ...confirmed, domains: [] },
+    ]) {
+      expect(
+        (await startFlow('workos', { ssoConnectionId: connection, ssoConfirmed: changed })).result
+      ).toEqual({ outcome: 'sso_changed' });
+    }
+    // A start that shows no card carries no snapshot and is unaffected.
+    expect((await startFlow('workos', { ssoConnectionId: connection })).result).toEqual({
+      outcome: 'started',
+      workosConnectionId: connection,
+    });
+  });
+
+  it('holds the organization lock so a sync cannot change the confirmed authority before the start', async () => {
+    const {
+      rows: [{ pid: startPid }],
+    } = await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    for (const change of ['organization', 'disable'] as const) {
+      const org = randomUUID();
+      const workosOrganization = `org_${randomUUID()}`;
+      const namedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+      const namedConnection = `conn_${randomBytes(6).toString('hex')}`;
+      await owner.query(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [org, namedConnection, workosOrganization]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+         VALUES ($1, $2, 'verified', $3, now())`,
+        [org, namedDomain, randomBytes(32)]
+      );
+      await owner.query(
+        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+        [org]
+      );
+      const writer = await db.connect('uts_app_a');
+      const {
+        rows: [{ pid: writerPid }],
+      } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      let start: Promise<StartAttempt> | undefined;
+      try {
+        await writer.query('BEGIN');
+        // Authority sync's own order: the exclusive organization lock, then its writes. The start
+        // must wait here, then read the committed authority it has to refuse.
+        await writer.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended('uts.organization:' || $1::uuid::text, 0))`,
+          [org]
+        );
+        await writer.query(
+          change === 'organization'
+            ? `UPDATE uts.sso_connections SET workos_organization_id = $2 WHERE org_id = $1`
+            : `UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`,
+          change === 'organization' ? [org, `org_${randomUUID()}`] : [org]
+        );
+        start = startFlow('workos', {
+          ssoConnectionId: namedConnection,
+          ssoConfirmed: { organizationId: workosOrganization, domains: [namedDomain] },
+        });
+        void start.catch(() => undefined);
+        await vi.waitFor(
+          async () => {
+            const { rows } = await owner.query<{ blockers: number[] }>(
+              'SELECT pg_blocking_pids($1) AS blockers',
+              [startPid]
+            );
+            expect(rows[0]?.blockers ?? []).toContain(writerPid);
+          },
+          { timeout: 2000, interval: 20 }
+        );
+        await writer.query('COMMIT');
+      } finally {
+        await writer.query('ROLLBACK').catch(() => undefined);
+        await writer.end();
+      }
+      if (start === undefined) throw new Error('the confirmed start did not run');
+      expect((await start).result).toEqual({ outcome: 'sso_changed' });
+    }
+  });
+
+  it('rejects a connection reassigned to another organization before the start locked it', async () => {
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const namedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const namedConnection = `conn_${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [orgA, namedConnection, workosOrganization]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [orgA, namedDomain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgA]
+    );
+    // The organization that receives the connection keeps the same policy and the same verified
+    // domain set, so only the organization the start locked can tell the two apart.
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgB]
+    );
+    const {
+      rows: [{ pid: startPid }],
+    } = await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    const writer = await db.connectAsOwner();
+    const {
+      rows: [{ pid: writerPid }],
+    } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    let start: Promise<StartAttempt> | undefined;
+    try {
+      await writer.query('BEGIN');
+      // The sync of the old organization holds its lock while it moves the connection and the
+      // domain to another organization; the start's lookup already read the old row. The owner
+      // guard refuses moving an active connection, so the sync deactivates before it moves.
+      await writer.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.organization:' || $1::uuid::text, 0))`,
+        [orgA]
+      );
+      await writer.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+        orgA,
+      ]);
+      await writer.query('UPDATE uts.sso_connections SET org_id = $2 WHERE org_id = $1', [
+        orgA,
+        orgB,
+      ]);
+      await writer.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
+        orgB,
+      ]);
+      await writer.query('UPDATE uts.sso_domains SET org_id = $2 WHERE org_id = $1', [orgA, orgB]);
+      start = startFlow('workos', {
+        ssoConnectionId: namedConnection,
+        ssoConfirmed: { organizationId: workosOrganization, domains: [namedDomain] },
+      });
+      void start.catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          const { rows } = await owner.query<{ blockers: number[] }>(
+            'SELECT pg_blocking_pids($1) AS blockers',
+            [startPid]
+          );
+          expect(rows[0]?.blockers ?? []).toContain(writerPid);
+        },
+        { timeout: 2000, interval: 20 }
+      );
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK').catch(() => undefined);
+      await writer.end();
+    }
+    if (start === undefined) throw new Error('the confirmed start did not run');
+    // The row now shows the other organization's exact policy and domain set: only the pinned
+    // organization id refuses it.
+    expect((await start).result).toEqual({ outcome: 'sso_changed' });
   });
 
   it('tells the address dispatch how each domain takes SSO', async () => {
@@ -764,16 +1062,32 @@ describe('WorkOS SSO', () => {
   });
 
   it('records no WorkOS organization for a connection without one, and none for other providers', async () => {
-    const email = `member-${randomUUID()}@${domain}`;
+    const plainOrg = randomUUID();
+    const plainDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const plainConnection = `conn_${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
+      [plainOrg, plainConnection]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [plainOrg, plainDomain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [plainOrg]
+    );
+    const email = `member-${randomUUID()}@${plainDomain}`;
     const ssoSubject = randomUUID();
-    await seedMethod(await accountWithEmail(email), 'workos', ssoSubject, email, connection);
-    const sso = await complete(await ssoFlow(), {
+    await seedMethod(await accountWithEmail(email), 'workos', ssoSubject, email, plainConnection);
+    const sso = await complete(await ssoFlow(plainDomain, plainConnection), {
       subject: ssoSubject,
-      email: email.replace(domain, domain.toUpperCase()),
-      workosConnectionId: connection,
+      email: email.replace(plainDomain, plainDomain.toUpperCase()),
+      workosConnectionId: plainConnection,
     });
     expect(await sessionSso(sso.sessionToken)).toMatchObject({
-      sso_connection_id: connection,
+      sso_connection_id: plainConnection,
       sso_organization_id: null,
     });
     const { flow } = await startFlow('github');

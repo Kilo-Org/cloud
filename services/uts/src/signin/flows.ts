@@ -6,6 +6,7 @@ import {
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
+  UTS_SSO_CALLBACK_PATH,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -17,7 +18,7 @@ import type { EmailSignIn } from './email/delivery';
 import { mailAddress, maskedAddress } from './email/address';
 import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
-import { anonymousWriteRetryAfter } from './limits';
+import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
 import {
   type SignInChoices,
@@ -27,9 +28,15 @@ import {
   unavailablePage,
 } from './pages';
 import type { SignInResolver } from './lazy-import';
-import type { SignInConfig } from './providers/config';
-import type { FlowValues, IdentityResult } from './providers/exchange';
-import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
+import type { SignInConfig, SsoConfig } from './providers/config';
+import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
+import type { SsoConnectionCard } from './providers/flow-store';
+import type {
+  FlowIntent,
+  FlowProvider,
+  ProviderSignInAccess,
+  StartFlowResult,
+} from './providers/store';
 import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
 import { sessionCookie, sessionCookieValue } from './session';
 
@@ -451,13 +458,148 @@ export async function beginFlow(
     };
   } else if (params.intent !== null && params.intent !== 'sign_in') {
     return messagePage('Sign in to Kilo', 'Unknown sign-in request.', 400, params.returnTo);
-  } else {
-    // A sign-in start stores a flow row before anyone is signed in.
+  }
+  const start = await startStoredFlow(request, methods, provider, {
+    returnTo: params.returnTo,
+    intent,
+    ssoDomain: params.ssoDomain,
+    ssoConnectionId: null,
+    ssoConfirmed: null,
+  });
+  switch (start.kind) {
+    case 'rate_limited':
+      return rateLimitedPage(start.retryAfter, params.returnTo);
+    case 'failed':
+      return unavailablePage(start.retryable, params.returnTo);
+    case 'refused':
+      logSignInOutcome('flow_start', provider, start.outcome);
+      return refusalPage(start.outcome, params.returnTo);
+    case 'changed':
+      // Only a confirmed IdP card start carries the authority snapshot this reports on.
+      return refusalPage('no_sso_connection', params.returnTo);
+    case 'started': {
+      const secrets = await flowSecrets(start.flow.binder);
+      const url = providerUrl(
+        { state: start.flow.state, challenge: secrets.challenge, nonce: secrets.nonce },
+        start.workosConnectionId
+      );
+      if (url === null) {
+        console.error(JSON.stringify({ event: 'uts.signin.start_failed', provider }));
+        return messagePage('Sign in to Kilo', 'The sign-in could not be started.', 500, null);
+      }
+      const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
+      if (params.answer === 'redirect') return redirectWithCookies(url.toString(), [cookie]);
+      const response = continuePage("Continuing to your organization's sign-in.", url.toString());
+      response.headers.append('Set-Cookie', cookie);
+      return response;
+    }
+  }
+}
+
+/**
+ * What a confirmed card's same-origin POST answers.
+ */
+type ConnectionStart =
+  /** The flow started: the page that leads to WorkOS. */
+  | { kind: 'started'; response: Response }
+  /** The confirmed authority changed between the card and the POST: show the card again. */
+  | { kind: 'changed' }
+  /** Nothing started (a refusal, a rate limit or a store failure): reveal nothing. */
+  | { kind: 'unavailable' };
+
+/**
+ * The IdP-initiated SSO start, after the user confirmed the named connection on the issuer's
+ * card: the flow records that exact active connection and the answer leads to WorkOS with
+ * `connection=<id>`, so the employee's existing identity-provider session signs them in. The
+ * card's organization and verified domains are re-checked inside the start's statement: a change
+ * there answers `changed`, so the caller shows the card again instead of starting WorkOS for
+ * authority the employee never saw. `unavailable` when the connection is not one an SSO sign-in
+ * may use, the start is rate-limited, or the store could not start the flow: the caller shows the
+ * ordinary sign-in page and reveals nothing.
+ */
+export async function beginConnectionFlow(
+  request: Request,
+  methods: SignInMethods,
+  sso: Extract<SsoConfig, { status: 'on' }>,
+  card: SsoConnectionCard,
+  returnTo: string,
+  answer: 'redirect' | 'page' = 'redirect'
+): Promise<ConnectionStart> {
+  const start = await startStoredFlow(request, methods, 'workos', {
+    returnTo,
+    intent: { kind: 'sign_in' },
+    ssoDomain: null,
+    ssoConnectionId: card.connectionId,
+    ssoConfirmed: { organizationId: card.organizationId, domains: card.domains },
+  });
+  if (start.kind === 'changed') return { kind: 'changed' };
+  if (start.kind !== 'started') {
+    logSignInOutcome(
+      'flow_start',
+      'workos',
+      start.kind === 'rate_limited'
+        ? 'rate_limited'
+        : start.kind === 'refused'
+          ? start.outcome
+          : 'unavailable'
+    );
+    return { kind: 'unavailable' };
+  }
+  if (start.workosConnectionId === null) return { kind: 'unavailable' };
+  const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
+  const url = workosAuthorizationUrl(sso, redirectUri, start.flow.state, start.workosConnectionId);
+  const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
+  // A form post's answer navigates on through a page: a submit redirect would put WorkOS's own
+  // redirect to the identity provider under the page's `form-action`.
+  if (answer === 'page') {
+    const response = continuePage("Continuing to your organization's sign-in.", url.toString());
+    response.headers.append('Set-Cookie', cookie);
+    return { kind: 'started', response };
+  }
+  return { kind: 'started', response: redirectWithCookies(url.toString(), [cookie]) };
+}
+
+type FlowStart =
+  | { kind: 'started'; flow: NewFlow; workosConnectionId: string | null }
+  | { kind: 'rate_limited'; retryAfter: number }
+  | { kind: 'refused'; outcome: Exclude<StartFlowResult['outcome'], 'started' | 'sso_changed'> }
+  | { kind: 'changed' }
+  | { kind: 'failed'; retryable: boolean };
+
+/**
+ * The anonymous write window a sign-in start counts in: its own provider or SSO window. An
+ * IdP-initiated SSO start (a tile click) has a window of its own, so an office's morning of tile
+ * clicks never uses up the address form's SSO starts, and vice versa.
+ */
+function signInWrite(provider: FlowProvider, idpInitiated: boolean): AnonymousWrite {
+  if (provider !== 'workos') return 'provider_sign_in_start';
+  return idpInitiated ? 'sso_idp_start' : 'sso_sign_in_start';
+}
+
+/**
+ * Stores one provider or SSO flow for this browser: its anonymous write window, the statement, and
+ * the connection the statement selected. A `sign_in` start stores a row before anyone is signed
+ * in; a link's start runs under the session's own authority.
+ */
+async function startStoredFlow(
+  request: Request,
+  methods: SignInMethods,
+  provider: FlowProvider,
+  params: {
+    returnTo: string;
+    intent: FlowIntent;
+    ssoDomain: string | null;
+    ssoConnectionId: string | null;
+    /** The confirmed card's authority, re-checked by the store; null when no card was shown. */
+    ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
+  }
+): Promise<FlowStart> {
+  if (params.intent.kind === 'sign_in') {
     const retryAfter = anonymousWriteRetryAfter(
       requestNetwork(request).clientIp,
-      provider === 'workos' ? 'sso_sign_in_start' : 'provider_sign_in_start'
+      signInWrite(provider, params.ssoConnectionId !== null)
     );
-    if (retryAfter !== null) return rateLimitedPage(retryAfter, params.returnTo);
+    if (retryAfter !== null) return { kind: 'rate_limited', retryAfter };
   }
   const flow = await newFlow();
   let started;
@@ -468,32 +610,21 @@ export async function beginFlow(
         stateHash: flow.stateHash,
         binderHash: flow.binderHash,
         provider,
-        intent,
+        intent: params.intent,
         ssoDomain: params.ssoDomain,
+        ssoConnectionId: params.ssoConnectionId,
+        ssoConfirmed: params.ssoConfirmed,
         returnTo: params.returnTo,
       })
     );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signin_start') === 'retryable', params.returnTo);
+    return { kind: 'failed', retryable: classifyFailure(error, 'signin_start') === 'retryable' };
   }
-  if (started.outcome !== 'started') {
-    logSignInOutcome('flow_start', provider, started.outcome);
-    return refusalPage(started.outcome, params.returnTo);
-  }
-  const secrets = await flowSecrets(flow.binder);
-  const url = providerUrl(
-    { state: flow.state, challenge: secrets.challenge, nonce: secrets.nonce },
-    started.workosConnectionId
-  );
-  if (url === null) {
-    console.error(JSON.stringify({ event: 'uts.signin.start_failed', provider }));
-    return messagePage('Sign in to Kilo', 'The sign-in could not be started.', 500, null);
-  }
-  const cookie = flowCookie(flowCookieName(flow.stateHash), flow.binder);
-  if (params.answer === 'redirect') return redirectWithCookies(url.toString(), [cookie]);
-  const response = continuePage("Continuing to your organization's sign-in.", url.toString());
-  response.headers.append('Set-Cookie', cookie);
-  return response;
+  return started.outcome === 'started'
+    ? { kind: 'started', flow, workosConnectionId: started.workosConnectionId }
+    : started.outcome === 'sso_changed'
+      ? { kind: 'changed' }
+      : { kind: 'refused', outcome: started.outcome };
 }
 
 /**

@@ -71,7 +71,7 @@ async function recordedPredecessors(
     .where(
       and(
         eq(uts_web_authority_versions.stream, 'organization'),
-        eq(uts_web_authority_versions.workosOrganizationId, workosOrgId),
+        eq(uts_web_authority_versions.workos_organization_id, workosOrgId),
         eq(uts_web_authority_versions.deleted, false),
         ne(uts_web_authority_versions.subject, targetId)
       )

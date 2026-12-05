@@ -329,17 +329,28 @@ function notifyDeletedSessionRows(
   }
 }
 
-// The delete rows are committed before cleanup starts. The access cache must
-// stop serving the session before the caller is told the delete succeeded, so
-// its eviction stays on the response path, bounded well inside the web budget.
-// The remaining object cleanup is handed to the request's waitUntil under a
-// wider bound. Each call keeps its own transient-error retry inside its bound.
-export const SESSION_DELETE_EVICTION_BUDGET_MS = 4_000;
+// The delete rows are committed before cleanup starts. Before the caller is
+// told the delete succeeded, two guarantees stay on the response path: the
+// access cache must stop serving the session, and the ingest object must hold
+// its deleted marker so a same-ID registration cannot pass the creation
+// probes. Both are confirmed concurrently and bounded well inside the web
+// budget. Physical cleanup is handed to the request's waitUntil under a wider
+// bound, and `clear` writes the same marker again. Each call keeps its own
+// transient-error retry inside its bound.
+export const SESSION_DELETE_CONFIRM_BUDGET_MS = 4_000;
 export const SESSION_DELETE_CLEANUP_BUDGET_MS = 10_000;
 
-type SessionCleanupObject = 'access_cache' | 'ingest' | 'user_connection';
+type SessionCleanupObject = 'access_cache' | 'ingest' | 'ingest_marker' | 'user_connection';
 type SessionCleanupFailureCode = 'deadline_exceeded' | 'do_error';
 type SessionCleanupFailure = { object: SessionCleanupObject; code: SessionCleanupFailureCode };
+
+const SESSION_DELETE_PENDING_CODE: Record<
+  'access_cache' | 'ingest_marker',
+  Record<SessionCleanupFailureCode, string>
+> = {
+  access_cache: { deadline_exceeded: 'eviction_budget_exceeded', do_error: 'eviction_failed' },
+  ingest_marker: { deadline_exceeded: 'marker_budget_exceeded', do_error: 'marker_failed' },
+};
 
 function sessionCleanupFailure(
   object: SessionCleanupObject,
@@ -349,6 +360,18 @@ function sessionCleanupFailure(
     object,
     code: isDurableObjectRetryDeadline(error) ? 'deadline_exceeded' : 'do_error',
   };
+}
+
+function collectSessionCleanupFailures(
+  tasks: ReadonlyArray<readonly [SessionCleanupObject, Promise<unknown>]>,
+  results: readonly PromiseSettledResult<unknown>[]
+): SessionCleanupFailure[] {
+  return results.flatMap((result, index) => {
+    const task = tasks[index];
+    return result.status === 'rejected' && task
+      ? [sessionCleanupFailure(task[0], result.reason)]
+      : [];
+  });
 }
 
 function reportSessionCleanupFailures(
@@ -373,42 +396,64 @@ function reportSessionCleanupFailures(
   );
 }
 
+function reportSessionCleanupPending(
+  sessionCount: number,
+  failures: readonly SessionCleanupFailure[]
+): void {
+  const codes = new Set(
+    failures.flatMap(failure =>
+      failure.object === 'access_cache' || failure.object === 'ingest_marker'
+        ? [SESSION_DELETE_PENDING_CODE[failure.object][failure.code]]
+        : []
+    )
+  );
+  for (const code of codes) {
+    console.warn(JSON.stringify({ type: 'session_delete_cleanup_pending', code, sessionCount }));
+  }
+}
+
 /**
- * Evicts the access-cache entry for every deleted session before the delete
- * answers. Entries that miss the budget are retried by the waitUntil handoff.
+ * Confirms the deleted marker in every session's ingest object and evicts the
+ * access-cache entry for every deleted session before the delete answers.
+ * A failed eviction is retried by the waitUntil handoff; `clear` writes the
+ * marker again for every session.
  */
-async function evictDeletedSessionAccess(
+async function confirmDeletedSessionState(
   c: Context<ApiContext>,
   kiloUserId: string,
   orderedSessionIds: string[]
-): Promise<boolean> {
-  const scope = { deadlineAt: Date.now() + SESSION_DELETE_EVICTION_BUDGET_MS };
-  const results = await Promise.allSettled(
-    orderedSessionIds.map(sessionId =>
+): Promise<{ confirmed: boolean; evictionIncomplete: boolean }> {
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_CONFIRM_BUDGET_MS };
+  const config = { ...DEFAULT_DO_RETRY_CONFIG, scope };
+  const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
+  for (const sessionId of orderedSessionIds) {
+    tasks.push([
+      'access_cache',
       withDORetry(
         () => getSessionAccessCacheDO(c.env, { kiloUserId }),
         sessionCache => sessionCache.remove(sessionId),
         'SessionAccessCacheDO.remove',
-        { ...DEFAULT_DO_RETRY_CONFIG, scope }
-      )
-    )
-  );
-  const failures = results.flatMap(result =>
-    result.status === 'rejected' ? [sessionCleanupFailure('access_cache', result.reason)] : []
-  );
-  reportSessionCleanupFailures(orderedSessionIds.length, failures);
-  if (failures.length > 0) {
-    console.warn(
-      JSON.stringify({
-        type: 'session_delete_cleanup_pending',
-        code: failures.some(failure => failure.code === 'deadline_exceeded')
-          ? 'eviction_budget_exceeded'
-          : 'eviction_failed',
-        sessionCount: orderedSessionIds.length,
-      })
-    );
+        config
+      ),
+    ]);
+    tasks.push([
+      'ingest_marker',
+      withDORetry(
+        () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
+        stub => stub.markDeleted(kiloUserId, sessionId),
+        'SessionIngestDO.markDeleted',
+        config
+      ),
+    ]);
   }
-  return failures.length === 0;
+  const results = await Promise.allSettled(tasks.map(([, run]) => run));
+  const failures = collectSessionCleanupFailures(tasks, results);
+  reportSessionCleanupFailures(orderedSessionIds.length, failures);
+  reportSessionCleanupPending(orderedSessionIds.length, failures);
+  return {
+    confirmed: failures.length === 0,
+    evictionIncomplete: failures.some(failure => failure.object === 'access_cache'),
+  };
 }
 
 /**
@@ -464,12 +509,7 @@ async function finishSessionTreeDeletion(
   const results = await Promise.allSettled(tasks.map(([, run]) => run));
   reportSessionCleanupFailures(
     orderedSessionIds.length,
-    results.flatMap((result, index) => {
-      const task = tasks[index];
-      return result.status === 'rejected' && task
-        ? [sessionCleanupFailure(task[0], result.reason)]
-        : [];
-    })
+    collectSessionCleanupFailures(tasks, results)
   );
 }
 
@@ -1076,15 +1116,15 @@ api.delete('/session/:sessionId', async c => {
     );
   }
   enterStage('durable_object_cleanup');
-  const evicted = await evictDeletedSessionAccess(c, kiloUserId, deleted.orderedSessionIds);
+  const confirmation = await confirmDeletedSessionState(c, kiloUserId, deleted.orderedSessionIds);
   await handOffSessionTreeDeletion(
     c,
     kiloUserId,
     deleted.orderedSessionIds,
     deleted.deletedRows,
-    !evicted
+    confirmation.evictionIncomplete
   );
-  return evicted
+  return confirmation.confirmed
     ? c.json({ success: true }, 200)
     : c.json({ success: true, cleanupPending: true }, 200);
 });

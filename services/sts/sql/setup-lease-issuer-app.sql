@@ -5,15 +5,16 @@
 -- PGPASSFILE (never pass passwords on command-line argv):
 --
 --   PGHOST=<host> PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
---   PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+--   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
 --   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
 --     psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-app.sql
 --
 -- This script creates `kilo_app_migrator` (the NOLOGIN owner role for app migrations, safe on both
 -- PG 15 and PG 17 without delegating `postgres`'s CREATEROLE rights), transfers `drizzle` schema
 -- ownership to it, and creates/rotates `kilo_lease_issuer` and the `kilo_mig_lease` helpers.
--- To transfer existing `public` objects owned by `postgres` to `kilo_app_migrator` safely without
--- holding multi-table locks, run `services/sts/sql/transfer-app-public-owner.sql` afterward.
+-- To transfer existing `public` and Drizzle-managed app schemas/objects owned by `postgres` to
+-- `kilo_app_migrator` safely without holding multi-table locks, run
+-- `services/sts/sql/transfer-app-public-owner.sql` afterward.
 --
 -- Re-running rotates `kilo_lease_issuer`'s password and refreshes all `kilo_mig_lease` helpers.
 -- Never run with `psql -a` or `-e` (which echo statements).
@@ -69,12 +70,15 @@ DECLARE
 BEGIN
   IF to_regrole('kilo_app_migrator') IS NULL THEN
     CREATE ROLE kilo_app_migrator NOLOGIN NOCREATEDB NOCREATEROLE;
+  ELSE
+    ALTER ROLE kilo_app_migrator NOLOGIN NOCREATEDB NOCREATEROLE;
   END IF;
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_roles
-    WHERE rolname = 'kilo_app_migrator' AND (rolsuper OR rolreplication OR rolbypassrls OR rolcanlogin)
+    WHERE rolname = 'kilo_app_migrator'
+      AND (rolsuper OR rolreplication OR rolbypassrls OR rolcanlogin OR rolcreaterole OR rolcreatedb)
   ) THEN
-    RAISE EXCEPTION 'kilo_app_migrator has unexpected superuser/replication/bypassrls/login attribute';
+    RAISE EXCEPTION 'kilo_app_migrator has unexpected privilege attributes';
   END IF;
 
   -- On PG 16+, creating a role already gives `postgres` ADMIN TRUE; passing ADMIN TRUE again to
@@ -85,6 +89,10 @@ BEGIN
   ELSE
     GRANT kilo_app_migrator TO postgres;
   END IF;
+
+  -- Functions `kilo_app_migrator` creates from now on are not executable by PUBLIC (matching
+  -- `services/sts/sql/leases/setup.sql`). Database-wide, covering every schema.
+  ALTER DEFAULT PRIVILEGES FOR ROLE kilo_app_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
   GRANT USAGE, CREATE ON SCHEMA public TO kilo_app_migrator;
   CREATE SCHEMA IF NOT EXISTS drizzle;
@@ -105,7 +113,7 @@ BEGIN
         SELECT 1 FROM pg_catalog.pg_depend d
         WHERE d.classid = 'pg_catalog.pg_class'::regclass
           AND d.objid = c.oid
-          AND d.deptype IN ('a', 'i', 'e')
+          AND (d.deptype = 'e' OR (c.relkind = 'S' AND d.deptype IN ('a', 'i')))
       )
     ORDER BY c.oid
   LOOP

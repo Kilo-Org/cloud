@@ -1883,12 +1883,16 @@ Rules the loader enforces (`src/policy/schema.ts`):
   (`WITH ADMIN OPTION` on PG 15), so it can delegate the role without holding schema privileges
   itself.
 - **`app` target (`sql/setup-lease-issuer-app.sql` + `sql/transfer-app-public-owner.sql`):**
-  always creates and grants `kilo_app_migrator` (safe on both PG 15 and PG 17 without exposing
-  `postgres`'s `CREATEROLE` rights) with `SET TRUE, INHERIT FALSE` (PG 16+) and runs
-  `ALTER ROLE <login> SET role = 'kilo_app_migrator'`. Every table, index, type, routine, and
-  Drizzle ledger row created during migrations is owned by `kilo_app_migrator`, never the
-  ephemeral login. Existing `public` objects owned by `postgres` (tables, standalone sequences,
-  views, enums/types, and functions/procedures) are transferred per-object in autocommit mode with
+  always creates (or normalizes via `ALTER ROLE ... NOLOGIN NOCREATEDB NOCREATEROLE`) and grants
+  `kilo_app_migrator` (safe on both PG 15 and PG 17 without exposing `postgres`'s `CREATEROLE`
+  rights) with `SET TRUE, INHERIT FALSE` (PG 16+) and runs
+  `ALTER ROLE <login> SET role = 'kilo_app_migrator'`, plus database-wide
+  `ALTER DEFAULT PRIVILEGES FOR ROLE kilo_app_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`.
+  Every table, partition, index, type, routine, and Drizzle ledger row created during migrations is
+  owned by `kilo_app_migrator`, never the ephemeral login. Existing `postgres`-owned objects in
+  `public` and the Drizzle-managed non-public schemas (`web_uts_import`, `web_desktop_auth`,
+  `web_uts_authority`) — including partitioned tables and child partitions, standalone sequences,
+  views, enums/types, and functions/procedures — are transferred per-object in autocommit mode with
   `SET lock_timeout = '2s'` by `sql/transfer-app-public-owner.sql`.
 - **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
   FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
@@ -1932,7 +1936,9 @@ Run in staging first, verify end-to-end, then repeat for production. Never print
 on argv.
 
 1. **Create `kilo_lease_issuer` on each target database (as `postgres` on the primary, with a
-   mode `0600` `PGPASSFILE` and `PG*` env vars — never put a password URL on argv):**
+   mode `0600` `PGPASSFILE` and `PG*` env vars — never put a password URL on argv).**
+   Note: `services/uts/scripts/ca-bundle.pem` arrives with the sibling `migration-proxy` deletion
+   PR, which merges before this cutover.
    - Main app DB (staging, then production):
      ```sh
      pgpass=$(mktemp); chmod 0600 "$pgpass"
@@ -1941,15 +1947,15 @@ on argv.
 
      export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
      PGHOST="$APP_DB_HOST" PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
-       PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
        psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-app.sql
 
-     # Transfer existing `public` relations, user types, and routines to `kilo_app_migrator`
-     # one object per autocommit transaction with `lock_timeout = '2s'` (re-run if a busy table
-     # times out):
+     # Transfer existing `public` and Drizzle-managed non-public schemas/relations/types/routines
+     # to `kilo_app_migrator`, one object per autocommit transaction with `lock_timeout = '2s'`
+     # (re-run if a busy table times out):
      PGHOST="$APP_DB_HOST" PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
-       PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
        psql -v ON_ERROR_STOP=1 -f services/sts/sql/transfer-app-public-owner.sql
      ```
@@ -1963,7 +1969,7 @@ on argv.
      export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
      PGHOST=aws-0-eu-central-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres \
        PGUSER=postgres.ngggrkxdmuyzmfcuopql \
-       PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
        psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
      ```
@@ -1980,7 +1986,7 @@ on argv.
      npx wrangler cert list
      # If `supabase-ca` is not yet uploaded:
      npx wrangler cert upload certificate-authority \
-       --ca-cert services/migration-proxy/container/ca-bundle.pem \
+       --ca-cert services/uts/scripts/ca-bundle.pem \
        --name supabase-ca
      ```
    - Create each Hyperdrive config via the Cloudflare API (`POST /hyperdrive/configs`) with the

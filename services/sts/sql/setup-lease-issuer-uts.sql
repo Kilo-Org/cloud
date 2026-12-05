@@ -4,11 +4,14 @@
 -- Prerequisites: `0000_roles.sql` has already created `uts_owner`, and `uts_migrations.applied`
 -- exists (or is created here if running against a fresh test database).
 --
--- Run as `postgres` against the primary UTS database:
+-- Run as `postgres` against the primary UTS database using PG* environment variables and a 0600
+-- PGPASSFILE (never pass passwords on command-line argv):
 --
---   KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
---     psql "<UTS primary URL>" -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
---
+--   PGHOST=aws-0-eu-central-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres \
+--   PGUSER=postgres.ngggrkxdmuyzmfcuopql \
+--   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
+--   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
+--     psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
 -- Re-running rotates `kilo_lease_issuer`'s password and refreshes all `kilo_mig_lease` helpers.
 -- Never run with `psql -a` or `-e` (which echo statements).
 

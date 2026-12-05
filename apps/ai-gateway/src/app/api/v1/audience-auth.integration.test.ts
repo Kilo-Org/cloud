@@ -158,6 +158,7 @@ const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 const originalGatewayMode = process.env.KILO_GATEWAY_BEARER_ACCEPT;
 const originalBenchmarkMode = process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
 const originalWatchCatalogMode = process.env.WATCH_CATALOG_BEARER_ACCEPT;
+const originalVercelEnv = process.env.VERCEL_ENV;
 const INFERENCE_SCOPE = 'kilo-gateway:inference';
 const BENCHMARK_GATEWAY_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 const BENCHMARK_API_SCOPE = 'kilo-api:benchmark-catalog.read';
@@ -266,6 +267,8 @@ describe('gateway models audience authentication', () => {
     else process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = originalBenchmarkMode;
     if (originalWatchCatalogMode === undefined) delete process.env.WATCH_CATALOG_BEARER_ACCEPT;
     else process.env.WATCH_CATALOG_BEARER_ACCEPT = originalWatchCatalogMode;
+    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercelEnv;
   });
 
   beforeEach(() => {
@@ -273,6 +276,7 @@ describe('gateway models audience authentication', () => {
     delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
     delete process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
     delete process.env.WATCH_CATALOG_BEARER_ACCEPT;
+    delete process.env.VERCEL_ENV;
     delete process.env.KILO_GATEWAY_CI_INFERENCE;
     currentHeaders = new Headers();
     mockHeaders.mockImplementation(() => currentHeaders);
@@ -1308,6 +1312,119 @@ describe('gateway models audience authentication', () => {
       await expect(
         resolveGatewayBearer(new Headers({ authorization: `Bearer ${wrongToken}` }), 'ci-chat')
       ).resolves.toMatchObject({ kind: 'refused', auth: { authFailedResponse: { status: 403 } } });
+    }
+  });
+
+  test('pins both bot catalogs on a production deployment and keeps other deployments configurable', async () => {
+    const organizationId = DEFAULT_BENCHMARK_ORG_ID;
+    for (const userId of [DEFAULT_BENCHMARK_USER_ID, BOUNCER_WATCH_BOT.userId]) {
+      await db
+        .insert(kilocode_users)
+        .values(defineTestUserInsert({ id: userId, is_bot: true }))
+        .onConflictDoNothing({ target: kilocode_users.id });
+      await db
+        .insert(organization_memberships)
+        .values({ organization_id: organizationId, kilo_user_id: userId, role: 'member' })
+        .onConflictDoNothing();
+    }
+    await db
+      .insert(organizations)
+      .values({ id: organizationId, name: 'Pinned bot catalog fixture' })
+      .onConflictDoNothing({ target: organizations.id });
+    mockUtsTransport.mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...fixture.transport({ available: true, list: emptyRevocationList() }),
+        scopeRegistry: (audience, scope) =>
+          (audience === KILO_API_AUDIENCE &&
+            (scope === KILO_API_WATCH_CATALOG_SCOPE || scope === BENCHMARK_API_SCOPE)) ||
+          (audience === KILO_GATEWAY_AUDIENCE && scope === BENCHMARK_GATEWAY_SCOPE)
+            ? { requiresSession: false, patEligible: false }
+            : null,
+      },
+    });
+    const claims = { org: organizationId, bot_user: true };
+    const watchCatalog = await fixture.token({
+      ...claims,
+      sub: BOUNCER_WATCH_BOT.userId,
+      client_id: BOUNCER_WATCH_BOT.workload,
+      req: BOUNCER_WATCH_BOT.workload,
+      aud: KILO_API_AUDIENCE,
+      scope: KILO_API_WATCH_CATALOG_SCOPE,
+    });
+    const benchmarkClaims = {
+      ...claims,
+      sub: DEFAULT_BENCHMARK_USER_ID,
+      client_id: 'auto-routing-benchmark',
+      req: 'auto-routing-benchmark',
+    };
+    const benchmarkGateway = await fixture.token({
+      ...benchmarkClaims,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: BENCHMARK_GATEWAY_SCOPE,
+    });
+    const benchmarkCatalog = await fixture.token({
+      ...benchmarkClaims,
+      aud: KILO_API_AUDIENCE,
+      scope: BENCHMARK_API_SCOPE,
+    });
+    const orgRequest = (token: string) =>
+      organizationModels(
+        new NextRequest(`http://localhost/api/v1/organizations/${organizationId}/models`, {
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-kilocode-organizationid': organizationId,
+          },
+        }),
+        { params: Promise.resolve({ id: organizationId }) }
+      );
+    const gatewayRequest = (token: string) =>
+      models(
+        new NextRequest('http://localhost/api/v1/models', {
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-kilocode-organizationid': organizationId,
+          },
+        })
+      );
+    const acceptNames = ['WATCH_CATALOG_BEARER_ACCEPT', 'BENCHMARK_CATALOG_BEARER_ACCEPT'] as const;
+    const configure = (acceptance: string | undefined) => {
+      for (const name of acceptNames) {
+        if (acceptance === undefined) delete process.env[name];
+        else process.env[name] = acceptance;
+      }
+    };
+
+    process.env.VERCEL_ENV = 'production';
+    for (const acceptance of [undefined, 'legacy', 'invalid']) {
+      configure(acceptance);
+      for (const [response, expected] of [
+        [await orgRequest(watchCatalog), { data: [{ id: 'organization/model' }] }],
+        [await gatewayRequest(benchmarkGateway), { data: [{ id: 'organization/model' }] }],
+        [await orgRequest(benchmarkCatalog), { data: [{ id: 'organization/model' }] }],
+      ] as const) {
+        expect({ acceptance, status: response.status }).toEqual({ acceptance, status: 200 });
+        await expect(response.json()).resolves.toEqual(expected);
+      }
+    }
+
+    process.env.VERCEL_ENV = 'preview';
+    configure(undefined);
+    for (const response of [
+      await orgRequest(watchCatalog),
+      await gatewayRequest(benchmarkGateway),
+      await orgRequest(benchmarkCatalog),
+    ]) {
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_token' });
+    }
+    configure('legacy-and-uts');
+    for (const response of [
+      await orgRequest(watchCatalog),
+      await gatewayRequest(benchmarkGateway),
+      await orgRequest(benchmarkCatalog),
+    ]) {
+      expect(response.status).toBe(200);
     }
   });
 

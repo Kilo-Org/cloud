@@ -53,7 +53,7 @@ body {
   background: var(--background);
 }
 
-.auth-shell { inline-size: min(100%, 28rem); }
+.auth-shell { inline-size: min(100%, 28rem); min-inline-size: 0; }
 .brand {
   display: flex;
   align-items: center;

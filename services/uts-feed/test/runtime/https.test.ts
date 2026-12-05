@@ -15,7 +15,7 @@ import { FeedReader } from '../../src/reader';
 import { FEED_HEAD_MAX_SERVED_AGE_MS, feedCacheKey, resetFeedFailures } from '../../src/revocation';
 import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
 
-/** The HTTPS feed's switch, its STS issuer, the caller check and the conditional answers. */
+/** The HTTPS feed's STS issuer, the caller check and the conditional answers. */
 
 const LIST =
   '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
@@ -67,7 +67,6 @@ function envOf(vars: Partial<Env>, reads: FeedReadsBinding): Env {
     UTS_MINT: { signerKeys: async () => signerAnswer() },
     UTS_FEED_READS: reads,
     CF_VERSION_METADATA: VERSION,
-    FEED_HTTPS_ENABLED: 'true',
     STS_URL: TEST_STS_ISSUER,
     HTTPS_FEED_UPSTREAM_LIMITER: { limit: async () => ({ success: true }) },
     ...vars,
@@ -123,16 +122,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('the HTTPS feed switch', () => {
+describe('the HTTPS feed without an STS issuer', () => {
   it.each(['production', 'staging'])(
-    'answers 503 with Retry-After in %s while the switch is unset, before any token check or read',
+    'answers 503 with Retry-After in %s, before any token check or read',
     async environment => {
       const { fetched } = await serveStsKeySet();
       const reads = feedReads();
-      const env = envOf(
-        { UTS_ENVIRONMENT: environment, FEED_HTTPS_ENABLED: undefined, STS_URL: undefined },
-        reads.binding
-      );
+      const env = envOf({ UTS_ENVIRONMENT: environment, STS_URL: undefined }, reads.binding);
       for (const path of PATHS) {
         const response = await get(pathOf(path), env, await bearer());
         expect(response.status).toBe(503);
@@ -144,20 +140,7 @@ describe('the HTTPS feed switch', () => {
     }
   );
 
-  it('stays off for any value but exactly true', async () => {
-    const reads = feedReads();
-    for (const value of ['TRUE', '1', 'yes', ' true', '']) {
-      const response = await get(
-        '/revocation/head',
-        envOf({ FEED_HTTPS_ENABLED: value }, reads.binding),
-        await bearer()
-      );
-      expect(response.status).toBe(503);
-    }
-    expect(reads.calls).toEqual([]);
-  });
-
-  it('answers 503, never 500, while on without an STS issuer of its environment', async () => {
+  it('answers 503, never 500, without an STS issuer of its environment', async () => {
     const { fetched } = await serveStsKeySet();
     const reads = feedReads();
     const cases: Array<[string, string | undefined]> = [
@@ -184,11 +167,8 @@ describe('the HTTPS feed switch', () => {
     expect(fetched).toEqual([]);
   });
 
-  it('keeps the key set public whatever the switch says', async () => {
-    const env = envOf(
-      { UTS_ENVIRONMENT: 'production', FEED_HTTPS_ENABLED: undefined },
-      feedReads().binding
-    );
+  it('keeps the key set public', async () => {
+    const env = envOf({ UTS_ENVIRONMENT: 'production' }, feedReads().binding);
     const response = await get('/.well-known/jwks.json', env);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ keys: KEYS });
@@ -320,10 +300,7 @@ describe('the caller check', () => {
 describe('the staging feed as deployed', () => {
   /** The staging block of wrangler.jsonc; services/uts/test/repo checks the file holds these. */
   const stagingEnv = (reads: FeedReadsBinding) =>
-    envOf(
-      { UTS_ENVIRONMENT: 'staging', FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.staging },
-      reads
-    );
+    envOf({ UTS_ENVIRONMENT: 'staging', STS_URL: STS_ISSUERS.staging }, reads);
   const stagingBearer = (options: Parameters<typeof stsToken>[0] = {}) =>
     bearer({ issuer: STS_ISSUERS.staging, environment: 'staging', ...options });
 

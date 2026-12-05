@@ -234,8 +234,8 @@ describe('list', () => {
 
 describe('routes', () => {
   const signerKeys: SignerKeysBinding = { signerKeys: async () => null };
-  /** The HTTPS feed's switch on, with the stand-in STS of `./sts` as its issuer. */
-  const HTTPS_ON = { FEED_HTTPS_ENABLED: 'true', STS_URL: TEST_STS_ISSUER };
+  /** The HTTPS feed on, with the stand-in STS of `./sts` as its issuer. */
+  const HTTPS_ON = { STS_URL: TEST_STS_ISSUER };
 
   beforeEach(async () => {
     resetFeedVerifier();

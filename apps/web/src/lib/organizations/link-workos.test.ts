@@ -13,13 +13,14 @@ import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authorit
 import { enqueueSsoAuthority, withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { linkWorkos } from './link-workos';
 
-const mockGetWorkOsClient = jest.fn();
+const mockGetWorkOsClient = jest.fn<(options?: unknown) => Promise<unknown>>();
 jest.mock('@/lib/workos', () => ({
   getWorkOsClient: (options?: unknown) => mockGetWorkOsClient(options),
 }));
 
-const mockGetOrganization = jest.fn<Promise<{ id: string; externalId: string | null }>, [string]>();
-const mockUpdateOrganization = jest.fn<Promise<unknown>, [unknown]>();
+const mockGetOrganization =
+  jest.fn<(id: string) => Promise<{ id: string; externalId: string | null }>>();
+const mockUpdateOrganization = jest.fn<(input: unknown) => Promise<unknown>>();
 const ACTOR = 'system:link-workos';
 
 const initialScrub = process.env.UTS_WEB_AUTHORITY_SCRUB;

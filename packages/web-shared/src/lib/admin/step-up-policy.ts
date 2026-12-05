@@ -86,7 +86,8 @@ export function checkAdminStepUpForDeployment(
     if (value !== undefined && value !== '' && value !== 'true' && value !== 'false') {
       return {
         kind: 'refused',
-        message: 'ADMIN_STEP_UP_ENABLED is invalid; set it to "true" or "false", or leave it unset.',
+        message:
+          'ADMIN_STEP_UP_ENABLED is invalid; set it to "true" or "false", or leave it unset.',
       };
     }
     return { kind: 'valid' };

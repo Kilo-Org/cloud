@@ -149,10 +149,7 @@ describe('the shell tRPC entry point', () => {
 
   it('mounts every procedure the shell pages and the components they render name', () => {
     const named = new Set(
-      [
-        ...sourceFiles(SHELL_ROOT),
-        ...RENDERED_COMPONENT_FILES.map(file => join(WEB_SRC, file)),
-      ]
+      [...sourceFiles(SHELL_ROOT), ...RENDERED_COMPONENT_FILES.map(file => join(WEB_SRC, file))]
         .flatMap(file => namedProcedures(readFileSync(file, 'utf8')))
         .filter(procedurePath => !WEB_ONLY_ADMIN_PROCEDURES.has(procedurePath))
     );
@@ -175,9 +172,9 @@ describe('the shell tRPC entry point', () => {
 
     for (const procedurePath of WEB_ONLY_ADMIN_PROCEDURES) {
       expect(shellPaths).not.toContain(procedurePath);
-      expect(
-        privilegedGuardTiers(procedures[procedurePath]?._def?.middlewares ?? [])
-      ).toContain('admin');
+      expect(privilegedGuardTiers(procedures[procedurePath]?._def?.middlewares ?? [])).toContain(
+        'admin'
+      );
     }
   });
 

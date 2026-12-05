@@ -48,7 +48,7 @@ import {
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 /**
  * `is_admin` on these helpers lets a Kilo employee act on a customer
@@ -2496,6 +2496,7 @@ describe('organization no-role refusal', () => {
  * `runElevatedOrganizationWrite` is the one row, never duplicated.
  */
 describe('organization mutation builders staff elevation audit', () => {
+  const actorIds: string[] = [];
   const router = createTRPCRouter({
     memberPing: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
     adminPing: organizationAdminMutationProcedure.mutation(({ ctx }) => ctx.user.id),
@@ -2503,8 +2504,12 @@ describe('organization mutation builders staff elevation audit', () => {
   const createCaller = createCallerFactory(router);
 
   afterEach(async () => {
-    // eslint-disable-next-line drizzle/enforce-delete-with-where
-    await db.delete(admin_action_audit_logs);
+    if (actorIds.length > 0) {
+      await db
+        .delete(admin_action_audit_logs)
+        .where(inArray(admin_action_audit_logs.actor_id, actorIds));
+      actorIds.length = 0;
+    }
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_memberships);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -2524,13 +2529,31 @@ describe('organization mutation builders staff elevation audit', () => {
     };
   }
 
+  async function newUser(isAdmin: boolean) {
+    const user = await insertTestUser({ is_admin: isAdmin });
+    actorIds.push(user.id);
+    return user;
+  }
+
   async function organizationOwnedByAnotherUser() {
-    const owner = await insertTestUser({ is_admin: false });
+    const owner = await newUser(false);
     return createTestOrganization(`audit-${crypto.randomUUID()}`, owner.id, 0);
   }
 
+  function auditRowsFor(actorId: string, organizationId: string) {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, actorId),
+          eq(admin_action_audit_logs.target_id, organizationId)
+        )
+      );
+  }
+
   test('a member mutation records no audit row', async () => {
-    const member = await insertTestUser({ is_admin: false });
+    const member = await newUser(false);
     const organization = await createTestOrganization(
       `audit-member-${crypto.randomUUID()}`,
       member.id,
@@ -2540,18 +2563,18 @@ describe('organization mutation builders staff elevation audit', () => {
     await expect(
       createCaller(ctxFor(member)).memberPing({ organizationId: organization.id })
     ).resolves.toBe(member.id);
-    expect(await db.select().from(admin_action_audit_logs)).toHaveLength(0);
+    expect(await auditRowsFor(member.id, organization.id)).toHaveLength(0);
   });
 
   test('a staff-elevated member mutation records one row naming the procedure', async () => {
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await newUser(true);
     const organization = await organizationOwnedByAnotherUser();
 
     await expect(
       createCaller(ctxFor(admin)).memberPing({ organizationId: organization.id })
     ).resolves.toBe(admin.id);
 
-    const rows = await db.select().from(admin_action_audit_logs);
+    const rows = await auditRowsFor(admin.id, organization.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       action: 'organization.elevated_write',
@@ -2563,15 +2586,43 @@ describe('organization mutation builders staff elevation audit', () => {
     });
   });
 
+  test('records a trial refusal after staff admission as a failure', async () => {
+    const admin = await newUser(true);
+    const owner = await newUser(false);
+    const organization = await createTestOrganization(
+      `audit-trial-${crypto.randomUUID()}`,
+      owner.id,
+      0,
+      undefined,
+      true
+    );
+    await db
+      .update(organizations)
+      .set({ free_trial_end_at: '2020-01-01T00:00:00.000Z' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(ctxFor(admin)).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const rows = await auditRowsFor(admin.id, organization.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: 'organization.elevated_write',
+      outcome: 'failure',
+      metadata: expect.objectContaining({ errorCode: 'FORBIDDEN' }),
+    });
+  });
+
   test('a staff-elevated admin mutation records one row', async () => {
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await newUser(true);
     const organization = await organizationOwnedByAnotherUser();
 
     await expect(
       createCaller(ctxFor(admin)).adminPing({ organizationId: organization.id })
     ).resolves.toBe(admin.id);
 
-    const rows = await db.select().from(admin_action_audit_logs);
+    const rows = await auditRowsFor(admin.id, organization.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       action: 'organization.elevated_write',
@@ -2580,8 +2631,45 @@ describe('organization mutation builders staff elevation audit', () => {
     });
   });
 
+  test('an inner elevated write that records nothing leaves the outer row', async () => {
+    const admin = await newUser(true);
+    const organization = await organizationOwnedByAnotherUser();
+    // The guard requires owner or admin, so a billing manager reaches the
+    // procedure through the staff branch; the inner write already holds the
+    // role it requires and records nothing.
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'billing_manager',
+    });
+    const routerWithInner = createTRPCRouter({
+      inner: organizationAdminMutationProcedure.mutation(({ ctx }) =>
+        runElevatedOrganizationWrite(
+          ctx,
+          {
+            organizationId: organization.id,
+            requiredRoles: ['billing_manager'],
+            action: 'organization.gitlab_webhook_secret.rotate',
+            message: 'Rotated a webhook secret',
+          },
+          async () => 'done'
+        )
+      ),
+    });
+
+    await expect(
+      createCallerFactory(routerWithInner)(ctxFor(admin)).inner({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe('done');
+
+    const rows = await auditRowsFor(admin.id, organization.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.action).toBe('organization.elevated_write');
+  });
+
   test('an inner elevated write is the only row recorded', async () => {
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await newUser(true);
     const organization = await organizationOwnedByAnotherUser();
     const routerWithInner = createTRPCRouter({
       inner: organizationMemberMutationProcedure.mutation(({ ctx }) =>
@@ -2604,7 +2692,7 @@ describe('organization mutation builders staff elevation audit', () => {
       })
     ).resolves.toBe('done');
 
-    const rows = await db.select().from(admin_action_audit_logs);
+    const rows = await auditRowsFor(admin.id, organization.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.action).toBe('organization.gitlab_webhook_secret.rotate');
   });

@@ -3,6 +3,10 @@ import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
+import { admin_action_audit_logs } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray } from 'drizzle-orm';
+import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/platform-integrations';
@@ -91,6 +95,16 @@ const mockEnsureOrganizationAccess =
   >();
 const mockRequireOrganizationStaffAuthority =
   jest.fn<(ctx: { user: User }, organizationId: string) => Promise<unknown>>();
+const mockResolveOrganizationAccess = jest.fn<
+  (
+    ctx: { user: User },
+    organizationId: string,
+    roles?: readonly OrganizationRole[]
+  ) => Promise<OrganizationAccess>
+>(async (ctx, organizationId, roles) => ({
+  kind: 'member',
+  role: await mockEnsureOrganizationAccess(ctx, organizationId, roles),
+}));
 type CreateAuditLog = typeof OrganizationAuditLogsModule.createAuditLog;
 const mockCreateAuditLog = jest.fn<CreateAuditLog>();
 let mockRealCreateAuditLog: CreateAuditLog;
@@ -136,6 +150,11 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
     organizationId: string,
     roles?: readonly OrganizationRole[]
   ) => mockEnsureOrganizationAccess(ctx, organizationId, roles),
+  resolveOrganizationAccess: (
+    ctx: { user: User },
+    organizationId: string,
+    roles?: readonly OrganizationRole[]
+  ) => mockResolveOrganizationAccess(ctx, organizationId, roles),
   requireOrganizationStaffAuthority: (ctx: { user: User }, organizationId: string) =>
     mockRequireOrganizationStaffAuthority(ctx, organizationId),
   ensureMemberOrganizationAccess: (
@@ -1103,12 +1122,30 @@ describe('githubAppsRouter organization pending installation cancel', () => {
     github_app_type: 'standard',
     kilo_requester_user_id: 'someone-else',
   };
+  const staffActorIds = ['staff-1', 'user-1'];
+
+  function auditRows() {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'github_app.pending_installation.cancel'),
+          inArray(admin_action_audit_logs.actor_id, staffActorIds)
+        )
+      );
+  }
 
   beforeEach(() => {
     jest.clearAllMocks();
     delete process.env.SUPPORT_ACCESS_ENABLED;
     mockGetIntegrationForOwner.mockResolvedValue(otherRequester as TestIntegration);
     mockCancelPendingInstallation.mockResolvedValue({ success: true });
+    // A real membership unless a test names another access kind.
+    mockResolveOrganizationAccess.mockImplementation(async (ctx, organizationId, roles) => ({
+      kind: 'member',
+      role: await mockEnsureOrganizationAccess(ctx, organizationId, roles),
+    }));
     // Isolated: records nothing and answers the row the writer would return.
     mockCreateAuditLog.mockImplementation(async entry => ({
       id: 'audit-log',
@@ -1123,12 +1160,15 @@ describe('githubAppsRouter organization pending installation cancel', () => {
     }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     mockCreateAuditLog.mockImplementation(mockRealCreateAuditLog);
+    await db
+      .delete(admin_action_audit_logs)
+      .where(inArray(admin_action_audit_logs.actor_id, staffActorIds));
   });
 
   it.each(['owner', 'admin'] as const)(
-    'lets a staff %s cancel without a staff grant',
+    'lets a staff %s cancel without a staff grant or an admin audit row',
     async role => {
       mockEnsureOrganizationAccess.mockResolvedValue(role);
       const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
@@ -1138,8 +1178,29 @@ describe('githubAppsRouter organization pending installation cancel', () => {
       ).resolves.toEqual({ success: true });
 
       expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
+      expect(await auditRows()).toHaveLength(0);
     }
   );
+
+  it('audits a non-member platform admin whose admission synthesizes an owner role', async () => {
+    mockResolveOrganizationAccess.mockResolvedValue({ kind: 'legacy_admin', role: 'owner' });
+    mockRequireOrganizationStaffAuthority.mockResolvedValue({});
+    const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).resolves.toEqual({ success: true });
+
+    const rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actor_id: 'staff-1',
+      action: 'github_app.pending_installation.cancel',
+      outcome: 'success',
+      target_type: 'organization',
+      target_id: organizationId,
+    });
+  });
 
   it('requires a verified staff grant for a staff member without a managing role', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('member');
@@ -1152,6 +1213,7 @@ describe('githubAppsRouter organization pending installation cancel', () => {
 
     expect(mockRequireOrganizationStaffAuthority).toHaveBeenCalledTimes(1);
     expect(mockRequireOrganizationStaffAuthority.mock.calls[0]?.[1]).toBe(organizationId);
+    expect(await auditRows()).toHaveLength(1);
   });
 
   it('cancels nothing when the staff grant is refused', async () => {
@@ -1167,6 +1229,7 @@ describe('githubAppsRouter organization pending installation cancel', () => {
 
     expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
     expect(mockCreateAuditLog).not.toHaveBeenCalled();
+    expect(await auditRows()).toHaveLength(0);
   });
 
   it('refuses staff without a grant attempt when support access is enabled', async () => {
@@ -1181,6 +1244,7 @@ describe('githubAppsRouter organization pending installation cancel', () => {
 
       expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
       expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+      expect(await auditRows()).toHaveLength(0);
     } finally {
       delete process.env.SUPPORT_ACCESS_ENABLED;
     }
@@ -1196,5 +1260,6 @@ describe('githubAppsRouter organization pending installation cancel', () => {
 
     expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
     expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+    expect(await auditRows()).toHaveLength(0);
   });
 });

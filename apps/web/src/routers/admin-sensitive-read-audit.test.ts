@@ -1,26 +1,25 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { and, eq, inArray } from 'drizzle-orm';
 import { admin_action_audit_logs, kilocode_users } from '@kilocode/db/schema';
+import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import type * as StripeModule from '@/lib/stripe';
 
-jest.mock('@/lib/stripe', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@/lib/stripe'),
-  getStripeInvoices: jest.fn(async () => []),
-}));
+jest.mock('@/lib/stripe', (): typeof StripeModule => {
+  const actual = jest.requireActual<typeof StripeModule>('@/lib/stripe');
+  return { ...actual, getStripeInvoices: jest.fn(async () => []) };
+});
 
 const actorIds: string[] = [];
 
-async function auditRows(actorId: string, action: string) {
+async function auditRows(actorId: string, action: AdminActionAuditAction) {
   return db
     .select()
     .from(admin_action_audit_logs)
     .where(
-      and(
-        eq(admin_action_audit_logs.actor_id, actorId),
-        eq(admin_action_audit_logs.action, action)
-      )
+      and(eq(admin_action_audit_logs.actor_id, actorId), eq(admin_action_audit_logs.action, action))
     );
 }
 
@@ -52,6 +51,19 @@ describe('admin sensitive read audit', () => {
       target_id: target.id,
       metadata: { fingerprintType: 'hardware_fingerprint' },
     });
+  });
+
+  test('getInvoices targets the Kilo user that owns the Stripe customer', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const customer = await insertTestUser({ stripe_customer_id: 'cus_test_linked_customer' });
+    actorIds.push(admin.id, customer.id);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await caller.admin.users.getInvoices({ stripe_customer_id: 'cus_test_linked_customer' });
+
+    const rows = await auditRows(admin.id, 'user.invoices.view');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ target_type: 'user', target_id: customer.id });
   });
 
   test('getInvoices records the view without a customer target or invoice detail', async () => {

@@ -379,15 +379,16 @@ export function organizationActionTarget(organizationId: string): AdminActionTar
  * Like {@link recordAdminAction}, the audit never fails the write: if the
  * membership lookup fails, the write is recorded with `heldRoles: null`.
  * Reads stay as `kilo_admin_elevation` log lines; use this only for writes.
+ *
+ * When no bypass is used, this writes nothing and also leaves an enclosing
+ * {@link runOrganizationMutationAudit} scope to record the staff admission
+ * that produced the call.
  */
 export async function runElevatedOrganizationWrite<TResult>(
   ctx: AdminActionContext & { user: { is_admin: boolean } },
   write: ElevatedOrganizationWrite<TResult>,
   run: () => Promise<TResult>
 ): Promise<TResult> {
-  // Counts as the audit of an enclosing scope even when nothing is written: an
-  // admin acting within a role they hold is an ordinary member.
-  noteAdminAuditRecordCall();
   // Its own scope, so metadata `run` adds never reaches an enclosing scope.
   const state: AdminAuditScopeState = {
     actions: [write.action],
@@ -399,8 +400,18 @@ export async function runElevatedOrganizationWrite<TResult>(
     inputParsingStarted: false,
     outcome: null,
   };
+  // Decided before `run` starts, so a write that changes the admin's own
+  // membership (e.g. self-removal) is judged by the roles it started with.
   const heldRoles = await bypassedOrganizationHeldRoles(ctx, write);
+  // No bypass: an admin acting within a role they hold, or an ordinary user,
+  // writes nothing here. An enclosing organization mutation audit still owns
+  // the staff admission that produced the call, so leave its record count
+  // alone.
   if (heldRoles === undefined) return adminAuditScope.run(state, run);
+
+  // This write is the audit of the enclosing scope, so an outer wrapper must
+  // not also record the same staff admission.
+  noteAdminAuditRecordCall();
 
   let outcome: AdminAuditOutcome | undefined;
   try {
@@ -449,7 +460,7 @@ export type OrganizationMutationAudit = {
   access: Exclude<OrganizationAccess, { kind: 'member' }>;
 };
 
-type OrganizationMutationResult =
+export type OrganizationMutationResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error: { readonly code: string } };
 
@@ -460,9 +471,11 @@ type OrganizationMutationResult =
  *
  * The caller must check `organizationAccess.kind !== 'member'` first: a real
  * member never enters this scope, so the ordinary path costs nothing. An inner
- * elevated write marks itself with {@link noteAdminAuditRecordCall}, including
- * the case where the admin holds a qualifying role, so that write is the only
- * row and no duplicate is stored.
+ * elevated write that records its own row marks itself with
+ * {@link noteAdminAuditRecordCall}, so that write is the only row and no
+ * duplicate is stored. An inner write that records nothing, because the admin
+ * holds a qualifying role or the caller is a support grant, leaves the row to
+ * this scope, which still owns the staff admission.
  *
  * Both a `{ ok: false }` result from tRPC's `next()` and a thrown error are a
  * failure with a stable code, as in the admin guard.
@@ -488,9 +501,7 @@ export async function runOrganizationMutationAudit<TResult extends OrganizationM
     const result = await adminAuditScope.run(state, run);
     outcome =
       state.outcome ??
-      (result.ok
-        ? { outcome: 'success' }
-        : { outcome: 'failure', errorCode: result.error.code });
+      (result.ok ? { outcome: 'success' } : { outcome: 'failure', errorCode: result.error.code });
     return result;
   } catch (error) {
     outcome = { outcome: 'failure', errorCode: adminAuditErrorCode(error) };

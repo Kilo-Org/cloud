@@ -5,6 +5,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   addAdminAuditMetadata,
+  adminAuditErrorCode,
   inputFieldTarget,
   recordAdminAction,
   recordAdminActions,
@@ -1713,21 +1714,23 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
     .input(z.object({ userId: z.string().min(1), runId: z.uuid() }))
     .query(async ({ input, ctx }) => {
       const [row] = await db
-        .select({ output: kiloclaw_cli_runs.output })
+        .select({ output: kiloclaw_cli_runs.output, userId: kiloclaw_cli_runs.user_id })
         .from(kiloclaw_cli_runs)
         .where(
           and(eq(kiloclaw_cli_runs.id, input.runId), eq(kiloclaw_cli_runs.user_id, input.userId))
         )
         .limit(1);
 
-      // The run's output is customer content; each fetch is recorded against
-      // the run's owner.
-      await recordAdminAction(ctx, {
-        action: 'kiloclaw.cli_run.output.view',
-        target: userActionTarget(input.userId),
-        message: 'Viewed KiloClaw CLI run output',
-        metadata: { runId: input.runId },
-      });
+      // The run's output is customer content; the matched row is the only
+      // attribution, so a run that does not exist records nothing.
+      if (row) {
+        await recordAdminAction(ctx, {
+          action: 'kiloclaw.cli_run.output.view',
+          target: userActionTarget(row.userId),
+          message: 'Viewed KiloClaw CLI run output',
+          metadata: { runId: input.runId },
+        });
+      }
 
       return { output: row?.output ?? null };
     }),
@@ -1762,23 +1765,38 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
+      let instanceId: string | undefined;
+      let targetUserId = input.userId;
       try {
         const instance = await resolveInstance(input.userId, input.instanceId);
+        assertInstanceBelongsToUser(instance, input.userId);
+        instanceId = instance.id;
+        targetUserId = instance.userId;
         const client = new KiloClawInternalClient();
-        // The tree names the customer's own files, so only the instance id is
-        // recorded; the paths are never stored.
-        await recordAdminAction(ctx, {
-          action: 'kiloclaw.file_tree.view',
-          target: userActionTarget(input.userId),
-          message: 'Viewed KiloClaw file tree',
-          metadata: { instanceId: input.instanceId ?? null },
-        });
         const result = await client.getFileTree(input.userId, {
           instanceId: workerInstanceId(instance),
           path: input.path,
         });
+        // The tree names the customer's own files, so only the resolved
+        // instance id is recorded; the paths are never stored.
+        await recordAdminAction(ctx, {
+          action: 'kiloclaw.file_tree.view',
+          target: userActionTarget(targetUserId),
+          message: 'Viewed KiloClaw file tree',
+          metadata: { instanceId },
+        });
         return result.tree;
       } catch (err) {
+        if (instanceId !== undefined) {
+          await recordAdminAction(ctx, {
+            action: 'kiloclaw.file_tree.view',
+            target: userActionTarget(targetUserId),
+            message: 'Failed to view KiloClaw file tree',
+            metadata: { instanceId },
+            outcome: 'failure',
+            errorCode: adminAuditErrorCode(err),
+          });
+        }
         throwKiloclawAdminError(err, 'Failed to fetch file tree');
       }
     }),
@@ -1792,19 +1810,35 @@ export const adminKiloclawInstancesRouter = createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
+      let instanceId: string | undefined;
+      let targetUserId = input.userId;
       try {
         const instance = await resolveInstance(input.userId, input.instanceId);
+        assertInstanceBelongsToUser(instance, input.userId);
+        instanceId = instance.id;
+        targetUserId = instance.userId;
         const client = new KiloClawInternalClient();
-        // The file is customer content, so only the instance id is recorded;
-        // the path is never stored.
+        const content = await client.readFile(input.userId, input.path, workerInstanceId(instance));
+        // The file is customer content, so only the resolved instance id is
+        // recorded; the path is never stored.
         await recordAdminAction(ctx, {
           action: 'kiloclaw.file.view',
-          target: userActionTarget(input.userId),
+          target: userActionTarget(targetUserId),
           message: 'Viewed KiloClaw file',
-          metadata: { instanceId: input.instanceId ?? null },
+          metadata: { instanceId },
         });
-        return await client.readFile(input.userId, input.path, workerInstanceId(instance));
+        return content;
       } catch (err) {
+        if (instanceId !== undefined) {
+          await recordAdminAction(ctx, {
+            action: 'kiloclaw.file.view',
+            target: userActionTarget(targetUserId),
+            message: 'Failed to view KiloClaw file',
+            metadata: { instanceId },
+            outcome: 'failure',
+            errorCode: adminAuditErrorCode(err),
+          });
+        }
         throwKiloclawAdminError(err, 'Failed to read file');
       }
     }),

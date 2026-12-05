@@ -113,6 +113,44 @@ describe('SSOSignupCard', () => {
     expect(render(true)).toContain('data-slot="skeleton"');
   });
 
+  it('keeps the admin portal actions off a shell page with a connected configuration', () => {
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: false, hasConnection: true, domain: 'example.com' },
+    });
+
+    const markup = render(true);
+
+    expect(markup).toContain('SSO Configured');
+    expect(markup).not.toContain('<button');
+  });
+
+  it('keeps the admin portal actions off a shell page with a verified domain', () => {
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: true, hasConnection: false, domain: 'example.com' },
+    });
+
+    const markup = render(true);
+
+    expect(markup).not.toContain('Complete setup');
+    expect(markup).not.toContain('<button');
+  });
+
+  it('renders the admin portal actions on a page outside the shell', () => {
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: false, hasConnection: false, domain: 'example.com' },
+    });
+    expect(render(false)).toContain('Verify</button>');
+
+    setStatusQuery({
+      isLoading: false,
+      data: { isDomainVerified: true, hasConnection: false, domain: 'example.com' },
+    });
+    expect(render(false)).toContain('Complete setup</button>');
+  });
+
   it('shows the setup content, without a link off the shell, when no SSO is configured', () => {
     setStatusQuery({ isLoading: false, data: false });
 

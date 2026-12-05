@@ -1023,38 +1023,31 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
     ).toEqual([]);
   });
 
-  test('every organization mutation builder carries the staff-elevation audit', () => {
-    const builders = [
-      organizationMemberMutationProcedure,
-      organizationAdminMutationProcedure,
-      organizationBillingMutationProcedure,
-    ];
-
-    expect(
-      builders.map(builder => carriesStaffElevationAudit(builder._def.middlewares.at(-1)))
-    ).toEqual([true, true, true]);
-
-    // A procedure built on a builder keeps the builder's chain as a prefix, so
-    // no mutation can add or drop the audit per procedure.
-    const derived = discoveredProcedures.filter(procedure => {
-      if (procedure.type !== 'mutation') return false;
-      const middlewares = procedure.def?._def?.middlewares ?? [];
-      return builders.some(builder => {
-        const prefix = builder._def.middlewares;
-        return (
-          prefix.length > 0 &&
-          prefix.every((middleware, index) => middlewares[index] === middleware)
-        );
-      });
-    });
-    const uncovered = derived
+  test('every staff-reachable organization mutation carries the staff-elevation audit', () => {
+    // Identified by the guard that admits staff, not by the audit marker, so
+    // moving a mutation onto an unaudited builder fails here.
+    const staffGuards = new Set(
+      [
+        organizationMemberProcedure,
+        organizationMemberMutationProcedure,
+        organizationAdminProcedure,
+        organizationAdminMutationProcedure,
+        organizationBillingProcedure,
+        organizationBillingMutationProcedure,
+      ].map(builder => (builder as ProcedureDef)._def?.middlewares?.at(-1))
+    );
+    const candidates = discoveredProcedures.filter(
+      procedure =>
+        procedure.type === 'mutation' &&
+        (procedure.def?._def?.middlewares ?? []).some(middleware => staffGuards.has(middleware))
+    );
+    const uncovered = candidates
       .filter(
-        procedure =>
-          !(procedure.def?._def?.middlewares ?? []).some(carriesStaffElevationAudit)
+        procedure => !(procedure.def?._def?.middlewares ?? []).some(carriesStaffElevationAudit)
       )
       .map(procedure => procedure.path);
 
-    expect(derived.length).toBeGreaterThan(0);
+    expect(candidates.length).toBeGreaterThan(0);
     expect(uncovered).toEqual([]);
   });
 
@@ -1066,22 +1059,10 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
     ];
     expect(routes.filter(route => !(route in procedures))).toEqual([]);
 
-    const sources = [
-      [
-        'apps/web/src/routers/github-apps-router.ts',
-        ["'github_app.pending_installation.cancel'"],
-      ],
-      [
-        'apps/web/src/routers/code-indexing/code-indexing-router.ts',
-        ["'code_index.delete'", "'code_index.delete_before_date'"],
-      ],
-    ] as const;
-    const missing = sources.flatMap(([file, markers]) => {
-      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
-      return markers.filter(marker => !source.includes(marker)).map(marker => `${file}: ${marker}`);
-    });
-
-    expect(missing).toEqual([]);
+    const resolvers = routes.map(route => String(procedures[route]?._def?.resolver ?? ''));
+    expect(resolvers[0]).toContain('github_app.pending_installation.cancel');
+    expect(resolvers[1]).toContain('deleteCodeIndexFiles');
+    expect(resolvers[2]).toContain('code_index.delete_before_date');
   });
 
   test('every admin edge namespace and exact name still names mounted procedures', () => {

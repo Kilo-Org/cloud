@@ -38,6 +38,7 @@ import {
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   requireOrganizationStaffAuthority,
+  resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { runElevatedOrganizationWrite } from '@kilocode/web-shared/lib/admin/admin-action-audit';
@@ -673,47 +674,50 @@ export const githubAppsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const role = input.organizationId
-        ? await ensureOrganizationAccess(ctx, input.organizationId)
-        : null;
-      const owner = resolveOwner(ctx, input.organizationId);
+      const organizationId = input.organizationId;
+      const access = organizationId ? await resolveOrganizationAccess(ctx, organizationId) : null;
+      const owner = resolveOwner(ctx, organizationId);
       const integration = await getGitHubIntegrationById(owner, input.integrationId);
       if (!integration) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Pending installation not found' });
       }
+      // A synthesized `owner` role from a staff admission is not a membership,
+      // so only a real owner, admin or the requester cancels as an ordinary
+      // caller.
       const ordinaryCanCancel =
-        !input.organizationId ||
-        role === 'owner' ||
-        role === 'admin' ||
+        organizationId === undefined ||
+        (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
-        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
+        if (!organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
           throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
         }
         // Staff cancelling another requester's install needs a verified grant.
-        await requireOrganizationStaffAuthority(ctx, input.organizationId);
+        await requireOrganizationStaffAuthority(ctx, organizationId);
       }
-      // Only the staff branch above bypasses the ordinary owner, admin and
-      // requester rule, so only it writes an admin audit row. Every ordinary
-      // caller runs the unchanged service call.
-      const result =
-        ordinaryCanCancel || !input.organizationId
-          ? await githubAppsService.cancelPendingInstallation(owner, input.integrationId)
-          : await runElevatedOrganizationWrite(
-              ctx,
-              {
-                organizationId: input.organizationId,
-                requiredRoles: ORGANIZATION_MANAGE_ROLES,
-                action: 'github_app.pending_installation.cancel',
-                message: "Cancelled another requester's pending GitHub App installation",
-                metadata: { integrationId: input.integrationId },
-              },
-              () => githubAppsService.cancelPendingInstallation(owner, input.integrationId)
-            );
+      // Only a caller below the ordinary owner, admin and requester rule, or a
+      // staff admission that is not a real membership, writes an admin audit
+      // row. Every ordinary caller runs the unchanged service call.
+      let result: { success: boolean };
+      if (organizationId !== undefined && (!ordinaryCanCancel || access?.kind !== 'member')) {
+        result = await runElevatedOrganizationWrite(
+          ctx,
+          {
+            organizationId,
+            requiredRoles: ORGANIZATION_MANAGE_ROLES,
+            action: 'github_app.pending_installation.cancel',
+            message: "Cancelled another requester's pending GitHub App installation",
+            metadata: { integrationId: input.integrationId },
+          },
+          () => githubAppsService.cancelPendingInstallation(owner, input.integrationId)
+        );
+      } else {
+        result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+      }
 
-      if (input.organizationId) {
+      if (organizationId) {
         await createAuditLog({
-          organization_id: input.organizationId,
+          organization_id: organizationId,
           action: 'organization.settings.change',
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,

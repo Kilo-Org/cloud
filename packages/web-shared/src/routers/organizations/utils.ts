@@ -913,14 +913,14 @@ function assertSignedOrganizationTarget(
   }
 }
 
-// The staff-elevation audit of the three mutation builders below is marked on
-// the middleware itself, so `privileged-inventory.test.ts` can prove every
-// mutation derived from a builder still carries it.
+// The staff-elevation audit is marked on the middleware itself, so
+// `privileged-inventory.test.ts` can prove every mutation derived from a staff
+// organization builder still carries it. Both families are marked: the shared
+// read/write builders audit a mutation whose access is not a real membership,
+// and the mutation builders also cover the trial refusal.
 const staffElevationAuditedMiddlewares = new WeakSet<object>();
 
-function markStaffElevationAudit(builder: {
-  _def: { middlewares: readonly unknown[] };
-}): void {
+function markStaffElevationAudit(builder: { _def: { middlewares: readonly unknown[] } }): void {
   const middleware = builder._def.middlewares.at(-1);
   if (typeof middleware === 'function') staffElevationAuditedMiddlewares.add(middleware);
 }
@@ -932,11 +932,18 @@ export function carriesStaffElevationAudit(middleware: unknown): boolean {
 
 export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type, path }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
     });
+    if (type === 'mutation' && organizationAccess.kind !== 'member') {
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        () => next({ ctx: { organizationAccess } })
+      );
+    }
     return next({ ctx: { organizationAccess } });
   });
 
@@ -946,24 +953,34 @@ export const organizationMemberMutationProcedure = baseProcedure
   .use(async ({ ctx, next, input, path }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
-    await requireActiveSubscriptionOrTrial(input.organizationId);
     if (organizationAccess.kind === 'member') {
+      await requireActiveSubscriptionOrTrial(input.organizationId);
       return next({ ctx: { organizationAccess } });
     }
     return runOrganizationMutationAudit(
       ctx,
       { organizationId: input.organizationId, path, access: organizationAccess },
-      () => next({ ctx: { organizationAccess } })
+      async () => {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+        return next({ ctx: { organizationAccess } });
+      }
     );
   });
 
 // Ensures the caller can manage the organization (owner or admin).
 export const organizationAdminProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type, path }) => {
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
+    if (type === 'mutation' && organizationAccess.kind !== 'member') {
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        () => next({ ctx: { organizationAccess } })
+      );
+    }
     return next({ ctx: { organizationAccess } });
   });
 
@@ -974,24 +991,34 @@ export const organizationAdminMutationProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
-    await requireActiveSubscriptionOrTrial(input.organizationId);
     if (organizationAccess.kind === 'member') {
+      await requireActiveSubscriptionOrTrial(input.organizationId);
       return next({ ctx: { organizationAccess } });
     }
     return runOrganizationMutationAudit(
       ctx,
       { organizationId: input.organizationId, path, access: organizationAccess },
-      () => next({ ctx: { organizationAccess } })
+      async () => {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+        return next({ ctx: { organizationAccess } });
+      }
     );
   });
 
 // Custom procedure that ensures user has owner or billing_manager access to the organization
 export const organizationBillingProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type, path }) => {
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
+    if (type === 'mutation' && organizationAccess.kind !== 'member') {
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        () => next({ ctx: { organizationAccess } })
+      );
+    }
     return next({ ctx: { organizationAccess } });
   });
 
@@ -1002,17 +1029,23 @@ export const organizationBillingMutationProcedure = baseProcedure
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
-    await requireActiveSubscriptionOrTrial(input.organizationId);
     if (organizationAccess.kind === 'member') {
+      await requireActiveSubscriptionOrTrial(input.organizationId);
       return next({ ctx: { organizationAccess } });
     }
     return runOrganizationMutationAudit(
       ctx,
       { organizationId: input.organizationId, path, access: organizationAccess },
-      () => next({ ctx: { organizationAccess } })
+      async () => {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+        return next({ ctx: { organizationAccess } });
+      }
     );
   });
 
+markStaffElevationAudit(organizationMemberProcedure);
+markStaffElevationAudit(organizationAdminProcedure);
+markStaffElevationAudit(organizationBillingProcedure);
 markStaffElevationAudit(organizationMemberMutationProcedure);
 markStaffElevationAudit(organizationAdminMutationProcedure);
 markStaffElevationAudit(organizationBillingMutationProcedure);

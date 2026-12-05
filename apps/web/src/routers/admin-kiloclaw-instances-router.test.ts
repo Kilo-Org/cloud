@@ -380,6 +380,64 @@ describe('admin.kiloclawInstances.fileTree', () => {
       metadata: { instanceId },
     });
   });
+
+  it('records a failed tree read against the resolved instance owner', async () => {
+    mockGetFileTree.mockRejectedValue(new Error('worker down'));
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: regularUser.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    await expect(
+      caller.admin.kiloclawInstances.fileTree({ userId: regularUser.id, instanceId })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, adminUser.id),
+          eq(admin_action_audit_logs.action, 'kiloclaw.file_tree.view')
+        )
+      );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      outcome: 'failure',
+      target_type: 'user',
+      target_id: regularUser.id,
+      metadata: { instanceId, errorCode: 'Error' },
+    });
+  });
+
+  it('refuses an instance owned by another user without recording a view', async () => {
+    mockGetFileTree.mockResolvedValue({ tree: [] });
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: regularUser.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    await expect(
+      caller.admin.kiloclawInstances.fileTree({ userId: cliRunUser.id, instanceId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, adminUser.id),
+          eq(admin_action_audit_logs.action, 'kiloclaw.file_tree.view')
+        )
+      );
+    expect(auditRows).toHaveLength(0);
+  });
 });
 
 describe('admin.kiloclawInstances.readFile', () => {
@@ -415,6 +473,42 @@ describe('admin.kiloclawInstances.readFile', () => {
       target_type: 'user',
       target_id: regularUser.id,
       metadata: { instanceId },
+    });
+  });
+
+  it('records a failed file read as a failure before rethrowing', async () => {
+    mockReadFile.mockRejectedValue(new Error('worker down'));
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: regularUser.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    await expect(
+      caller.admin.kiloclawInstances.readFile({
+        userId: regularUser.id,
+        instanceId,
+        path: 'workspace/secret.txt',
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, adminUser.id),
+          eq(admin_action_audit_logs.action, 'kiloclaw.file.view')
+        )
+      );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      outcome: 'failure',
+      target_type: 'user',
+      target_id: regularUser.id,
+      metadata: { instanceId, errorCode: 'Error' },
     });
   });
 });

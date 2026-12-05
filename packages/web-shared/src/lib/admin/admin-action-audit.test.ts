@@ -27,6 +27,7 @@ import {
   type AdminActionContext,
   type AdminActionEvent,
   type AdminAuditOutcome,
+  type OrganizationMutationResult,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 function ctxFor(overrides: Partial<AdminActionContext> = {}): AdminActionContext {
@@ -724,7 +725,7 @@ describe('runOrganizationMutationAudit', () => {
   const organizationId = crypto.randomUUID();
   const access = { kind: 'legacy_admin', role: 'owner' } as const;
 
-  function run<TResult extends { readonly ok: boolean }>(
+  function run<TResult extends OrganizationMutationResult>(
     user: Awaited<ReturnType<typeof insertTestUser>>,
     mutation: () => Promise<TResult>
   ) {
@@ -789,6 +790,40 @@ describe('runOrganizationMutationAudit', () => {
         accessKind: 'legacy_admin',
         errorCode: 'NOT_FOUND',
       },
+    });
+  });
+
+  test('keeps the outer row when the nested write emits no row', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const organization = await createOrganization('Audit Outer', null);
+    await addUserToOrganization(organization.id, admin.id, 'billing_manager');
+
+    await runOrganizationMutationAudit(
+      { ...ctxFor(), user: admin },
+      { organizationId: organization.id, path: 'organizations.settings.update', access },
+      async () => {
+        await runElevatedOrganizationWrite(
+          { ...ctxFor(), user: admin },
+          {
+            organizationId: organization.id,
+            requiredRoles: ['billing_manager'],
+            action: 'organization.gitlab_webhook_secret.rotate',
+            message: 'Rotated a webhook secret',
+          },
+          async () => 'done'
+        );
+        return { ok: true as const };
+      }
+    );
+
+    const rows = await db.select().from(admin_action_audit_logs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: 'organization.elevated_write',
+      outcome: 'success',
+      target_type: 'organization',
+      target_id: organization.id,
+      metadata: { path: 'organizations.settings.update', accessKind: 'legacy_admin' },
     });
   });
 

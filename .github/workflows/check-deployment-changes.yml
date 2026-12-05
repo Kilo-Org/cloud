@@ -15,6 +15,8 @@ on:
         value: ${{ jobs.check.outputs.should_deploy }}
       github_app_relay_changed:
         value: ${{ jobs.check.outputs.github_app_relay_changed }}
+      uts_db_changed:
+        value: ${{ jobs.check.outputs.uts_db_changed }}
 
 permissions:
   contents: read
@@ -32,6 +34,7 @@ jobs:
       target_sha: ${{ steps.changes.outputs.target_sha }}
       should_deploy: ${{ steps.changes.outputs.should_deploy }}
       github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
+      uts_db_changed: ${{ steps.changes.outputs.uts_db_changed }}
     steps:
       # The caller admits the trigger. The `github` context belongs to the
       # caller workflow, so the trigger is available here for the run summary.

@@ -122,29 +122,6 @@ jobs:
           mode: revoke
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
           sts-url: https://sts-staging.kiloapps.io
-
-  # The identity store's migrations for the same candidate, before the Worker deploy below: a
-  # commit whose migration failed stays in the next run's window, because the candidate is diffed
-  # against the last completed release and the launcher applies everything pending. A skipped call
-  # (no identity-store input in the window) leaves the Worker deploy free to proceed.
-  uts-migrations:
-    needs: check-changes
-    # Guard: privileged workflow; only the canonical repo may run it.
-    if: >-
-      ${{
-        github.repository == 'Kilo-Org/cloud' &&
-        needs.check-changes.outputs.should_deploy == 'true' &&
-        needs.check-changes.outputs.uts_db_changed == 'true'
-      }}
-    # The called workflow's migrate job reads the STS lease; nothing else here mints.
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/uts-staging-migrations.yml
-    with:
-      ref: ${{ needs.check-changes.outputs.target_sha }}
-      mode: apply
-
   # The Vercel CLI for both calls below, installed once without id-token.
   vercel-cli:
     needs: check-changes
@@ -230,11 +207,11 @@ jobs:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
       target_environment: staging
 
-  # The Worker deploy waits for the gate, the matrix above and the identity store's migrations;
-  # the two Vercel staging deploys start earlier, beside the gate. record-deployment still
-  # requires every one of them.
+  # The Worker deploy waits for the gate and the matrix above; the two Vercel
+  # staging deploys start earlier, beside the gate. record-deployment still
+  # requires every one of the three.
   deploy-workers:
-    needs: [check-changes, db-gate, detect-workers, uts-migrations]
+    needs: [check-changes, db-gate, detect-workers]
     # Guard: only the canonical repo may run this deploy or use its rollback token. Every needed
     # result is named, as production already does.
     if: >-
@@ -243,8 +220,7 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.detect-workers.result == 'success' &&
-        needs.db-gate.result == 'success' &&
-        (needs.uts-migrations.result == 'success' || needs.uts-migrations.result == 'skipped')
+        needs.db-gate.result == 'success'
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud-staging policy.

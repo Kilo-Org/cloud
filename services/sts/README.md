@@ -1846,7 +1846,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   `Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main` (environment
   `production`, target `app`), `deploy-staging.yml@refs/heads/main` (environment `staging`, target
   `app`) and `uts-staging-migrations.yml@refs/heads/main` (environment `staging`, target `uts`,
-  called by `deploy-staging.yml`), each holding only the `db-migration-lease` grant.
+  called by `deploy-staging.yml` once the staging lease proof passes; services/uts/README.md,
+  "Staging migrations from CI"), each holding only the `db-migration-lease` grant.
 - Shipped policies:
   - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
   - `ci-db-migrate-app-staging` (staging STS -> `deploy-staging.yml`, env `staging`, target `app`)
@@ -2078,7 +2079,9 @@ on argv.
    revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
    Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`. Then dispatch
    `uts-staging-migrations.yml` on `main` with `mode=status` and confirm the staging identity
-   store's ledger reads and the lease is revoked the same way.
+   store's ledger reads and the lease is revoked the same way. With that proof green, wire the
+   workflow into `deploy-staging.yml` as `services/uts/README.md` ("Staging migrations from CI")
+   describes; the policy already accepts the deploy triggers, so the wiring needs no STS deploy.
 6. **Production proof (after staging is proven):** dispatch `uts-production-migrations.yml` on
    `main` with `mode=status` first -> confirm a green ledger read, revoke and audit events; then
    dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.

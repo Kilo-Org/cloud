@@ -1052,6 +1052,18 @@ test('successful main CI selects the tested deployment SHA', () => {
     gate.on.workflow_call.outputs.target_sha.value,
     '${{ jobs.check.outputs.target_sha }}'
   );
+  // The staging migration gate reads this from the called workflow, so both
+  // layers must publish it: a step output that never reaches `workflow_call`
+  // leaves `needs.check-changes.outputs.uts_db_changed` empty, and the gate
+  // then skips every release.
+  assert.equal(
+    gate.on.workflow_call.outputs.uts_db_changed.value,
+    '${{ jobs.check.outputs.uts_db_changed }}'
+  );
+  assert.equal(
+    gate.jobs.check.outputs.uts_db_changed,
+    '${{ steps.changes.outputs.uts_db_changed }}'
+  );
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 
   assert.equal(production.jobs['db-gate'].needs, 'check-changes');
@@ -1289,7 +1301,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
       production,
       ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
     ],
-    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers', 'uts-migrations']],
+    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
   ]) {
     assert.deepEqual(
       [...deployment.jobs['deploy-workers'].needs].sort(),
@@ -3374,7 +3386,6 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
               ['decide-apps', 'write'],
               ['deploy-workers', 'write'],
               ['detect-workers', 'write'],
-              ...(name === 'staging' ? [['uts-migrations', 'write']] : []),
             ]
           : []),
         ...(name === 'production'

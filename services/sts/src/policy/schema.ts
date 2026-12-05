@@ -674,10 +674,11 @@ export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
  * and `workflow_dispatch` on `refs/heads/main` inside their protected GitHub environments, where
  * they previously read long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
  * migration-only login is strictly narrower than the stored secret it replaces. The staging
- * deployment calls `uts-staging-migrations.yml` on the same triggers for the candidate it
- * selected, so the identity store's migrations precede the Worker deploy. A policy uses this
- * carve-out only when it matches the exact Kilo-Org/cloud ids, environment, main ref, workflow
- * file, and holds ONLY the `db-migration-lease` grant for that entry's target.
+ * deployment's `uts-migrations` job (services/uts/README.md, "Staging migrations from CI")
+ * calls `uts-staging-migrations.yml` on the same triggers for the candidate it selected, so the
+ * identity store's migrations precede the Worker deploy. A policy uses this carve-out only when
+ * it matches the exact Kilo-Org/cloud ids, environment, main ref, workflow file, and holds ONLY
+ * the `db-migration-lease` grant for that entry's target.
  */
 export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
   repository: 'Kilo-Org/cloud',

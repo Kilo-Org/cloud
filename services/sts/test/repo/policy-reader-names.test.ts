@@ -104,12 +104,6 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'auto-routing-benchmark': ['BOT_TOKEN_MINT_SECRET', 'INTERNAL_API_SECRET'],
 };
 
-/** Names a shipped policy keeps for a deployment the current reader does not serve (rollback). */
-const ROLLBACK_ONLY_POLICY_NAMES: Readonly<Record<string, readonly string[]>> = {
-  // The previous Attribution deployment still needs its old bundle name during rollback.
-  'kilo-ai-attribution': ['ADMIN_SECRET'],
-};
-
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */
 function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, string> } {
   const byDir = new Map<string, WorkerConfig>();
@@ -152,8 +146,7 @@ describe('policy secrets match the reader that serves them', () => {
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
       const names = reader
         .map(([stsName]) => stsName)
-        .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name))
-        .concat(ROLLBACK_ONLY_POLICY_NAMES[policy.workload] ?? []);
+        .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name));
       expect(names.sort()).toEqual([...policy.secrets].sort());
     });
   }
@@ -162,16 +155,6 @@ describe('policy secrets match the reader that serves them', () => {
     const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>
       names
         .filter(name => !(readerOf.get(workload) ?? []).some(([declared]) => declared === name))
-        .map(name => `${workload}:${name}`)
-    );
-    expect(unknown).toEqual([]);
-  });
-
-  it('keeps every rollback-only policy name while its policy still grants it', () => {
-    const granted = new Map(policies.map(({ policy }) => [policy.workload, policy.secrets]));
-    const unknown = Object.entries(ROLLBACK_ONLY_POLICY_NAMES).flatMap(([workload, names]) =>
-      names
-        .filter(name => !(granted.get(workload) ?? []).includes(name))
         .map(name => `${workload}:${name}`)
     );
     expect(unknown).toEqual([]);

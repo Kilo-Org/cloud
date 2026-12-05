@@ -37,14 +37,7 @@ export type ChannelConfigPatch = {
  * Keep this in sync with controller/src/config-writer.ts channel semantics.
  */
 export async function buildChannelConfigPatch(
-  env: Pick<
-    KiloClawEnv,
-    | 'AGENT_ENV_VARS_PRIVATE_KEY'
-    | 'TELEGRAM_DM_POLICY'
-    | 'DISCORD_DM_POLICY'
-    | 'STS'
-    | 'PROVIDER_SECRETS_SOURCE'
-  >,
+  env: Pick<KiloClawEnv, 'AGENT_ENV_VARS_PRIVATE_KEY' | 'TELEGRAM_DM_POLICY' | 'DISCORD_DM_POLICY'>,
   channels: PersistedState['channels']
 ): Promise<ChannelConfigPatch | null> {
   if (!channels) return null;

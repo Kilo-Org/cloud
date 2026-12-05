@@ -101,7 +101,6 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  additionalGrants?: readonly string[];
   /**
    * A name a deployment this one replaces still reads through the Secrets Store binding the
    * manifest keeps: the policy and the copier table keep both until that artifact leaves the
@@ -128,11 +127,7 @@ async function proveWorker<N extends string>(worker: {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
   expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [
-      ...worker.names,
-      ...(worker.additionalGrants ?? []),
-      ...(worker.rollback ?? []).map(row => row.name),
-    ].sort()
+    [...worker.names, ...(worker.rollback ?? []).map(row => row.name)].sort()
   );
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
@@ -275,7 +270,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
-        additionalGrants: ['ADMIN_SECRET'],
         read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({

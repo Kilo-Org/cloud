@@ -153,7 +153,7 @@
       ],
       // Local development binds the local feed deployment only, under this block's own deployed
       // name (`<name>-dev`, the name Wrangler deploys an environment block as). The STS broker
-      // above stays out of it, because `SECRETS_SOURCE` selects where its reads go.
+      // above stays out of it, because `ENVIRONMENT=development` selects the Secrets Store reads.
       "services": [
         {
           "binding": "UTS_FEED",

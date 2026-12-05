@@ -61,7 +61,6 @@ declare namespace Cloudflare {
 		KILOCLAW_REGISTRY: DurableObjectNamespace<import("./src/index").KiloClawRegistry>;
 		KILOCLAW_BILLING: Service /* entrypoint KiloClawBillingService from kiloclaw-billing */;
 		KILO_CHAT: Service /* entrypoint KiloChatService from kilo-chat */;
-		STS: Service /* entrypoint SecretsBroker from sts */;
 		NOTIFICATIONS: Service /* entrypoint NotificationsService from notifications */;
 	}
 }

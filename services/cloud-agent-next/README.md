@@ -337,7 +337,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 **Authentication:** These endpoints require dual authentication:
 
-- `x-internal-api-key` header matching `INTERNAL_API_SECRET` env var (server-to-server trust)
+- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only`); non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
 - Standard customer token via `Authorization: Bearer <token>` (user identity)
 
 #### `prepareSession`

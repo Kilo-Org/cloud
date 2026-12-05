@@ -210,6 +210,9 @@
       "props": { "caller": "cloud-agent-next" },
     },
   ],
+  // Retained for the non-production legacy arms; production reads the STS bundle and the policy
+  // no longer grants INTERNAL_API_SECRET. A shared-key rollback must restore that grant in
+  // services/sts/policy/cloud-agent-next.yaml and deploy it first (src/secrets.ts).
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET_PROD",

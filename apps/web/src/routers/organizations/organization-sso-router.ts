@@ -16,7 +16,7 @@ import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   type OrganizationSsoConfigView,
@@ -44,11 +44,15 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { runHeldSsoMutation } from '@/lib/organizations/held-sso-mutation';
 import { lookupSso } from '@/lib/organizations/workos-authority';
+import {
+  WorkOsOrganizationLinkError,
+  linkWorkOsOrganization,
+} from '@/lib/organizations/workos-organization-link';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
 const AdminPortalSchema = OrgIdSchema.extend({
-  linkType: z.enum(['sso', 'domain-verification']),
+  linkType: z.enum(['sso', 'dsync', 'domain-verification']),
 });
 
 const UpdateSSODomainSchema = OrgIdSchema.extend({
@@ -143,6 +147,12 @@ export const organizationSsoRouter = createTRPCRouter({
           message: 'Child organizations inherit SSO from their parent',
         });
       }
+      if (org.external_org_id) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: `Organization is already linked to WorkOS organization ${org.external_org_id}`,
+        });
+      }
       const createProvider = async () => {
         const workos = await getWorkOsClient();
         const created = await workos.organizations.createOrganization({
@@ -153,6 +163,18 @@ export const organizationSsoRouter = createTRPCRouter({
           },
           externalId: org.id,
         });
+        try {
+          await linkWorkOsOrganization(organizationId, created.id);
+        } catch (error) {
+          // The local link is what lets directory sync adopt this organization,
+          // and an unlinked WorkOS organization would make every retry report
+          // that SSO is already configured. Remove it before failing.
+          await workos.organizations.deleteOrganization(created.id).catch(() => undefined);
+          if (error instanceof WorkOsOrganizationLinkError) {
+            throw new TRPCError({ code: 'CONFLICT', message: error.message });
+          }
+          throw error;
+        }
         await recordAdminAction(opts.ctx, {
           action: 'organization.sso.config.create',
           target: organizationActionTarget(organizationId),
@@ -334,6 +356,17 @@ export const organizationSsoRouter = createTRPCRouter({
       // Release whatever domain the organization records, and audit it.
       await withWebAuthorityWriter(async tx => {
         const domain = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
+        if (workOSOrg) {
+          await tx
+            .update(organizations)
+            .set({ external_org_id: null })
+            .where(
+              and(
+                eq(organizations.id, organizationId),
+                eq(organizations.external_org_id, workOSOrg.id)
+              )
+            );
+        }
         await enqueueSsoAuthority(tx, organizationId, {
           actor: `user:${opts.ctx.user.id}`,
           domain,
@@ -370,7 +403,11 @@ export const organizationSsoRouter = createTRPCRouter({
       }
 
       const intent =
-        linkType === 'sso' ? GenerateLinkIntent.SSO : GenerateLinkIntent.DomainVerification;
+        linkType === 'sso'
+          ? GenerateLinkIntent.SSO
+          : linkType === 'dsync'
+            ? GenerateLinkIntent.DSync
+            : GenerateLinkIntent.DomainVerification;
 
       const workos = await getWorkOsClient();
       const link = await workos.adminPortal.generateLink({

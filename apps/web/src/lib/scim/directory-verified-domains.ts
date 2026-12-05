@@ -44,6 +44,22 @@ export class VerifiedDomainLookupError extends Error {}
 export class VerifiedDomainOwnerMissingError extends Error {}
 
 /**
+ * Lowercased domains the WorkOS organization verified specifically through DNS.
+ *
+ * Adoption takes over a whole pre-existing organization, not one account, so it
+ * holds a stronger bar than rule 13's verified state: a dashboard assertion is
+ * evidence of access to the WorkOS dashboard, while DNS is evidence the
+ * customer controls the domain. Reads an organization the caller already
+ * fetched, so adoption does not ask WorkOS twice.
+ */
+export function dnsVerifiedDomains(organization: Organization): string[] {
+  return (organization.domains ?? [])
+    .filter(domain => domain.state === 'verified' && domain.verificationStrategy === 'dns')
+    .map(domain => domain.domain.trim().toLowerCase())
+    .filter(domain => domain !== '');
+}
+
+/**
  * Lowercased domains the organization has verified.
  *
  * `workOSOrganizationId` is `organizations.external_org_id`, which directory

@@ -15,8 +15,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { logger } from './util/logger';
-import { readKiloChatSecret } from './secrets';
-import { requestContext } from './util/request-context';
+import { readKiloChatInternalApiSecret } from './secrets';
 import type { AuthContext } from './auth';
 
 /**
@@ -32,15 +31,14 @@ export const POST_AS_USER_WORKLOAD = 'web';
 
 export const POST_AS_USER_PATH = '/internal/v1/post-message-as-user';
 
-/** Fixed observation and log labels of this route under an STS mode (M186). */
+/** Fixed observation and log labels of this route (M186). */
 const POST_AS_USER_ROUTE_LABEL = 'post_message_as_user';
 
 /**
  * Which credentials `POST /internal/v1/post-message-as-user` accepts, from
  * `INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT`. The set is closed: a value outside it refuses the
  * route with 500, never a default. Unset or empty means `legacy-only`, the behaviour before phase
- * 4. The setting belongs to that one registered operation (`postMessageAsUserAuth`); every other
- * `/internal/*` request keeps `internalApiMiddleware`, the legacy check, whatever the mode.
+ * 4. The setting belongs to that one registered operation (`postMessageAsUserAuth`).
  */
 export const POST_AS_USER_CREDENTIAL_ACCEPT_MODES = [
   'disabled',
@@ -152,17 +150,16 @@ function stsRefused(status: number, reason: string): void {
 
 /**
  * The pre-phase-4 check, unchanged: a missing `x-internal-api-key` is refused before any secret
- * read; otherwise the key is compared with `INTERNAL_API_SECRET`. `routeLabel` is `internal` in
- * `legacy-only` (the existing observation line) and the fixed route label under an STS mode.
- * Returns null when admitted, after tagging the request's logs as before.
+ * read; otherwise the key is compared with `INTERNAL_API_SECRET`, which only the local secret
+ * profile serves. Returns null when admitted, after tagging the request's logs as before.
  */
-async function legacyCheck(c: InternalContext, routeLabel: string): Promise<Response | null> {
+async function legacyCheck(c: InternalContext): Promise<Response | null> {
   const apiKey = c.req.header('x-internal-api-key');
   if (!apiKey) return c.json({ error: 'Forbidden' }, 403);
 
   let secret: string;
   try {
-    secret = await readKiloChatSecret(c.env, 'INTERNAL_API_SECRET', requestContext(c));
+    secret = await readKiloChatInternalApiSecret(c.env);
   } catch (err) {
     logger.error('Failed to read INTERNAL_API_SECRET', { err: String(err) });
     return c.json({ error: 'Server configuration error' }, 500);
@@ -177,7 +174,7 @@ async function legacyCheck(c: InternalContext, routeLabel: string): Promise<Resp
   // Design section 9.4, item 9: an accepted shared secret is counted here.
   observeInternalAuth(
     'kilo-chat',
-    routeLabel,
+    POST_AS_USER_ROUTE_LABEL,
     'legacy_shared_secret',
     callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
   );
@@ -186,22 +183,11 @@ async function legacyCheck(c: InternalContext, routeLabel: string): Promise<Resp
 }
 
 /**
- * Internal API auth for every `/internal/*` route except the one below: the `x-internal-api-key`
- * header against `INTERNAL_API_SECRET`, called server-to-server by trusted callers (the cloud
- * Next.js web app). The caller passes `userId` etc. in the request body — there is no JWT. A new
- * internal route inherits exactly this check, never an STS scope.
- */
-export const internalApiMiddleware = createMiddleware<InternalEnv>(async (c, next) => {
-  return (await legacyCheck(c, 'internal')) ?? (await next());
-});
-
-/**
- * The auth of the registered `POST /internal/v1/post-message-as-user` operation alone, attached
- * to that operation (routes/internal.ts) ahead of the `/internal/*` legacy middleware, so it
- * guards every request form the handler accepts and no other route. It follows
- * `INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT`; under `legacy-only` (the default) it is exactly
- * `internalApiMiddleware`: same answers, same `internal` label, no verifier, no new header read.
- * The body still names the user, and `postMessageAsUser` still checks the sandbox is theirs.
+ * The auth of the registered `POST /internal/v1/post-message-as-user` operation, attached to it
+ * (routes/internal.ts), so it guards every request form the handler accepts. It follows
+ * `INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT`; under `legacy-only` (the default) it is the
+ * shared-secret check under the route's fixed label: same answers, no verifier, no new header
+ * read. The body still names the user, and `postMessageAsUser` still checks the sandbox is theirs.
  *
  * Create it at module scope: it holds one STS verifier per environment, built on the first STS
  * request, so its key set serves every later request of the isolate.
@@ -279,16 +265,16 @@ export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
     );
     if (acceptance === null) return misconfigured('accept_mode');
 
-    // The default: exactly the pre-phase-4 path and label.
+    // The default: exactly the pre-phase-4 path.
     if (acceptance.legacy && !acceptance.sts) {
-      return (await legacyCheck(c, 'internal')) ?? (await next());
+      return (await legacyCheck(c)) ?? (await next());
     }
     if (!acceptance.legacy && !acceptance.sts) return c.json({ error: 'Forbidden' }, 403);
 
     // An STS bearer arrives only in `Authorization`; the shared secret only in its own header.
     // Without a bearer, `legacy-and-sts` runs the legacy path; `sts-only` never reads the secret.
     if (c.req.header('Authorization') === undefined && acceptance.legacy) {
-      return (await legacyCheck(c, POST_AS_USER_ROUTE_LABEL)) ?? (await next());
+      return (await legacyCheck(c)) ?? (await next());
     }
 
     const resource = resolveStsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);

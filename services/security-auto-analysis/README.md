@@ -5,7 +5,6 @@ Cloudflare Worker that automatically triages and analyzes security findings via 
 ## Endpoints
 
 - `GET /health` — health check
-- `POST /internal/dispatch` — manual dispatch trigger (bearer-token auth)
 - `POST /internal/manual-analysis-start` — manual command ingress; `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false` pauses new Worker commands
 - `POST /internal/security-analysis-callback/:findingId` — callback ingress; `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED=false` pauses Worker callback acceptance
 - Cron trigger (`* * * * *`) — discovers owners with queued work and enqueues them
@@ -153,7 +152,7 @@ SET queue_status = 'failed', failure_code = 'RUN_LOST',
 WHERE id = '<queue_id>' AND queue_status = 'running';
 ```
 
-Then trigger the dispatcher manually to resume processing.
+Then the next cron run picks the requeued work up.
 
 ### Diagnostic: duplicate launch suspicion
 
@@ -180,7 +179,7 @@ WHERE block_reason = 'ACTOR_RESOLUTION_FAILED'
 ORDER BY updated_at DESC;
 ```
 
-Fix: ensure the owner has at least one eligible member with a GitHub token, then clear the block and trigger the dispatcher.
+Fix: ensure the owner has at least one eligible member with a GitHub token, then clear the block; the next cron run retries.
 
 ### Diagnostic: credit blocking
 
@@ -198,16 +197,18 @@ WHERE s.block_reason = 'INSUFFICIENT_CREDITS'
 GROUP BY s.owned_by_organization_id, s.owned_by_user_id, s.block_reason, s.blocked_until;
 ```
 
-Do not clear the block until credits are restored. After top-up, clear the block and trigger the dispatcher.
+Do not clear the block until credits are restored. After top-up, clear the block; the next cron run retries.
 
 ### Rollback and kill-switch
 
 **Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
-binding (caller `security-auto-analysis`); `INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and
-`NEXTAUTH_SECRET` resolve from production `/shared`. `ENVIRONMENT` fixes the source: `production`
-reads the bundle only and never falls back to the Secrets Store, `development` reads its own
-`_DEV` bindings, and any other value refuses every read. The `_PROD` Secrets Store bindings stay
-configured with their values but production no longer reads them. Two rollback modes:
+binding (caller `security-auto-analysis`); `CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve
+from production `/shared`. `ENVIRONMENT` fixes the source: `production` reads the bundle only and
+never falls back to the Secrets Store, `development` reads its own `_DEV` bindings, and any other
+value refuses every read. `INTERNAL_API_SECRET` is not in the bundle: production pins the
+lifecycle push to STS, and only the development binding serves the legacy push. The `_PROD`
+Secrets Store bindings stay configured with their values but production no longer reads them. Two
+rollback modes:
 
 - **Revert this cleanup** to restore the previous committed state. That brings back the
   `SECRETS_SOURCE=sts` selector and the legacy read path, with production still serving STS.
@@ -218,7 +219,7 @@ configured with their values but production no longer reads them. Two rollback m
 
 Neither path changes auth modes, callback routing, queue controls, Logpush, or bindings.
 
-The switch rested on same-object provenance: all three bundle entries resolve from production
+The switch rested on same-object provenance: the two bundle entries resolve from production
 `/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence), which
 `services/sts/policy/security-auto-analysis.yaml` grants and `services/sts/test/repo` reads. The
 optional STS comparison went with the production legacy read path; nothing samples or changes the

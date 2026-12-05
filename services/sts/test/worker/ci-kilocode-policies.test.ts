@@ -428,7 +428,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('separates the Landing mint identity from the existing bundle identity', async () => {
+  it('separates the Landing mint identity from the retired review bundle', async () => {
     const { verify } = await fixture('production');
     const workflow = 'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main';
     const body = {
@@ -450,14 +450,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     expect(
       await verify({ ...direct, sub: 'repo:Kilo-Org/kilocode-landing:environment:review-bot' })
     ).toMatchObject({ status: 'denied' });
-    expect(
-      await verify({
-        ...body,
-        sub: `${subject}production`,
-        environment: 'production',
-        job_workflow_ref: workflow,
-      })
-    ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-landing-review' });
     expect(policyIndex.get('production', 'ci-kilocode-landing-review-bot')).toMatchObject({
       audiences: ['uts'],
       scopes: ['uts:bot-token.mint'],

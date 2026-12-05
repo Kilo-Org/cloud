@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readKiloChatSecret, type KiloChatSecretName } from './secrets';
+import {
+  readKiloChatInternalApiSecret,
+  readKiloChatSecret,
+  type KiloChatSecretName,
+} from './secrets';
 
 const NAMES: KiloChatSecretName[] = [
   'NEXTAUTH_SECRET',
   'GATEWAY_TOKEN_SECRET',
   'R2_ACCESS_KEY_ID',
   'R2_SECRET_ACCESS_KEY',
-  'INTERNAL_API_SECRET',
 ];
 const ETAG = '"0123456789abcdef"';
 
@@ -58,5 +61,26 @@ describe('readKiloChatSecret', () => {
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('readKiloChatInternalApiSecret', () => {
+  it('reads the local profile binding, plain or wrapped', async () => {
+    const local = { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true', INTERNAL_API_SECRET: 'plain' };
+    expect(await readKiloChatInternalApiSecret(local)).toBe('plain');
+    expect(
+      await readKiloChatInternalApiSecret({
+        KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true',
+        INTERNAL_API_SECRET: { get: async () => 'stored' },
+      })
+    ).toBe('stored');
+  });
+
+  it('refuses every other profile without reading the STS bundle', async () => {
+    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+    await expect(
+      readKiloChatInternalApiSecret({ STS: sts.binding, INTERNAL_API_SECRET: 'plain' })
+    ).rejects.toThrow(/local secret profile/);
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });

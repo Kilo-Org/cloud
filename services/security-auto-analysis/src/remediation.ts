@@ -73,7 +73,10 @@ import {
   UnconfirmedSessionRegistrationError,
 } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger, sanitizedExceptionName } from './logger.js';
-import { readSecurityAutoAnalysisSecret } from './secrets';
+import {
+  readSecurityAutoAnalysisInternalApiSecret,
+  readSecurityAutoAnalysisSecret,
+} from './secrets';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import {
@@ -2451,7 +2454,7 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
       STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
       {
         header: 'X-Internal-Secret',
-        secret: () => readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
+        secret: () => readSecurityAutoAnalysisInternalApiSecret(params.env),
       }
     );
     if (credential.kind === 'unavailable') return;

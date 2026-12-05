@@ -653,8 +653,11 @@ const SCRIPT = `'use strict';
   // it again at the new size, so it never overflows the card; a submit that waits for a token
   // polls the form, so a replaced widget cannot strand it.
   const TURNSTILE_MIN_FLEXIBLE = 300;
+  // Cloudflare pins the widget's own box to its rendered width, so the width that decides is the
+  // one of the box's container (the form), which follows the card and never the widget.
+  const turnstileWidth = box => (box.parentElement ?? box).getBoundingClientRect().width;
   const turnstileSize = box =>
-    box.getBoundingClientRect().width < TURNSTILE_MIN_FLEXIBLE ? 'compact' : 'flexible';
+    turnstileWidth(box) < TURNSTILE_MIN_FLEXIBLE ? 'compact' : 'flexible';
   const turnstileWidgets = new Map();
   const renderTurnstile = box => {
     const size = turnstileSize(box);
@@ -676,7 +679,7 @@ const SCRIPT = `'use strict';
       window.turnstile.remove(held.id);
       renderTurnstile(box);
     };
-    if (typeof ResizeObserver === 'function') new ResizeObserver(check).observe(box);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(check).observe(box.parentElement ?? box);
     else window.addEventListener('resize', check);
   };
   window.utsTurnstileReady = () => {

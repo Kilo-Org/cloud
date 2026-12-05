@@ -60,6 +60,8 @@ type FakeElement = {
   getBoundingClientRect: () => { width: number };
   /** A form's elements, in page order. */
   children: FakeElement[];
+  /** The form this element belongs to, for the width a widget's container has. */
+  parentElement: FakeElement | null;
   submits: number;
   /** The form's `requestSubmit` calls. */
   requestedSubmits: number;
@@ -172,6 +174,7 @@ function parse(
       width: 400,
       getBoundingClientRect: () => ({ width: element.width }),
       children: [],
+      parentElement: null,
       submits: 0,
       requestedSubmits: 0,
       rejectSubmit: false,
@@ -236,7 +239,10 @@ function parse(
         return null;
       },
     };
-    if (currentForm !== null) currentForm.children.push(element);
+    if (currentForm !== null) {
+      currentForm.children.push(element);
+      element.parentElement = currentForm;
+    }
     if (tag[2] === 'form') {
       currentForm = element;
       forms.push(element);
@@ -1469,22 +1475,23 @@ describe('address form with Turnstile', () => {
       },
     });
     page.turnstileReady();
-    const widget = page.element('email-form').querySelector('.cf-turnstile');
+    const form = page.element('email-form');
+    const widget = form.querySelector('.cf-turnstile');
     if (widget === null) throw new Error('no widget');
     expect(widget.id).toBe('uts-turnstile-1');
     expect(sizes).toEqual(['flexible']);
-    widget.width = 254;
+    form.width = 254;
     await page.resize();
     expect(removed).toEqual(['w1']);
     expect(sizes).toEqual(['flexible', 'compact']);
     expect(widget.getAttribute('data-size')).toBe('compact');
-    widget.width = 340;
+    form.width = 340;
     await page.resize();
     expect(removed).toEqual(['w1', 'w2']);
     expect(sizes).toEqual(['flexible', 'compact', 'flexible']);
     expect(widget.getAttribute('data-size')).toBe('flexible');
     // A width that stays on the same side renders nothing more.
-    widget.width = 320;
+    form.width = 320;
     await page.resize();
     expect(sizes).toHaveLength(3);
   });

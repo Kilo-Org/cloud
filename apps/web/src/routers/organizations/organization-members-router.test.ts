@@ -1012,6 +1012,58 @@ describe('organizations members trpc router', () => {
       ).rejects.toThrow('You do not have access to this organization');
     });
 
+    it('lets a parent owner manage a child member without a direct child membership', async () => {
+      const childOwner = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-update-owner.example.com`,
+        is_admin: false,
+      });
+      const childMember = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-update-member.example.com`,
+        is_admin: false,
+      });
+      const child = await createOrganization('Inherited Child Members Update', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: testOrganization.id, require_seats: false })
+        .where(eq(organizations.id, child.id));
+      await addUserToOrganization(child.id, childMember.id, 'member');
+
+      try {
+        const directMembership = await db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, child.id),
+            eq(organization_memberships.kilo_user_id, regularUser.id)
+          ),
+        });
+        expect(directMembership).toBeUndefined();
+
+        const caller = await createCallerForUser(regularUser.id);
+        const result = await caller.organizations.members.update({
+          organizationId: child.id,
+          memberId: childMember.id,
+          role: 'admin',
+        });
+
+        expect(result).toEqual({ success: true, updated: 'role and limit' });
+        const membership = await db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, child.id),
+            eq(organization_memberships.kilo_user_id, childMember.id)
+          ),
+        });
+        expect(membership?.role).toBe('admin');
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
+    });
+
     it('should validate input schema', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
@@ -3481,6 +3533,57 @@ describe('organizations members trpc router', () => {
       });
 
       expect(result).toHaveProperty('acceptInviteUrl');
+    });
+
+    it('lets a parent owner invite into a child organization created by another user', async () => {
+      const childOwner = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-invite-owner.example.com`,
+        is_admin: false,
+      });
+      const child = await createOrganization('Inherited Child Members Invite', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: testOrganization.id, require_seats: false })
+        .where(eq(organizations.id, child.id));
+
+      try {
+        const directMembership = await db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, child.id),
+            eq(organization_memberships.kilo_user_id, regularUser.id)
+          ),
+        });
+        expect(directMembership).toBeUndefined();
+
+        const caller = await createCallerForUser(regularUser.id);
+        const result = await caller.organizations.members.invite({
+          organizationId: child.id,
+          email: memberUser.google_user_email,
+          role: 'member',
+        });
+
+        expect(result).toHaveProperty('acceptInviteUrl');
+        const invitation = await db.query.organization_invitations.findFirst({
+          where: eq(organization_invitations.id, result.invitationId),
+        });
+        expect(invitation).toMatchObject({
+          organization_id: child.id,
+          email: memberUser.google_user_email,
+          role: 'member',
+        });
+      } finally {
+        await db
+          .delete(organization_invitations)
+          .where(eq(organization_invitations.organization_id, child.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
     });
 
     it('should reject billing managers inviting owners', async () => {

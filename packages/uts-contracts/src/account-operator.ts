@@ -240,8 +240,7 @@ export function createUtsAccountOperator({
       }
       // The transport saw no answer. A caller deadline that cancelled it is budget exhaustion;
       // anything else is a temporary outage.
-      if (response.kind === 'cancelled' && deadline?.aborted)
-        return { status: 'budget_exhausted' };
+      if (response.kind === 'cancelled' && deadline?.aborted) return { status: 'budget_exhausted' };
       return { status: 'unavailable', retryAfterMs: 0 };
     },
     async importAccount(

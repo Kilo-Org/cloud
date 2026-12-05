@@ -249,8 +249,11 @@ async function configuredPage(vars: FlatSettings): Promise<string> {
   return await signInPage(signInChoices(methods, '/signin/done')).text();
 }
 
+/** The labels of the provider tiles, in page order. */
 const tileLabels = (html: string) =>
-  [...html.matchAll(/<span>(Continue with [^<]+)<\/span>/g)].map(match => match[1]);
+  [...html.matchAll(/href="\/signin\/oauth\/[^"]+">.*?<span>([^<]+)<\/span><\/a>/g)].map(
+    match => match[1]
+  );
 
 describe('sign-in page tiles', () => {
   it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
@@ -271,9 +274,7 @@ describe('sign-in page tiles', () => {
     ]);
     // Each tile still starts its own provider flow, returning to the page's request.
     for (const provider of ['anaconda', 'google', 'github', 'openai', 'anthropic']) {
-      expect(main).toContain(
-        `href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`
-      );
+      expect(main).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
     for (const provider of ['apple', 'gitlab', 'discord', 'linkedin']) {
       expect(disclosure).toContain(

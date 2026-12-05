@@ -15,9 +15,11 @@ jest.mock('@/lib/workos', () => ({
   }),
 }));
 
-const mockGetOrganization =
-  jest.fn<(id: string) => Promise<{ id: string; externalId: string | null }>>();
-const mockUpdateOrganization = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockGetOrganization = jest.fn<
+  Promise<{ id: string; externalId: string | null }>,
+  [string]
+>();
+const mockUpdateOrganization = jest.fn<Promise<unknown>, [unknown]>();
 
 const initialScrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
 const initialOutbox = process.env.UTS_WEB_AUTHORITY_OUTBOX;

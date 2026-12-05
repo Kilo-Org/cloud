@@ -309,8 +309,9 @@ async function resolve(
   };
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
-  if (source.outcome === 'snapshot' && source.snapshot.status !== 'active')
-    return refuse(`account_${source.snapshot.status}`);
+  if (source.outcome !== 'snapshot') return refuse(source.reason);
+  if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
+  const snapshot = source.snapshot;
   // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
   // SSO goes to SSO. It runs after the blocked or deleted answer above, so that status wins, and
   // before the copy, which refuses such an account until its WorkOS method is proven.
@@ -320,8 +321,6 @@ async function resolve(
     (await ssoRequiredFor(subject))
   )
     return refuse('sso_required', ssoRequired);
-  if (source.outcome !== 'snapshot') return refuse(source.reason);
-  const snapshot = source.snapshot;
   if (input.provider === 'passkey') {
     const key = snapshot.passkeys.find(row => row.credential_id === input.subject);
     if (!key || input.rpId !== snapshot.rp_id || snapshot.sso_authority !== null) return refused;

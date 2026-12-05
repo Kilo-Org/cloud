@@ -687,7 +687,7 @@ describe('drizzle', () => {
         // The pending commit belongs to a second Postgres session, so fake timers cannot drive
         // it; release it inside the cleanup's retry window, after its first VACUUM.
         const timer = setTimeout(() => {
-          void reader.query('COMMIT').then(resolve);
+          void reader.query('COMMIT').then(() => resolve());
         }, 300);
         try {
           await cleanupDbForTest();

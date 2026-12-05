@@ -498,7 +498,9 @@ describe('provider routes', () => {
       // Only a sign-in names its method for the page's "Last used" badge; a link does not.
       expect(cookies.filter(cookie => cookie.startsWith('__Host-uts_last_method='))).toEqual(
         result.outcome === 'signed_in'
-          ? ['__Host-uts_last_method=google; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax']
+          ? [
+              '__Host-uts_last_method=google; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax',
+            ]
           : []
       );
     }

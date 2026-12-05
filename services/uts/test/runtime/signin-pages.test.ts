@@ -267,7 +267,10 @@ const tileLabels = (html: string) =>
   );
 
 const BADGE = ' <span class="badge">Last used</span>';
-const SSO_ON: FlatSettings = { SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' };
+const SSO_ON: FlatSettings = {
+  SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+  SIGNIN_WORKOS_API_KEY: 'sk_test',
+};
 
 describe('sign-in page tiles', () => {
   it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
@@ -370,7 +373,8 @@ describe('sign-in page tiles', () => {
 
 describe('last used badge', () => {
   it('reads one known method from the cookie, and nothing else', () => {
-    const request = (cookie: string) => new Request('https://uts.test/', { headers: { Cookie: cookie } });
+    const request = (cookie: string) =>
+      new Request('https://uts.test/', { headers: { Cookie: cookie } });
     expect(lastMethodOf(request(`a=1; ${LAST_METHOD_COOKIE}=linkedin`))).toBe('linkedin');
     expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=workos`))).toBe('workos');
     expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=evil`))).toBeNull();
@@ -431,7 +435,8 @@ describe('passkey autofill markup', () => {
 });
 
 describe('noscript notices', () => {
-  const noscript = (html: string) => /<noscript><p class="notice">([^<]*)<\/p><\/noscript>/.exec(html)?.[1] ?? null;
+  const noscript = (html: string) =>
+    /<noscript><p class="notice">([^<]*)<\/p><\/noscript>/.exec(html)?.[1] ?? null;
 
   it('names what needs JavaScript on each page, and says nothing where nothing does', async () => {
     expect(noscript(await signInPage(choices({ email: { turnstileSiteKey: 'key' } })).text())).toBe(
@@ -449,7 +454,14 @@ describe('noscript notices', () => {
     expect(noscript(await passkeysPage(RP_ID).text())).toBe('Adding a passkey needs JavaScript.');
     expect(
       noscript(
-        await deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION).text()
+        await deviceApprovalPage(
+          'ABCD-EFGH',
+          'typed',
+          'Kilo',
+          device,
+          RP_ID,
+          APPROVAL_SESSION
+        ).text()
       )
     ).toBe('Approving or denying a device needs JavaScript.');
     const consent = (state: 'ask' | 'gate') =>

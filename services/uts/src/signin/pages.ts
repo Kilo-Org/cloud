@@ -658,7 +658,9 @@ ${confirmationField(view.confirmation)}${boxes}
     },
     false,
     null,
-    view.state === 'gate' ? 'Allowing this app needs a passkey check, which needs JavaScript.' : null
+    view.state === 'gate'
+      ? 'Allowing this app needs a passkey check, which needs JavaScript.'
+      : null
   );
   response.headers.set(
     'Content-Security-Policy',

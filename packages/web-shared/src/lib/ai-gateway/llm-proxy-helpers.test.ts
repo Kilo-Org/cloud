@@ -62,9 +62,11 @@ jest.mock('./processUsage.shared', () => {
 });
 
 const mockedErrorExceptInTest = jest.fn();
+const mockedLogExceptInTest = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   errorExceptInTest: (...args: unknown[]) => mockedErrorExceptInTest(...args),
+  logExceptInTest: (...args: unknown[]) => mockedLogExceptInTest(...args),
 }));
 
 import {
@@ -2427,6 +2429,7 @@ describe('makeErrorReadable', () => {
   });
 
   it('answers a direct Z.ai coding-plan concurrency refusal with the plan limit and its retry hint', async () => {
+    mockedLogExceptInTest.mockClear();
     const result = await makeErrorReadable({
       provider: 'direct-byok',
       requestedModel: 'zai-coding/glm-5.4',
@@ -2443,6 +2446,10 @@ describe('makeErrorReadable', () => {
     expect(result?.status).toBe(429);
     expect(result?.headers.get('Retry-After')).toBe('17');
     expect(result?.headers.get('x-should-retry')).toBeNull();
+    expect(mockedLogExceptInTest).toHaveBeenCalledWith(
+      '[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal',
+      { status: 429, retryAfterSeconds: 17, retryAfterSource: 'provider' }
+    );
     // The pinned runtime retries a 429 only when the body contains a rate-limit phrase.
     expect(expected).toMatch(/rate limit/i);
     await expect(result?.json()).resolves.toEqual({
@@ -2459,6 +2466,7 @@ describe('makeErrorReadable', () => {
   ] as const)(
     'falls back to an 8-12 second wait when the Z.ai retry hint is %s',
     async (_name, hint) => {
+      mockedLogExceptInTest.mockClear();
       const result = await makeErrorReadable({
         provider: 'direct-byok',
         requestedModel: 'zai-coding/glm-5.4',
@@ -2474,6 +2482,10 @@ describe('makeErrorReadable', () => {
       expect(Number.isInteger(retryAfter)).toBe(true);
       expect(retryAfter).toBeGreaterThanOrEqual(8);
       expect(retryAfter).toBeLessThanOrEqual(12);
+      expect(mockedLogExceptInTest).toHaveBeenCalledWith(
+        '[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal',
+        { status: 429, retryAfterSeconds: retryAfter, retryAfterSource: 'fallback' }
+      );
     }
   );
 

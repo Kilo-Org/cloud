@@ -11,7 +11,11 @@ import { APP_URL, FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/cons
 import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
 import { type User } from '@kilocode/db/schema';
-import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  errorExceptInTest,
+  logExceptInTest,
+  warnExceptInTest,
+} from '@kilocode/web-shared/lib/utils.server';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
 
@@ -445,6 +449,12 @@ const zaiCodingErrorSchema = z.object({
     .catch(undefined),
 });
 
+type ZaiCodingRetryAfter = {
+  seconds: number;
+  /** `provider` for a usable upstream hint, `fallback` for the jittered wait. */
+  source: 'provider' | 'fallback';
+};
+
 /**
  * Z.ai's Coding Plan refuses a request that exceeds the plan's concurrency with
  * error code 1302. A slot frees when another request on the plan finishes, so a
@@ -452,19 +462,23 @@ const zaiCodingErrorSchema = z.object({
  * plan saturated. The upstream hint is used when it is a plausible number of
  * seconds; otherwise a jittered fallback spaces the retries out.
  */
-function zaiCodingRetryAfterSeconds(response: Response): number {
+function zaiCodingRetryAfter(response: Response): ZaiCodingRetryAfter {
   const hint = response.headers.get('Retry-After')?.trim();
   if (hint && /^\d{1,9}$/.test(hint)) {
     const seconds = Number(hint);
-    if (seconds > 0) return Math.min(seconds, ZAI_CODING_RETRY_MAX_SECONDS);
+    if (seconds > 0) {
+      return { seconds: Math.min(seconds, ZAI_CODING_RETRY_MAX_SECONDS), source: 'provider' };
+    }
   }
-  return (
-    ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN +
-    Math.floor(
-      Math.random() *
-        (ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX - ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN + 1)
-    )
-  );
+  return {
+    seconds:
+      ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN +
+      Math.floor(
+        Math.random() *
+          (ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX - ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN + 1)
+      ),
+    source: 'fallback',
+  };
 }
 
 async function zaiCodingConcurrencyResponse(
@@ -488,17 +502,19 @@ async function zaiCodingConcurrencyResponse(
   const code = parsed.data.error?.code;
   if (code === undefined || String(code) !== ZAI_CODING_CONCURRENCY_LIMIT_CODE) return undefined;
 
-  const retryAfterSeconds = zaiCodingRetryAfterSeconds(response);
-  warnExceptInTest(
-    `Responding with 429 ${ZAI_CODING_CONCURRENCY_MESSAGE} Retry after ${retryAfterSeconds}s`
-  );
+  const retryAfter = zaiCodingRetryAfter(response);
+  logExceptInTest('[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal', {
+    status: response.status,
+    retryAfterSeconds: retryAfter.seconds,
+    retryAfterSource: retryAfter.source,
+  });
   return NextResponse.json(
     {
       error: ZAI_CODING_CONCURRENCY_MESSAGE,
       error_type: ProxyErrorType.byok_error,
       message: ZAI_CODING_CONCURRENCY_MESSAGE,
     },
-    { status: response.status, headers: { 'Retry-After': String(retryAfterSeconds) } }
+    { status: response.status, headers: { 'Retry-After': String(retryAfter.seconds) } }
   );
 }
 

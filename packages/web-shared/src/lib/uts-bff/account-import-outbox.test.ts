@@ -26,6 +26,7 @@ import {
   enqueueUtsAccountImport,
   scrubUtsAccountImport,
   settleUtsImport,
+  UTS_IMPORT_SPACING_MS,
 } from './account-import-outbox';
 import {
   advanceUserAuthorityVersion,
@@ -77,6 +78,78 @@ async function seedAccounts(ids: string[], verified = true, database: DrizzleCon
       }))
     );
   }
+}
+
+
+const continuityLegacy = {
+  issuer: 'https://auth.openai.com',
+  clientId: 'fixture-web',
+  teamId: null,
+} as const;
+const continuityPair = {
+  sourceEnvironment: 'production',
+  basis: 'public_oidc_subject',
+  legacy: continuityLegacy,
+  uts: { ...continuityLegacy, clientId: 'fixture-uts' },
+  evidence: 'fixture',
+  utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+} as const;
+const continuityUnavailable = { status: 'unavailable', retryAfterMs: 120_000 } as const;
+const continuityQualified = {
+  status: 'read',
+  registrations: { openai: { status: 'attested', pair: continuityPair } },
+} as const;
+
+/** Give these accounts an approved OpenAI proof, so their snapshot needs a continuity read. */
+async function seedContinuityProofs(ids: string[]) {
+  await db.insert(user_auth_provider).values(
+    ids.map(id => ({
+      kilo_user_id: id,
+      provider: 'openai' as const,
+      provider_account_id: `${continuityLegacy.issuer}#${id}`,
+      email: `${id}@example.test`,
+      avatar_url: '',
+      uts_import_proof: {
+        provider: 'openai',
+        providerAccountId: `${continuityLegacy.issuer}#${id}`,
+        subject: id,
+        issuer: continuityLegacy.issuer,
+        clientId: continuityLegacy.clientId,
+        verifiedEmail: null,
+        observedAt: new Date().toISOString(),
+        sourceEnvironment: 'production',
+      },
+    }))
+  );
+}
+
+/** Point the snapshot reader at the OpenAI registration; returns the environment restore. */
+function stageContinuityEnvironment(): () => void {
+  const settings = {
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
+    OPENAI_CLIENT_ID: continuityLegacy.clientId,
+  };
+  const saved = Object.keys(settings).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, settings);
+  return () => {
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else Reflect.set(process.env, name, value);
+    }
+  };
+}
+
+/** Order the claimed rows deterministically: the first id is the oldest due row. */
+async function makeDueInOrder(ids: string[]) {
+  for (const [index, id] of ids.entries())
+    await db
+      .update(outbox)
+      .set({ available_at: sql`now() - (${ids.length - index} * interval '1 second')` })
+      .where(eq(outbox.user_id, id));
 }
 
 afterEach(async () => {
@@ -293,49 +366,10 @@ it('rolls back the cursor if page admission fails', async () => {
 it('does not skip a page or settle an import when live registration is temporarily unavailable', async () => {
   const ids = ['ordinary-mailbox', 'scoped-one', 'scoped-two'];
   await seedAccounts(ids);
-  const legacy = { issuer: 'https://auth.openai.com', clientId: 'fixture-web', teamId: null };
-  const pair = {
-    sourceEnvironment: 'production',
-    basis: 'public_oidc_subject',
-    legacy,
-    uts: { ...legacy, clientId: 'fixture-uts' },
-    evidence: 'fixture',
-    utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
-  } as const;
-  await db.insert(user_auth_provider).values(
-    ids.slice(1).map(id => ({
-      kilo_user_id: id,
-      provider: 'openai' as const,
-      provider_account_id: `${legacy.issuer}#${id}`,
-      email: `${id}@example.test`,
-      avatar_url: '',
-      uts_import_proof: {
-        provider: 'openai',
-        providerAccountId: `${legacy.issuer}#${id}`,
-        subject: id,
-        issuer: legacy.issuer,
-        clientId: legacy.clientId,
-        verifiedEmail: null,
-        observedAt: new Date().toISOString(),
-        sourceEnvironment: 'production',
-      },
-    }))
-  );
-  const settings = {
-    NODE_ENV: 'production',
-    VERCEL: '1',
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
-    UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
-    OPENAI_CLIENT_ID: legacy.clientId,
-  };
-  const saved = Object.keys(settings).map(name => [name, process.env[name]] as const);
-  Object.assign(process.env, settings);
-  const unavailable = { status: 'unavailable', retryAfterMs: 120000 } as const;
-  const qualified = {
-    status: 'read',
-    registrations: { openai: { status: 'attested', pair } },
-  } as const;
+  await seedContinuityProofs(ids.slice(1));
+  const restoreEnvironment = stageContinuityEnvironment();
+  const unavailable = continuityUnavailable;
+  const qualified = continuityQualified;
   const read = jest
     .spyOn(utsAccountOperator, 'readImportContinuity')
     .mockResolvedValue(unavailable);
@@ -406,10 +440,7 @@ it('does not skip a page or settle an import when live registration is temporari
     });
   } finally {
     read.mockRestore();
-    for (const [name, value] of saved) {
-      if (value === undefined) Reflect.deleteProperty(process.env, name);
-      else Reflect.set(process.env, name, value);
-    }
+    restoreEnvironment();
   }
 });
 
@@ -886,4 +917,320 @@ it('settles the active wave and claims nothing more once the deadline aborts', a
   expect(rows.filter(row => row.claimId !== null)).toEqual([]);
   expect(rows.filter(row => row.status === 'completed')).toHaveLength(UTS_IMPORT_BATCH_CONCURRENCY);
   expect(rows.filter(row => row.status === 'pending')).toHaveLength(1);
+});
+
+it('does not deliver a wave when one snapshot read reports a receiver pause', async () => {
+  const ids = ['paused-wave-a', 'paused-wave-b'];
+  await seedAccounts(ids);
+  await seedContinuityProofs([ids[0]]);
+  const restoreEnvironment = stageContinuityEnvironment();
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockResolvedValue(continuityUnavailable);
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  try {
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+      claimed_count: 2,
+      completed_count: 0,
+      retry_count: 1,
+      sender_failure_count: 1,
+      throttled_count: 0,
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select({ userId: outbox.user_id, status: outbox.status, last: outbox.last_outcome })
+        .from(outbox)
+    ).toEqual(
+      expect.arrayContaining([
+        { userId: ids[0], status: 'pending', last: 'uts_registration_unavailable' },
+        { userId: ids[1], status: 'pending', last: 'work_budget' },
+      ])
+    );
+    const [released] = await db.select().from(outbox).where(eq(outbox.user_id, ids[1]));
+    expect(released.claim_id).toBeNull();
+    expect(released.available_at.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
+});
+
+it('settles the rest of a wave when one snapshot read rejects, then rethrows', async () => {
+  const ids = ['read-fail-a', 'read-fail-b'];
+  await seedAccounts(ids);
+  await seedContinuityProofs([ids[0]]);
+  const restoreEnvironment = stageContinuityEnvironment();
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockRejectedValue(new Error('continuity read failed'));
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  try {
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
+      'continuity read failed'
+    );
+    // The unaffected row still settles.
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, ids[1])))[0]).toMatchObject({
+      status: 'completed',
+    });
+    // The failed read releases its claim instead of stranding it for the 75 s window.
+    const [released] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
+    expect(released).toMatchObject({ status: 'pending', claim_id: null });
+    expect(released.available_at.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    await sleep(UTS_IMPORT_SPACING_MS + 20);
+    const lease = await acquireUtsImportDrain();
+    if (!lease) throw new Error('missing lease');
+    try {
+      expect(await claimUtsImportBatch(lease, all, 8)).toMatchObject([{ userId: ids[0] }]);
+    } finally {
+      await releaseUtsImportDrain(lease);
+    }
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
+});
+
+it('does not start snapshot reads after the deadline, and releases their rows', async () => {
+  const ids = ['skip-read-0', 'skip-read-1', 'skip-read-2', 'skip-read-3'];
+  await seedAccounts(ids);
+  await seedContinuityProofs([ids[0]]);
+  await db
+    .update(kilocode_users)
+    .set({ account_deletion_requested_at: new Date().toISOString() })
+    .where(inArray(kilocode_users.id, ids.slice(2)));
+  const restoreEnvironment = stageContinuityEnvironment();
+  const controller = new AbortController();
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockImplementation(async () => {
+      controller.abort();
+      return continuityUnavailable;
+    });
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  try {
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    await makeDueInOrder(ids);
+    expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+      claimed_count: 4,
+      completed_count: 0,
+      retry_count: 1,
+      sender_failure_count: 1,
+    });
+    expect(send).not.toHaveBeenCalled();
+    const rows = await db
+      .select({ userId: outbox.user_id, status: outbox.status, last: outbox.last_outcome })
+      .from(outbox);
+    // The last two rows were never read: a read would settle them as a deletion request.
+    expect(rows.filter(row => ids.slice(2).includes(row.userId ?? ''))).toEqual(
+      expect.arrayContaining(
+        ids.slice(2).map(id => ({ userId: id, status: 'pending', last: 'work_budget' }))
+      )
+    );
+    expect(rows.filter(row => row.last === 'account_deletion_requested')).toEqual([]);
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
+});
+
+it.each([null, 200] as const)(
+  'releases a delivery the deadline cancelled (status %s) without a receiver cooldown',
+  async status => {
+    const ids = ['cancel-a', 'cancel-b'];
+    await seedAccounts(ids);
+    for (const id of ids) await enqueueUtsAccountImport(id);
+    const controller = new AbortController();
+    const send: SendUtsImport = async () => {
+      controller.abort();
+      return { result: { outcome: 'unavailable' }, status, retryAfterMs: 0 };
+    };
+    expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+      claimed_count: 2,
+      completed_count: 0,
+      retry_count: 0,
+      sender_failure_count: 0,
+      throttled_count: 0,
+      invariant_failure_count: 0,
+    });
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
+    expect(
+      await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)
+    ).toEqual([
+      { status: 'pending', claimId: null },
+      { status: 'pending', claimId: null },
+    ]);
+  }
+);
+
+it('still honors a throttle reply that arrives after the deadline', async () => {
+  const ids = ['late-throttle-a', 'late-throttle-b'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const controller = new AbortController();
+  const send: SendUtsImport = async () => {
+    controller.abort();
+    return { result: { outcome: 'unavailable' }, status: 429, retryAfterMs: 120_000 };
+  };
+  expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+    claimed_count: 2,
+    completed_count: 0,
+    retry_count: 2,
+    throttled_count: 2,
+    sender_failure_count: 0,
+  });
+  const [state] = await db.select().from(drainState);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+});
+
+it.each([
+  [40_000, 120_000],
+  [120_000, 40_000],
+] as const)('keeps the longest pause of a wave (%i then %i)', async (firstMs, secondMs) => {
+  const ids = Array.from(
+    { length: UTS_IMPORT_BATCH_CONCURRENCY + 2 },
+    (_, index) => `longest-pause-${index}`
+  );
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const delays = new Map([
+    [ids[0], firstMs],
+    [ids[1], secondMs],
+  ]);
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async ({ app_user_id }) => {
+      const retryAfterMs = delays.get(app_user_id);
+      return retryAfterMs === undefined
+        ? { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 }
+        : { result: { outcome: 'unavailable' }, status: 429, retryAfterMs };
+    });
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+    claimed_count: UTS_IMPORT_BATCH_CONCURRENCY,
+    completed_count: UTS_IMPORT_BATCH_CONCURRENCY - 2,
+    throttled_count: 2,
+  });
+  // Two rows stay due, and the longer pause blocks the next wave.
+  expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({ claimed_count: 0 });
+  const [state] = await db.select().from(drainState);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  for (const [id, retryAfterMs] of delays) {
+    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, id));
+    expect(row.available_at.getTime() - Date.now()).toBeGreaterThan(retryAfterMs - 5_000);
+  }
+});
+
+it('does not count a refusal whose claim was scrubbed before settlement', async () => {
+  const id = 'scrubbed-refusal';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  const send: SendUtsImport = async ({ app_user_id }) => {
+    await db.transaction(tx => scrubUtsAccountImport(tx, app_user_id));
+    return { result: { outcome: 'refused', error: 'identity_taken' }, status: 409, retryAfterMs: 0 };
+  };
+  const result = await drainUtsAccounts(all, send, deadline());
+  expect(result).toMatchObject({ claimed_count: 1, conflict_count: 0, invariant_failure_count: 1 });
+  expect(result.refusals).toEqual({});
+  expect(await db.select().from(outbox)).toEqual([
+    expect.objectContaining({ user_id: null, status: 'deleted' }),
+  ]);
+});
+
+it('claims around a due row another connection holds', async () => {
+  const ids = ['locked-a', 'locked-b', 'locked-c'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  await makeDueInOrder(ids);
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('missing lease');
+  try {
+    await db.transaction(async tx => {
+      await tx
+        .select({ key: outbox.subject_key })
+        .from(outbox)
+        .where(eq(outbox.user_id, ids[0]))
+        .for('update');
+      expect((await claimUtsImportBatch(lease, all, 8)).map(claim => claim.userId)).toEqual([
+        ids[1],
+        ids[2],
+      ]);
+    });
+    expect((await claimUtsImportBatch(lease, all, 8)).map(claim => claim.userId)).toEqual([ids[0]]);
+  } finally {
+    await releaseUtsImportDrain(lease);
+  }
+});
+
+it('does not wait past the deadline for a stalled delivery', async () => {
+  const ids = ['stall-a', 'stall-b'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const controller = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const send: SendUtsImport = () => {
+    started.resolve();
+    return new Promise<never>(() => {});
+  };
+  const drain = drainUtsAccounts(all, send, controller.signal);
+  await started.promise;
+  controller.abort();
+  expect(await drain).toMatchObject({
+    claimed_count: 2,
+    completed_count: 0,
+    retry_count: 0,
+    sender_failure_count: 0,
+    throttled_count: 0,
+  });
+  const [state] = await db.select().from(drainState);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
+  expect(
+    await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)
+  ).toEqual([
+    { status: 'pending', claimId: null },
+    { status: 'pending', claimId: null },
+  ]);
+});
+
+it('settles accepted deliveries when a sibling settlement fails', async () => {
+  const [paused, accepted, rejected] = ['settle-paused', 'settle-accepted', 'settle-rejected'];
+  await seedAccounts([paused, accepted, rejected]);
+  for (const id of [paused, accepted, rejected]) await enqueueUtsAccountImport(id);
+  await db.execute(
+    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_settlement CHECK (user_id <> 'settle-rejected')`
+  );
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async ({ app_user_id }) =>
+      app_user_id === paused
+        ? { result: { outcome: 'unavailable' }, status: 429, retryAfterMs: 120_000 }
+        : { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 }
+    );
+  try {
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow();
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject(
+      { status: 'completed' }
+    );
+    // The receiver cooldown commits before the siblings settle, so a failed settlement keeps it.
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  } finally {
+    await db.execute(sql`ALTER TABLE ${outbox} DROP CONSTRAINT reject_fixture_settlement`);
+  }
 });

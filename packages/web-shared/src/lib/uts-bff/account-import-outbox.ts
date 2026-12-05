@@ -148,6 +148,21 @@ export async function acquireUtsImportDrain(): Promise<string | null> {
   return rowCount === 1 ? leaseId : null;
 }
 
+/**
+ * Record the longest receiver pause of a dispatch wave before any row settles, so a row settlement
+ * that fails cannot drop a `Retry-After` cooldown.
+ */
+export async function pauseUtsImportDrain(leaseId: string, cooldownMs: number): Promise<boolean> {
+  if (cooldownMs <= 0) return true;
+  const { rowCount } = await db
+    .update(drainState)
+    .set({
+      next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+    })
+    .where(leaseFence(leaseId));
+  return rowCount === 1;
+}
+
 export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
   await db
     .update(drainState)
@@ -235,7 +250,7 @@ export async function claimUtsImportBatch(
   });
 }
 
-type Status = typeof outbox.$inferSelect.status;
+export type UtsImportStatus = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
 export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
 export type UtsImportSettlement =
@@ -270,7 +285,7 @@ export async function settleUtsImport(
   claim: UtsImportClaim,
   settlement: UtsImportSettlement,
   cooldownMs: number
-): Promise<Status | null> {
+): Promise<UtsImportStatus | null> {
   return db.transaction(async tx => {
     const claimFence = and(
       eq(outbox.subject_key, claim.subjectKey),

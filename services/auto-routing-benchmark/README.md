@@ -1931,7 +1931,17 @@ catalog reads and check that active runs use the default bot and organization
 before switching the Worker. A mint or admission failure does not retry
 through Web.
 
-The paid case capability still authorizes inference. For `/admin/debug-cli`,
+The paid case capability still authorizes inference. Production sets
+`BENCHMARK_CASE_GATEWAY_AUTH=sts`, so the forward to the Gateway's
+`/api/v1/internal/benchmark/case-inference` carries the scoped
+`ai-gateway:benchmark-case.inference` STS token as its `Authorization` bearer.
+Both arms send the same `x-kilo-benchmark-assignment` header, which is the
+assignment as base64url JSON and is not independently signed: the bearer
+authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
+the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
+(`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
+travels to the Gateway. The Gateway admits both arms; unset the switch to roll
+back without a Gateway change. For `/admin/debug-cli`,
 `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
 credentials for chat (`kilo-gateway:inference`), model discovery
 (`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and

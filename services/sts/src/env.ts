@@ -29,16 +29,6 @@ const RevokedKidsSchema = z
   .pipe(z.array(KidSchema));
 
 /**
- * The audience a GitHub job's token for the migration proxy carries (README "Migration run
- * attestation"): the proxy's own URL, so such a token never verifies on another route, and a token
- * for STS never attests a run. Empty: this environment attests no run.
- */
-const MigrationProxyAudienceSchema = z.union([
-  z.literal(''),
-  z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
-]);
-
-/**
  * Base URL of `services/github-app-relay` for GitHub App installation calls (e.g.
  * `https://github-app-relay.kiloapps.io/sts-github-app`), whose fixed address is on the Kilo-Org IP
  * allow list. Empty calls `https://api.github.com` directly (local dev and tests only).
@@ -102,7 +92,6 @@ export const EnvVarsSchema = z.object({
    */
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
-  MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
   GITHUB_APP_RELAY_URL: GithubAppRelayUrlSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
@@ -156,8 +145,6 @@ export type StsConfig = {
   mintingIdentityMode: MintingIdentityMode;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
-  /** The audience `attestGithubRun` verifies with, or null when this environment attests none. */
-  migrationProxyAudience: string | null;
   /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
   githubAppRelayUrl: string | null;
   /**
@@ -188,7 +175,6 @@ export type Env = {
   MINTING_MANAGER_IDENTITY_MODE: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
-  MIGRATION_PROXY_AUDIENCE: string;
   GITHUB_APP_RELAY_URL: string;
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
@@ -236,9 +222,6 @@ function managerConfig(
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): StsConfig {
   const vars = EnvVarsSchema.parse(env);
-  if (vars.MIGRATION_PROXY_AUDIENCE === vars.STS_ISSUER) {
-    throw new Error('MIGRATION_PROXY_AUDIENCE must differ from STS_ISSUER');
-  }
   if (vars.MINTING_MANAGER_IDENTITY_MODE === 'on' && vars.MINTING_MANAGER_IDENTITY_ID === '') {
     throw new Error('MINTING_MANAGER_IDENTITY_MODE is on but MINTING_MANAGER_IDENTITY_ID is empty');
   }
@@ -256,8 +239,6 @@ export function readConfig(env: Env): StsConfig {
         : managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
     mintingIdentityMode: vars.MINTING_MANAGER_IDENTITY_MODE,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
-    migrationProxyAudience:
-      vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
     githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
     replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,

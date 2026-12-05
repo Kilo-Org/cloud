@@ -63,9 +63,6 @@
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
     "TOKEN_SIGNING_KIDS_REVOKED": "",
-    // Audience of a GitHub job's token for the migration proxy, which `attestGithubRun` alone
-    // accepts (README "Migration run attestation"); empty attests no run.
-    "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.kiloapps.io",
     // GitHub relay base URL for Kilo Maintainer App calls (README "GitHub App installation tokens").
     "GITHUB_APP_RELAY_URL": "https://github-app-relay.kiloapps.io/sts-github-app",
     // Cloudflare account STS mints CI deploy tokens in; empty mints none (README "Cloudflare deploy tokens").
@@ -125,7 +122,6 @@
         "MINTING_MANAGER_IDENTITY_MODE": "on",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
-        "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy-staging.kiloapps.io",
         "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "LEASE_REPLICA_SWEEP_BINDINGS": "",
@@ -168,7 +164,6 @@
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
-        "MIGRATION_PROXY_AUDIENCE": "",
         "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "",
         "LEASE_REPLICA_SWEEP_BINDINGS": "",

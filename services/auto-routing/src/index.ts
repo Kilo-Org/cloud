@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { except } from 'hono/combine';
 import {
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
@@ -36,21 +35,11 @@ app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   await next();
 });
 
-// User-authenticated routes verify the caller's Kilo token; every other route is internal.
-app.use(
-  '*',
-  except(
-    [
-      CUSTOM_ROUTER_DECIDE_PATH,
-      CUSTOM_ROUTER_EVAL_PLAN_PATH,
-      CUSTOM_ROUTER_EVAL_CASE_PATH,
-      CUSTOM_ROUTER_EVAL_RESULT_PATH,
-    ],
-    authMiddleware
-  )
-);
-
+// Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing' }));
+
+// The guard governs the internal routes only; `/health` and the custom-router paths are public.
+app.use('*', authMiddleware);
 
 app.get('/admin/classifier-model', getClassifierModelHandler);
 app.put('/admin/classifier-model', putClassifierModelHandler);

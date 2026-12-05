@@ -732,9 +732,12 @@ cp .dev.vars.example .dev.vars
 
 The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) take only
 STS where `ENVIRONMENT=production`, whatever `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other
-environments read that selector. `POST /internal/byoc/aws/setup` is the temporary exception: its
-Web sender still sends `x-internal-api-key`, so production admits either that secret or a
-`cloud-agent-next:byoc.aws-setup` token there, and never both on one request.
+environments read that selector. The Web sender's own credential is not part of that selector:
+confirmed Vercel production is pinned to STS and every other deployment keeps the shared key.
+`POST /internal/byoc/aws/setup` is the temporary exception: the Web sender now sends the scoped
+`cloud-agent-next:byoc.aws-setup` token on confirmed production, so production admits either that
+token or `x-internal-api-key` there, and never both on one request, until the shared-secret arm
+is removed.
 `prepareSession`, `updateSession`, `cleanupSession` and both
 `x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
 `x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
@@ -763,18 +766,22 @@ shared key. `cleanupSession`, other mutations, and Hono routes do not take bindi
 The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
 key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
 `https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
-the shared key on STS failure.
+the shared key on STS failure. The confirmed Vercel production deployment (`VERCEL_ENV` and
+`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; staging,
+previews and local development read them.
 
 - `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
   balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
   only after `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
 - `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
   BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
-  the production Web sender must stay on `sts`. The AWS setup route is not on this switch: its
-  sender keeps reading the shared secret until it moves to STS in a later change.
+  the production Web sender must stay on `sts`. The AWS setup route is pinned to its
+  `cloud-agent-next:byoc.aws-setup` scope on confirmed production instead of reading either
+  switch, and keeps the shared secret elsewhere.
 
-Roll back the tRPC sender to `legacy` (or unset) while its receiver still accepts legacy. Keep
-tRPC in `legacy-and-sts` when using the
+A non-production deployment can roll the tRPC sender back to `legacy` (or unset) while its
+receiver still accepts legacy; confirmed production has no such arm. Keep tRPC in
+`legacy-and-sts` when using the
 [Code Review binding](../code-review-infra/README.md#cloud-agent-next-caller-credential).
 
 #### Running

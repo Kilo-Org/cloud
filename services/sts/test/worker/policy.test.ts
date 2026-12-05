@@ -2,8 +2,6 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_ENVIRONMENTS,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
@@ -113,7 +111,6 @@ const WEB_PRODUCTION_SECRETS = [
   'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS',
   'BOT_TOKEN_MINT_SECRET',
   'BYOK_ENCRYPTION_KEY',
-  'BYOK_KMS_SERVICE_TOKEN',
   'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY',
   'CALLBACK_TOKEN_SECRET',
   'CF_ANALYTICS_ENGINE_TOKEN',
@@ -318,7 +315,6 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
-  'BYOK_KMS_SERVICE_TOKEN',
   'CLAUDE_FEDERATION_PRIVATE_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2',
@@ -1558,21 +1554,9 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants every production Web secret and only pending revocations beyond them', () => {
-    // G5-2F step 1 removed the enrollment first, so the policy may keep granting
-    // `BYOK_KMS_SERVICE_TOKEN` until the follow-up PR revokes it: this parity assertion passes
-    // with or without that grant. The shipped-policy snapshots (`WEB_PRODUCTION_SECRETS` above)
-    // follow deliberate YAML changes, so that PR updates them instead.
-    const PENDING_REVOCATIONS: readonly string[] = ['BYOK_KMS_SERVICE_TOKEN'];
+  it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyFor('production', 'web')?.secrets ?? [];
-    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
-    expect(
-      granted.filter(
-        name =>
-          !PENDING_REVOCATIONS.includes(name) &&
-          !WEB_PRODUCTION_SECRET_NAMES.some(enrolled => enrolled === name)
-      )
-    ).toEqual([]);
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {
@@ -1797,9 +1781,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
-    'github-relay:migration-proxy.read': 'staging-only relay',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
       'STS internal relay mint; never granted to external policies',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
@@ -2152,26 +2133,6 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
     const staging = policyFor('staging', 'web');
     expect(staging?.audiences ?? []).not.toContain('ai-attribution');
     expect(staging?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual([]);
-  });
-});
-
-describe('GitHub relay installation mint', () => {
-  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
-      .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
-  });
-});
-
-describe('GitHub relay mint proof', () => {
-  it.each(STS_ENVIRONMENTS)('is not granted by any effective policy in %s', environment => {
-    expect(
-      policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope))
-    ).toEqual([]);
   });
 });
 

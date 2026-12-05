@@ -1819,16 +1819,56 @@ provider-side changes that were not recorded as updated evidence.
 sender and precommit holds are qualified. A request outside the canary is eligible only when
 authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
 Web browser sign-in are all on. The `web` workload must separately
-receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
-from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
-`POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
-The import statement checks expiration again, and refuses unsupported providers, unproved
-primary mailboxes and generic imports into a required SSO domain. The pinned account read and
-manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
-only add an approved UTS provider after confirming registration, method and authority continuity.
+receive the necessary STS grants. A signed, scoped
+`POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender carries
+`{ accept_by, generation }` (positive integers, `WebAuthorityHeartbeatRequestSchema`) and stores
+`accept_by` as the absolute freshness cutoff. The receiver accepts it only in
+`clock < accept_by <= clock + 15,250 ms`, so 15,250 ms is the acceptance ceiling, not a granted
+lifetime. Web sends the primary clock plus 14,500 ms (the 15,000 ms window less 250 ms of signed
+skew on each side) and fences its own writers 1,000 ms past it. Transit time always shortens the
+receiver's remaining window; clock skew can move it either way, since a Web clock ahead of UTS
+lengthens it up to the 15,250 ms ceiling and a Web clock behind shortens it (migrations 0064 and
+0013; the retired boolean writer's 150 seconds was invalidated with the former). The same scope
+protects `POST /internal/authority/readiness/check`, which accepts only `{}` and does not renew.
+`UTS_ORGANIZATION_AUTHORITY_HOLD_MODE=on` also keeps these two readiness routes open while the
+bulk receiver is off, so the organization hold renews the same row. The import statement checks
+expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
+imports into a required SSO domain. The pinned account read and manual import are independent.
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is optional: unset or empty it means `[]`, leaving only
+the statement's baseline providers; add an approved UTS provider only after confirming
+registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is
+missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_import_not_ready`.
 
-Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
-switches. Stopping the receiver does not reverse already committed imports.
+**Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true with
+`UTS_WEB_ACCOUNT_COPY=on`, or `UTS_BROWSER_SESSIONS=on` in a deployment UTS serves `kilo-web` for
+(production, staging and local development). The on-demand sign-in copy
+(`POST /api/internal/uts/sign-in/resolve`), the scan (`account-import-scan.ts`) and the drain
+(`account-import-drain.ts`) all branch on it, so `mode: "web_mirror"` snapshots go out whether or
+not the legacy sender is on. The snapshot's `source_version` is
+`web_uts_authority.uts_web_authority_versions.source_version` when that row exists, a deletion
+snapshot included, and only falls back to the Web `updated_at` in epoch milliseconds when it does
+not. A live mirror scan submits every row of each page for queue admission without loading a
+snapshot: admission rechecks under a share lock and preserves deletion fences and completed mirror
+entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and,
+before sending, checks the work budget and that the snapshot is not older than the claim. After the
+response it compares a mirror success's `source_version` with the sent snapshot; a mismatch marks
+the claim pending with `unexpected_reply` and records an invariant failure, without preventing or
+rolling back the UTS request. The legacy sender counts as on only with
+`UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
+imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
+on-demand copy never checks readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import
+route writes those snapshots through `importSubjects` (`src/subjects/routes.ts`), which carries no
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row; provider continuity
+admission and every mirror check still run, including stale versions, prepared holds, mailbox
+conflicts, the SSO authority match and deletion revocation. Turning
+`UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in copy
+included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
+before the statement, and after it only when the statement returned `imported` (an
+`already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
+pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops cron
+dispatch but not the on-demand sign-in route, then turn the receiver off. Stopping the receiver
+does not reverse already committed imports, and pausing the scan or drain does not fence an
+in-flight send.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another
@@ -2360,7 +2400,7 @@ rotated that login.
    handshake test from a Worker against the environment's direct host must pass first. The job
    never connects with `rejectUnauthorized: false`; if the test fails, the alternatives are a host
    whose certificate chains to a public root, or running the `ALTER` where the Supabase CA can be
-   pinned (for example the migration proxy's Container), each recorded in design Q88.
+   pinned (for example inside a Container), each recorded in design Q88.
 2. **A config edit under load.** The local end-to-end run does not go through Hyperdrive: its
    clients open their own connections with the stand-in config's login. How a Hyperdrive pool
    behaves when its config's login changes is not verified here, so a real `PATCH` of a staging
@@ -2825,7 +2865,7 @@ deployments from `main` only and has no required reviewers. The `build` job inst
 launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
 nothing. It installs the committed target (`production-migration-target.json`,
 pinning the project reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA
-file `services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies
+file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
 the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 `scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
 `scripts/migrate.sh`; it never prints either.

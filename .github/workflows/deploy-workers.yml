@@ -554,8 +554,6 @@ jobs:
           EXCLUDED=(
             services/kiloclaw # Reviewed production single-Worker deploy; instance images release separately
             services/user-data-export # Automatic deploy suspended
-            # Deployed manually per environment until the production setup (slice E-prod) is done
-            services/migration-proxy
           )
 
           # Discover all workers with a wrangler.jsonc

@@ -1166,7 +1166,7 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
     CLOUDFLARE_API_TOKEN: 'deploy-fixture',
     CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: 'r2-id-fixture',
     CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: 'r2-key-fixture',
-    KILO_MAINTAINER_APP_SECRET: 'release-fixture',
+
   };
   const evaluate = (raw, context) =>
     runInNewContext(
@@ -1179,7 +1179,7 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
         ),
       context
     );
-  const names = Object.keys(secrets).filter(name => name !== 'KILO_MAINTAINER_APP_SECRET');
+  const names = Object.keys(secrets);
   assert.deepEqual(Object.keys(workers.on.workflow_call.secrets), names);
   for (const [pipeline, environment] of [
     [production, 'PRODUCTION'],
@@ -1244,21 +1244,10 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
       assert.equal(evaluate(inputs.CLOUDFLARE_API_TOKEN, context), expected);
     }
   }
-  const release = production.jobs['kilo-mcp-release'].secrets;
-  assert.deepEqual(Object.keys(release), ['KILO_MAINTAINER_APP_SECRET']);
+  assert.equal(production.jobs['kilo-mcp-release'].secrets, undefined);
   const tag = workflow('kilo-mcp-release');
-  assert.equal(tag.on.workflow_call.secrets.KILO_MAINTAINER_APP_SECRET.required, false);
-  for (const source of ['', 'secret', 'sts']) {
-    const context = { vars: { CLOUD_MCP_RELEASE_KEY_SOURCE: source }, secrets };
-    assert.equal(
-      evaluate(release.KILO_MAINTAINER_APP_SECRET, context),
-      source === 'sts' ? '' : secrets.KILO_MAINTAINER_APP_SECRET
-    );
-    assert.equal(
-      evaluate(tag.jobs.tag.environment, context),
-      source === 'sts' ? 'release-kilo-mcp' : 'release'
-    );
-  }
+  assert.equal(tag.on.workflow_call.secrets, undefined);
+  assert.equal(tag.jobs.tag.environment, 'release-kilo-mcp');
 });
 
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
@@ -3924,7 +3913,7 @@ function excludedWorkerDirs() {
       .slice(detect.indexOf('EXCLUDED=('), detect.indexOf(')\n', detect.indexOf('EXCLUDED=(')))
       .matchAll(/^\s+(services\/[a-z0-9-/]+)/gm),
   ].map(match => match[1]);
-  assert.ok(excluded.includes('services/migration-proxy'), 'the exclusion list was read');
+  assert.ok(excluded.includes('services/kiloclaw'), 'the exclusion list was read');
   return excluded;
 }
 

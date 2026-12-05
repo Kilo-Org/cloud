@@ -1,9 +1,6 @@
-# Database migrations run as postgres in production through the migration proxy (design Q64a).
-# These paths decide what the proxy runs and which CI job may trigger it.
+# Database migrations are owned by the cloud codeowners.
 /packages/db/src/migrations/                @Kilo-Org/cloud-codeowners
-/services/migration-proxy/                  @Kilo-Org/cloud-codeowners
 /.github/                                   @Kilo-Org/cloud-codeowners
 /services/sts/                              @Kilo-Org/cloud-codeowners
 /packages/sts-contracts/                    @Kilo-Org/cloud-codeowners
-/services/sts/policy/migration-proxy.yaml   @Kilo-Org/cloud-codeowners
 /.github/CODEOWNERS                         @Kilo-Org/cloud-codeowners

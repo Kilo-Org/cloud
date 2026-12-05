@@ -451,7 +451,7 @@ function validate(workflow) {
     assert.equal(read.with?.workload, expected.workload, `${jobName}: the workload is scoped`);
     assert.deepEqual(
       read.with?.secrets.trim().split('\n'),
-      jobName === 'preflight' ? ['EXPO_TOKEN'] : ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+      ['EXPO_TOKEN'],
       `${jobName}: only required keys are requested`
     );
     assert.equal(read.if, stsCondition, `${jobName}: the read is behind the family switch`);
@@ -470,10 +470,11 @@ function validate(workflow) {
       );
     }
   }
-  const appKey =
-    "${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}";
   for (const id of ['marker-token', 'release-token']) {
-    assert.equal(step(workflow, 'build-and-submit', id).with['private-key'], appKey);
+    const mint = step(workflow, 'build-and-submit', id);
+    assert.equal(mint.uses, './.github/actions/sts-github-app-token');
+    assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+    assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
   }
   // The token cannot leave the job that mints it: the action masks it and the
   // runner drops a masked job output, so open-pr mints its own.
@@ -694,15 +695,15 @@ function validate(workflow) {
   assert.equal(open.permissions?.['pull-requests'], 'write');
   assert.equal(open.permissions?.issues, 'write');
   assert.equal(open.outputs, undefined, 'no token leaves the job');
-  const openRead = open.steps.find(item => item.uses === './.github/actions/sts-bundle');
-  assert.equal(openRead?.with?.workload, 'ci-kilo-app-release');
-  assert.equal(openRead?.with?.secrets, 'KILOCODE_MAINTAINER_APP_KEY');
+  assert.equal(
+    open.steps.some(item => item.uses === './.github/actions/sts-bundle'),
+    false,
+    'open-pr mints its token directly from STS'
+  );
   const openMint = open.steps.find(item => item.id === 'token');
-  assert.match(openMint.uses, /^actions\/create-github-app-token@/);
-  assert.equal(openMint.with.repositories, 'cloud');
-  assert.equal(openMint.with['permission-contents'], 'read');
-  assert.equal(openMint.with['permission-pull-requests'], 'write');
-  assert.equal(openMint.with['skip-token-revoke'], undefined, 'the minting job uses its own token');
+  assert.equal(openMint.uses, './.github/actions/sts-github-app-token');
+  assert.equal(openMint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(openMint.with.permissions.trim(), 'contents: read\npull_requests: write');
   for (const item of open.steps) {
     assert.doesNotMatch(
       item.run ?? '',
@@ -2074,19 +2075,18 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   assert.equal(openJob.permissions['id-token'], 'write');
   assert.equal(openJob.permissions['pull-requests'], 'write');
   assert.equal(openJob.permissions.issues, 'write');
-  const keyRead = openJob.steps.find(item => item.uses === './.github/actions/sts-bundle');
-  assert.deepEqual(keyRead.with, {
-    workload: 'ci-kilo-app-changelog-pr',
-    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
-  });
-  assert.equal(keyRead.if, undefined, 'the App key has no legacy arm in this workflow');
-  const appMint = openJob.steps.find(item =>
-    item.uses?.startsWith('actions/create-github-app-token@')
+  assert.equal(
+    openJob.steps.some(item => item.uses === './.github/actions/sts-bundle'),
+    false,
+    'open-pr mints its token directly from STS'
   );
-  assert.equal(appMint.with.repositories, 'cloud');
-  assert.equal(appMint.with['permission-contents'], 'read');
-  assert.equal(appMint.with['permission-pull-requests'], 'write');
-  assert.equal(appMint.with['skip-token-revoke'], undefined, 'the minting job uses its own token');
+  const appMint = openJob.steps.find(
+    item => item.uses === './.github/actions/sts-github-app-token'
+  );
+  assert.ok(appMint, 'open-pr must mint its PR token from STS');
+  assert.equal(appMint.if, undefined, 'the STS mint has no legacy arm in this workflow');
+  assert.equal(appMint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(appMint.with.permissions.trim(), 'contents: read\npull_requests: write');
   for (const item of openJob.steps) {
     assert.doesNotMatch(
       item.run ?? '',

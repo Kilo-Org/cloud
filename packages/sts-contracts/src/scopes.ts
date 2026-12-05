@@ -107,25 +107,6 @@ export const STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH = {
 } as const;
 
 /**
- * The migration proxy reads Kilo-Org/cloud through the GitHub relay, whose fixed address is on the
- * Kilo-Org IP allow list (services/github-relay). Each relay caller has a scope of its own.
- */
-export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
-  audience: 'github-relay',
-  scope: 'github-relay:migration-proxy.read',
-} as const;
-
-export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
-  audience: 'github-relay',
-  scope: 'github-relay:migration-proxy.mint',
-} as const;
-
-export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
-  audience: 'github-relay',
-  scope: 'github-relay:migration-proxy.mint-proof',
-} as const;
-
-/**
  * STS calls GitHub App installation endpoints for Kilo Maintainer through the GitHub App relay,
  * whose fixed address is on the Kilo-Org IP allow list (services/github-app-relay). No external
  * policy grants this scope; STS mints it internally for workload `sts`.
@@ -908,8 +889,7 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
  * (`STS_USAGE_RECORD`), O11y's
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
- * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), the Bouncer scopes (`STS_BOUNCER_*`) and the
- * migration proxy's reads through the GitHub relay (`STS_GITHUB_RELAY_MIGRATION_PROXY_READ`). The
+ * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`) and the Bouncer scopes (`STS_BOUNCER_*`). The
  * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
  * community contributions dashboard's opencode sync
  * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`).
@@ -1012,13 +992,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   },
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
-  },
-  [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
-    scopes: [
-      STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
-    ],
   },
   [STS_GITHUB_APP_RELAY_STS_MINT.audience]: {
     scopes: [STS_GITHUB_APP_RELAY_STS_MINT.scope],

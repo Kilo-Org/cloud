@@ -171,6 +171,8 @@ export interface Env {
 
   // Environment variables
   API_URL: string;
+  /** `production` pins the caller credential and the secret source; unset outside production. */
+  ENVIRONMENT?: string;
   CLOUD_AGENT_NEXT_URL: string;
   CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
   CLOUD_AGENT_NEXT?: Fetcher;

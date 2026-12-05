@@ -157,8 +157,9 @@ app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   if (metadata !== null) return metadata;
   await next();
 });
-app.use('*', authMiddleware);
+// Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing-benchmark' }));
+app.use('*', authMiddleware);
 
 registerAdminRoutes(app);
 registerClientEvalRoutes(app);

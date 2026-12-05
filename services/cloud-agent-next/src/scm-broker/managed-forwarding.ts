@@ -13,6 +13,7 @@ import {
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
   inspectGitHubRateLimitResponse,
   resolveGitHubRateLimitRetryDelayMs,
+  type GitHubRateLimitDiagnostic,
 } from '../github-rate-limit-diagnostics.js';
 import type { GitTokenService } from '../types.js';
 import type { ResolvedScmCapability } from './authorization.js';
@@ -272,39 +273,72 @@ async function forwardGitHub(
   );
 }
 
-async function logGitHubRateLimit(
+/**
+ * A GitHub 403 carries both rate-limit and permission refusals. Only a 429 status, an
+ * exhausted quota, a limit body signal, or retry-after is rate-limit evidence.
+ */
+function hasGitHubRateLimitEvidence(
+  status: number,
+  diagnostic: GitHubRateLimitDiagnostic | undefined
+): boolean {
+  if (status === 429) return true;
+  if (!diagnostic) return false;
+  return (
+    diagnostic.quotaClass !== 'unknown' ||
+    diagnostic.bodySignal === 'too_many_requests' ||
+    diagnostic.githubRetryAfter !== undefined
+  );
+}
+
+async function logGitHubUpstreamError(
   response: Response,
   logFields: Record<string, unknown>,
   redemption: GitHubRedemption | undefined
 ) {
-  let rateLimitDiagnostic;
+  let diagnostic: GitHubRateLimitDiagnostic | undefined;
   try {
-    rateLimitDiagnostic = await inspectGitHubRateLimitResponse(response);
+    diagnostic = await inspectGitHubRateLimitResponse(response);
   } catch {
-    rateLimitDiagnostic = undefined;
+    diagnostic = undefined;
+  }
+  const correlationFields = {
+    ...logFields,
+    githubInstallationId: redemption?.installationId ?? null,
+    githubAuthSource: redemption?.source ?? null,
+    githubAppType: redemption?.appType ?? null,
+    upstreamStatus: response.status,
+  };
+  if (hasGitHubRateLimitEvidence(response.status, diagnostic)) {
+    logDiagnostic(
+      'warn',
+      {
+        ...correlationFields,
+        quotaClass: diagnostic?.quotaClass ?? 'unknown',
+        bodySignal: diagnostic?.bodySignal ?? 'none',
+        ...(diagnostic
+          ? {
+              githubRateLimitLimit: diagnostic.githubRateLimitLimit,
+              githubRateLimitRemaining: diagnostic.githubRateLimitRemaining,
+              githubRateLimitUsed: diagnostic.githubRateLimitUsed,
+              githubRateLimitReset: diagnostic.githubRateLimitReset,
+              githubRateLimitResource: diagnostic.githubRateLimitResource,
+              githubRetryAfter: diagnostic.githubRetryAfter,
+            }
+          : {}),
+      },
+      'Managed GitHub upstream rate-limit response'
+    );
+    return;
   }
   logDiagnostic(
-    'warn',
+    'info',
     {
-      ...logFields,
-      githubInstallationId: redemption?.installationId ?? null,
-      githubAuthSource: redemption?.source ?? null,
-      githubAppType: redemption?.appType ?? null,
-      upstreamStatus: response.status,
-      quotaClass: rateLimitDiagnostic?.quotaClass ?? 'unknown',
-      bodySignal: rateLimitDiagnostic?.bodySignal ?? 'none',
-      ...(rateLimitDiagnostic
-        ? {
-            githubRateLimitLimit: rateLimitDiagnostic.githubRateLimitLimit,
-            githubRateLimitRemaining: rateLimitDiagnostic.githubRateLimitRemaining,
-            githubRateLimitUsed: rateLimitDiagnostic.githubRateLimitUsed,
-            githubRateLimitReset: rateLimitDiagnostic.githubRateLimitReset,
-            githubRateLimitResource: rateLimitDiagnostic.githubRateLimitResource,
-            githubRetryAfter: rateLimitDiagnostic.githubRetryAfter,
-          }
-        : {}),
+      ...correlationFields,
+      quotaClass: diagnostic?.quotaClass ?? 'unknown',
+      bodySignal: diagnostic?.bodySignal ?? 'none',
+      accessSignal: diagnostic?.accessSignal ?? 'none',
     },
-    'Managed GitHub upstream rate-limit response'
+    'Managed GitHub upstream access denied'
   );
 }
 
@@ -397,7 +431,7 @@ export async function forwardResolvedScmCapability(
     return unavailable();
   }
   if (capability.provider === 'github' && (response.status === 403 || response.status === 429))
-    await logGitHubRateLimit(response, logFields, redeemed.github);
+    await logGitHubUpstreamError(response, logFields, redeemed.github);
   else if (response.status >= 400)
     logDiagnostic(
       'warn',

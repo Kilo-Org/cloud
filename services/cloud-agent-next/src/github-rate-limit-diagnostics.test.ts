@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  classifyGitHubAccessDenialBody,
   classifyGitHubRateLimitBody,
   GITHUB_RATE_LIMIT_DIAGNOSTIC_BODY_DEADLINE_MS,
   GITHUB_RATE_LIMIT_DIAGNOSTIC_MAX_BODY_BYTES,
@@ -77,6 +78,18 @@ describe('classifyGitHubRateLimitBody', () => {
   });
 });
 
+describe('classifyGitHubAccessDenialBody', () => {
+  it.each([
+    ['Resource not accessible by integration', 'installation_token_denied'],
+    ['Resource not accessible by personal access token', 'personal_token_denied'],
+    ['Resource not accessible by token', 'none'],
+    ['API rate limit exceeded', 'none'],
+    ['permission denied', 'none'],
+  ] as const)('classifies %s as %s', (body, signal) => {
+    expect(classifyGitHubAccessDenialBody(body)).toBe(signal);
+  });
+});
+
 describe('inspectGitHubRateLimitResponse', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -113,6 +126,7 @@ describe('inspectGitHubRateLimitResponse', () => {
       githubRetryAfter: '60',
       quotaClass: 'primary_exhausted',
       bodySignal: 'none',
+      accessSignal: 'none',
     });
   });
 
@@ -146,6 +160,19 @@ describe('inspectGitHubRateLimitResponse', () => {
     });
   });
 
+  it('classifies a permission-refusal body without rate-limit evidence', async () => {
+    const response = new Response(
+      JSON.stringify({ message: 'Resource not accessible by integration' }),
+      { status: 403 }
+    );
+
+    await expect(inspectGitHubRateLimitResponse(response)).resolves.toMatchObject({
+      quotaClass: 'unknown',
+      bodySignal: 'none',
+      accessSignal: 'installation_token_denied',
+    });
+  });
+
   it('keeps an empty diagnostic unknown when headers and body provide no usable evidence', async () => {
     const response = new Response('', {
       status: 429,
@@ -163,6 +190,7 @@ describe('inspectGitHubRateLimitResponse', () => {
       upstreamStatus: 429,
       quotaClass: 'unknown',
       bodySignal: 'none',
+      accessSignal: 'none',
     });
   });
 

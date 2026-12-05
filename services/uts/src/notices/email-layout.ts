@@ -43,7 +43,12 @@ function paragraph(html: string, margin: string, size: string, colorClass: 'kc-t
 function block(item: EmailBlock): string {
   switch (item.kind) {
     case 'paragraph':
-      return paragraph(escapeHtml(item.text), '0 0 20px', 'font-size: 16px; line-height: 24px', 'kc-text');
+      return paragraph(
+        escapeHtml(item.text),
+        '0 0 20px',
+        'font-size: 16px; line-height: 24px',
+        'kc-text'
+      );
     case 'details':
       return paragraph(
         item.lines.map(escapeHtml).join('<br />'),

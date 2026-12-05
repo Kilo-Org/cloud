@@ -87,7 +87,8 @@ function mailResultOf(outcome: ChannelOutcome): MailResult {
   }
 }
 
-const IF_NOT_ASKED = 'If you did not ask to sign in, ignore this email. Do not forward it to anyone.';
+const IF_NOT_ASKED =
+  'If you did not ask to sign in, ignore this email. Do not forward it to anyone.';
 
 /**
  * The sign-in email: the link, the code when there is one, and the expiry, as plain text and as

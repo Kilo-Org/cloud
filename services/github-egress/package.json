@@ -7,7 +7,8 @@
     "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/server.mjs",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/github-egress/src services/github-egress/test",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:aws-templates": "node --test deploy/aws/template.egress.test.mjs"
   },
   "dependencies": {
     "@kilocode/github-egress-client": "workspace:*",

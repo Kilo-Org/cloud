@@ -19,7 +19,14 @@ const logging = vi.hoisted(() => {
 
 vi.mock('./logger.js', () => ({ logger: logging.logger }));
 
+const egressMocks = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock('./scm-broker/github-egress.js', async importOriginal => ({
+  ...(await importOriginal<typeof GitHubEgressModule>()),
+  createGitHubEgressFetchForOrganization: egressMocks.create,
+}));
+
 import { handleManagedScmOutbound } from './sandbox-outbound.js';
+import type * as GitHubEgressModule from './scm-broker/github-egress.js';
 import {
   createControlPlaneCredential,
   type ControlCredentialPurpose,
@@ -1145,6 +1152,89 @@ describe('handleManagedScmOutbound API authorization', () => {
 
     expect(response.status).toBe(502);
     expect(forward).not.toHaveBeenCalled();
+  });
+});
+
+describe('handleManagedScmOutbound egress route', () => {
+  const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+  const sharedRedemption = {
+    success: true,
+    authorization: 'Bearer upstream-token',
+    installationId: '123',
+    source: 'installation',
+    appType: 'standard',
+    egress: { route: 'shared', organizationId: ORGANIZATION },
+  };
+
+  function egressEnv(redeem: ReturnType<typeof vi.fn>): Cloudflare.Env {
+    return {
+      GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+      STS: { mintTokens: vi.fn() },
+    } as unknown as Cloudflare.Env;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('routes a managed container API request through the egress', async () => {
+    const egressFetch = vi.fn(async () => new Response('egress'));
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = vi.fn();
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+
+    const response = await handleOutbound(
+      new Request('https://api.github.com/repos/acme/repo/pulls/42', {
+        headers: { Authorization: `Bearer ${CAPABILITY}` },
+      }),
+      egressEnv(redeem)
+    );
+
+    expect(await response.text()).toBe('egress');
+    expect(egressMocks.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ GITHUB_EGRESS_ORIGIN: 'https://egress.example.com' }),
+      ORGANIZATION
+    );
+    expect(egressFetch).toHaveBeenCalledOnce();
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps managed container Git on its existing direct path', async () => {
+    const egressFetch = vi.fn();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+
+    const response = await handleOutbound(
+      new Request('https://github.com/acme/repo.git/info/refs?service=git-upload-pack', {
+        headers: { Authorization: `Bearer ${CAPABILITY}` },
+      }),
+      egressEnv(redeem)
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+
+  it('leaves an unmanaged container request unchanged', async () => {
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn();
+
+    const response = await handleOutbound(
+      new Request('https://example.com/anything'),
+      egressEnv(redeem)
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(redeem).not.toHaveBeenCalled();
+    expect(egressMocks.create).not.toHaveBeenCalled();
   });
 });
 

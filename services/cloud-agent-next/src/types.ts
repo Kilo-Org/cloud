@@ -14,6 +14,7 @@ import type {
   GitHubRepositoryAuthorizationResult,
 } from '@kilocode/worker-utils/github-authorization';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import type { GitHubEgressResolution } from '@kilocode/worker-utils/github-egress-route';
 import type { UserKiloFacade } from './kilo-facade/user-kilo-facade.js';
 import type { SandboxControlV2 as SandboxControl } from './control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 as SandboxSession } from './control-plane/session/session-do.js';
@@ -273,6 +274,12 @@ type RedeemGitHubSessionCapabilityResult =
       installationId?: string;
       source?: 'user' | 'installation';
       appType?: 'standard' | 'lite';
+      /**
+       * Where the managed request travels: direct, or the shared egress with the enrolled
+       * organization. The result comes from the verified capability claims; it is not read from
+       * the request.
+       */
+      egress?: GitHubEgressResolution;
     }
   | {
       success: false;
@@ -708,6 +715,8 @@ export type Env = {
   GITHUB_APP_BOT_USER_ID?: string;
   /** Comma-separated organization UUIDs enrolled in the shared GitHub egress. Unset keeps every organization direct. */
   GITHUB_EGRESS_ORG_IDS?: string;
+  /** The shared GitHub egress HTTPS origin; required once an organization is enrolled. */
+  GITHUB_EGRESS_ORIGIN?: string;
   /** 'true' skips blocked-account admission and the meter's concurrent-container cap marker. Disposable e2e Workers only. */
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
   /** User or organization IDs enrolled in customer-paid Vercel compute. */

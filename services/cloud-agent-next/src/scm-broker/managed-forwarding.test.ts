@@ -170,3 +170,179 @@ describe('forwardResolvedScmCapability', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 });
+
+describe('GitHub egress route', () => {
+  const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+  const capability: ResolvedScmCapability = { provider: 'github', capability: 'kgh2.resolved' };
+  const sharedRedemption = {
+    success: true as const,
+    authorization: 'Bearer synthetic-upstream-secret',
+    installationId: '123',
+    source: 'installation' as const,
+    appType: 'standard' as const,
+    egress: { route: 'shared' as const, organizationId: ORGANIZATION },
+  };
+  const directRedemption = {
+    ...sharedRedemption,
+    egress: { route: 'direct' as const, organizationId: null },
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  function githubRequest(url: string, method = 'GET'): Request {
+    return new Request(url, {
+      method,
+      headers: maybeBody(method, url),
+    });
+  }
+
+  function maybeBody(method: string, url: string): Record<string, string> {
+    const headers: Record<string, string> = { Authorization: 'Bearer capability' };
+    if (method === 'POST' && url.endsWith('/git-receive-pack')) {
+      headers['Content-Type'] = 'application/x-git-receive-pack-request';
+    }
+    return headers;
+  }
+
+  it('sends a shared-route API request through the egress with the enrolled organization', async () => {
+    const egressFetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('egress')
+    );
+    const directFetch = vi.fn();
+    vi.stubGlobal('fetch', directFetch);
+    const githubEgress = vi.fn(() => egressFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/pulls/42'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(await response.text()).toBe('egress');
+    expect(githubEgress).toHaveBeenCalledExactlyOnceWith(ORGANIZATION);
+    expect(egressFetch).toHaveBeenCalledOnce();
+    expect(directFetch).not.toHaveBeenCalled();
+    const forwarded = egressFetch.mock.calls[0]?.[0] as Request;
+    expect(forwarded.url).toBe('https://api.github.com/repos/acme/repo/pulls/42');
+    expect(forwarded.headers.get('Authorization')).toBe('Bearer synthetic-upstream-secret');
+    expect(forwarded.headers.get('Host')).toBeNull();
+  });
+
+  it('keeps a direct-route API request on the direct transport', async () => {
+    const egressFetch = vi.fn();
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const githubEgress = vi.fn(() => egressFetch);
+    const redeem = vi.fn().mockResolvedValue(directRedemption);
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/pulls/42'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+
+  it('treats a redemption without an egress route as direct', async () => {
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const githubEgress = vi.fn(() => {
+      throw new Error('unexpected egress route');
+    });
+    const redeem = vi.fn().mockResolvedValue({
+      success: true,
+      authorization: 'Bearer synthetic-upstream-secret',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+    });
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/pulls/42'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'https://github.com/acme/repo.git/info/refs?service=git-upload-pack',
+    'https://github.com/acme/repo.git/info/refs?service=git-receive-pack',
+    'https://github.com/acme/repo.git/git-upload-pack',
+    'https://github.com/acme/repo.git/git-receive-pack',
+    'https://github.com/acme/repo.git/info/lfs/objects/batch',
+  ])('keeps container Git on its existing direct path: %s', async url => {
+    const egressFetch = vi.fn();
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const githubEgress = vi.fn(() => egressFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest(url, url.endsWith('/git-receive-pack') ? 'POST' : 'GET'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed for a shared route without an egress builder', async () => {
+    const directFetch = vi.fn();
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/pulls/42'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container'
+    );
+
+    expect(response.status).toBe(502);
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the egress builder cannot start', async () => {
+    const directFetch = vi.fn();
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+    const githubEgress = vi.fn(() => {
+      throw new TypeError('egress configuration unavailable');
+    });
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/pulls/42'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(response.status).toBe(502);
+    expect(githubEgress).toHaveBeenCalledExactlyOnceWith(ORGANIZATION);
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+});

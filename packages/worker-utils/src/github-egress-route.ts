@@ -40,13 +40,16 @@ export type GitHubEgressInstallationRouteParams = {
 };
 
 /**
- * The route for one installation and, on the shared route, the enrolled organization the call
- * acts for. The organization is the value a caller sends to the egress for logging and the
- * per-organization limit; `direct` carries none.
+ * Where one GitHub call travels and, on the shared route, the enrolled organization the call acts
+ * for. The organization is the value a caller sends to the egress for logging and the
+ * per-organization limit; `direct` carries none. A capability redeem result carries this shape.
  */
-export type GitHubEgressInstallationResolution =
+export type GitHubEgressResolution =
   | { readonly route: 'direct'; readonly organizationId: null }
   | { readonly route: 'shared'; readonly organizationId: string };
+
+/** The route for one installation and the enrolled organization the call acts for. */
+export type GitHubEgressInstallationResolution = GitHubEgressResolution;
 
 /**
  * Reads `GITHUB_EGRESS_ORG_IDS`: exact Kilo organization ids separated by commas. Whitespace

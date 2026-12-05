@@ -15,6 +15,7 @@ import {
 } from '../github-rate-limit-diagnostics.js';
 import type { GitTokenService } from '../types.js';
 import type { ResolvedScmCapability } from './authorization.js';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
   classifyDiagnosticError,
   classifyScmRoute,
@@ -85,6 +86,10 @@ export type RedeemedScmHeaders = {
   removePrivateToken: boolean;
   github?: GitHubRedemption;
 };
+/** The `fetch` that sends one request through the shared egress. */
+export type GitHubEgressFetchBuilder = (organizationId: string) => GitHubEgressFetch;
+/** The transport for one managed upstream request; direct `fetch` when the route is direct. */
+type GitHubUpstreamFetch = (request: Request) => Promise<Response>;
 const PROVIDER_LABELS = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' } as const;
 
 async function redeem(
@@ -171,21 +176,27 @@ export async function redeemScmCapabilityHeaders(
 async function forwardRedeemedRequest(
   request: Request,
   headersToApply: Record<string, string | undefined>,
-  options?: { removeGitLabPrivateToken?: boolean; body?: Uint8Array }
+  options?: {
+    removeGitLabPrivateToken?: boolean;
+    body?: Uint8Array;
+    upstream?: GitHubUpstreamFetch;
+  }
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.delete('Authorization');
   if (options?.removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
+  // The egress addresses GitHub through its own origin; its path names the GitHub host.
+  if (options?.upstream !== undefined) headers.delete('Host');
   for (const [name, value] of Object.entries(headersToApply)) {
     if (value !== undefined) headers.set(name, value);
   }
-  return fetch(
-    new Request(request, {
-      headers,
-      redirect: 'manual',
-      ...(options?.body === undefined ? {} : { body: options.body }),
-    })
-  );
+  const forwarded = new Request(request, {
+    headers,
+    redirect: 'manual',
+    ...(options?.body === undefined ? {} : { body: options.body }),
+  });
+  const upstream = options?.upstream;
+  return upstream === undefined ? fetch(forwarded) : upstream(forwarded);
 }
 
 /** Only upload-pack reads can retry; receive-pack discovery shares the info/refs path. */
@@ -207,9 +218,10 @@ function sleep(ms: number): Promise<void> {
 async function forwardGitHubGitWithRateLimitReset(
   createRequest: () => Request,
   headersToApply: Record<string, string | undefined>,
-  maxRetryAttempts: number
+  maxRetryAttempts: number,
+  upstream?: GitHubUpstreamFetch
 ): Promise<Response> {
-  let response = await forwardRedeemedRequest(createRequest(), headersToApply);
+  let response = await forwardRedeemedRequest(createRequest(), headersToApply, { upstream });
   let attemptsUsed = 0;
   let remainingTotalWaitMs = GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS;
 
@@ -234,7 +246,7 @@ async function forwardGitHubGitWithRateLimitReset(
       { retryDelayMs: delayMs, retryAttempt: attemptsUsed },
       'Managed GitHub git request rate limited; retrying after observed reset'
     );
-    response = await forwardRedeemedRequest(createRequest(), headersToApply);
+    response = await forwardRedeemedRequest(createRequest(), headersToApply, { upstream });
   }
   return response;
 }
@@ -242,20 +254,22 @@ async function forwardGitHubGitWithRateLimitReset(
 async function forwardGitHub(
   request: Request,
   headersToApply: RedeemedScmHeaders['headers'],
-  requestBody: Uint8Array | undefined
+  requestBody: Uint8Array | undefined,
+  upstream?: GitHubUpstreamFetch
 ) {
   if (!isGitHubGitUploadRetryableRequest(request))
-    return forwardRedeemedRequest(request, headersToApply, { body: requestBody });
+    return forwardRedeemedRequest(request, headersToApply, { body: requestBody, upstream });
   if (request.method !== 'POST')
     return forwardGitHubGitWithRateLimitReset(
       () => request,
       headersToApply,
-      GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
+      GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
+      upstream
     );
   const bodyBytes =
     requestBody ?? (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
   // Over the replay cap: forward once unchanged and return the real response.
-  if (bodyBytes === undefined) return forwardRedeemedRequest(request, headersToApply);
+  if (bodyBytes === undefined) return forwardRedeemedRequest(request, headersToApply, { upstream });
   return forwardGitHubGitWithRateLimitReset(
     () =>
       new Request(request.url, {
@@ -264,7 +278,8 @@ async function forwardGitHub(
         body: bodyBytes,
       }),
     headersToApply,
-    GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
+    GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
+    upstream
   );
 }
 
@@ -304,12 +319,27 @@ async function logGitHubRateLimit(
   );
 }
 
-/** The caller must admit the provider identity and resolve any alias before calling this entry. */
+/**
+ * Container Git stays on its existing direct path in v1: the egress does not carry the large
+ * upload-pack and receive-pack bodies, and LFS transfers share the same host and size limits. A
+ * capability whose route is shared sends every other GitHub request through the egress.
+ */
+function isGitHubContainerGitRequest(request: Request): boolean {
+  return classifyScmTarget(new URL(request.url)) === 'github-git';
+}
+
+/**
+ * The caller must admit the provider identity and resolve any alias before calling this entry.
+ * `githubEgress` builds the shared-route `fetch`; when the redeem result selects that route and no
+ * builder is available, or building fails, the request fails closed instead of using global
+ * `fetch`.
+ */
 export async function forwardResolvedScmCapability(
   request: Request,
   tokenService: unknown,
   capability: ResolvedScmCapability,
-  outboundContainerId: string
+  outboundContainerId: string,
+  githubEgress?: GitHubEgressFetchBuilder
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set('Host', new URL(request.url).host);
@@ -353,11 +383,39 @@ export async function forwardResolvedScmCapability(
     outboundContainerId
   );
   if (!redeemed) return unavailable();
+  let upstream: GitHubUpstreamFetch | undefined;
+  const egress = redeemed.github?.egress;
+  if (capability.provider === 'github' && egress?.route === 'shared') {
+    if (!isGitHubContainerGitRequest(request)) {
+      if (githubEgress === undefined) {
+        logDiagnostic(
+          'warn',
+          { ...logFields, failureStage: 'egress-configuration' },
+          'Managed GitHub egress route unavailable'
+        );
+        return unavailable();
+      }
+      try {
+        upstream = githubEgress(egress.organizationId);
+      } catch (error) {
+        logDiagnostic(
+          'warn',
+          {
+            ...logFields,
+            failureStage: 'egress-configuration',
+            errorClass: classifyDiagnosticError(error),
+          },
+          'Managed GitHub egress route failed'
+        );
+        return unavailable();
+      }
+    }
+  }
   let response: Response;
   try {
     response =
       capability.provider === 'github'
-        ? await forwardGitHub(request, redeemed.headers, requestBody)
+        ? await forwardGitHub(request, redeemed.headers, requestBody, upstream)
         : await forwardRedeemedRequest(request, redeemed.headers, {
             removeGitLabPrivateToken: redeemed.removePrivateToken,
           });

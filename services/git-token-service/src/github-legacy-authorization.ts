@@ -13,6 +13,7 @@ import type {
 import { validateLegacyGitHubRequest } from './github-legacy-policy.js';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import type { GitHubEgressResolution } from '@kilocode/worker-utils/github-egress-route';
 
 const GITHUB_REPOSITORY_METADATA_MAX_BYTES = 64 * 1024;
 const GITHUB_REPOSITORY_METADATA_TIMEOUT_MS = 10_000;
@@ -76,6 +77,8 @@ type LegacyAuthorizationDeps = {
     auth: GetCloudAgentAuthForRepoSuccess
   ) => boolean;
   formatAuthorization: (url: string, token: string) => string;
+  /** The egress route for the credential source this redeem ends with. */
+  egressFor: (source: 'user' | 'installation') => GitHubEgressResolution;
 };
 
 /** Retains the authorization policy of existing container-bound workspaces. */
@@ -102,6 +105,7 @@ export async function redeemLegacyGitHubCapability(
       installationId: claims.identity.installationId,
       source: claims.source,
       appType: claims.identity.appType,
+      egress: deps.egressFor(claims.source),
     };
   }
 
@@ -167,5 +171,6 @@ export async function redeemLegacyGitHubCapability(
     installationId: auth.installationId,
     source,
     appType: auth.appType,
+    egress: deps.egressFor(source),
   };
 }

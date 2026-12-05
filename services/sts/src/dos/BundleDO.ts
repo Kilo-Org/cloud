@@ -47,6 +47,7 @@ import { getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
+type BundleRevision = { row: BundleRow; sidecar: unknown };
 type BundleFill = BundleRow | 'retry_soon' | null;
 type BundleKeys = { sealKey: string; etagKey: string };
 
@@ -177,17 +178,26 @@ export class BundleDO extends DurableObject<Env> {
     }
     this.#checkRefresher();
 
-    const row = this.#readBundle() ?? (await this.#fill(target.workload));
-    if (row === null || row === 'retry_soon') {
-      return {
-        status: 'unavailable',
-        reason: 'manager_unreachable_no_copy',
-        retryAfterSeconds:
-          row === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
-      };
+    // Capture the row and its sidecar together before the first await: a concurrent push may
+    // rewrite the row and delete the sidecar while this request is serving the old one.
+    let revision = this.#readRevision();
+    if (revision === null) {
+      const filled = await this.#fill(target.workload);
+      if (filled === null || filled === 'retry_soon') {
+        return {
+          status: 'unavailable',
+          reason: 'manager_unreachable_no_copy',
+          retryAfterSeconds:
+            filled === 'retry_soon'
+              ? COLD_FILL_RETRY_AFTER_SECONDS
+              : MANAGER_RETRY_AFTER_SECONDS,
+        };
+      }
+      revision = this.#readRevision() ?? { row: filled, sidecar: undefined };
     }
+    const { row } = revision;
 
-    const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);
+    const served = await this.#serve(revision, policy, ifNoneMatch, vercelTarget);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -203,7 +213,7 @@ export class BundleDO extends DurableObject<Env> {
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
-    const contents = served.kind === 'stored' ? await this.#open(row) : served;
+    const contents = served.kind === 'stored' ? await this.#open(revision) : served;
     if (contents === null) {
       return {
         status: 'unavailable',
@@ -374,11 +384,12 @@ export class BundleDO extends DurableObject<Env> {
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
   async #serve(
-    row: BundleRow,
+    revision: BundleRevision,
     policy: Policy,
     ifNoneMatch: string | undefined,
     vercelTarget?: string
   ): Promise<ServedBundle | null> {
+    const { row } = revision;
     const policyHash = await this.#policies.workloadHash(
       this.#config.environment,
       policy.workload,
@@ -388,7 +399,7 @@ export class BundleDO extends DurableObject<Env> {
     const cached = vercelTarget === undefined ? undefined : this.#targetValidators?.get(policyHash);
     const validator = cached?.sourceEtag === row.etag ? cached : undefined;
     if (validator !== undefined && ifNoneMatch === validator.etag) return validator;
-    const stored = await this.#open(row);
+    const stored = await this.#open(revision);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
     const missing: string[] = [];
@@ -420,6 +431,12 @@ export class BundleDO extends DurableObject<Env> {
 
   #readBundle(): BundleRow | null {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
+  }
+
+  /** The current row and its legacy sidecar, captured together with no intervening yield. */
+  #readRevision(): BundleRevision | null {
+    const row = this.#readBundle();
+    return row === null ? null : { row, sidecar: this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY) };
   }
 
   async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
@@ -521,16 +538,16 @@ export class BundleDO extends DurableObject<Env> {
     });
   }
 
-  async #open(
-    row: BundleRow
-  ): Promise<{ secrets: BundleSecrets; missing: BundleRow['missing'] } | null> {
+  async #open({
+    row,
+    sidecar: rawSidecar,
+  }: BundleRevision): Promise<{ secrets: BundleSecrets; missing: BundleRow['missing'] } | null> {
     try {
       const { sealKey } = await this.#bundleKeys();
       const secrets = BundleSecretsSchema.parse(await openJson(sealKey, row));
       let missing = row.missing;
       // A row written before inline provenance keeps alias secrets and sources in this sidecar.
-      // Drop this read once every object has rewritten its row inline.
-      const rawSidecar = this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY);
+      // It was captured with the row, so a concurrent push that deletes it cannot strip this read.
       if (rawSidecar !== undefined) {
         const sidecar = BundleSidecarSchema.parse(rawSidecar);
         if (sidecar.rowIv === row.iv) {

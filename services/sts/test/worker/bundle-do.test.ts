@@ -381,6 +381,84 @@ environmentGrants:
     });
   });
 
+  it('serves the captured legacy sidecar when a push deletes it during the read', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [staging]
+identity: { kind: worker-binding }
+secrets: [O11Y_CF_AE_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET]
+environmentGrants:
+  staging:
+    aliases: { O11Y_CF_AE_API_TOKEN: CANONICAL }
+`,
+    });
+    class AliasBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new AliasBundleDO(state, env);
+      const bundle = await workloadBundle(
+        { O11Y_KILO_GATEWAY_CLIENT_SECRET: { version: 1 } },
+        { policyHash: await index.workloadHash('staging', 'o11y') }
+      );
+      bundle.secrets.O11Y_CF_AE_API_TOKEN = {
+        value: 'canonical-fixture',
+        version: 2,
+        id: 'id-canonical',
+        sharedTarget: 'CANONICAL',
+        source: 'own',
+      };
+      const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+      const etag = await computeBundleEtag(keys.etagKey, bundle.policyHash, bundle.secrets, []);
+      const sealed = await sealJson(keys.sealKey, {
+        O11Y_KILO_GATEWAY_CLIENT_SECRET: {
+          value: 'value-for-O11Y_KILO_GATEWAY_CLIENT_SECRET',
+          version: 1,
+          id: 'id-O11Y_KILO_GATEWAY_CLIENT_SECRET',
+        },
+      });
+      const sidecar = {
+        rowIv: sealed.iv,
+        ...(await sealJson(keys.sealKey, {
+          rowIv: sealed.iv,
+          provenance: { O11Y_CF_AE_API_TOKEN: bundle.secrets.O11Y_CF_AE_API_TOKEN },
+        })),
+      };
+      state.storage.kv.put('bundle-keys', keys);
+      state.storage.kv.put('bundle-provenance-v1', sidecar);
+      state.storage.sql.exec(
+        `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+         VALUES (1, ?, 'staging', ?, ?, ?, 0, ?, ?, ?)`,
+        bundle.workload,
+        etag,
+        bundle.policyHash,
+        bundle.fetchedAt,
+        JSON.stringify(['O11Y_CF_AE_API_TOKEN']),
+        sealed.iv,
+        sealed.ciphertext
+      );
+
+      const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+      const raced = vi.spyOn(crypto.subtle, 'decrypt').mockImplementationOnce(async (...args) => {
+        // The push rewrites the row and deletes the sidecar while this read is opening the old one.
+        expect(await object.putBundleV2({ ...bundle, generation: 1 })).toMatchObject({
+          status: 'stored',
+        });
+        expect(state.storage.kv.get('bundle-provenance-v1')).toBeUndefined();
+        return await decrypt(...args);
+      });
+
+      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+        status: 'ok',
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'canonical-fixture', version: 2 } },
+        missing: [],
+      });
+      expect(raced).toHaveBeenCalled();
+    });
+  });
+
   it("records a GitHub caller's workflow file, run id and attempt as flat attributes", async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));

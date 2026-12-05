@@ -2294,8 +2294,8 @@ describe('window check', () => {
     // A staging Worker shares the account, so it is still audited: only its label separates it.
     const flagged = (await deployTokenEvents('unexpected_script'))
       .map(event => ({
-        script: event.data.attributes.script,
-        scriptEnvironment: event.data.attributes.scriptEnvironment,
+        script: String(event.data.attributes.script),
+        scriptEnvironment: String(event.data.attributes.scriptEnvironment),
       }))
       .sort((left, right) => left.script.localeCompare(right.script));
     expect(flagged).toEqual([

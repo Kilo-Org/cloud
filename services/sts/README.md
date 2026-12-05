@@ -146,14 +146,14 @@ answers 400 for a field it has never seen; on 2026-11-26 neither audit dataset h
 No monitor reads `token.denied` rows today. Create this one per environment (Axiom, threshold
 monitor):
 
-| Setting             | Production                                | Staging                                       |
-| ------------------- | ----------------------------------------- | --------------------------------------------- |
-| Name                | `sts: token denied`                       | `sts-staging: token denied`                   |
-| Dataset             | `kilo-audit`                              | `kilo-audit-staging`                          |
-| Query               | the query below                           | the query below, dataset `kilo-audit-staging` |
-| Condition           | `denials` above 0                         | `denials` above 0                             |
-| Frequency and range | every 5 minutes, over the last 15 minutes | same                                          |
-| Notifier            | Slack `notify-kilo-alerts` (no paging)    | same                                          |
+| Setting | Production | Staging |
+|---|---|---|
+| Name | `sts: token denied` | `sts-staging: token denied` |
+| Dataset | `kilo-audit` | `kilo-audit-staging` |
+| Query | the query below | the query below, dataset `kilo-audit-staging` |
+| Condition | `denials` above 0 | `denials` above 0 |
+| Frequency and range | every 5 minutes, over the last 15 minutes | same |
+| Notifier | Slack `notify-kilo-alerts` (no paging) | same |
 
 ```kusto
 ['kilo-audit']
@@ -249,10 +249,10 @@ runbook below for the rollout of the list itself).
   instances; shards share calls evenly because the shard is random per call):
 
   | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 30 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
-  | ---------------- | -------------------------------------------------- | ----------------------- | -------------------------------------------- | --------------------------------- | ------------------------------------- |
-  | 10,000           | 51 / 13                                            | 384                     | 2 / 8                                        | about 50,000                      | about 30–50 MB                        |
-  | 50,000           | 218 / 54                                           | 1,632                   | 8 / 32                                       | about 212,000                     | about 130–210 MB                      |
-  | 200,000          | 843 / 211                                          | 6,318                   | 26 / 104                                     | about 821,000                     | about 0.5–0.8 GB                      |
+  |---|---|---|---|---|---|
+  | 10,000 | 51 / 13 | 384 | 2 / 8 | about 50,000 | about 30–50 MB |
+  | 50,000 | 218 / 54 | 1,632 | 8 / 32 | about 212,000 | about 130–210 MB |
+  | 200,000 | 843 / 211 | 6,318 | 26 / 104 | about 821,000 | about 0.5–0.8 GB |
 
   A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. The table counts
   unsplit messages of 500 rows and is the baseline: queue writes stay under 2 messages a second in
@@ -273,7 +273,6 @@ runbook below for the rollout of the list itself).
   from the token signers alone) exceeds that, so the relay's per-stream concurrency follow-up
   (apply the streams of one delivery in parallel, each still in sequence order) must land before
   more Workers or the Vercel apps move to STS.
-
 - **Key set:** a cold isolate, or one whose copy expired, makes one call to the key-set object
   (no row written, except one KV row on the first read after each build, which records that the
   document is read so the refresh survives an eviction); every other request is served from
@@ -384,12 +383,12 @@ rotating the canonical row changes the dependent bundles without editing the ref
 
 ### Bundle and refresher audit events
 
-| Event                                   | Attributes                                                                                                                                                                                                                                                                                                                                                                                            |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ai.kilo.sts.bundle.delivered`          | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version.                                                                                                                                                                        |
-| `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value.                                                                                                                                                                                                                                                                                        |
-| `ai.kilo.sts.manager.duplicate_values`  | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths.                                                                                                        |
-| `ai.kilo.sts.policy.changed`            | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
+| Event | Attributes |
+|---|---|
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
+| `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
+| `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
 
 `addedAudiences` and `addedScopes` compare stored policy snapshots, not the policies that can mint
 in the deployment's environment. A production-only workload's top-level grants can appear in a
@@ -428,22 +427,22 @@ config outside `services/sts/` that binds a class named `BundleDO`, `RefresherDO
 No secret is stored in this Worker's configuration. Everything is a plain var, validated with zod
 at the start of each entry.
 
-| Var                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `STS_ENVIRONMENT`               | `staging` or `production`. Also the Durable Object name prefix.                                                                                                                                                                                                                                                                                                                                                                                           |
-| `STS_ISSUER`                    | Public base URL, `https://sts.kiloapps.io` in production.                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `MANAGER_BASE_URL`              | Infisical Cloud base URL, `https://eu.infisical.com`.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `MANAGER_PROJECT_ID`            | The Infisical project `kilo`.                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `MANAGER_PROJECT_SLUG`          | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)).                                                                                                                                                                                                                                                          |
-| `MANAGER_ENVIRONMENT_SLUG`      | `staging` or `production`.                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `MANAGER_IDENTITY_ID`           | The Infisical machine identity STS logs in as, one per environment.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `MINTING_MANAGER_IDENTITY_ID`   | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
-| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the mint objects log in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load.                                                                                                                                             |
-| `DO_JURISDICTION`               | `eu` in production and staging, `none` locally.                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `TOKEN_SIGNING_KIDS_REVOKED`    | Comma list of service-token signing kids taken out of service; empty by default (runbook above).                                                                                                                                                                                                                                                                                                                                                          |
-| `GITHUB_APP_RELAY_URL`          | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in staging, local dev, and tests (`https://api.github.com` directly).                                                                                                                                                        |
-| `LEASE_REPLICA_SWEEP_BINDINGS`  | Comma list of the Hyperdrive bindings (`LEASE_SWEEP_<NAME>`) of the read replicas the lease object sweeps once a minute ([Replica sessions](#database-leases)); empty sweeps none. Each name must be a `hyperdrive` binding of the same block (repo check); the binding holds the sweeper login, at Cloudflare, not here.                                                                                                                                 |
-| `CF_DEPLOY_ACCOUNT_ID`          | The Cloudflare account STS mints CI deploy tokens in (32 hexadecimal characters). Empty: this environment mints none, and every deploy-token request answers `unavailable` ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). Not a credential.                                                                                                                                                                                                     |
+| Var | Meaning |
+|---|---|
+| `STS_ENVIRONMENT` | `staging` or `production`. Also the Durable Object name prefix. |
+| `STS_ISSUER` | Public base URL, `https://sts.kiloapps.io` in production. |
+| `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
+| `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
+| `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
+| `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
+| `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
+| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the mint objects log in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
+| `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
+| `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
+| `GITHUB_APP_RELAY_URL` | Base URL of `services/github-app-relay` for Kilo Maintainer GitHub App calls, `https://github-app-relay.kiloapps.io/sts-github-app` in production ([GitHub App installation tokens](#github-app-installation-tokens)). Empty in staging, local dev, and tests (`https://api.github.com` directly). |
+| `LEASE_REPLICA_SWEEP_BINDINGS` | Comma list of the Hyperdrive bindings (`LEASE_SWEEP_<NAME>`) of the read replicas the lease object sweeps once a minute ([Replica sessions](#database-leases)); empty sweeps none. Each name must be a `hyperdrive` binding of the same block (repo check); the binding holds the sweeper login, at Cloudflare, not here. |
+| `CF_DEPLOY_ACCOUNT_ID` | The Cloudflare account STS mints CI deploy tokens in (32 hexadecimal characters). Empty: this environment mints none, and every deploy-token request answers `unavailable` ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). Not a credential. |
 
 Wrangler inherits no vars into an env block, so every block sets each var, and
 `test/repo/worker-configs.test.ts` checks that each STS block passes the same schema `readConfig`
@@ -596,40 +595,40 @@ a config here that binds STS under a registered name still fails, because that n
 
 Token and secret grants (secrets of the Worker-binding workloads are in their files):
 
-| Workload                   | Audience: scopes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Secrets                                                                                           | STS environments                                                                                     |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `usage-ingest`             | `web`: `web:sts.canary`, `web:usage.record`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | none                                                                                              | staging, production                                                                                  |
-| `web`                      | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish`                                                                                                                                                                                                                                                                                                                                                                                                                                                       | none                                                                                              | custom staging, production                                                                           |
-| `web`                      | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write`                                                                                                                                                                                                                                                                                                                                                                                                                                                 | none                                                                                              | custom staging, production                                                                           |
-| `web`                      | `uts-feed`: `uts-feed:revocation.read`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |                                                                                                   | custom staging, production                                                                           |
-| `web`                      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY`                                               | custom staging and production only                                                                   |
-| `web`                      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `INTERNAL_API_SECRET`                                                                             | custom staging and production only                                                                   |
-| `web`                      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only                                                                   |
-| `web`                      | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide`                                                                                                                                                                                                                                                                                                                                                                                                                                                   |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `web`                      | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate`                                                                                                                                                                                                                                                                                                                   |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `web`                      | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call`                                                                                                                                           |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `web`                      | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read`                                                                                                                                                                                                                                                                                                      |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `web`                      | `kilo-chat`: `kilo-chat:messages.post-as-user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `web`                      | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `web`                      | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), `uts:grants.live.read`                                                                                                                                                                                                                                                                                                                                                                                                                                              |                                                                                                   | production only (`environmentGrants`)                                                                |
-| `kilo-mcp`                 | `uts`: `uts:token-exchange` (registered, reserved)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | none                                                                                              | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
-| `ai-gateway`               | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward`                                                                                                                                                                                                                                                                                                                                                                          | none                                                                                              | custom staging, production                                                                           |
-| `ai-gateway`               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `INTERNAL_API_SECRET`                                                                             | custom staging only                                                                                  |
-| `ai-gateway`               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only                                                                   |
-| `ai-gateway`               | `bouncer`: `bouncer:decide`, `bouncer:usage.write`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | none                                                                                              | production only (`environmentGrants`)                                                                |
-| `ai-gateway`               | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read`                                                                                                                                                                                                                                                                                                                                                                                                                                               | none                                                                                              | custom staging and production only                                                                   |
-| `ai-gateway`               | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference`                                                                                                                                                                                                                                                                                                                                                                        | none                                                                                              | production only (`environmentGrants`)                                                                |
-| `ai-gateway`               | `notifications`: `notifications:low-balance.dispatch`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | none                                                                                              | production only (`environmentGrants`)                                                                |
-| `notifications`            | `web`: `web:glanceable-snapshot.read`; `uts`: `uts:grants.live.read`                                                                                                                                                                                                                                                                                                                                                                                                                                                          | in its file                                                                                       | production                                                                                           |
-| `container-usage-meter`    | `web`: `web:compute-balance-alert.send`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | in its file                                                                                       | production                                                                                           |
-| `cloudflare-scim-sync`     | `web`: `web:scim.sync`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | in its file                                                                                       | production                                                                                           |
-| `user-data-export`         | `web`: `web:user-data-exports.ready`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | in its file                                                                                       | production                                                                                           |
-| `security-auto-analysis`   | `web`: `web:security-notifications.lifecycle`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | in its file                                                                                       | production                                                                                           |
-| `cloudflare-security-sync` | `web`: `web:security-notifications.dispatch`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | in its file                                                                                       | production                                                                                           |
-| `auto-routing-benchmark`   | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record`                                                                                                                                                                                                                                                                                                                                                                         | in its file                                                                                       | production                                                                                           |
-| `auto-routing`             | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`                                                                                                                                                                                                                                                                                                                                                                                                                  | in its file                                                                                       | production                                                                                           |
-| `cloud-agent-next`         | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback`                                                                                                                        | in its file                                                                                       | production                                                                                           |
-| `kilo-code-review-worker`  | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass`                                                                                                                                                                                                                                                                                                                                                        | in its file                                                                                       | production                                                                                           |
+| Workload | Audience: scopes | Secrets | STS environments |
+|---|---|---|---|
+| `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | staging, production |
+| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | custom staging, production |
+| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | custom staging, production |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging, production |
+| `web` | | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY` | custom staging and production only |
+| `web` | | `INTERNAL_API_SECRET` | custom staging and production only |
+| `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
+| `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
+| `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` | | production only (`environmentGrants`) |
+| `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
+| `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
+| `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
+| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
+| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), `uts:grants.live.read` | | production only (`environmentGrants`) |
+| `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
+| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
+| `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging only |
+| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
+| `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | custom staging and production only |
+| `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
+| `notifications` | `web`: `web:glanceable-snapshot.read`; `uts`: `uts:grants.live.read` | in its file | production |
+| `container-usage-meter` | `web`: `web:compute-balance-alert.send` | in its file | production |
+| `cloudflare-scim-sync` | `web`: `web:scim.sync` | in its file | production |
+| `user-data-export` | `web`: `web:user-data-exports.ready` | in its file | production |
+| `security-auto-analysis` | `web`: `web:security-notifications.lifecycle` | in its file | production |
+| `cloudflare-security-sync` | `web`: `web:security-notifications.dispatch` | in its file | production |
+| `auto-routing-benchmark` | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record` | in its file | production |
+| `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | in its file | production |
+| `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
+| `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
 Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
@@ -703,36 +702,36 @@ holds them: Workers reach the database through their Hyperdrive bindings.
 
 Workloads with a policy, all over `worker-binding`:
 
-| Workload                          | Environments        | Worker config                                                                                                                                                                                                                                                                                                                                     |
-| --------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `o11y`                            | staging, production | `services/o11y/wrangler.jsonc`                                                                                                                                                                                                                                                                                                                    |
-| `audit-relay`                     | staging, production | `services/audit-relay/wrangler.jsonc`                                                                                                                                                                                                                                                                                                             |
-| `usage-ingest`                    | staging, production | `services/usage-ingest/wrangler.jsonc`                                                                                                                                                                                                                                                                                                            |
-| `bouncer-watch`                   | production          | `watch/wrangler.jsonc` in `Kilo-Org/bouncer`; its STS binding arrives with bouncer's step 2                                                                                                                                                                                                                                                       |
-| `notifications`                   | production          | `services/notifications/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                          |
-| `uts`                             | staging, production | `services/uts/wrangler.jsonc`; reads stay on the Worker secrets until `SECRETS_SOURCE` is `sts`; the `uts-local` config binds no STS                                                                                                                                                                                                              |
-| `kilo-ai-attribution`             | production          | `services/ai-attribution/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                         |
-| `auto-routing`                    | production          | `services/auto-routing/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                           |
-| `auto-routing-benchmark`          | production          | `services/auto-routing-benchmark/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                 |
-| `cloudflare-scim-sync`            | production          | `services/scim-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                              |
-| `kiloclaw-billing`                | production          | `services/kiloclaw-billing/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                               |
-| `kiloclaw`                        | production          | `services/kiloclaw/wrangler.jsonc`; provider configuration stays on legacy Worker secrets until `PROVIDER_SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                |
-| `cloudflare-gmail-push`           | production          | `services/gmail-push/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                             |
-| `kiloclaw-inbound-email`          | production          | `services/kiloclaw-inbound-email/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                 |
-| `event-service`                   | production          | `services/event-service/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                          |
-| `model-eval-ingest`               | production          | `services/model-eval-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                      |
-| `container-usage-meter`           | production          | `services/container-usage-meter/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                  |
-| `cloudflare-webhook-agent-ingest` | production          | `services/webhook-agent-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                   |
-| `security-auto-analysis`          | production          | `services/security-auto-analysis/wrangler.jsonc`; production reads the STS bundle only; the `_PROD` Secrets Store bindings stay retained                                                                                                                                                                                                          |
-| `session-ingest`                  | production          | `services/session-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                         |
-| `kilo-chat`                       | production          | `services/kilo-chat/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                              |
-| `git-token-service`               | production          | `services/git-token-service/wrangler.jsonc`; reads stay on the Secrets Store and legacy Worker secrets until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                            |
-| `kilo-code-review-worker`         | production          | `services/code-review-infra/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                              |
-| `session-sync`                    | production          | `services/session-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                           |
-| `user-data-export`                | production          | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only                                                                                                                                                                                                                                                                  |
-| `kilo-ops`                        | production          | `services/kilo-ops/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts`                                                                                                                                                                                                                                               |
-| `cloud-agent-next`                | production          | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms. A `SESSION_INGEST_CALLER_AUTH=legacy` rollback must restore and deploy the `INTERNAL_API_SECRET` grant first, because the scoped proxy reads it over STS |
-| `pages-dev`                       | production          | `services/pages/wrangler.jsonc`; reads its two secrets from the bundle only, over the `STS` binding                                                                                                                                                                                                                                               |
+| Workload | Environments | Worker config |
+|---|---|---|
+| `o11y` | staging, production | `services/o11y/wrangler.jsonc` |
+| `audit-relay` | staging, production | `services/audit-relay/wrangler.jsonc` |
+| `usage-ingest` | staging, production | `services/usage-ingest/wrangler.jsonc` |
+| `bouncer-watch` | production | `watch/wrangler.jsonc` in `Kilo-Org/bouncer`; its STS binding arrives with bouncer's step 2 |
+| `notifications` | production | `services/notifications/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `uts` | staging, production | `services/uts/wrangler.jsonc`; reads stay on the Worker secrets until `SECRETS_SOURCE` is `sts`; the `uts-local` config binds no STS |
+| `kilo-ai-attribution` | production | `services/ai-attribution/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `auto-routing` | production | `services/auto-routing/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
+| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; provider configuration stays on legacy Worker secrets until `PROVIDER_SECRETS_SOURCE` is `sts` |
+| `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `event-service` | production | `services/event-service/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `model-eval-ingest` | production | `services/model-eval-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `container-usage-meter` | production | `services/container-usage-meter/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `cloudflare-webhook-agent-ingest` | production | `services/webhook-agent-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `security-auto-analysis` | production | `services/security-auto-analysis/wrangler.jsonc`; production reads the STS bundle only; the `_PROD` Secrets Store bindings stay retained |
+| `session-ingest` | production | `services/session-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `kilo-chat` | production | `services/kilo-chat/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `git-token-service` | production | `services/git-token-service/wrangler.jsonc`; reads stay on the Secrets Store and legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
+| `kilo-code-review-worker` | production | `services/code-review-infra/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
+| `session-sync` | production | `services/session-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only |
+| `kilo-ops` | production | `services/kilo-ops/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms. A `SESSION_INGEST_CALLER_AUTH=legacy` rollback must restore and deploy the `INTERNAL_API_SECRET` grant first, because the scoped proxy reads it over STS |
+| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its two secrets from the bundle only, over the `STS` binding |
 
 A Worker's workload is its top-level config `name`, because STS authorizes on `props.caller` and the
 config check requires that to be the top-level name; its own secrets live in `/workloads/<name>`.
@@ -744,16 +743,16 @@ on `refs/heads/v2`; see [GitHub Actions callers](#github-actions-callers)). All 
 deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation token; their bundles are
 `/ci/<workload>`:
 
-| Workload                        | GitHub environment  | Workflow files                                                                                                   | Events                          |
-| ------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `ci-kilocode-release`           | `release-keys`      | `publish.yml`                                                                                                    | `workflow_dispatch`             |
-| `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml`                                                         | `workflow_dispatch`             |
-| `ci-kilocode-app-key`           | `automation`        | `nix-hashes.yml`, `prepare-jetbrains-release.yml`                                                                | `push`, `workflow_dispatch`     |
-| `ci-kilocode-app-key`           | `automation`        | `docs-sync.yml` (its `publish` job)                                                                              | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-app-key-v2`        | `automation`        | `kilo-v2.yml` at `refs/heads/v2` (its `progress-commit` job)                                                     | `push`                          |
-| `ci-kilocode-scan-notify`       | `automation`        | `security-findings-notify.yml`                                                                                   | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-community`         | `automation`        | `community-sweep.yml`                                                                                            | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-notify`            | `automation`        | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
+| Workload | GitHub environment | Workflow files | Events |
+|---|---|---|---|
+| `ci-kilocode-release` | `release-keys` | `publish.yml` | `workflow_dispatch` |
+| `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
+| `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
+| `ci-kilocode-app-key` | `automation` | `docs-sync.yml` (its `publish` job) | `schedule`, `workflow_dispatch` |
+| `ci-kilocode-app-key-v2` | `automation` | `kilo-v2.yml` at `refs/heads/v2` (its `progress-commit` job) | `push` |
+| `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
+| `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
+| `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
 
 `Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its seven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
@@ -787,23 +786,23 @@ GitHub Actions secret bundles of `Kilo-Org/cloud` (repository id `1145038391`, o
 no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 `.github/actions/sts-bundle` (its README lists the job rules and their exceptions):
 
-| Workload                                             | STS environment | GitHub environment                          | Workflow file                       | Events                                          | Secrets                                       |
-| ---------------------------------------------------- | --------------- | ------------------------------------------- | ----------------------------------- | ----------------------------------------------- | --------------------------------------------- |
-| `ci-vercel-stage-production-app`                     | production      | `production-vercel-app`                     | `stage-vercel-deployment.yml`       | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`                            |
-| `ci-vercel-stage-production-ai-gateway`              | production      | `production-vercel-ai-gateway`              | `stage-vercel-deployment.yml`       | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY`                     |
-| `ci-vercel-stage-production-ai-gateway-secure-proxy` | production      | `production-vercel-ai-gateway-secure-proxy` | `stage-vercel-deployment.yml`       | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY`        |
-| `ci-vercel-stage-staging-app`                        | production      | `staging-vercel-app`                        | `stage-vercel-deployment.yml`       | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`                            |
-| `ci-vercel-stage-staging-ai-gateway`                 | production      | `staging-vercel-ai-gateway`                 | `stage-vercel-deployment.yml`       | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY`                     |
-| `ci-vercel-promote`                                  | production      | `production`                                | `promote-vercel-deployment.yml`     | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN`      |
-| `ci-vercel-decision`                                 | production      | `production-vercel-decision`                | `decide-vercel-apps.yml`            | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
-| `ci-cloud-agent-sentry`                              | production      | `production`                                | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN`                           |
-| `ci-cloud-agent-sentry-staging`                      | production      | `staging`                                   | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN`                           |
-| `ci-kilo-app-release`                                | production      | `release`                                   | `kilo-app-release.yml`              | `push`, `schedule`, `workflow_dispatch`         | `EXPO_TOKEN`                                  |
-| `ci-kilo-app-release-preflight`                      | production      | `release-expo-preflight`                    | `kilo-app-release.yml`              | `push`, `schedule`, `workflow_dispatch`         | `EXPO_TOKEN`                                  |
-| `ci-kilo-mcp-release`                                | production      | `release-kilo-mcp`                          | `kilo-mcp-release.yml`              | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only)          |
-| `ci-meta-janitor-approve`                            | production      | `meta-janitor-approve`                      | `meta-janitor-approve.yml`          | `issue_comment`                                 | none (`github-app-token` grant only)          |
-| `ci-kilo-app-changelog-pr`                           | production      | `kilo-app-changelog-pr`                     | `kilo-app-changelog-history.yml`    | `workflow_dispatch`                             | none (`github-app-token` grant only)          |
-| `ci-uts-migrate`                                     | production      | `uts-production-migrations`                 | `uts-production-migrations.yml`     | `push`, `workflow_dispatch`                     | none (lease only)                             |
+| Workload | STS environment | GitHub environment | Workflow file | Events | Secrets |
+|---|---|---|---|---|---|
+| `ci-vercel-stage-production-app` | production | `production-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
+| `ci-vercel-stage-production-ai-gateway` | production | `production-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
+| `ci-vercel-stage-production-ai-gateway-secure-proxy` | production | `production-vercel-ai-gateway-secure-proxy` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
+| `ci-vercel-stage-staging-app` | production | `staging-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
+| `ci-vercel-stage-staging-ai-gateway` | production | `staging-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
+| `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
+| `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
+| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
+| `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
+| `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
+| `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
+| `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
+| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -839,11 +838,11 @@ candidate code has no `id-token`.
 
 Out-of-band alerting stays outside STS, like its bootstrap credentials:
 
-| Workflow                                                          | GitHub credentials retained                                     | Why                                                                           |
-| ----------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `sts-deployment-watch.yml`                                        | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring.             |
-| `sts-deployment-watch-health.yml`                                 | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`                               | Pages if the watch cannot run, including failure before checkout.             |
-| `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`                            | Workflow and deployment failures must reach Slack even if STS is unavailable. |
+| Workflow | GitHub credentials retained | Why |
+|---|---|---|
+| `sts-deployment-watch.yml` | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring. |
+| `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
+| `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in
@@ -991,11 +990,11 @@ must equal a listed `customEnvironmentId` (a custom environment's slug never mat
 
 Environment mapping (design 6.2), checked when the policy loads and again on every token:
 
-| Verified Vercel target    | STS instance | Grants                                                 |
-| ------------------------- | ------------ | ------------------------------------------------------ |
-| `production`              | `production` | Top-level lists and `environmentGrants.production`     |
-| `preview`                 | `staging`    | `environmentGrants.preview`, if declared               |
-| Custom environment, by id | `staging`    | `environmentGrants` key `custom:<customEnvironmentId>` |
+| Verified Vercel target | STS instance | Grants |
+|---|---|---|
+| `production` | `production` | Top-level lists and `environmentGrants.production` |
+| `preview` | `staging` | `environmentGrants.preview`, if declared |
+| Custom environment, by id | `staging` | `environmentGrants` key `custom:<customEnvironmentId>` |
 
 Vercel's [OIDC claim reference](https://vercel.com/docs/oidc/reference#additional-claims) defines
 `environment` for standard targets and `custom_environment_id` as the stable ID of a custom target.
@@ -1037,10 +1036,10 @@ holds). A Vercel workload may now move to STS.
 Cost, with about 2,200 Vercel instance starts per release and 43 releases a day, for R function
 regions (the web app's project setting) and one audience (STS):
 
-|                                             | Exchanges per release                                                     | Exchanges per day                                                         | Bundle calls per day |
-| ------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------- |
-| One exchange per instance (no shared cache) | 2,200, above the limit of about 100                                       | 94,600                                                                    | 94,600               |
-| D10 shared cache                            | about R (a handful of the shared budget; overlapping releases add theirs) | about 43 R, plus about 12 R if Vercel renews the base token every 2 hours | 94,600               |
+| | Exchanges per release | Exchanges per day | Bundle calls per day |
+|---|---|---|---|
+| One exchange per instance (no shared cache) | 2,200, above the limit of about 100 | 94,600 | 94,600 |
+| D10 shared cache | about R (a handful of the shared budget; overlapping releases add theirs) | about 43 R, plus about 12 R if Vercel renews the base token every 2 hours | 94,600 |
 
 Runtime Cache reads: a memory hit reads nothing, a cache hit is 1 read, a miss that reaches the claim
 is 4 reads and 1 to 2 writes, then 2 reads per poll step. Proof run 2's single-key wave measured
@@ -1073,7 +1072,7 @@ identity:
   repositoryId: '<repository id>'
   repositoryOwnerId: '<owner id>'
   environment: release-keys
-  refs: [refs/heads/main] # the default
+  refs: [refs/heads/main]   # the default
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
   events: [workflow_dispatch]
@@ -1215,8 +1214,8 @@ STS brokers one PostgreSQL role per request from Infisical's dynamic PostgreSQL 
 caller revokes it or the lease expires. STS never stores the username or the password; they pass
 through the lease object to the caller once.
 
-| Grant          | Who may hold it                           | Infisical dynamic secret                  | Ceiling           | The role                                                                                                                                                             | Target STS returns                            |
-| -------------- | ----------------------------------------- | ----------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Grant | Who may hold it | Infisical dynamic secret | Ceiling | The role | Target STS returns |
+|---|---|---|---|---|---|
 | `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: explicit `SELECT` grants on approved `public` relations, plus any effective access from role membership or `PUBLIC` (see Risks) | None: the consumer keeps its own replica host |
 
 Each dynamic secret sits alone in its folder because an Infisical `dynamic-secrets` permission is
@@ -1256,13 +1255,13 @@ try {
 }
 ```
 
-| Answer            | Meaning                                                                                                                                                                                                           |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`              | `leaseId`, `grant`, `username`, `password`, `expiresAt`, `ttlSeconds`, `clamped` (the request asked for more than the policy maximum)                                                                             |
-| `denied`          | `identity_rejected` (the binding carries no valid props), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`                                                                                         |
-| `limited`         | `too_many_active` (the policy's `maxActive` of this grant, a creation in progress included) or `rate_limited` (4 creations by this workload in the last minute, whatever their outcome), with `retryAfterSeconds` |
-| `invalid_request` | Not `LeaseRequestSchema`: an unknown grant, a lifetime under 5 minutes or above a day                                                                                                                             |
-| `unavailable`     | Infisical refused or failed, the lease object failed or did not answer in 25 seconds, or the environment has no `MANAGER_PROJECT_SLUG`                                                                            |
+| Answer | Meaning |
+|---|---|
+| `ok` | `leaseId`, `grant`, `username`, `password`, `expiresAt`, `ttlSeconds`, `clamped` (the request asked for more than the policy maximum) |
+| `denied` | `identity_rejected` (the binding carries no valid props), `unknown_workload`, `environment_mismatch`, `grant_not_allowed` |
+| `limited` | `too_many_active` (the policy's `maxActive` of this grant, a creation in progress included) or `rate_limited` (4 creations by this workload in the last minute, whatever their outcome), with `retryAfterSeconds` |
+| `invalid_request` | Not `LeaseRequestSchema`: an unknown grant, a lifetime under 5 minutes or above a day |
+| `unavailable` | Infisical refused or failed, the lease object failed or did not answer in 25 seconds, or the environment has no `MANAGER_PROJECT_SLUG` |
 
 Revoke answers `revoked` for the caller's own lease once STS has revoked it (no Infisical call
 then), `unavailable` without an Infisical call once STS stopped its revocation as `unconfirmed`,
@@ -1773,6 +1772,7 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
 6. Once every caller holds an installation token (the remaining callers are on `main`), remove
    `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete the `/shared` secret.
 
+
 ## Database migration leases
 
 `POST /v1/ci/db-migration-lease` and `POST /v1/ci/db-migration-lease/revoke`: a GitHub Actions
@@ -2026,44 +2026,40 @@ on argv.
          "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/hyperdrive/configs" \
          | jq -r '.result | {id, name, caching, origin_connection_limit, mtls}'
      }
-     ```
-   # Run once per target with that target's KILO_LEASE_ISSUER_PASSWORD in env (use the direct DB
-   # host for the Hyperdrive origin when reachable, and ALWAYS use the direct DB host for
-   # clientHost below — never route ephemeral kilo_mig_* leases through Supavisor session mode):
-   create_hyperdrive sts-db-mig-lease-app-staging "db.<staging-ref>.supabase.co" "kilo_lease_issuer"
-   create_hyperdrive sts-db-mig-lease-app-prod "db.<prod-ref>.supabase.co" "kilo_lease_issuer"
-   create_hyperdrive sts-db-mig-lease-uts-prod "db.<uts-ref>.supabase.co" "kilo_lease_issuer"
-   ```
 
-   ```
-
-- Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
-  `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
-- Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
-  `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
-  require `sslMode: "verify-full"`; omit `poolerProjectRef` and point `clientHost` directly at
-  the database host, never a Supavisor pooler that keeps pooled backends):
-  ```json
-  {
-    "app": {
-      "mode": "hyperdrive",
-      "binding": "DB_MIGRATION_LEASE_APP",
-      "clientHost": "db.<app-ref>.supabase.co",
-      "clientPort": 5432,
-      "clientDatabase": "postgres",
-      "sslMode": "verify-full"
-    },
-    "uts": {
-      "mode": "hyperdrive",
-      "binding": "DB_MIGRATION_LEASE_UTS",
-      "clientHost": "db.<uts-ref>.supabase.co",
-      "clientPort": 5432,
-      "clientDatabase": "postgres",
-      "sslMode": "verify-full"
+    # Run once per target with that target's KILO_LEASE_ISSUER_PASSWORD in env (use the direct DB
+    # host for the Hyperdrive origin when reachable, and ALWAYS use the direct DB host for
+    # clientHost below — never route ephemeral kilo_mig_* leases through Supavisor session mode):
+    create_hyperdrive sts-db-mig-lease-app-staging "db.<staging-ref>.supabase.co" "kilo_lease_issuer"
+    create_hyperdrive sts-db-mig-lease-app-prod    "db.<prod-ref>.supabase.co"    "kilo_lease_issuer"
+    create_hyperdrive sts-db-mig-lease-uts-prod    "db.<uts-ref>.supabase.co"     "kilo_lease_issuer"
+    ```
+  - Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
+    `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
+  - Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
+    `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
+    require `sslMode: "verify-full"`; omit `poolerProjectRef` and point `clientHost` directly at
+    the database host, never a Supavisor pooler that keeps pooled backends):
+    ```json
+    {
+      "app": {
+        "mode": "hyperdrive",
+        "binding": "DB_MIGRATION_LEASE_APP",
+        "clientHost": "db.<app-ref>.supabase.co",
+        "clientPort": 5432,
+        "clientDatabase": "postgres",
+        "sslMode": "verify-full"
+      },
+      "uts": {
+        "mode": "hyperdrive",
+        "binding": "DB_MIGRATION_LEASE_UTS",
+        "clientHost": "db.<uts-ref>.supabase.co",
+        "clientPort": 5432,
+        "clientDatabase": "postgres",
+        "sslMode": "verify-full"
+      }
     }
-  }
-  ```
-
+    ```
 4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The deploy
    workflows and `uts-production-migrations.yml` read only the lease, so they need no variable.
 5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
@@ -2233,12 +2229,12 @@ The ordered Session Ingest → Cloud Agent and UTS → UTS Feed jobs always use 
 closed if STS cannot supply a deploy token. Rolling back those jobs requires reverting the
 workflow; changing a credential selector does not affect them.
 
-| Workload                      | STS environment | GitHub environment                | Workflow file                     | Events                                          | Permission groups                                                                                                                                                       | Limits                             |
-| ----------------------------- | --------------- | --------------------------------- | --------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| `ci-deploy-cloud`             | production      | `production`                      | `deploy-workers.yml`              | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
-| `ci-deploy-cloud-staging`     | staging         | `staging`                         | `deploy-workers.yml`              | same                                            | Workers Scripts and Queues Write; Workers Routes Read and Zone Read on `kiloapps.io`                                                                                    | 1 h, 2 runs, 12 runs/h, 16 per run |
-| `ci-deploy-cloud-runtime`     | production      | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch`             | Containers, R2 Storage Write                                                                                                                                            | 1 h, 1 active, 12/h                |
-| `ci-deploy-cloud-mcp-catalog` | production      | `production`                      | `kilo-mcp-catalog.yml`            | `push`                                          | Vectorize Read and Write, Workers AI Read and Write                                                                                                                     | 15 min, 1 active, 12/h             |
+| Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
+|---|---|---|---|---|---|---|
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts and Queues Write; Workers Routes Read and Zone Read on `kiloapps.io` | 1 h, 2 runs, 12 runs/h, 16 per run |
+| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
+| `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
@@ -2325,13 +2321,13 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
   -d "{\"tokenId\":\"$(jq -r .tokenId <<<"$answer")\"}"
 ```
 
-| Answer            | HTTP                 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ok`              | 200                  | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `denied`          | 401 or 403           | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps)                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `limited`         | 429, `Retry-After`   | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
-| `invalid_request` | 400 (413 above 1 KB) | A body other than empty or `{}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `unavailable`     | 503, `Retry-After`   | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Answer | HTTP | Meaning |
+|---|---|---|
+| `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps) |
+| `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
+| `invalid_request` | 400 (413 above 1 KB) | A body other than empty or `{}` |
+| `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |
 
 Revoke answers `revoked` (200) for the caller's own token, also when it is already deleted (no
 Cloudflare call then), and `not_found` (404) for any token id STS did not hand to this workload
@@ -2432,8 +2428,9 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   window checked before (that check already compared it), is compared with the `intendedScripts`
   of every token live at that moment. A script none of them names gets one
   `deploy_token.unexpected_script` row, labelled `scriptEnvironment` (`staging` when its name ends
-  in `-staging`, otherwise `production`): staging deploys share the account (above), so no row is
-  dropped and a production deploy's review filters out the staging rows it cannot intend.
+  in `-staging`, otherwise `production`). The label groups rows only: staging deploys share the
+  account (above) and a minted token holds account-wide `Workers Scripts Write`, so a production
+  reviewer keeps every staging row unless an authorized staging deploy explains it.
 - **Routes.** A route list carries no modification time, so STS keeps each zone's list from its
   previous check and compares: a route added or changed since then (its pattern or its Worker)
   gets one `deploy_token.unexpected_route` row (with the previous Worker) unless a token with that
@@ -2582,7 +2579,6 @@ first; the production deploy policy (step 5) follows the staging proof.
       roll back, restore that grant first, deploy `MINTING_MANAGER_IDENTITY_MODE="off"` and wait
       for `DeployTokenDO` to converge before ever clearing `MINTING_MANAGER_IDENTITY_ID`: every
       order of the two versions still has a working login.
-
 5. **STS.** `CF_DEPLOY_ACCOUNT_ID` and the pins went in with step 3, in one change with two
    throwaway proof policies. After the staging proof passed, the production deploy policy
    (`ci-deploy-bouncer`) lands in its own change and deploys. The proof policies were removed
@@ -2826,23 +2822,23 @@ unchecked.
 login `POST /api/v1/auth/jwt-auth/login` with `identityId` and `jwt`,
 https://infisical.com/docs/api-reference/endpoints/jwt-auth/login):
 
-| Field                        | Value                                                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Configuration                | JWKS                                                                                                          |
-| JWKS URL                     | `https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` (staging: `https://sts-staging.kiloapps.io/...`) |
-| Issuer                       | `https://sts.kiloapps.io/manager-auth` (staging: `https://sts-staging.kiloapps.io/manager-auth`)              |
-| Audience                     | `https://eu.infisical.com/identities/<that identity's id>`                                                    |
-| Subject                      | `sts:production:refresher` (staging: `sts:staging:refresher`)                                                 |
-| Access token TTL and max TTL | 600 seconds                                                                                                   |
+| Field | Value |
+|---|---|
+| Configuration | JWKS |
+| JWKS URL | `https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` (staging: `https://sts-staging.kiloapps.io/...`) |
+| Issuer | `https://sts.kiloapps.io/manager-auth` (staging: `https://sts-staging.kiloapps.io/manager-auth`) |
+| Audience | `https://eu.infisical.com/identities/<that identity's id>` |
+| Subject | `sts:production:refresher` (staging: `sts:staging:refresher`) |
+| Access token TTL and max TTL | 600 seconds |
 
 The deploy-token object logs in as a second identity, `sts-minting-production` (staging:
 `sts-minting-staging`), and only for the `/ci/minting` read. It carries the same JWKS URL, issuer
 and token lifetimes; only its audience and subject differ:
 
-| Field    | Value                                                             |
-| -------- | ----------------------------------------------------------------- |
+| Field | Value |
+|---|---|
 | Audience | `https://eu.infisical.com/identities/<the minting identity's id>` |
-| Subject  | `sts:production:minting` (staging: `sts:staging:minting`)         |
+| Subject | `sts:production:minting` (staging: `sts:staging:minting`) |
 
 Its project role grants `describeSecret` and `readValue` on `/ci/minting` of its own environment,
 and nothing else. The identity and `MINTING_MANAGER_IDENTITY_ID` deploy first with

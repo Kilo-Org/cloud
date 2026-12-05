@@ -86,18 +86,18 @@ export type DropLeaseOutcome =
     };
 export interface DbMigrationPostgresClient {
   /**
-   * `timeoutMs` bounds the connect and each query; the implementation never exceeds its step
-   * timeout.
+   * `deadlineMs` is an absolute time: no connection or query starts at or past it, and each step
+   * is bounded by the budget left, never above the step timeout.
    */
   createLease(
     connection: DbMigrationIssuerConnection,
     params: { roleName: string; passwordVerifier: string; validUntil: Date },
-    timeoutMs?: number
+    deadlineMs?: number
   ): Promise<CreateLeaseOutcome>;
   dropLease(
     connection: DbMigrationIssuerConnection,
     roleName: string,
-    timeoutMs?: number
+    deadlineMs?: number
   ): Promise<DropLeaseOutcome>;
 }
 
@@ -209,27 +209,60 @@ export function buildMigrationConnectionUrl(
 }
 
 /**
- * `timeoutMs` lowers the connect and query timeouts for one call (a retry near its deadline); it
- * never raises them past `DB_MIGRATION_LEASE_STEP_TIMEOUT_MS`.
+ * The issue deadline was already spent: no connection or query was started, so the caller answers
+ * `unavailable` and retries after its hint. It classifies as `unavailable`, like a timeout.
+ */
+class LeaseDeadlineError extends Error {
+  override readonly name = 'LeaseDeadlineError';
+
+  constructor() {
+    super('lease deadline passed');
+  }
+}
+
+/** What one step may take: the step timeout, lowered to what is left of an absolute deadline. */
+function stepBudget(deadlineMs?: number): number {
+  const remaining =
+    deadlineMs === undefined ? DB_MIGRATION_LEASE_STEP_TIMEOUT_MS : deadlineMs - Date.now();
+  if (remaining <= 0) throw new LeaseDeadlineError();
+  return Math.min(remaining, DB_MIGRATION_LEASE_STEP_TIMEOUT_MS);
+}
+
+/**
+ * One query bounded by its own read timeout, recomputed from the absolute deadline after the
+ * connect: `pg` reads `query_timeout` from each query config, which its type declarations omit.
+ */
+async function runQuery(
+  client: pg.Client,
+  text: string,
+  values: string[],
+  deadlineMs?: number
+): Promise<pg.QueryResult> {
+  const config = { text, values, query_timeout: stepBudget(deadlineMs) };
+  return await client.query(config);
+}
+
+/**
+ * `deadlineMs` is absolute: the call answers `unavailable` without connecting when it is already
+ * spent, and the connect timeout is the budget left, never above
+ * `DB_MIGRATION_LEASE_STEP_TIMEOUT_MS`.
  */
 async function openClient(
   connection: DbMigrationIssuerConnection,
-  timeoutMs?: number
+  deadlineMs?: number
 ): Promise<pg.Client> {
+  // Past the deadline nothing may be sent: no connection attempt is made.
+  const connectTimeout = stepBudget(deadlineMs);
   // Dynamic import keeps `pg` off cold-start isolate paths that do not issue DB migration leases
   // (same pattern as src/leases/replica-sweep.ts).
   const { default: pgModule } = await import('pg');
-  const timeout = Math.min(
-    Math.max(1, timeoutMs ?? DB_MIGRATION_LEASE_STEP_TIMEOUT_MS),
-    DB_MIGRATION_LEASE_STEP_TIMEOUT_MS
-  );
   let notScram = false;
   let client: pg.Client;
   if (connection.mode === 'hyperdrive') {
     client = new pgModule.Client({
       connectionString: connection.connectionString,
-      connectionTimeoutMillis: timeout,
-      query_timeout: timeout,
+      connectionTimeoutMillis: connectTimeout,
+      query_timeout: connectTimeout,
     });
   } else {
     const loopback = isLoopbackHost(connection.host);
@@ -243,8 +276,8 @@ async function openClient(
         return connection.password;
       },
       ssl: loopback ? false : { rejectUnauthorized: true },
-      connectionTimeoutMillis: timeout,
-      query_timeout: timeout,
+      connectionTimeoutMillis: connectTimeout,
+      query_timeout: connectTimeout,
       application_name: 'sts-db-migration-lease',
     });
     if (!loopback) {
@@ -309,19 +342,21 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
   async createLease(
     connection: DbMigrationIssuerConnection,
     params: { roleName: string; passwordVerifier: string; validUntil: Date },
-    timeoutMs?: number
+    deadlineMs?: number
   ): Promise<CreateLeaseOutcome> {
     if (!SCRAM_VERIFIER_PATTERN.test(params.passwordVerifier)) {
       return { status: 'refused', detail: 'invalid SCRAM verifier format' };
     }
     let client: pg.Client | null = null;
     try {
-      client = await openClient(connection, timeoutMs);
-      await client.query('SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)', [
-        params.roleName,
-        params.passwordVerifier,
-        params.validUntil.toISOString(),
-      ]);
+      client = await openClient(connection, deadlineMs);
+      // The connect may have spent the rest of the budget: this throws before the query if so.
+      await runQuery(
+        client,
+        'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
+        [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
+        deadlineMs
+      );
       return { status: 'ok' };
     } catch (error) {
       return classifyDbError(error);
@@ -339,32 +374,35 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
   async dropLease(
     connection: DbMigrationIssuerConnection,
     roleName: string,
-    timeoutMs?: number
+    deadlineMs?: number
   ): Promise<DropLeaseOutcome> {
     let client: pg.Client | null = null;
     try {
-      client = await openClient(connection, timeoutMs);
-      await client.query('BEGIN');
+      client = await openClient(connection, deadlineMs);
+      await runQuery(client, 'BEGIN', [], deadlineMs);
       try {
-        await client.query('SELECT kilo_mig_lease.block_lease($1)', [roleName]);
-        await client.query('COMMIT');
+        await runQuery(client, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs);
+        await runQuery(client, 'COMMIT', [], deadlineMs);
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
         throw error;
       }
 
-      await client.query('BEGIN');
+      await runQuery(client, 'BEGIN', [], deadlineMs);
       try {
-        const result = await client.query('SELECT kilo_mig_lease.drop_lease($1) AS outcome', [
-          roleName,
-        ]);
-        await client.query('COMMIT');
+        const result = await runQuery(
+          client,
+          'SELECT kilo_mig_lease.drop_lease($1) AS outcome',
+          [roleName],
+          deadlineMs
+        );
+        await runQuery(client, 'COMMIT', [], deadlineMs);
         const { outcome } = DropRowSchema.parse(result.rows[0]);
         if (outcome === 'dropped') return { status: 'dropped' };
         if (outcome === 'gone') return { status: 'gone' };
         return { status: 'kept', detail: 'role kept without login; drop failed in database' };
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
         throw error;
       }
     } catch (error) {

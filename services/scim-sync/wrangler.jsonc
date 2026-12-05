@@ -65,10 +65,11 @@
     // mutually exclusive in the Events API.
     "WORKOS_EVENT_CURSOR": "",
   },
-  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-  // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // cloudflare-scim-sync.yaml grants WORKOS_API_KEY, WORKOS_CLIENT_ID and INTERNAL_API_SECRET.
-  // The Secrets Store bindings remain available for rollback.
+  // STS serves the runtime secret bundle and mints the scoped service tokens over the
+  // account-internal binding. `props.caller` is what STS authorizes on and must equal this
+  // Worker's top-level name; services/sts/policy/cloudflare-scim-sync.yaml grants
+  // WORKOS_API_KEY and WORKOS_CLIENT_ID. The Secrets Store bindings remain available for
+  // staging and rollback.
   "services": [
     {
       "binding": "STS",

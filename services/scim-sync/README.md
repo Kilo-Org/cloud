@@ -589,7 +589,7 @@ The SDK costs about 500 KiB of bundle (93 KiB gzipped) against a 3 MiB limit.
 | Worker | `cloudflare-scim-sync` | `cloudflare-scim-sync-staging` |
 | `wrangler` env | base config | `--env staging` |
 | WorkOS stream | `WORKOS_API_KEY` / `WORKOS_CLIENT_ID` | `WORKOS_API_KEY_STAGING` / `WORKOS_CLIENT_ID_STAGING` |
-| App secret | `INTERNAL_API_SECRET_PROD` | `INTERNAL_API_SECRET_STAGING` |
+| App credential | `web:scim.sync` STS token | `INTERNAL_API_SECRET_STAGING` |
 | `BACKEND_API_URL` | `https://app.kilo.ai` | `https://staging-app.kilo.ai` |
 
 The environment is named `staging` because that is the only non-production
@@ -614,11 +614,12 @@ same events: the cursor is per-deployment Durable Object state, not a lease.
 
 ## Secrets
 
-`WORKOS_API_KEY`, `WORKOS_CLIENT_ID` and `INTERNAL_API_SECRET` come from the
-shared Cloudflare Secrets Store (`342a86d9e3a94da698e82d0c6e2a36f0`, the
-account's only store), under the names in the table above. Each is read once
-per isolate through `getCachedSecret`, because all three are needed on every
-poll.
+Production reads `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` from its STS bundle and
+sends a scoped `web:scim.sync` token, so no policy grants the shared secret. The
+staging deployment reads all three names from the shared Cloudflare Secrets
+Store (`342a86d9e3a94da698e82d0c6e2a36f0`, the account's only store), under the
+names in the table above, each once per isolate through `getCachedSecret`
+because all three are needed on every poll.
 
 ### `SCIM_PROTECTION_BYPASS` — staging only
 

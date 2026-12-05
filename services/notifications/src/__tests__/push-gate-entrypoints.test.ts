@@ -193,10 +193,12 @@ describe('push entrypoints under the staging push gate', () => {
     await expect(
       service.refreshGlanceableSessions({ userId: 'user-a', cliSessionIds: ['ses_1'] })
     ).rejects.toThrow(DB_REQUESTED);
+    // No policy grants the shared secret, so the production legacy profile refuses the header
+    // before any dispatch work: the dispatch reaches no database read.
     const res = await postDispatch(LOW_BALANCE);
 
     expect(res.status).toBe(500);
-    expect(dbSpy).toHaveBeenCalledTimes(5);
+    expect(dbSpy).toHaveBeenCalledTimes(4);
     expect(dispatched).toEqual([]);
     expect(refreshed).toEqual([]);
   });

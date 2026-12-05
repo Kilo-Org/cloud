@@ -1780,13 +1780,14 @@ Web browser sign-in are all on. The `web` workload must separately
 receive the necessary STS grants. A signed, scoped
 `POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender carries
 `{ accept_by, generation }` (positive integers, `WebAuthorityHeartbeatRequestSchema`) and stores
-`accept_by` as the absolute freshness cutoff: the receiver accepts it only while its own clock is
-before it and no more than 15,250 ms ahead of it, so 15,250 ms is the acceptance ceiling, not a
-granted lifetime. Web sends the primary clock plus 14,500 ms (the 15,000 ms window less 250 ms of
-skew on each side) and fences its own writers 1,000 ms past it, so clock skew and transit time
-shorten the remaining window (migrations 0064 and 0013; the retired boolean writer's 150 seconds
-was invalidated with the former). The same scope protects
-`POST /internal/authority/readiness/check`, which accepts only `{}` and does not renew.
+`accept_by` as the absolute freshness cutoff. The receiver accepts it only in
+`clock < accept_by <= clock + 15,250 ms`, so 15,250 ms is the acceptance ceiling, not a granted
+lifetime. Web sends the primary clock plus 14,500 ms (the 15,000 ms window less 250 ms of signed
+skew on each side) and fences its own writers 1,000 ms past it. Transit time always shortens the
+receiver's remaining window; clock skew can move it either way, since a Web clock ahead of UTS
+lengthens it up to the 15,250 ms ceiling and a Web clock behind shortens it (migrations 0064 and
+0013; the retired boolean writer's 150 seconds was invalidated with the former). The same scope
+protects `POST /internal/authority/readiness/check`, which accepts only `{}` and does not renew.
 `UTS_ORGANIZATION_AUTHORITY_HOLD_MODE=on` also keeps these two readiness routes open while the
 bulk receiver is off, so the organization hold renews the same row. The import statement checks
 expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
@@ -1804,9 +1805,11 @@ missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_i
 not the legacy sender is on. The snapshot's `source_version` is
 `web_uts_authority.uts_web_authority_versions.source_version` when that row exists, a deletion
 snapshot included, and only falls back to the Web `updated_at` in epoch milliseconds when it does
-not. A live mirror scan queues every row of each page without loading a snapshot; dry-run
-classifies with `loadWebAccountMirror`, and the drain loads and delivers each claimed snapshot.
-The legacy sender counts as on only with `UTS_WEB_AUTHORITY_SCRUB=on` and
+not. A live mirror scan submits every row of each page for queue admission without loading a
+snapshot: admission rechecks under a share lock and preserves deletion fences and completed mirror
+entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and
+validates it before sending, including freshness against the claim and the answer's
+`source_version`. The legacy sender counts as on only with `UTS_WEB_AUTHORITY_SCRUB=on` and
 `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on, imports are still mirror
 snapshots, and only the `all` drain's readiness bypass goes away. The on-demand copy never checks
 readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import route writes those snapshots
@@ -1816,7 +1819,7 @@ admission and every mirror check still run, including stale versions, prepared h
 conflicts, the SSO authority match and deletion revocation. Turning
 `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in copy
 included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
-before the statement, and after it only when the statement wrote (`imported`; an
+before the statement, and after it only when the statement returned `imported` (an
 `already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
 pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops cron
 dispatch but not the on-demand sign-in route, then turn the receiver off. Stopping the receiver

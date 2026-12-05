@@ -765,6 +765,45 @@ describe('one address field', () => {
     expect(mail).toEqual([]);
   });
 
+  it('serves 60 optional sign-ins from one office: a choice each, then an SSO start each', async () => {
+    const { methods, calls } = methodsWith({
+      ssoDispatchOf: async () => 'optional',
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const office = '203.0.113.7';
+    for (let visit = 0; visit < 60; visit++) {
+      const choice = await handleEmailRequest(
+        post('person@corp.example', office),
+        '/signin/email/start',
+        methods
+      );
+      expect(choice?.status).toBe(200);
+      expect(await choice?.text()).toContain('id="sso-choice-form"');
+    }
+    // The choice form posts the SSO start itself: one start per visit, never a second charge for
+    // the lookup the address form counted in its own window.
+    for (let start = 0; start < 60; start++) {
+      const response = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: {
+            Origin: ISSUER,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'CF-Connecting-IP': office,
+          },
+          body: new URLSearchParams({
+            email: 'person@corp.example',
+            return_to: '/signin/done',
+          }).toString(),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      expect(response?.status).toBe(200);
+    }
+    expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(60);
+  });
+
   it('sends the email code for an address without an SSO connection', async () => {
     const mail: SignInEmail[] = [];
     const { methods, calls } = methodsWith(
@@ -842,7 +881,7 @@ describe('one address field', () => {
     expect(calls).toEqual([]);
   });
 
-  it('counts an SSO start once, in the SSO window, before the lookup', async () => {
+  it('counts the lookup and the SSO start in their own windows, one each', async () => {
     let lookups = 0;
     const { methods, calls } = methodsWith({
       ssoDispatchOf: async () => {
@@ -871,7 +910,7 @@ describe('one address field', () => {
     expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(60);
   });
 
-  it('throttles lookups that miss: the email window first, then the SSO window before the lookup', async () => {
+  it('throttles lookups that miss: the email window first, then the lookup window before the lookup', async () => {
     const mail: SignInEmail[] = [];
     let lookups = 0;
     const { methods, calls } = methodsWith(

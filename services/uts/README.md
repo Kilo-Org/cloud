@@ -1207,7 +1207,7 @@ for the related-origin check.
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
 | `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in the SSO start window): an address whose domain has one active SSO connection starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing), except a domain whose org enforces SSO only optionally: its address gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
+| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in its own lookup window): an address whose domain has one active SSO connection whose org requires SSO starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); an org that enforces SSO only optionally gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); an `off` policy (the sync keeps the connection and domain) gets the email; a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
@@ -1383,13 +1383,16 @@ Open items before deploy:
 - The provider, SSO and email sign-in starts are anonymous sign-in writes (`src/signin/limits.ts`):
   per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with device authorizations; SSO
   starts 60 a minute in their own window, because an org's staff often share one egress address;
+  and SSO-domain lookups 60 a minute in a window of their own, so the lookup before an SSO start
+  never uses up the start itself;
   and passkey sign-in challenges 60 a minute in their own window, because nothing else may use
   them up. The page's passkey autofill asks for a challenge on every sign-in page view, so its
   conditional requests count in a smaller window of their own (30 a minute): ordinary page loads
-  from a shared egress never take the passkey button's 60. The email start counts one SSO-window write before
-  its SSO-domain lookup, hit or miss, and an SSO start from there is not counted again; the email
-  path then counts its shared write before Turnstile. A refused start answers the sign-in page's
-  message page with 429 and `Retry-After`.
+  from a shared egress never take the passkey button's 60. The email start counts one lookup-window
+  write before its SSO-domain lookup, hit or miss, and the SSO start it may lead to counts its own,
+  so one optional flow is one lookup and one start; the email path then counts its shared write
+  before Turnstile. A refused start answers the sign-in page's message page with 429 and
+  `Retry-After`.
 - Past the code cap every sign-in email carries only the link, and at most 5 such link-only emails
   go to an address in its hour (migration 0020); the Turnstile check and the anonymous-write limit
   bound the rest. The code emails themselves have no total cap, because anyone could then spend

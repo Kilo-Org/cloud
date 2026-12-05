@@ -434,11 +434,6 @@ export async function beginFlow(
      * that navigates on (`continuePage`), so no form-submission redirect chain reaches the provider.
      */
     answer: 'redirect' | 'page';
-    /**
-     * True when the caller already counted this start's anonymous write: the email start counts
-     * it in the SSO window before its SSO-domain lookup, so the start is counted once.
-     */
-    counted: boolean;
   },
   /** Null when the stored flow cannot reach the provider, a failure no retry fixes. */
   providerUrl: (values: FlowValues, workosConnectionId: string | null) => URL | null
@@ -456,7 +451,7 @@ export async function beginFlow(
     };
   } else if (params.intent !== null && params.intent !== 'sign_in') {
     return messagePage('Sign in to Kilo', 'Unknown sign-in request.', 400, params.returnTo);
-  } else if (!params.counted) {
+  } else {
     // A sign-in start stores a flow row before anyone is signed in.
     const retryAfter = anonymousWriteRetryAfter(
       requestNetwork(request).clientIp,

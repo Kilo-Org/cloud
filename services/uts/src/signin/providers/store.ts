@@ -179,9 +179,9 @@ export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: s
 
 /**
  * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
- * single active connection (the email sign-in runs), `optional` has one whose org enforces SSO
- * only optionally (the form offers the choice, src/signin/pages.ts), and `sso` has one that starts
- * SSO at once, as every active connection did before the choice existed.
+ * single active connection or no policy that starts SSO (the email sign-in runs), `optional` has
+ * one whose org enforces SSO only optionally (the form offers the choice, src/signin/pages.ts),
+ * and `sso` has one whose org requires SSO (the form starts SSO at once).
  */
 export type SsoDispatch = 'none' | 'optional' | 'sso';
 

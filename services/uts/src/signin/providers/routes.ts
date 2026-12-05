@@ -57,7 +57,6 @@ export async function handleProviderRequest(
         gatePass: params.get('gate_pass'),
         ssoDomain: null,
         answer: 'redirect',
-        counted: false,
       },
       values => authorizationUrl(spec, credentials.clientId, redirectUri, values)
     );

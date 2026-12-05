@@ -146,6 +146,20 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + 100)).toBe(60);
   });
 
+  it('gives the SSO-domain lookup its own window, so it leaves the start its 60', () => {
+    const start = 3_500_000;
+    const office = '198.51.9.10';
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_domain_lookup', start + lookup)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_domain_lookup', start + 30_000)).toBe(30);
+    // The 60 lookups of optional and required addresses left every start its own slot.
+    for (let begin = 0; begin < 60; begin++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + begin)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
+  });
+
   it('gives client metadata fetches their own 10 a minute, apart from the sign-in writes', () => {
     const start = 4_000_000;
     const network = '198.51.10.10';

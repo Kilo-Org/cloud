@@ -270,14 +270,14 @@ describe('watermark guard at volume', () => {
    * new one. PL/pgSQL plans it once per session and may keep a generic plan, so the generic plan
    * is the one that must stay on the index.
    */
-  const WATERMARK_COUNT = `SELECT count(*) FROM (
+  const WATERMARK_COUNT = (limit: number) => `SELECT count(*) FROM (
       SELECT 1
       FROM uts.audit_events AS passed
       WHERE passed.shard = $1
         AND (passed.txid, passed.id) > ($2, $3)
         AND (passed.txid, passed.id) <= ($4, $5)
       ORDER BY passed.txid, passed.id
-      LIMIT 501
+      LIMIT ${limit}
     ) AS window_rows`;
   const LOWER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(\$2, \$3\)/;
   const UPPER_BOUND = /ROW\((\w+\.)?txid, (\w+\.)?id\) <= ROW\(\$4, \$5\)/;
@@ -296,9 +296,18 @@ describe('watermark guard at volume', () => {
     );
     const [from] = watermark.rows;
     const [to] = target.rows;
+    const guard = await owner.query<{ source: string }>(
+      `SELECT prosrc AS source FROM pg_proc
+       WHERE oid = 'uts.guard_audit_watermark()'::regprocedure`
+    );
+    const source = guard.rows[0].source;
+    const limit = Number(/LIMIT (\d+)/.exec(source)?.[1]);
+    expect(source).toContain('(event.txid, event.id) > (OLD.last_txid, OLD.last_id)');
+    expect(source).toContain('(event.txid, event.id) <= (NEW.last_txid, NEW.last_id)');
+    expect(limit).toBe(AUDIT_BATCH_MAX_EVENTS + 1);
     await owner.query('SET plan_cache_mode = force_generic_plan');
     await owner.query(
-      `PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${WATERMARK_COUNT}`
+      `PREPARE watermark_count(smallint, xid8, bigint, xid8, bigint) AS ${WATERMARK_COUNT(limit)}`
     );
     try {
       const { nodes, executionMs } = await explain(

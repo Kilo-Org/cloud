@@ -243,6 +243,13 @@ describe('settle_code_attestation', () => {
     const { keyId, point } = appAttestKey();
     const { claimId, result } = await claimAs(fixture, { type: 'app_attest_key', keyId });
     expect(result.outcome).toBe('claimed');
+    await expect(
+      app.query(
+        `UPDATE uts.code_attestations SET claim_id = $2, state = 'attested', settled_at = now()
+       WHERE code_hash = $1`,
+        [fixture.codeHash, randomUUID()]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'attestation_claim' });
     expect(
       await attestations.settle({
         environment,
@@ -389,6 +396,12 @@ describe('settle_code_attestation', () => {
   it('lets a rollback worker reclaim and settle a released code', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
+    await expect(
+      app.query(
+        "UPDATE uts.code_attestations SET claimed_at = now() - interval '15 seconds' WHERE code_hash = $1",
+        [fixture.codeHash]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'attestation_claim' });
     expect(
       await attestations.settle({
         environment,

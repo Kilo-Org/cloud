@@ -6,6 +6,7 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { liveWebSession } from '../../src/bff/session-queries';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { decideDeviceCode } from '../../src/signin/device/store';
@@ -19,7 +20,13 @@ import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { identityStoreSsoAuthority } from '../../src/subjects/authority';
 import { type ImportRow, type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  insertGatePass,
+  sqlStateOf,
+} from './harness';
 
 /**
  * Identity import, authority sync, subject operations and the user-created event (migration 0014)
@@ -1717,28 +1724,12 @@ describe('uts.apply_subject_operation', () => {
     });
   });
 
-  it('does not erase an account with only a tombstone and subject cutoff', async () => {
+  it('erases only through its account_deleted operation', async () => {
     const accountId = await insertAccount(owner);
-    await owner.query(
-      "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
-      [accountId]
-    );
-    await app.query('BEGIN');
-    try {
-      await app.query(
-        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
-         VALUES ($1, 'revoke', 'account_deleted', 4, $2)`,
-        [accountId, randomUUID()]
-      );
-      await app.query(
-        `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
-         VALUES ('subject', $1, now(), now() + interval '1 day')`,
-        [accountId]
-      );
-      await app.query('DELETE FROM uts.accounts WHERE id = $1', [accountId]);
-    } finally {
-      await app.query('ROLLBACK');
-    }
+    await expect(
+      app.query('DELETE FROM uts.accounts WHERE id = $1', [accountId])
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await accountRow(accountId)).not.toBeNull();
     expect(await operation('revoke', accountId, 'account_deleted', 4)).toMatchObject({
       outcome: 'applied',
     });
@@ -1996,25 +1987,26 @@ describe('round-1 review fixes', () => {
 
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
-    const issuedBefore = new Date(Date.now() - 60_000);
-    await operation('revoke', accountId, 'account_reset', 1);
+    const reader = new IdentityStore(await db.connect('uts_app_a'));
+    const oldHandle = randomBytes(32);
+    const oldSession = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '1 minute' WHERE id = $1",
+      [oldSession, oldHandle]
+    );
+    expect(await liveWebSession(reader, oldHandle)).not.toBeNull();
+    expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
     await owner.query("DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1", [
       accountId,
     ]);
-    const check = async (issuedAt: Date) =>
-      (
-        await owner.query<{ revoked: boolean }>(
-          `SELECT EXISTS (
-             SELECT 1 FROM uts.accounts WHERE id = $1 AND revoked_before >= $2
-             UNION ALL
-             SELECT 1 FROM uts.revocations
-             WHERE kind = 'subject' AND subject_id = $1 AND revoked_before >= $2
-           ) AS revoked`,
-          [accountId, issuedAt]
-        )
-      ).rows[0].revoked;
-    expect(await check(issuedBefore)).toBe(true);
-    expect(await check(new Date(Date.now() + 60_000))).toBe(false);
+    expect(await liveWebSession(reader, oldHandle)).toBeNull();
+    const newHandle = randomBytes(32);
+    const newSession = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second' WHERE id = $1",
+      [newSession, newHandle]
+    );
+    expect(await liveWebSession(reader, newHandle)).not.toBeNull();
   });
 
   it('refuses a WorkOS identity outside the SSO tie, without one, or on an inactive connection', async () => {

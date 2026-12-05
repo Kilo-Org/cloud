@@ -678,4 +678,65 @@ describe('the relay watermark advance', () => {
       await open.query('ROLLBACK');
     }
   });
+
+  it('advance once for two queued Drizzle writers on the same watermark', async () => {
+    const isolated = await TestDatabase.create();
+    try {
+      const owner = await isolated.connectAsOwner();
+      const loginA = await isolated.connect('uts_app_a');
+      const loginB = await isolated.connect('uts_app_b');
+      const first = identityStoreOutbox(new IdentityStore(loginA));
+      const second = identityStoreOutbox(new IdentityStore(loginB));
+      let target = await insertAudit(loginA);
+      while (target.shard !== 0) target = await insertAudit(loginA);
+      await vi.waitFor(
+        async () => {
+          const { rows } = await owner.query<{ final: boolean }>(
+            'SELECT $1::xid8 < pg_snapshot_xmin(pg_current_snapshot()) AS final',
+            [String(target.txid)]
+          );
+          expect(rows[0].final).toBe(true);
+        },
+        { timeout: 30_000, interval: 100 }
+      );
+      const pids = await Promise.all(
+        [loginA, loginB].map(
+          async login =>
+            (await login.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+        )
+      );
+      const blocked = (pid: number) =>
+        vi.waitFor(
+          async () => {
+            const { rows } = await owner.query<{ blocked: boolean }>(
+              'SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked',
+              [pid]
+            );
+            expect(rows[0].blocked).toBe(true);
+          },
+          { timeout: 600, interval: 5 }
+        );
+      await owner.query('BEGIN');
+      const attempts: Promise<boolean>[] = [];
+      try {
+        await owner.query('SELECT shard FROM uts.audit_relay_watermarks WHERE shard = 0 FOR UPDATE');
+        attempts.push(first.advance(0, 0n, { txid: target.txid, id: target.id, seq: 1n }));
+        await blocked(pids[0]);
+        attempts.push(second.advance(0, 0n, { txid: target.txid, id: target.id, seq: 1n }));
+        await blocked(pids[1]);
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+      expect(await Promise.all(attempts)).toEqual([true, false]);
+      const { rows } = await owner.query(
+        `SELECT last_seq, (last_txid, last_id) = ($1::xid8, $2::bigint) AS target
+         FROM uts.audit_relay_watermarks WHERE shard = 0`,
+        [String(target.txid), String(target.id)]
+      );
+      expect(rows).toEqual([{ last_seq: 1n, target: true }]);
+      expect(await first.read(0, 100)).toEqual({ status: 'empty' });
+    } finally {
+      await isolated.drop();
+    }
+  }, 60_000);
 });

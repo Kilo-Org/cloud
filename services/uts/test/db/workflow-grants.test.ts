@@ -639,3 +639,22 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
     ).toHaveLength(1);
   });
 });
+
+it('refuses a source-bound workflow grant without its work source', async () => {
+  const accountId = await insertAccount(owner);
+  const client = await db.connect('uts_app_b');
+  await client.query('begin');
+  try {
+    await client.query('set constraints uts.workflow_grant_source_binding immediate');
+    await expect(
+      client.query(
+        `insert into uts.workflow_grants
+         (id,account_id,purpose,requesting_workload,client_id,allowed_scopes,source_bound)
+         values ($1,$2,'code-review','web','kilo-web',$3,true)`,
+        [randomUUID(), accountId, [SCOPE]]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'workflow_source_binding' });
+  } finally {
+    await client.query('rollback');
+  }
+});

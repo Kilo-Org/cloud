@@ -16,14 +16,95 @@
 --   * the operator and tooling routines audit_partition_maintenance_at,
 --     audit_partition_unrelayed_query, end_long_transactions_after,
 --     advance_runtime_delegation_pepper, account_of_email and require_inputs;
---   * the row-local single-invariant triggers and the structural CHECK/generated-column functions;
+--   * the row-local single-invariant triggers and the structural CHECK/generated-column functions,
+--     including the row-local clauses of three mixed guards rewritten below;
 --   * the import, mirror and readiness routines held for slice 12B, and every helper they call;
---   * uts.exchange_ci_token, which keeps its grant until its TypeScript caller is removed.
+--   * uts.exchange_ci_token, whose removal is deferred to a separate SQL cleanup migration.
 --
 -- Rollback is one-way: this removes the old Worker's SQL fallback. Apply it only after the
 -- Drizzle writers have held full rollout with no fallback traffic.
 --
--- 61 triggers, 257 functions.
+-- 55 triggers, 250 functions.
+--
+-- Three mixed guards lose their cross-table lookups but keep their row-local clauses. Replacing
+-- the bodies here keeps the surviving triggers attached to the narrowed checks.
+CREATE OR REPLACE FUNCTION uts.guard_browser_selected_sso_proof() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF num_nonnulls(OLD.sso_connection_id, OLD.sso_organization_id, OLD.selected_sso_activation) <> 0 THEN
+    RAISE EXCEPTION 'WorkOS session provenance is immutable once set'
+      USING ERRCODE = '23514', CONSTRAINT = 'browser_selected_sso_proof';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION uts.guard_attestation_claim() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.claimed_at = now() - interval '15 seconds'
+    AND OLD.state = 'verifying' AND NEW.claim_id <> OLD.claim_id
+    AND (NEW.state, NEW.attestation_type, NEW.key_id, NEW.settled_at)
+      IS NOT DISTINCT FROM (OLD.state, OLD.attestation_type, OLD.key_id, OLD.settled_at)
+  THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.state = 'verifying' THEN
+    IF NEW.claimed_at IS DISTINCT FROM now()
+      OR (TG_OP = 'UPDATE' AND (OLD.claim_id = NEW.claim_id OR OLD.claimed_at > now() - interval '15 seconds'))
+    THEN
+      RAISE EXCEPTION 'attestation requires a claim on a live first-party code'
+        USING ERRCODE = '23514', CONSTRAINT = 'attestation_claim';
+    END IF;
+  ELSIF TG_OP <> 'UPDATE'
+    OR (NEW.claim_id, NEW.claimed_at, NEW.attestation_type, NEW.key_id)
+      IS DISTINCT FROM (OLD.claim_id, OLD.claimed_at, OLD.attestation_type, OLD.key_id)
+    OR NEW.settled_at IS DISTINCT FROM now()
+  THEN
+    RAISE EXCEPTION 'attestation settlement must preserve its claim and proof'
+      USING ERRCODE = '23514', CONSTRAINT = 'attestation_claim';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION uts.guard_notice_transition() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF OLD.delivery IN ('delivered', 'failed')
+    OR NEW.rounds <> OLD.rounds + (NEW.delivery = 'sending')::integer
+    OR (NEW.delivery IN ('pending', 'sending') AND (
+      NEW.recipient_email IS DISTINCT FROM OLD.recipient_email
+      OR NEW.old_email IS DISTINCT FROM OLD.old_email
+    ))
+    OR (NEW.delivery = 'sending' AND NOT (
+      NEW.claimed_at = now()
+      AND NEW.claim_id IS DISTINCT FROM OLD.claim_id
+      AND (
+        (OLD.delivery = 'pending' AND OLD.next_attempt_at <= now()
+          AND OLD.created_at >= now() - interval '24 hours')
+        OR (OLD.delivery = 'sending' AND OLD.claimed_at < now() - interval '5 minutes')
+      )
+    ))
+    OR (NEW.delivery = 'pending' AND (
+      OLD.delivery <> 'sending'
+      OR NEW.next_attempt_at IS DISTINCT FROM
+        now() + (CASE OLD.rounds WHEN 1 THEN interval '1 minute' ELSE interval '5 minutes' END)
+    ))
+    OR (NEW.delivery IN ('delivered', 'failed') AND (
+      (OLD.delivery <> 'sending' AND NOT (
+        OLD.delivery = 'pending' AND OLD.next_attempt_at <= now()
+          AND OLD.created_at < now() - interval '24 hours'
+      ))
+      OR coalesce(NEW.delivered_at, NEW.failed_at) IS DISTINCT FROM now()
+    ))
+  THEN
+    RAISE EXCEPTION 'invalid notice transition' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
 DROP TRIGGER accounts_guard_access_block_cutoff ON uts.accounts;
 --> statement-breakpoint
 DROP TRIGGER accounts_guard_erasure_evidence ON uts.accounts;
@@ -39,10 +120,6 @@ DROP TRIGGER authority_holds_guard_prepare ON uts.authority_holds;
 DROP TRIGGER authority_holds_guard_resolve ON uts.authority_holds;
 --> statement-breakpoint
 DROP TRIGGER authority_holds_guard_saved_status ON uts.authority_holds;
---> statement-breakpoint
-DROP TRIGGER browser_insert_sso_proof ON uts.browser_sessions;
---> statement-breakpoint
-DROP TRIGGER browser_selected_sso_proof ON uts.browser_sessions;
 --> statement-breakpoint
 DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions;
 --> statement-breakpoint
@@ -80,8 +157,6 @@ DROP TRIGGER notices_guard_source ON uts.notices;
 --> statement-breakpoint
 DROP TRIGGER bot_key_keep_authority ON uts.org_bot_keys;
 --> statement-breakpoint
-DROP TRIGGER bot_key_keep_deadline ON uts.org_bot_keys;
---> statement-breakpoint
 DROP TRIGGER bot_key_org_credential_creator ON uts.org_bot_keys;
 --> statement-breakpoint
 DROP TRIGGER org_memberships_guard_removal_result ON uts.org_memberships;
@@ -110,8 +185,6 @@ DROP TRIGGER runtime_handle_audit ON uts.runtime_handles;
 --> statement-breakpoint
 DROP TRIGGER runtime_handle_authority ON uts.runtime_handles;
 --> statement-breakpoint
-DROP TRIGGER runtime_handle_rebinding ON uts.runtime_handles;
---> statement-breakpoint
 DROP TRIGGER sandbox_end_audited ON uts.sandbox_grants;
 --> statement-breakpoint
 DROP TRIGGER sign_ins_guard_new_notice ON uts.sign_ins;
@@ -130,11 +203,7 @@ DROP TRIGGER third_party_consent_authority ON uts.third_party_consents;
 --> statement-breakpoint
 DROP TRIGGER third_party_consent_effects ON uts.third_party_consents;
 --> statement-breakpoint
-DROP TRIGGER third_party_consent_withdrawal ON uts.third_party_consents;
---> statement-breakpoint
 DROP TRIGGER third_party_families_require_revocation_feed ON uts.third_party_grant_families;
---> statement-breakpoint
-DROP TRIGGER preview_ticket_redemption ON uts.tickets;
 --> statement-breakpoint
 DROP TRIGGER sidebar_grant_admission ON uts.workspace_sidebar_grants;
 --> statement-breakpoint
@@ -322,17 +391,9 @@ DROP FUNCTION uts.guard_access_block_cutoff();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_account_erasure_evidence();
 --> statement-breakpoint
-DROP FUNCTION uts.guard_attestation_claim();
---> statement-breakpoint
 DROP FUNCTION uts.guard_attestation_refusal_audit();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_attestation_retention();
---> statement-breakpoint
-DROP FUNCTION uts.guard_bot_key_keep_deadline();
---> statement-breakpoint
-DROP FUNCTION uts.guard_browser_insert_sso_proof();
---> statement-breakpoint
-DROP FUNCTION uts.guard_browser_selected_sso_proof();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_hold_effect_order();
 --> statement-breakpoint
@@ -360,11 +421,7 @@ DROP FUNCTION uts.guard_org_credential_creator();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_preview_session_ticket_and_deadline();
 --> statement-breakpoint
-DROP FUNCTION uts.guard_preview_ticket_redemption();
---> statement-breakpoint
 DROP FUNCTION uts.guard_runtime_handle_authority();
---> statement-breakpoint
-DROP FUNCTION uts.guard_runtime_handle_rebinding();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_security_notice_source();
 --> statement-breakpoint
@@ -375,8 +432,6 @@ DROP FUNCTION uts.guard_sign_in_history_source();
 DROP FUNCTION uts.guard_subject_tombstone_evidence();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_third_party_consent_authority();
---> statement-breakpoint
-DROP FUNCTION uts.guard_third_party_consent_withdrawal();
 --> statement-breakpoint
 DROP FUNCTION uts.guard_unblock_feed_evidence();
 --> statement-breakpoint

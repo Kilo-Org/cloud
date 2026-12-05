@@ -18,7 +18,7 @@ import { tierBChecks } from '../signin/gates-store';
 import { lockAccount, lockMembership } from '../subjects/authority-locks';
 import { orgRequirementMet } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
-import { accountSession, type CredentialHolder } from './credential-reads';
+import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
   AccountSession,
   BotKeyActionInput,
@@ -377,6 +377,8 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   if (!key) return 'not_found';
   if (key.status !== 'flagged') return 'not_flagged';
   if (key.lapsed) return 'lapsed';
+  await lockAccountSession(tx, input);
+  if (!(await accountSession(tx, input).limit(1))[0]) return 'invalid_session';
   await tx
     .update(keys)
     .set({ status: 'kept', keptBy: accountId, keptAt: now })

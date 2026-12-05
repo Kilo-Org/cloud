@@ -440,6 +440,36 @@ describe('notice delivery statements', () => {
     expect(outbox.map(entry => entry.channel)).toEqual(['push', 'email', 'email']);
   });
 
+  it('requires the next delivery window on a retry', async () => {
+    const accountId = await insertAccount(owner);
+    const noticeId = await insertNotice(accountId, 'new_device_network', { deviceKind: 'browser' });
+    const claim = await notices.claimNotice(noticeId);
+    if (!claim) throw new Error('expected a delivery claim');
+    await expect(
+      app.query(
+        `UPDATE uts.notices SET delivery = 'pending', claim_id = NULL, claimed_at = NULL,
+           next_attempt_at = now() + interval '1 day' WHERE id = $1`,
+        [noticeId]
+      )
+    ).rejects.toThrow('invalid notice transition');
+    expect(
+      await notices.finishNotice({
+        noticeId,
+        claimId: claim.claimId,
+        planned: ['push', 'email'],
+        attempts: [
+          { channel: 'push', outcome: 'sent', attemptedAt: new Date() },
+          { channel: 'email', outcome: 'retryable_failure', attemptedAt: new Date() },
+        ],
+      })
+    ).toEqual({ outcome: 'finished', delivery: 'pending' });
+    await expect(
+      app.query("UPDATE uts.notices SET next_attempt_at = now() + interval '5 minutes' WHERE id = $1", [
+        noticeId,
+      ])
+    ).rejects.toThrow('invalid notice transition');
+  });
+
   it('delivers by email and never retries push after the push receiver refused', async () => {
     const accountId = await insertAccount(owner);
     const noticeId = await insertNotice(accountId, 'new_device_network', { deviceKind: 'browser' });

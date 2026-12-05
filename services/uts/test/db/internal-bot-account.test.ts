@@ -205,3 +205,42 @@ describe('uts.ensure_internal_bot_account', () => {
     expect(await memberships(BENCHMARK.userId)).toEqual([]);
   });
 });
+
+describe('reserved bot identities', () => {
+  it('restrict provisioning to the fixed identities and their matching membership', async () => {
+    const app = await db.connect('uts_app_a');
+    const kilo = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+    const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
+    const bot = ciBot.accountId;
+    const ensure = (id: string, email: string) =>
+      app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
+    const membership = (orgId: string, role: string, eventVersion: number) =>
+      app.query(
+        `insert into uts.org_memberships (org_id,account_id,role,event_version)
+        values ($1,$2,$3,$4)`,
+        [orgId, bot, role, eventVersion]
+      );
+    // The same app role registers ordinary accounts through the sign-in flow.
+    await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
+      rowCount: 1,
+    });
+    await expect(
+      ensure('bot-ci-unknown', 'ci-bot-unknown@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-unknown', 'unknown-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure(
+        'bot-internal-ci-kilo-bench-unknown',
+        'ci-kilo-bench-unknown-internal-bot@kilocode.internal'
+      )
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
+    await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
+    await expect(membership(randomUUID(), 'member', 0)).rejects.toMatchObject({ code: '42501' });
+    await expect(membership(kilo, 'owner', 0)).rejects.toMatchObject({ code: '42501' });
+    await expect(membership(kilo, 'member', 1)).rejects.toMatchObject({ code: '42501' });
+    await expect(membership(kilo, 'member', 0)).resolves.toMatchObject({ rowCount: 1 });
+  });
+});

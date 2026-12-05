@@ -1568,6 +1568,25 @@ describe('sign-in row maintenance', () => {
       [revoked.id]
     );
     const app = await db.connect('uts_app_a');
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now() - interval '25 hours',
+            revoke_reason = 'sign_out' WHERE id = $1`,
+          [ended.id]
+        )
+      )
+    ).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [live.id])
+      )
+    ).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [endedWithPasskey.id])
+      )
+    ).toBe('23514');
     await clean(app);
     const left = await owner.query<{ id: string }>(
       'SELECT id FROM uts.browser_sessions WHERE account_id = $1',

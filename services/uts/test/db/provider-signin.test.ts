@@ -754,6 +754,18 @@ describe('WorkOS SSO', () => {
       sso_organization_id: workosOrg,
       selected_sso_activation: activation,
     });
+    const {
+      rows: [{ id }],
+    } = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+      [sha256(signedIn.sessionToken)]
+    );
+    await expect(
+      app.query('UPDATE uts.browser_sessions SET sso_connection_id = $2 WHERE id = $1', [
+        id,
+        `conn_${randomUUID()}`,
+      ])
+    ).rejects.toMatchObject({ code: '23514', constraint: 'browser_selected_sso_proof' });
   });
 
   it('records no WorkOS organization for a connection without one, and none for other providers', async () => {

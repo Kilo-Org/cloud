@@ -2508,23 +2508,31 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
 
 ### Retained SQL
 
-`0037_slice12_cleanup.sql` removes the legacy plpgsql surface that no caller reaches: 61
-cross-table guard triggers and 257 uncalled functions. It applies only after the Drizzle writers
+`0037_slice12_cleanup.sql` removes the legacy plpgsql surface that no caller reaches: 55
+cross-table guard triggers and 250 uncalled functions. It applies only after the Drizzle writers
 hold full rollout, and it is one-way, because those routines were the old Worker's fallback.
 
-190 routines in the `uts` schema stay, behind 37 `EXECUTE` grants:
+197 routines in the `uts` schema stay, behind 37 `EXECUTE` grants:
 
 - the routines the TypeScript stores and the DDL still call, with their helpers;
-- the row-local single-invariant triggers, and the structural CHECK and generated-column functions
-  they and the constraints pin;
+- the row-local single-invariant triggers, the row-local clauses of the mixed guards, and the
+  structural CHECK and generated-column functions they and the constraints pin. The kept guards
+  are `runtime_handle_rebinding`, `bot_key_keep_deadline`, `browser_insert_sso_proof`,
+  `browser_selected_sso_proof`, `preview_ticket_redemption` and
+  `third_party_consent_withdrawal`; `guard_attestation_claim` and `guard_notice_transition` keep
+  their row-local transition clauses without the cross-table lookups;
 - 23 authority-hold and subject-import/mirror routines held for slice 12B, until the bulk import
   completes;
-- `uts.exchange_ci_token`, which keeps its grant until its TypeScript caller is removed.
+- `uts.exchange_ci_token`, whose routine and grant stay in place; their removal is deferred to a
+  separate SQL cleanup migration.
 
 The cross-table guard triggers are removed by plan decision: a trigger that refuses one table's
 write because of another table's rows cannot be seen by the Drizzle store that writes them, so
-Drizzle and TypeScript now enforce those invariants inside the store transaction. The migration
-gate fails when a dropped routine still has a dependency, so the list cannot overreach.
+Drizzle and TypeScript now enforce those invariants inside the store transaction. `test:migration-gate`
+applies the migration against a fixture and fails when a dropped routine still has a dependency
+PostgreSQL records. It does not execute surviving TypeScript paths or routine bodies, and PL/pgSQL
+resolves its runtime calls without recorded dependencies, so the static caller audit and the full
+Postgres suite cover what the gate cannot.
 
 ### Audit outbox
 

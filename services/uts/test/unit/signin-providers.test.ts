@@ -403,6 +403,25 @@ describe('OpenID Connect identity', () => {
     }
   });
 
+  it('keeps a valid name when the picture is unusable', async () => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@gmail.com',
+        email_verified: true,
+        name: 'New Person',
+        picture: `https://example.test/${'x'.repeat(2048)}`,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name: 'New Person' } },
+    });
+  });
+
   it('sends the code with PKCE and the client secret in the body', async () => {
     const spec = testSpec();
     const calls = oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }));

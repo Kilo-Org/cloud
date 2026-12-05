@@ -1072,6 +1072,26 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
+  it('keeps exactly one mode=signup and drops a repeated or invalid mode', async () => {
+    const page = async (values: string[]) => {
+      const { handoff } = handoffWith({});
+      const url = new URL(authorizeUrl());
+      for (const value of values) url.searchParams.append('mode', value);
+      const result = await handoff(
+        new Request(url.toString(), { headers: { 'CF-Connecting-IP': '203.0.113.26' } }),
+        webPending(null)
+      );
+      if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+      return await result.response.text();
+    };
+    expect(await page(['signup'])).toContain('Create your Kilo account');
+    expect(await page(['signup', 'signup'])).toContain('Sign in or create an account');
+    expect(await page(['signup', 'signup'])).not.toContain('mode=signup');
+    const invalid = await page(['foo']);
+    expect(invalid).toContain('Sign in or create an account');
+    expect(invalid).not.toContain('mode=foo');
+  });
+
   it('reuses nothing for a session of the same connection but another organization', async () => {
     const { handoff, calls } = handoffWith(
       { ssoConnectionCard: async () => card },

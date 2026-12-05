@@ -365,10 +365,8 @@ const IdTokenClaimsSchema = z.looseObject({
  * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
  * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
  */
-const ProfileClaimsSchema = z.object({
-  name: z.string().min(1).max(256).optional(),
-  picture: z.string().min(1).max(2048).optional(),
-});
+const ProfileNameSchema = z.string().min(1).max(256);
+const ProfilePictureSchema = z.string().min(1).max(2048);
 
 async function verifyIdToken(
   spec: OidcSpec,
@@ -440,7 +438,9 @@ async function oidcIdentity(
     spec.emailProof === 'google' && claims.hd !== undefined && claims.hd.length <= 253
       ? claims.hd
       : undefined;
-  const display = ProfileClaimsSchema.safeParse(payload).data;
+  // Read apart: an over-long picture never drops a valid name, and the reverse.
+  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,
     issuer: claims.iss,
@@ -450,8 +450,8 @@ async function oidcIdentity(
     workosOrganizationId: null,
     profile: {
       clientId: credentials.clientId,
-      ...(display?.name === undefined ? {} : { name: display.name }),
-      ...(display?.picture === undefined ? {} : { imageUrl: display.picture }),
+      ...(displayName === undefined ? {} : { name: displayName }),
+      ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
       ...(hostedDomain === undefined ? {} : { hostedDomain }),
     },
   };

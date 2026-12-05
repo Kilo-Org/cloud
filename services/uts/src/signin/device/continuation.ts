@@ -110,13 +110,17 @@ export async function sealedReturnPath(hashKey: Uint8Array, normalized: string):
  * A return path to the device page: its sealed code and its query-form code (null when absent or
  * malformed). Null for a return path to any other page.
  */
-function deviceReturnOf(path: string): { sealed: string | null; queryCode: string | null } | null {
+function deviceReturnOf(
+  path: string
+): { sealed: string | null; queryCode: string | null; continuation: string | null } | null {
   const url = new URL(path, 'https://issuer.invalid');
   if (url.pathname !== UTS_DEVICE_VERIFICATION_PATH) return null;
   const queryCode = url.searchParams.get('user_code');
+  const flow = url.searchParams.get(FLOW_PARAM);
   return {
     sealed: url.searchParams.get(SEALED_PARAM),
     queryCode: queryCode === null ? null : normalizeUserCode(queryCode),
+    continuation: flow !== null && FLOW_FORMAT.test(flow) ? flow : null,
   };
 }
 
@@ -148,6 +152,8 @@ export async function emailReturnPath(
 export function continuedReturnPath(stored: string): { returnTo: string; cookies: string[] } {
   const device = deviceReturnOf(stored);
   if (device === null) return { returnTo: stored, cookies: [] };
+  // A live continuation (a step-up tile kept the browser's cookie) returns to its own page.
+  if (device.continuation !== null) return { returnTo: stored, cookies: [] };
   if (device.queryCode === null) return { returnTo: UTS_DEVICE_VERIFICATION_PATH, cookies: [] };
   const continuation = newContinuation(device.queryCode);
   return { returnTo: continuation.location, cookies: [continuation.cookie] };

@@ -57,6 +57,11 @@ export type SignInMethods = {
   create?: SignInCreator;
   /** The create card's Turnstile check; absent where the mail settings are off. */
   turnstile?: TurnstileCheck;
+  /**
+   * The `SIGNIN_EMAIL_HASH_KEY` secret, when configured: it opens a sealed device continuation
+   * even where mail sending is off, so a pending email sign-up never loses its device code.
+   */
+  emailHashKey?: Uint8Array;
 };
 
 const MAIN_TILES = 5;

@@ -19,7 +19,7 @@ CREATE TABLE "uts"."sign_in_pending_signups" (
 	CONSTRAINT "sign_in_pending_signups_admission_key" UNIQUE("admission_id"),
 	CONSTRAINT "sign_in_pending_signups_cookie_key" UNIQUE("cookie_hash"),
 	CONSTRAINT "sign_in_pending_signups_lifetime" CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))),
-	CONSTRAINT "sign_in_pending_signups_return_to_check" CHECK (((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\]|$)'::text))),
+	CONSTRAINT "sign_in_pending_signups_return_to_check" CHECK (((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))),
 	CONSTRAINT "sign_in_pending_signups_subject_check" CHECK (((length(subject) >= 1) AND (length(subject) <= 320))),
 	CONSTRAINT "sign_in_pending_signups_method_check" CHECK ((method = ANY (ARRAY['oauth'::uts.auth_method, 'email_code'::uts.auth_method, 'email_link'::uts.auth_method]))),
 	CONSTRAINT "sign_in_pending_signups_profile_check" CHECK ((((name IS NULL) OR (length(name) <= 256)) AND ((image_url IS NULL) OR (length(image_url) <= 2048)) AND ((hosted_domain IS NULL) OR (length(hosted_domain) <= 253)) AND ((client_id IS NULL) OR (length(client_id) <= 512)))),

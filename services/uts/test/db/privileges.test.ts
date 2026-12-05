@@ -1105,9 +1105,7 @@ describe('relation privileges', () => {
           'image_url',
           'return_to',
           'cookie_hash',
-          'created_at',
           'expires_at',
-          'consumed_at',
         ],
         device_codes: [
           'device_code_hash',
@@ -1677,6 +1675,7 @@ describe('functions', () => {
       'uts.guard_sidebar_end()',
       'uts.guard_sign_in_failure_window()',
       'uts.guard_sign_in_flow_method_proof()',
+      'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
       'uts.guard_sso_domain_withdrawal()',
       'uts.guard_sso_policy_version()',

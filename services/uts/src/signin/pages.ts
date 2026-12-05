@@ -393,7 +393,7 @@ export function signUpStepUpPage(view: {
   return page(
     'Sign in to Kilo',
     'signup-step-up',
-    `<p class="notice notice-error" role="alert">An account with this email already exists. Sign in with one of its methods to continue.</p>
+    `<p class="notice notice-error" role="alert">This email is already in use on Kilo. Creating your account requires verifying it with one of the sign-in methods below.</p>
 <ul class="providers" role="list">${tiles}</ul>
 <p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
   );

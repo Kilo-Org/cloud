@@ -1848,7 +1848,7 @@ export const signInPendingSignups = uts.table(
     ),
     check(
       'sign_in_pending_signups_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
     ),
     check(
       'sign_in_pending_signups_subject_check',

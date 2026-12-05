@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
-import { bytes, dbInputError, signInWithMethod } from '../identity-settlement';
+import { bytes, col, dbInputError, signInWithMethod } from '../identity-settlement';
 import type {
   BeginSignUpInput,
   CompleteSignUpInput,
@@ -45,25 +45,20 @@ export async function beginSignUp(
   input: BeginSignUpInput
 ): Promise<{ id: string; secret: string }> {
   const secret = randomCredential();
-  const [row] = await tx
-    .insert(p)
-    .values({
-      admissionId: crypto.randomUUID(),
-      provider: input.provider,
-      subject: input.subject,
-      email: input.email,
-      emailProven: input.emailProven,
-      method: input.method,
-      turnstilePassed: input.turnstilePassed,
-      clientId: input.clientId,
-      hostedDomain: input.hostedDomain,
-      name: input.name,
-      imageUrl: input.imageUrl,
-      returnTo: input.returnTo,
-      cookieHash: bytes(await sha256(secret)),
-      expiresAt: sql`now() + interval '10 minutes'`,
-    })
-    .returning({ id: p.id });
+  // Only the app-owned columns: the database's `created_at` keeps its default, and no statement
+  // may name it or `consumed_at`, which the app role cannot insert.
+  const inserted = await tx.execute<{ id: string }>(sql`
+    insert into ${p} (${col(p.admissionId)}, ${col(p.provider)}, ${col(p.subject)}, ${col(p.email)},
+      ${col(p.emailProven)}, ${col(p.method)}, ${col(p.turnstilePassed)}, ${col(p.clientId)},
+      ${col(p.hostedDomain)}, ${col(p.name)}, ${col(p.imageUrl)}, ${col(p.returnTo)},
+      ${col(p.cookieHash)}, ${col(p.expiresAt)})
+    values (${crypto.randomUUID()}, ${input.provider}, ${input.subject}, ${input.email},
+      ${input.emailProven}, ${input.method}, ${input.turnstilePassed}, ${input.clientId},
+      ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
+      ${bytes(await sha256(secret))}, now() + interval '10 minutes')
+    returning ${col(p.id)}
+  `);
+  const row = inserted.rows[0];
   if (row === undefined) throw dbInputError('22004');
   return { id: row.id, secret };
 }
@@ -143,7 +138,8 @@ export async function completeSignUp(
       sessionTokenHash: input.sessionTokenHash,
     },
     { provider: row.provider, subject: row.subject, email: row.email, connectionId: null },
-    method
+    method,
+    input.expectedAccount
   );
   if (settled.outcome !== 'signed_in') return { outcome: settled.outcome };
   await tx

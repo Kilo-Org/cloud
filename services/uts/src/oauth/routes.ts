@@ -218,6 +218,9 @@ export function oauthService(
               ),
             }
           : {}),
+        ...(settings.emailHashKey.status === 'on'
+          ? { emailHashKey: settings.emailHashKey.hashKey }
+          : {}),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,

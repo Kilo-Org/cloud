@@ -272,6 +272,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       explicitChoice ||
       namedPostRejected ||
       (pending.ssoConnectionId !== undefined && choice === null);
+    // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
+    // return path is built, so an invalid or repeated value never reaches it.
+    const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
+    const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
+    if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
     const reuse =
       ordinaryOnly || (cardPost && choice !== null)
         ? false
@@ -299,9 +304,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         request,
         returnTo,
         pending.signInHint,
-        url.searchParams.get(UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP
-          ? 'signup'
-          : undefined
+        signUpMode ? 'signup' : undefined
       );
       return { status: 'interaction', response: signInPage(choices) };
     }

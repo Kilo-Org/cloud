@@ -6871,7 +6871,7 @@
         },
         "sign_in_pending_signups_return_to_check": {
           "name": "sign_in_pending_signups_return_to_check",
-          "value": "((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))"
+          "value": "((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))"
         },
         "sign_in_pending_signups_subject_check": {
           "name": "sign_in_pending_signups_subject_check",

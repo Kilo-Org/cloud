@@ -9,7 +9,8 @@
 # INTERNAL_API_SECRET. Local `pnpm dev` and the e2e profiles keep their shared-key arms. A rollback
 # that re-admits the shared key must restore this grant first, because production reads every
 # secret over STS and the retained plain Worker secret and Secrets Store binding are no runtime
-# fallback.
+# fallback. That includes a `SESSION_INGEST_CALLER_AUTH=legacy` rollback: without the grant the
+# scoped proxy's secret read answers `not_granted` and the proxy returns 502.
 # Over the same binding it reads and writes BYOC credentials and refreshes hosted workspace pull
 # requests at the web app, and sends its callbacks: bot session, security analysis and code review
 # agent status to the web app, execution to Webhook Agent Ingest, and analysis and remediation to

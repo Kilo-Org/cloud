@@ -81,7 +81,10 @@
     // Scoped session calls and the history export send no credential: Session Ingest authorizes
     // the SESSION_INGEST binding's props.caller. `env.dev` leaves it unset, so local `pnpm dev`
     // keeps the legacy secret, because the local receiver's caller acceptance stays `legacy-only`.
-    // Rollback is `legacy`. src/session-ingest-caller-auth.ts.
+    // Rollback is `legacy`, and in production it needs the INTERNAL_API_SECRET grant restored in
+    // services/sts/policy/cloud-agent-next.yaml and deployed first: production reads every secret
+    // over STS, and the retained Secrets Store binding does not serve that read.
+    // src/session-ingest-caller-auth.ts.
     "SESSION_INGEST_CALLER_AUTH": "binding",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",

@@ -11,6 +11,19 @@ import {
 
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { hadAutocompleteUsageInNovember2026 } from '@/lib/autocomplete-november-usage';
+import { captureException } from '@sentry/nextjs';
+import { and, eq } from 'drizzle-orm';
+import { byok_api_keys } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
+import { getOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
+import { getUserAuthProviders } from '@/lib/user';
+import {
+  CHATGPT_REMINDER_COPY,
+  chatGptReminderCase,
+  chatGptReminderWindow,
+} from '@/lib/chatgpt-reminder';
 
 /** Pre-fetched data shared across notification generators to avoid duplicate DB queries. */
 type NotificationContext = {
@@ -90,7 +103,11 @@ export const normalUnconditionalNotifications: KiloNotification[] = [
 
 export async function generateUserNotifications(
   user: User,
-  { isLegacyExtension = false }: { isLegacyExtension?: boolean } = {}
+  {
+    isLegacyExtension = false,
+    organizationId = null,
+    now = new Date(),
+  }: { isLegacyExtension?: boolean; organizationId?: string | null; now?: Date } = {}
 ): Promise<KiloNotification[]> {
   // Pre-fetch shared data once to avoid duplicate DB queries across generators.
   // This eliminates ~5 redundant queries per request (2× userHasOrganizations,
@@ -120,10 +137,12 @@ export async function generateUserNotifications(
   ];
 
   const resolvedConditionalNotifications = (
-    await Promise.all(conditionalNotifications.map(f => f(user, ctx)))
+    await Promise.all([
+      ...conditionalNotifications.map(f => f(user, ctx)),
+      generateChatGptReminderNotification(user, organizationId, now),
+    ])
   ).flat();
 
-  const now = new Date();
   return [...resolvedConditionalNotifications, ...normalUnconditionalNotifications].filter(n => {
     if (n.expiresAt && new Date(n.expiresAt) <= now) return false;
     if (!passesLegacyExtensionGate(n, isLegacyExtension)) return false;
@@ -279,4 +298,48 @@ async function generateAutocompleteRemovedNotification(
   return (await hadAutocompleteUsageInNovember2026(user.id))
     ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
     : [];
+}
+
+export async function generateChatGptReminderNotification(
+  user: User,
+  organizationId: string | null,
+  now: Date
+): Promise<KiloNotification[]> {
+  if (organizationId) return [];
+  try {
+    if (!(await isFeatureFlagEnabled(CHATGPT_ACCESS_FLAG, user.id))) return [];
+
+    const [connection, providers, openAiKeys] = await Promise.all([
+      getOpenAiChatGptConnection({ kiloUserId: user.id, organizationId: null }),
+      getUserAuthProviders(user.id),
+      db
+        .select({ id: byok_api_keys.id })
+        .from(byok_api_keys)
+        .where(
+          and(eq(byok_api_keys.kilo_user_id, user.id), eq(byok_api_keys.provider_id, 'openai'))
+        )
+        .limit(1),
+    ]);
+
+    const reminder = chatGptReminderCase({
+      status: !connection ? 'disconnected' : connection.status === 'error' ? 'error' : 'connected',
+      signsInWithChatGpt: providers.some(p => p.provider === 'openai'),
+      hasOpenAiApiKey: openAiKeys.length > 0,
+    });
+    if (!reminder) return [];
+
+    const copy = CHATGPT_REMINDER_COPY[reminder];
+    return [
+      {
+        id: `chatgpt-reminder-${reminder}-${chatGptReminderWindow(now)}`,
+        title: copy.title,
+        message: copy.description,
+        action: { actionText: copy.action, actionURL: `${APP_URL}/byok` },
+        showIn: ['extension', 'cli'],
+      },
+    ];
+  } catch (error) {
+    captureException(error, { tags: { source: 'chatgpt_reminder_notification' } });
+    return [];
+  }
 }

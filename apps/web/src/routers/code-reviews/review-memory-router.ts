@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 
@@ -67,6 +68,7 @@ async function assertEnabled(owner: ReviewMemoryOwner, platform: 'github') {
 
 export const reviewMemoryRouter = createTRPCRouter({
   getDashboardSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(PlatformOwnerInputSchema)
     .query(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input);
@@ -93,6 +95,7 @@ export const reviewMemoryRouter = createTRPCRouter({
   // Compatibility: `listProposals` above keeps the deployed array shape for
   // the web panel and stale client bundles. The paginated shape is additive.
   listProposalsPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ProposalListInputSchema.extend({ cursor: z.string().optional() }))
     .query(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input);
@@ -114,6 +117,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   setEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ enabled: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);
@@ -127,6 +131,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   triggerAnalysis: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ repoFullName: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);
@@ -139,6 +144,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   updateProposal: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       OwnerInputSchema.extend({
         platform: z.enum(['github']),
@@ -176,6 +182,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   rejectProposal: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ proposalId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);
@@ -191,6 +198,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   approveAndOpenChangeRequest: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ proposalId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);

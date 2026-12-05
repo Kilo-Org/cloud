@@ -19,7 +19,10 @@ import type {
   IntrospectResult,
 } from './store';
 
-const pendingInteractions = sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`;
+const pendingInteractions = and(
+  isNotNull(refreshGrants.orgId),
+  sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`
+);
 const selectedOrgProof = {
   accountId: refreshGrants.accountId,
   orgId: refreshGrants.orgId,

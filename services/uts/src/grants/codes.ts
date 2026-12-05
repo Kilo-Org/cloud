@@ -64,7 +64,7 @@ async function authority(
 export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   const mcp = scopes.includes(MCP_SCOPE);
-  const mobile = scopes.includes(MOBILE_SCOPE);
+  const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === 'kilo-extension' && orgId !== null;
   const firstParty = client.kind !== 'third_party';
   const clientKind = firstParty ? 'first_party' : 'third_party';
@@ -181,7 +181,10 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       : clientId === 'kilo-extension'
         ? and(eq(authorizationCodes.clientId, clientId), isNotNull(authorizationCodes.orgId))
         : clientId === 'kilo-mobile'
-          ? sql`${MOBILE_SCOPE} = ANY(${authorizationCodes.scopes})`
+          ? and(
+              isNotNull(authorizationCodes.orgId),
+              sql`${MOBILE_SCOPE} = ANY(${authorizationCodes.scopes})`
+            )
           : undefined;
   let source: typeof authorizationCodes.$inferSelect | undefined;
   if (selected) {

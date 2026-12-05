@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   cli_sessions_v2,
   todo_item_sessions,
@@ -363,6 +364,7 @@ async function selectOpenItemsWithList(
 
 const listsRouter = createTRPCRouter({
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -381,6 +383,7 @@ const listsRouter = createTRPCRouter({
     }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -422,6 +425,7 @@ const listsRouter = createTRPCRouter({
     }),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z
         .object({
@@ -471,74 +475,85 @@ const listsRouter = createTRPCRouter({
       return getList(db, ctx.user.id, row.id);
     }),
 
-  move: baseProcedure.input(moveInputSchema).mutation(async ({ ctx, input }) =>
-    db.transaction(async tx => {
-      await lockPositions(tx, ctx.user.id);
-      const moved = await requireListRow(tx, ctx.user.id, input.id);
-      const siblings = and(
-        listScopeCondition(ctx.user.id, moved.organization_id),
-        ne(todo_lists.id, moved.id)
-      );
-      const neighbourPosition = async (id: string | null | undefined) => {
-        if (!id) return null;
-        const neighbour = await requireListRow(tx, ctx.user.id, id);
-        if (neighbour.organization_id !== moved.organization_id || neighbour.id === moved.id) {
-          throw notFound('List not found');
+  move: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(moveInputSchema)
+    .mutation(async ({ ctx, input }) =>
+      db.transaction(async tx => {
+        await lockPositions(tx, ctx.user.id);
+        const moved = await requireListRow(tx, ctx.user.id, input.id);
+        const siblings = and(
+          listScopeCondition(ctx.user.id, moved.organization_id),
+          ne(todo_lists.id, moved.id)
+        );
+        const neighbourPosition = async (id: string | null | undefined) => {
+          if (!id) return null;
+          const neighbour = await requireListRow(tx, ctx.user.id, id);
+          if (neighbour.organization_id !== moved.organization_id || neighbour.id === moved.id) {
+            throw notFound('List not found');
+          }
+          return neighbour.position;
+        };
+        const position = await positionForMove(
+          await neighbourPosition(input.beforeId),
+          await neighbourPosition(input.afterId),
+          async (direction, key) => {
+            const [row] = await tx
+              .select({
+                position:
+                  direction === 'next' ? min(todo_lists.position) : max(todo_lists.position),
+              })
+              .from(todo_lists)
+              .where(
+                and(
+                  siblings,
+                  direction === 'next' ? gt(todo_lists.position, key) : lt(todo_lists.position, key)
+                )
+              );
+            return row?.position ?? null;
+          }
+        );
+        if (position !== null) {
+          await tx.update(todo_lists).set({ position }).where(eq(todo_lists.id, moved.id));
         }
-        return neighbour.position;
-      };
-      const position = await positionForMove(
-        await neighbourPosition(input.beforeId),
-        await neighbourPosition(input.afterId),
-        async (direction, key) => {
-          const [row] = await tx
-            .select({
-              position: direction === 'next' ? min(todo_lists.position) : max(todo_lists.position),
-            })
-            .from(todo_lists)
-            .where(
-              and(
-                siblings,
-                direction === 'next' ? gt(todo_lists.position, key) : lt(todo_lists.position, key)
-              )
-            );
-          return row?.position ?? null;
-        }
-      );
-      if (position !== null) {
-        await tx.update(todo_lists).set({ position }).where(eq(todo_lists.id, moved.id));
-      }
-      return getList(tx, ctx.user.id, moved.id);
-    })
-  ),
+        return getList(tx, ctx.user.id, moved.id);
+      })
+    ),
 
-  delete: baseProcedure.input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
-    const [row] = await db
-      .delete(todo_lists)
-      .where(and(eq(todo_lists.kilo_user_id, ctx.user.id), eq(todo_lists.id, input.id)))
-      .returning({ id: todo_lists.id });
-    if (!row) throw notFound('List not found');
-    return { id: row.id };
-  }),
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(z.object({ id: idSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const [row] = await db
+        .delete(todo_lists)
+        .where(and(eq(todo_lists.kilo_user_id, ctx.user.id), eq(todo_lists.id, input.id)))
+        .returning({ id: todo_lists.id });
+      if (!row) throw notFound('List not found');
+      return { id: row.id };
+    }),
 });
 
 const itemsRouter = createTRPCRouter({
-  list: baseProcedure.input(z.object({ listId: idSchema })).query(async ({ ctx, input }) => {
-    await requireListRow(db, ctx.user.id, input.listId);
-    const rows = await db
-      .select()
-      .from(todo_items)
-      .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.list_id, input.listId)))
-      .orderBy(
-        sql`${todo_items.done_at} IS NOT NULL`,
-        desc(todo_items.done_at),
-        asc(todo_items.position),
-        asc(todo_items.id)
-      );
-    return serializeItems(db, ctx.user.id, rows);
-  }),
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ listId: idSchema }))
+    .query(async ({ ctx, input }) => {
+      await requireListRow(db, ctx.user.id, input.listId);
+      const rows = await db
+        .select()
+        .from(todo_items)
+        .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.list_id, input.listId)))
+        .orderBy(
+          sql`${todo_items.done_at} IS NOT NULL`,
+          desc(todo_items.done_at),
+          asc(todo_items.position),
+          asc(todo_items.id)
+        );
+      return serializeItems(db, ctx.user.id, rows);
+    }),
 
   upNext: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(
       z.object({
         organizationId: organizationIdSchema,
@@ -555,12 +570,16 @@ const itemsRouter = createTRPCRouter({
       }));
     }),
 
-  get: baseProcedure.input(z.object({ id: idSchema })).query(async ({ ctx, input }) => {
-    const item = await getItem(db, ctx.user.id, input.id);
-    return { ...item, list: await getList(db, ctx.user.id, item.listId) };
-  }),
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ id: idSchema }))
+    .query(async ({ ctx, input }) => {
+      const item = await getItem(db, ctx.user.id, input.id);
+      return { ...item, list: await getList(db, ctx.user.id, item.listId) };
+    }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ listId: idSchema, title: titleSchema, notes: notesSchema.optional() }))
     .mutation(async ({ ctx, input }) =>
       db.transaction(async tx => {
@@ -592,6 +611,7 @@ const itemsRouter = createTRPCRouter({
     ),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(
       z
         .object({
@@ -625,58 +645,66 @@ const itemsRouter = createTRPCRouter({
       return getItem(db, ctx.user.id, row.id);
     }),
 
-  move: baseProcedure.input(moveInputSchema).mutation(async ({ ctx, input }) =>
-    db.transaction(async tx => {
-      await lockPositions(tx, ctx.user.id);
-      const moved = await requireItemRow(tx, ctx.user.id, input.id);
-      const siblings = and(
-        eq(todo_items.kilo_user_id, ctx.user.id),
-        eq(todo_items.list_id, moved.list_id),
-        ne(todo_items.id, moved.id)
-      );
-      const neighbourPosition = async (id: string | null | undefined) => {
-        if (!id) return null;
-        const neighbour = await requireItemRow(tx, ctx.user.id, id);
-        if (neighbour.list_id !== moved.list_id || neighbour.id === moved.id) {
-          throw notFound('To-do not found');
+  move: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(moveInputSchema)
+    .mutation(async ({ ctx, input }) =>
+      db.transaction(async tx => {
+        await lockPositions(tx, ctx.user.id);
+        const moved = await requireItemRow(tx, ctx.user.id, input.id);
+        const siblings = and(
+          eq(todo_items.kilo_user_id, ctx.user.id),
+          eq(todo_items.list_id, moved.list_id),
+          ne(todo_items.id, moved.id)
+        );
+        const neighbourPosition = async (id: string | null | undefined) => {
+          if (!id) return null;
+          const neighbour = await requireItemRow(tx, ctx.user.id, id);
+          if (neighbour.list_id !== moved.list_id || neighbour.id === moved.id) {
+            throw notFound('To-do not found');
+          }
+          return neighbour.position;
+        };
+        const position = await positionForMove(
+          await neighbourPosition(input.beforeId),
+          await neighbourPosition(input.afterId),
+          async (direction, key) => {
+            const [row] = await tx
+              .select({
+                position:
+                  direction === 'next' ? min(todo_items.position) : max(todo_items.position),
+              })
+              .from(todo_items)
+              .where(
+                and(
+                  siblings,
+                  direction === 'next' ? gt(todo_items.position, key) : lt(todo_items.position, key)
+                )
+              );
+            return row?.position ?? null;
+          }
+        );
+        if (position !== null) {
+          await tx.update(todo_items).set({ position }).where(eq(todo_items.id, moved.id));
         }
-        return neighbour.position;
-      };
-      const position = await positionForMove(
-        await neighbourPosition(input.beforeId),
-        await neighbourPosition(input.afterId),
-        async (direction, key) => {
-          const [row] = await tx
-            .select({
-              position: direction === 'next' ? min(todo_items.position) : max(todo_items.position),
-            })
-            .from(todo_items)
-            .where(
-              and(
-                siblings,
-                direction === 'next' ? gt(todo_items.position, key) : lt(todo_items.position, key)
-              )
-            );
-          return row?.position ?? null;
-        }
-      );
-      if (position !== null) {
-        await tx.update(todo_items).set({ position }).where(eq(todo_items.id, moved.id));
-      }
-      return getItem(tx, ctx.user.id, moved.id);
-    })
-  ),
+        return getItem(tx, ctx.user.id, moved.id);
+      })
+    ),
 
-  delete: baseProcedure.input(z.object({ id: idSchema })).mutation(async ({ ctx, input }) => {
-    const [row] = await db
-      .delete(todo_items)
-      .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.id, input.id)))
-      .returning({ id: todo_items.id });
-    if (!row) throw notFound('To-do not found');
-    return { id: row.id };
-  }),
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
+    .input(z.object({ id: idSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const [row] = await db
+        .delete(todo_items)
+        .where(and(eq(todo_items.kilo_user_id, ctx.user.id), eq(todo_items.id, input.id)))
+        .returning({ id: todo_items.id });
+      if (!row) throw notFound('To-do not found');
+      return { id: row.id };
+    }),
 
   linkSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ id: idSchema, sessionId: sessionIdSchema, origin: originSchema }))
     .mutation(async ({ ctx, input }) =>
       db.transaction(async tx => {
@@ -709,6 +737,7 @@ const itemsRouter = createTRPCRouter({
     ),
 
   unlinkSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosWrite })
     .input(z.object({ id: idSchema, sessionId: sessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
       const item = await requireItemRow(db, ctx.user.id, input.id);
@@ -725,6 +754,7 @@ const itemsRouter = createTRPCRouter({
     }),
 
   forSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ sessionId: sessionIdSchema }))
     .query(async ({ ctx, input }) => {
       const [row] = await db
@@ -759,6 +789,7 @@ const itemsRouter = createTRPCRouter({
     }),
 
   candidatesForSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ sessionId: sessionIdSchema }))
     .query(async ({ ctx, input }) => {
       const [session] = await db

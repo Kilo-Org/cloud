@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   GitHubIdentityConflictError,
@@ -235,32 +236,35 @@ export const githubAppsRouter = createTRPCRouter({
       return { authorizationUrl: url.toString() };
     }),
   // Display contract shared by personal and organization integration pickers.
-  listIntegrations: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-    }
-    const owner = resolveOwner(ctx, input?.organizationId);
-    const integrations = await githubAppsService.listIntegrations(owner);
-    const nativelyUninstallable =
-      await githubAppsService.listNativelyUninstallableIds(integrations);
-    return integrations.map(integration => ({
-      id: integration.id,
-      platform: integration.platform,
-      integration_status: integration.integration_status,
-      platform_account_id: integration.platform_account_id,
-      platform_account_login: integration.platform_account_login,
-      repository_access: integration.repository_access,
-      repositories: integration.repositories,
-      repositories_synced_at: integration.repositories_synced_at,
-      suspended_at: integration.suspended_at,
-      installed_at: integration.installed_at,
-      created_at: integration.created_at,
-      updated_at: integration.updated_at,
-      // Whether `uninstallApp` would accept this connection: the app shows the
-      // native Disconnect only when it would.
-      canUninstallNatively: nativelyUninstallable.has(integration.id),
-    }));
-  }),
+  listIntegrations: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(optionalOrgInput)
+    .query(async ({ ctx, input }) => {
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = resolveOwner(ctx, input?.organizationId);
+      const integrations = await githubAppsService.listIntegrations(owner);
+      const nativelyUninstallable =
+        await githubAppsService.listNativelyUninstallableIds(integrations);
+      return integrations.map(integration => ({
+        id: integration.id,
+        platform: integration.platform,
+        integration_status: integration.integration_status,
+        platform_account_id: integration.platform_account_id,
+        platform_account_login: integration.platform_account_login,
+        repository_access: integration.repository_access,
+        repositories: integration.repositories,
+        repositories_synced_at: integration.repositories_synced_at,
+        suspended_at: integration.suspended_at,
+        installed_at: integration.installed_at,
+        created_at: integration.created_at,
+        updated_at: integration.updated_at,
+        // Whether `uninstallApp` would accept this connection: the app shows the
+        // native Disconnect only when it would.
+        canUninstallNatively: nativelyUninstallable.has(integration.id),
+      }));
+    }),
 
   listOrganizationInstallations: baseProcedure
     .input(z.object({ organizationId: z.string().uuid() }))
@@ -353,40 +357,42 @@ export const githubAppsRouter = createTRPCRouter({
       };
     }),
 
-  getUserAuthorization: baseProcedure.query(({ ctx }) =>
-    getGitHubUserAuthorizationStatus(ctx.user.id)
-  ),
+  getUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .query(({ ctx }) => getGitHubUserAuthorizationStatus(ctx.user.id)),
 
-  connectUserAuthorization: baseProcedure.mutation(async ({ ctx }) => {
-    const authorization = await getGitHubUserAuthorizationStatus(ctx.user.id);
-    if (authorization.connected) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Disconnect your current GitHub identity before connecting another account',
+  connectUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .mutation(async ({ ctx }) => {
+      const authorization = await getGitHubUserAuthorizationStatus(ctx.user.id);
+      if (authorization.connected) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Disconnect your current GitHub identity before connecting another account',
+        });
+      }
+      const credentials = await getGitHubAppCredentials('standard');
+      if (!credentials.clientId) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'GitHub App is not configured',
+        });
+      }
+      const { state, codeChallenge } = await createGitHubUserAuthorizationState(ctx.user.id, {
+        authorizationId: authorization.authorizationId,
+        credentialVersion: authorization.credentialVersion,
       });
-    }
-    const credentials = await getGitHubAppCredentials('standard');
-    if (!credentials.clientId) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'GitHub App is not configured',
-      });
-    }
-    const { state, codeChallenge } = await createGitHubUserAuthorizationState(ctx.user.id, {
-      authorizationId: authorization.authorizationId,
-      credentialVersion: authorization.credentialVersion,
-    });
-    const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
-    authorizeUrl.searchParams.set('client_id', credentials.clientId);
-    authorizeUrl.searchParams.set(
-      'redirect_uri',
-      new URL('/api/integrations/github/user-connect/callback', APP_URL).toString()
-    );
-    authorizeUrl.searchParams.set('state', state);
-    authorizeUrl.searchParams.set('code_challenge', codeChallenge);
-    authorizeUrl.searchParams.set('code_challenge_method', 'S256');
-    return { authorizationUrl: authorizeUrl.toString() };
-  }),
+      const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
+      authorizeUrl.searchParams.set('client_id', credentials.clientId);
+      authorizeUrl.searchParams.set(
+        'redirect_uri',
+        new URL('/api/integrations/github/user-connect/callback', APP_URL).toString()
+      );
+      authorizeUrl.searchParams.set('state', state);
+      authorizeUrl.searchParams.set('code_challenge', codeChallenge);
+      authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+      return { authorizationUrl: authorizeUrl.toString() };
+    }),
 
   disconnectUserAuthorization: baseProcedure
     .input(GitHubIdentityPreconditionSchema)
@@ -570,6 +576,7 @@ export const githubAppsRouter = createTRPCRouter({
 
   // Uninstall GitHub App
   uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(
       z
         .object({

@@ -102,18 +102,24 @@ type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
 };
 
-function installDom(): { container: HTMLElement; cleanup: () => void } {
+function linkedomModule(): LinkedomModule {
   const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule;
   try {
-    linkedom = requireFromHere('linkedom') as LinkedomModule;
+    return requireFromHere('linkedom') as LinkedomModule;
   } catch {
-    linkedom = requireFromHere(
+    return requireFromHere(
       '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
     ) as LinkedomModule;
   }
+}
 
-  const { window, document } = linkedom.parseHTML(
+/** Parses a rendered fragment so assertions can read attributes and per-row text. */
+function documentOf(markup: string): Document {
+  return linkedomModule().parseHTML(markup).document;
+}
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const { window, document } = linkedomModule().parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
@@ -254,11 +260,11 @@ describe('AccountCredentialsCard last used', () => {
     expect(markup).toContain('kilo_pat_…9a4c');
     expect(markup).toContain('Inference');
     expect(markup).toContain('Last used');
-    expect(markup).toContain('UTC');
     expect(markup).toContain('Never used');
-    expect(markup).toContain(ROW.last_used_at);
-    expect(markup).toMatch(/<time[^>]+>/);
-    expect(markup).toMatch(/\d{1,2}:\d{2}:\d{2}/);
+    const time = documentOf(markup).querySelector('time');
+    expect(time?.getAttribute('title')).toBe(ROW.last_used_at);
+    expect(time?.outerHTML).toContain(ROW.last_used_at);
+    expect(time?.outerHTML.toLowerCase()).toContain('datetime=');
     expect(markup).not.toContain('kilo_bot_');
   });
 
@@ -297,19 +303,32 @@ describe('AccountCredentialsCard last used', () => {
       mockQueryResult.data = {
         status: 'ready',
         keys: [
-          { ...ROW, id: 'expired', name: 'Expired', expires_at: '2026-12-05T11:00:00.000Z' },
+          { ...ROW, id: 'expired', name: 'Old key', expires_at: '2026-12-05T11:00:00.000Z' },
           { ...ROW, id: 'today', name: 'Today', expires_at: '2026-12-05T18:00:00.000Z' },
           { ...ROW, id: 'soon', name: 'Soon', expires_at: '2026-12-12T12:00:00.000Z' },
           { ...ROW, id: 'later', name: 'Later', expires_at: '2027-01-20T12:00:00.000Z' },
         ],
       };
 
-      const markup = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+      const document = documentOf(
+        renderToStaticMarkup(createElement(AccountCredentialsCard, BASE))
+      );
+      const row = (name: string) => {
+        const found = Array.from(document.querySelectorAll('li')).find(item =>
+          item.textContent?.includes(name)
+        );
+        if (!found) throw new Error(`row not found: ${name}`);
+        return found.textContent ?? '';
+      };
 
-      expect(markup).toContain('Expired');
-      expect(markup).toContain('Expires today');
-      expect(markup).toContain('Expires in 7 days');
-      expect(markup).not.toContain('Expires in 46 days');
+      expect(row('Old key')).toContain('Expired');
+      expect(row('Old key')).not.toContain('Expires today');
+      expect(row('Today')).toContain('Expires today');
+      expect(row('Today')).not.toContain('Expired');
+      expect(row('Soon')).toContain('Expires in 7 days');
+      expect(row('Later')).not.toContain('Expired');
+      expect(row('Later')).not.toContain('Expires today');
+      expect(row('Later')).not.toContain('Expires in');
     } finally {
       clock.mockRestore();
     }
@@ -371,7 +390,21 @@ describe('AccountCredentialsCard create panel', () => {
 
     expect(markup).toContain('No personal access tokens yet');
     expect(markup).toContain('New token creation is unavailable');
+    expect(markup).not.toContain('Create one to authenticate');
     expect(markup).not.toContain('aria-expanded');
+  });
+
+  it('prompts to create only when creation is available', () => {
+    mockQueryResult.data = { status: 'ready', keys: [] };
+    const mounted = mountCard();
+    try {
+      // The empty account auto-opens the form; Cancel closes it and reveals the empty state.
+      act(() => button(mounted.container, 'Cancel').click());
+      expect(mounted.container.textContent).toContain('No personal access tokens yet');
+      expect(mounted.container.textContent).toContain('Create one to authenticate');
+    } finally {
+      mounted.cleanup();
+    }
   });
 
   it('returns focus to the header control when the create form is cancelled', () => {
@@ -420,6 +453,14 @@ describe('AccountCredentialsCard create panel', () => {
         mounted.container.querySelector<HTMLInputElement>('input[aria-label="New token"]')?.value
       ).toBe('kilo_pat_secret');
       expect(mounted.container.textContent).toContain('Couldn’t load keys. Try again.');
+
+      const refresh = button(mounted.container, 'Refresh list');
+      const focus = jest.fn();
+      refresh.focus = focus;
+      act(() => button(mounted.container, 'Done').click());
+
+      expect(mounted.container.querySelector('input[aria-label="New token"]')).toBeNull();
+      expect(focus).toHaveBeenCalledTimes(1);
     } finally {
       mounted.cleanup();
     }

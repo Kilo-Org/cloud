@@ -41,11 +41,6 @@ type ChangeState =
   | { status: 'failed'; message: string };
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
-const LAST_USED_TITLE = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-  timeZone: 'UTC',
-});
 const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
 const EXPIRY_PRESETS = [30, 90, 180, 365] as const;
@@ -107,7 +102,9 @@ export function AccountCredentialsCard({
   const lifetime = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
+  const restoreDoneFocus = useRef(false);
   const headerCreate = useRef<HTMLButtonElement | null>(null);
+  const refreshButton = useRef<HTMLButtonElement | null>(null);
   const focusCreate = useCallback((field: HTMLInputElement | null) => {
     if (field && restoreCreateFocus.current) {
       restoreCreateFocus.current = false;
@@ -194,6 +191,13 @@ export function AccountCredentialsCard({
       window.removeEventListener('pageshow', restore);
     };
   }, [retire]);
+
+  useEffect(() => {
+    if (!restoreDoneFocus.current) return;
+    restoreDoneFocus.current = false;
+    // Done clears the secret before its replacement control mounts; focus it after this commit.
+    (headerCreate.current ?? refreshButton.current)?.focus();
+  });
 
   async function changeKey(
     change:
@@ -350,7 +354,12 @@ export function AccountCredentialsCard({
           </div>
         )}
         {load.status === 'failed' && (
-          <Button className="min-h-11" variant="outline" onClick={() => void keys.refetch()}>
+          <Button
+            ref={refreshButton}
+            className="min-h-11"
+            variant="outline"
+            onClick={() => void keys.refetch()}
+          >
             Refresh list
           </Button>
         )}
@@ -369,9 +378,9 @@ export function AccountCredentialsCard({
                   const formReopens =
                     load.status === 'ready' && (createOpen ?? load.keys.length === 0);
                   restoreCreateFocus.current = formReopens;
+                  restoreDoneFocus.current = !formReopens;
                   setSecret(undefined);
                   setCopied(false);
-                  if (!formReopens) headerCreate.current?.focus();
                 }}
               >
                 Done
@@ -505,9 +514,11 @@ export function AccountCredentialsCard({
                   <p className="mt-2 text-sm font-medium">
                     No {organization ? 'organization bot keys' : 'personal access tokens'} yet
                   </p>
-                  <p className="text-muted-foreground mt-1 text-xs">
-                    Create one to authenticate CLI, scripts, or third-party tools with AI Gateway.
-                  </p>
+                  {allowCreate && (
+                    <p className="text-muted-foreground mt-1 text-xs">
+                      Create one to authenticate CLI, scripts, or third-party tools with AI Gateway.
+                    </p>
+                  )}
                 </div>
               )
             ) : (
@@ -558,10 +569,7 @@ export function AccountCredentialsCard({
                                 aria-hidden
                                 className="bg-status-success-icon size-1.5 rounded-full"
                               />
-                              <time
-                                dateTime={key.last_used_at}
-                                title={`${LAST_USED_TITLE.format(new Date(key.last_used_at))} UTC`}
-                              >
+                              <time dateTime={key.last_used_at} title={key.last_used_at}>
                                 Last used{' '}
                                 {formatDistanceToNow(new Date(key.last_used_at), {
                                   addSuffix: true,

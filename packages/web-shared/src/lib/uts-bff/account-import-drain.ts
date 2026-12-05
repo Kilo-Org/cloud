@@ -304,9 +304,9 @@ export async function drainUtsAccounts(
         counts.claimed_count += claims.length;
 
         const reads = await loadSources(claims, mirror, readContinuity, deadline);
-        let failure: WaveFailure | null = null;
+        const failed: { first?: WaveFailure } = {};
         const recordFailure = (error: unknown) => {
-          failure ??= { error };
+          failed.first ??= { error };
         };
         for (const read of reads) if (read.kind === 'failed') recordFailure(read.error);
         // One receiver pause from a snapshot read means the receiver is unavailable. No delivery
@@ -400,7 +400,7 @@ export async function drainUtsAccounts(
           }
         }
         const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);
-        if (failure !== null) throw failure.error;
+        if (failed.first !== undefined) throw failed.first.error;
         if (pauseMs !== undefined || budgetExhausted) break;
       }
     } finally {

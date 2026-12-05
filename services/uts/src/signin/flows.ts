@@ -300,13 +300,14 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
 
 export function lazyImportRefusal(
   config: UtsConfig,
-  outcome: 'missing' | 'email_in_use' | 'refused' | 'retry' | 'credential',
+  outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
   returnTo: string,
   email?: string | null
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
   if (outcome === 'retry') return unavailablePage(true);
+  if (outcome === 'sso_required') return refusalPage('sso_required', back);
   if (outcome === 'email_in_use') {
     return messagePage(
       'Sign in to Kilo',

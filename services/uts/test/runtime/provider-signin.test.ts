@@ -397,6 +397,46 @@ describe('provider routes', () => {
     }
   );
 
+  it('sends a device-page Google sign-in of an SSO-required account to SSO, not to linking', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods, calls } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/device',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'sso_required' as const }));
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      { ...methods, resolve },
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'google-subject',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('Your organization requires single sign-on.');
+    expect(html).not.toContain('already exists');
+    expect(html).toContain('href="/device"');
+    expect(calls).toEqual([]);
+  });
+
   it('settles a redeemed email code to the same account copied by Web, not a local account', async () => {
     const email = 'matched-user@example.test';
     const id = 'web-account-id';

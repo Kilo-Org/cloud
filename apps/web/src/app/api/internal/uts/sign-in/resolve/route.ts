@@ -58,6 +58,7 @@ const missing = { outcome: 'missing' } as const;
 const refused = { outcome: 'refused' } as const;
 const retry = { outcome: 'retry' } as const;
 const emailInUse = { outcome: 'email_in_use' } as const;
+const ssoRequired = { outcome: 'sso_required' } as const;
 
 function primaryMailboxIndex(email: string) {
   return or(
@@ -78,7 +79,18 @@ async function collisionOutcome(email: string) {
     where: primaryMailboxIndex(getDeliveredEmailAddress(email)),
     columns: { id: true },
   });
-  return existing ? emailInUse : missing;
+  if (!existing) return missing;
+  return (await ssoRequiredFor(existing.id)) ? ssoRequired : emailInUse;
+}
+
+/** Whether the organization that claims the account's primary email domain requires SSO. */
+async function ssoRequiredFor(userId: string) {
+  const user = await db.query.kilocode_users.findFirst({
+    where: eq(users.id, userId),
+    columns: { google_user_email: true },
+  });
+  const domain = user && getLowerDomainFromEmail(getDeliveredEmailAddress(user.google_user_email));
+  return !!domain && (await resolveSsoAuthorityForDomain(domain)).status === 'required';
 }
 
 async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
@@ -262,7 +274,8 @@ async function resolve(
       columns: { kilo_user_id: true },
     });
     if (!method && input.provider !== 'workos' && input.emailHint) {
-      if ((await collisionOutcome(input.emailHint)).outcome === 'email_in_use') return emailInUse;
+      const collision = await collisionOutcome(input.emailHint);
+      if (collision !== missing) return collision;
     }
     id = method?.kilo_user_id;
     if (input.provider === 'workos') {
@@ -285,12 +298,17 @@ async function resolve(
   if (id === undefined) return missing;
   const subject = id;
   // The reason names no account or credential, only which check refused the copy.
-  const refuse = (reason: string) => {
+  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
     console.warn(
       JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
     );
-    return refused;
+    return outcome;
   };
+  // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
+  // SSO goes to SSO. This runs before the copy, which refuses such an account until its WorkOS
+  // method is proven.
+  if (input.provider !== 'workos' && input.provider !== 'passkey' && (await ssoRequiredFor(subject)))
+    return refuse('sso_required', ssoRequired);
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome !== 'snapshot') return refuse(source.reason);
@@ -325,7 +343,7 @@ async function resolve(
         getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
       )
         return refuse('sso_authority_mismatch');
-    } else if (sso !== null) return refuse('sso_required');
+    } else if (sso !== null) return refuse('sso_required', ssoRequired);
   }
   const ready = () =>
     db.transaction(

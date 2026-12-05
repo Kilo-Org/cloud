@@ -212,7 +212,9 @@ function deliverWithinDeadline(
 ): Promise<AccountImportDelivery> {
   if (deadline.aborted) return Promise.resolve(CANCELLED_DELIVERY);
   const { promise: cancelled, resolve } = Promise.withResolvers<AccountImportDelivery>();
-  const cancel = () => resolve(CANCELLED_DELIVERY);
+  // One macrotask of grace lets a delivery that is already settling win; a stalled sender then
+  // releases on the next tick instead of holding the wave.
+  const cancel = () => void setTimeout(() => resolve(CANCELLED_DELIVERY), 0);
   // The listener is installed before the call, so a sender that aborts the controller while
   // starting (or synchronously) still settles this row at once instead of stalling the wave.
   deadline.addEventListener('abort', cancel, { once: true });
@@ -224,7 +226,7 @@ function deliverWithinDeadline(
     return Promise.reject(error);
   }
   delivery.catch(() => {});
-  if (deadline.aborted) resolve(CANCELLED_DELIVERY);
+  if (deadline.aborted) cancel();
   return Promise.race([delivery, cancelled]).finally(() =>
     deadline.removeEventListener('abort', cancel)
   );

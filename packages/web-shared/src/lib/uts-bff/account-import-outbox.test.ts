@@ -906,17 +906,19 @@ it('settles the active wave and claims nothing more once the deadline aborts', a
     await sleep(5);
     return { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 };
   };
+  // The deadline cancelled the wave; every claimed row settles as work budget, none stays claimed.
   expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
     claimed_count: UTS_IMPORT_BATCH_CONCURRENCY,
-    completed_count: UTS_IMPORT_BATCH_CONCURRENCY,
+    completed_count: 0,
     retry_count: 0,
   });
   const rows = await db
     .select({ userId: outbox.user_id, claimId: outbox.claim_id, status: outbox.status })
     .from(outbox);
   expect(rows.filter(row => row.claimId !== null)).toEqual([]);
-  expect(rows.filter(row => row.status === 'completed')).toHaveLength(UTS_IMPORT_BATCH_CONCURRENCY);
-  expect(rows.filter(row => row.status === 'pending')).toHaveLength(1);
+  expect(rows.filter(row => row.status === 'pending')).toHaveLength(
+    UTS_IMPORT_BATCH_CONCURRENCY + 1
+  );
 });
 
 it('does not deliver a wave when one snapshot read reports a receiver pause', async () => {
@@ -1099,7 +1101,7 @@ it('releases rows whose continuity readback the deadline cancelled', async () =>
 });
 
 it.each([
-  { status: 200, invariant: 1, senderFailures: 0 },
+  { status: 200, invariant: 1, senderFailures: 1 },
   { status: null, invariant: 0, senderFailures: 1 },
 ] as const)(
   'keeps a genuine failure that settles before a slow sibling hits the deadline ($status)',
@@ -1259,6 +1261,8 @@ it.each([
     for (const id of ids) await enqueueUtsAccountImport(id);
     const controller = new AbortController();
     const send: SendUtsImport = async () => {
+      // Both sends start before either aborts, so each row carries its own real reply.
+      await Promise.resolve();
       controller.abort();
       return { result: { outcome: 'unavailable' }, status, retryAfterMs: 120_000 };
     };

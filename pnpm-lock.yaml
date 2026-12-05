@@ -2809,6 +2809,9 @@ importers:
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../../packages/encryption
+      '@kilocode/github-egress-client':
+        specifier: workspace:*
+        version: link:../../packages/github-egress-client
       '@kilocode/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications

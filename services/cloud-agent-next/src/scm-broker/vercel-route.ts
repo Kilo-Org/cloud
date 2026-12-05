@@ -6,6 +6,7 @@ import type {
 import type { Env } from '../types.js';
 import { isSafeSandboxId } from '../shared/control-plane-credential.js';
 import { admitVercelScmForwardAtLocator } from './vercel-admission.js';
+import { createGitHubEgressFetchForOrganization } from './github-egress.js';
 import { forwardResolvedScmCapability } from './managed-forwarding.js';
 
 export function originalTarget(headers: Headers): URL | null {
@@ -92,7 +93,7 @@ export function forwardAdmissionDenied(
 /** Sends an upstream request with the authority that the SCM admission granted. */
 export async function forwardAdmittedScm(
   upstream: Request,
-  env: Pick<Env, 'GIT_TOKEN_SERVICE'>,
+  env: Pick<Env, 'GIT_TOKEN_SERVICE' | 'GITHUB_EGRESS_ORIGIN' | 'STS'>,
   authority: Extract<ControlPlaneScmForwardAdmissionResult, { ok: true }>['authority']
 ): Promise<Response> {
   if (authority.type === 'unmanaged') return await fetch(upstream);
@@ -100,7 +101,8 @@ export async function forwardAdmittedScm(
     upstream,
     env.GIT_TOKEN_SERVICE,
     { provider: authority.provider, capability: authority.capability },
-    authority.outboundContainerId
+    authority.outboundContainerId,
+    organizationId => createGitHubEgressFetchForOrganization(env, organizationId)
   );
 }
 

@@ -3180,6 +3180,21 @@ type PaidCaseStart =
   | { kind: 'attached' };
 
 /**
+ * The dedicated key that signs one case capability. Read and validated before a paid start
+ * writes anything, so a missing or blank key fails the attempt closed with no case run and
+ * no `scheduler_executions` row for the next claim to read as an in-flight attempt.
+ */
+async function readCaseInferenceCapabilitySecret(
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  const secret = await readAutoRoutingBenchmarkSecret(env, 'BENCHMARK_CASE_CAPABILITY_SECRET', ctx);
+  if (secret.trim().length === 0)
+    throw new Error('benchmark case inference capability secret is unavailable');
+  return secret;
+}
+
+/**
  * The case-scoped inference transport for one paid generation. It refuses the paid start when
  * the worker has no dedicated capability key rather than sending a request the gateway cannot
  * attribute to a payer.
@@ -3194,6 +3209,7 @@ type PaidCaseStart =
  */
 async function caseInferenceProxy(
   env: Env,
+  capabilitySecret: string,
   input: {
     engineIdentity: string;
     runId: string;
@@ -3209,13 +3225,9 @@ async function caseInferenceProxy(
      */
     catalogToken: string | null;
     kiloApiUrl: string;
-  },
-  ctx?: SecretsExecutionContext
+  }
 ): Promise<CaseInferenceProxy> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'BENCHMARK_CASE_CAPABILITY_SECRET', ctx);
-  if (secret.trim().length === 0)
-    throw new Error('benchmark case inference capability secret is unavailable');
-  const issued = await issueCaseInferenceCapability(secret, {
+  const issued = await issueCaseInferenceCapability(capabilitySecret, {
     engineIdentity: input.engineIdentity,
     runId: input.runId,
     model: input.model,
@@ -3680,6 +3692,11 @@ async function processDeciderJob(
         if (priorStartedAt !== null) {
           throw new AmbiguousBenchmarkExecutionError(priorStartedAt, { deliveryWindowMs });
         }
+        // Validate the payer-attribution key before anything is written: a missing or blank
+        // key must leave no case run and no ledger row, so the deferred chunk re-admits
+        // cleanly once the key is restored instead of reading our write as an in-flight
+        // attempt.
+        const capabilitySecret = await readCaseInferenceCapabilitySecret(env, ctx);
         // Mint before the paid start, so a mint failure never follows it. A probe needs only
         // the `kilo-api` token for its catalog read; a CLI case's container needs the
         // `kilo-gateway` token.
@@ -3736,22 +3753,18 @@ async function processDeciderJob(
         // just claimed and re-issued for a retry (its `startedAt` moves). Every provider
         // request carries it, so the gateway attributes the call to exactly one paid
         // generation; the platform bot token stays on the exact catalog reads only.
-        let inference = await caseInferenceProxy(
-          env,
-          {
-            engineIdentity: state.engineIdentity,
-            runId: message.runId,
-            model: message.model,
-            variant: storedVariant,
-            caseId: benchCase.id,
-            rep,
-            generation,
-            startedAt,
-            catalogToken: launch.catalogToken,
-            kiloApiUrl: env.KILO_CLI_API_URL,
-          },
-          ctx
-        );
+        let inference = await caseInferenceProxy(env, capabilitySecret, {
+          engineIdentity: state.engineIdentity,
+          runId: message.runId,
+          model: message.model,
+          variant: storedVariant,
+          caseId: benchCase.id,
+          rep,
+          generation,
+          startedAt,
+          catalogToken: launch.catalogToken,
+          kiloApiUrl: env.KILO_CLI_API_URL,
+        });
         // A probe goes straight to the gateway with the captured request template; every
         // other case keeps the CLI container, which owns the workspace and tool execution.
         // Both transports re-check the canonical live generation before they spend
@@ -3879,22 +3892,18 @@ async function processDeciderJob(
         }
         // The retry is a further paid call of the same generation: its capability must name
         // the new signed start or the gateway rejects it as expired.
-        inference = await caseInferenceProxy(
-          env,
-          {
-            engineIdentity: state.engineIdentity,
-            runId: message.runId,
-            model: message.model,
-            variant: storedVariant,
-            caseId: benchCase.id,
-            rep,
-            generation,
-            startedAt,
-            catalogToken: launch.catalogToken,
-            kiloApiUrl: env.KILO_CLI_API_URL,
-          },
-          ctx
-        );
+        inference = await caseInferenceProxy(env, capabilitySecret, {
+          engineIdentity: state.engineIdentity,
+          runId: message.runId,
+          model: message.model,
+          variant: storedVariant,
+          caseId: benchCase.id,
+          rep,
+          generation,
+          startedAt,
+          catalogToken: launch.catalogToken,
+          kiloApiUrl: env.KILO_CLI_API_URL,
+        });
         attemptStartedAt = startedAt;
         retried = true;
         priorCostUsd = first.costUsd;

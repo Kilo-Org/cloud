@@ -91,6 +91,9 @@ import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/gi
 import { getManualCodeReviewConfig } from '../manual-config';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import type { PlatformIntegration } from '@kilocode/db/schema';
+import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
+import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
 const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
@@ -181,6 +184,12 @@ export type CodeReviewPayload = {
    * and in-flight compatibility.
    */
   reviewAgents: ReviewAgentsConfig;
+  /**
+   * Automatic follow-up only: the dispatch-time binding the completion callback
+   * may resolve fixed threads against. Absent when the setting is off, the run
+   * is manual, or the provider cannot prove ownership.
+   */
+  threadResolution?: CodeReviewThreadResolutionBinding;
 };
 
 /**
@@ -418,6 +427,7 @@ export async function prepareReviewPayload(
     let gitlabContext: GitLabDiffContext | undefined;
     let repositoryReviewInstructionsLookup = unusedRepositoryReviewInstructionsLookup();
     let repositorySize: string | null = null;
+    let providerIntegration: PlatformIntegration | null = null;
 
     if (outputMode === 'provider') {
       requireProviderIntegrationId(review.platform_integration_id, reviewId);
@@ -426,6 +436,7 @@ export async function prepareReviewPayload(
       if (!integration) {
         throw new Error(`Provider Code Reviewer job ${reviewId} integration is unavailable`);
       }
+      providerIntegration = integration;
 
       if (platform === 'github' && integration?.platform_installation_id) {
         const installationId = integration.platform_installation_id;
@@ -795,6 +806,24 @@ export async function prepareReviewPayload(
       );
     }
 
+    // 4b. Bind fixed-thread resolution only for an opt-in automatic follow-up. The
+    // binding pins this attempt's head and the prior reviewed head; the completion
+    // callback can resolve only a thread from this shortlist.
+    const threadResolution =
+      manualConfig === null && providerIntegration && previousHeadSha
+        ? await buildThreadResolutionBinding({
+            review,
+            config,
+            isManualReview: false,
+            previousHeadSha,
+            integration: providerIntegration,
+            gitlab:
+              platform === PLATFORM.GITLAB && gitlabToken && gitlabInstanceUrl
+                ? { accessToken: gitlabToken, instanceUrl: gitlabInstanceUrl }
+                : undefined,
+          })
+        : null;
+
     await Promise.all([
       updatePreviousReviewSummary(reviewId, {
         body: summaryObservation
@@ -846,6 +875,7 @@ export async function prepareReviewPayload(
         outputMode,
         expectedHeadSha: review.head_sha,
         omitSubAgentGuidance: councilActive,
+        threadResolutionCandidates: threadResolution?.candidates ?? null,
       }
     );
 
@@ -991,6 +1021,7 @@ export async function prepareReviewPayload(
       previousCloudAgentSessionId,
       repositorySize,
       reviewAgents,
+      ...(threadResolution ? { threadResolution } : {}),
     };
 
     logExceptInTest('[prepareReviewPayload] Prepared payload', {

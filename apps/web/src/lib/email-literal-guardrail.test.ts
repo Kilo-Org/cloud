@@ -25,6 +25,8 @@ const PLACEHOLDER_DOMAINS = [
   'example.test',
   'test.local',
   'admin.example.com',
+  // Reserved non-deliverable TLD used for anonymized deleted-user addresses.
+  'deleted.invalid',
 ];
 const EXCLUDED_PATH_PARTS = new Set(['tests', 'scripts']);
 const MAILGUN_ACCESS_PATTERNS = [

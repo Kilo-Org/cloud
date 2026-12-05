@@ -105,6 +105,8 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
   z.object({ outcome: z.literal('email_in_use') }),
   z.object({ outcome: z.literal('refused') }),
+  /** The proven method belongs to an account whose organization requires SSO sign-in. */
+  z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),
   z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
   z.object({

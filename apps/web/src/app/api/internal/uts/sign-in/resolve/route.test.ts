@@ -383,6 +383,33 @@ it('holds an account while support can still carry out its deletion request', as
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  'sends an exact Google method of an SSO member to SSO (WorkOS proven before: %s), and copies nothing',
+  async provenBefore => {
+    const { id, input } = await seedWorkosMember();
+    if (provenBefore) {
+      expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+      mockSend.mockClear();
+    }
+    const google = randomUUID();
+    await db.insert(user_auth_provider).values({
+      provider: 'google',
+      provider_account_id: google,
+      kilo_user_id: id,
+      email: input.email,
+      avatar_url: '',
+    });
+    expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
+      outcome: 'sso_required',
+    });
+    // An unlinked provider whose proven email names the SSO member goes to SSO too, as in Web.
+    expect(
+      await (await call({ provider: 'github', subject: 'unlinked', emailHint: input.email })).json()
+    ).toEqual({ outcome: 'sso_required' });
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
 it.each(['blacklist', 'blocked TLD'] as const)(
   'applies the existing %s before first-time WorkOS signup',
   async gate => {

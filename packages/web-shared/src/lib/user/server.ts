@@ -199,9 +199,9 @@ export const sessionAuthOptions = {
 } satisfies NextAuthOptions;
 
 /**
- * The browser-session signer, with the bounded last-good grace of
- * `browser-session-signer.ts`: a retryable STS failure keeps verifying with the signer this
- * process last read, and a process that never read one answers `SessionCheckUnavailableError`.
+ * The browser-session signer through `browser-session-signer.ts`: a failed read answers an
+ * unavailable session and logs that failure's sanitized reason once per report window. Any last
+ * good value it serves is the STS client's own, within the client's stale deadline.
  */
 const readBrowserSessionSigner = createBrowserSessionSigner({ read: readNextAuthSecret });
 

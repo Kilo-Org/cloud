@@ -1,24 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import {
   REPORT_WINDOW_MS,
   resetReportWindowsForTest,
 } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { markStsTransportLoadFailure } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
-  BROWSER_SESSION_SIGNER_GRACE_MS,
   BROWSER_SESSION_SIGNER_RETRY_AFTER_SECONDS,
   createBrowserSessionSigner,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
-
-/** The client's retryable failure: STS answered no usable bundle. */
-function stsUnavailable(): Error {
-  return Object.assign(new Error('STS did not return a usable bundle'), { reason: 'unavailable' });
-}
-
-/** A refusal the caller must not paper over. */
-function stsDenied(): Error {
-  return Object.assign(new Error('STS denied the bundle request'), { reason: 'denied' });
-}
 
 let warn: jest.SpiedFunction<typeof console.warn>;
 let clock: number;
@@ -33,96 +26,69 @@ afterEach(() => {
   warn.mockRestore();
 });
 
-function readerWith(reads: readonly (string | Error)[]) {
-  let index = 0;
-  return async (): Promise<string> => {
-    if (index >= reads.length) throw new Error('unexpected secret read');
-    const outcome = reads[index++];
-    if (typeof outcome === 'string') return outcome;
-    throw outcome;
-  };
-}
-
 function logged(): Record<string, unknown> {
   const [line] = warn.mock.calls[warn.mock.calls.length - 1];
   return JSON.parse(String(line)) as Record<string, unknown>;
 }
 
+function loggedText(): string {
+  return warn.mock.calls.map(([line]) => String(line)).join('\n');
+}
+
+/** The installed read of this process, selected from STS, restored by the returned function. */
+function installSelectedRead(read: () => Promise<string>): () => void {
+  const prior = globalThis.__kilocodeServerSecretRead;
+  installServerSecretRead(Object.assign(() => read(), { fromSts: () => true }));
+  return () => {
+    globalThis.__kilocodeServerSecretRead = prior;
+  };
+}
+
 describe('browser-session signer', () => {
-  test('serves the signer this process last read while the STS read fails', async () => {
-    const read = readerWith(['signer-a', stsUnavailable()]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
+  test('answers the signer the read returns and reports nothing', async () => {
+    const signer = createBrowserSessionSigner({
+      read: async () => 'signer-a',
+      now: () => clock,
+    });
 
     await expect(signer()).resolves.toBe('signer-a');
-    clock += 5_000;
-    await expect(signer()).resolves.toBe('signer-a');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('answers an unavailable session with the retry of the read that failed', async () => {
+    const signer = createBrowserSessionSigner({
+      read: () => Promise.reject(new Error('signer read failed')),
+      now: () => clock,
+    });
+
+    const failure: unknown = await signer().catch(error => error);
+    expect(failure).toBeInstanceOf(SessionCheckUnavailableError);
+    expect(failure).toMatchObject({
+      retryAfterSeconds: BROWSER_SESSION_SIGNER_RETRY_AFTER_SECONDS,
+    });
     expect(logged()).toEqual({
       event: 'browser_session_signer_unavailable',
       route: 'browser_session',
-      reason: 'unavailable',
-      served: 'last_good',
-      lastGoodAgeMs: 5_000,
+      reason: 'transport',
     });
   });
 
-  test('fails closed when this process never read a signer', async () => {
-    const read = readerWith([stsUnavailable()]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
-
-    const failure = await signer().catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(SessionCheckUnavailableError);
-    expect((failure as SessionCheckUnavailableError).retryAfterSeconds).toBe(
-      BROWSER_SESSION_SIGNER_RETRY_AFTER_SECONDS
-    );
-    expect(logged()).toMatchObject({ reason: 'unavailable', served: 'none', lastGoodAgeMs: null });
-  });
-
-  test('stops serving the last signer once the grace ends', async () => {
-    const read = readerWith(['signer-a', stsUnavailable()]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
-
-    await expect(signer()).resolves.toBe('signer-a');
-    clock += BROWSER_SESSION_SIGNER_GRACE_MS;
-    await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
-    expect(logged()).toMatchObject({
-      served: 'none',
-      lastGoodAgeMs: BROWSER_SESSION_SIGNER_GRACE_MS,
+  test('carries a configured retry instead of the default', async () => {
+    const signer = createBrowserSessionSigner({
+      read: () => Promise.reject(new Error('signer read failed')),
+      retryAfterSeconds: 7,
+      now: () => clock,
     });
+
+    const failure: unknown = await signer().catch(error => error);
+    expect(failure).toMatchObject({ retryAfterSeconds: 7 });
   });
 
-  test.each([
-    ['a refusal', stsDenied(), 'denied'],
-    ['an unclassified failure', new Error('The Web token signer is not configured'), 'transport'],
-  ])('never replays a signer after %s', async (_label, failure, reason) => {
-    const read = readerWith(['signer-a', failure]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
-
-    await expect(signer()).resolves.toBe('signer-a');
-    await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
-    expect(logged()).toMatchObject({ reason, served: 'none', lastGoodAgeMs: 0 });
-  });
-
-  test('replaces the served signer with the next successful read', async () => {
-    const read = readerWith(['signer-a', 'signer-b', stsUnavailable()]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
-
-    await expect(signer()).resolves.toBe('signer-a');
-    await expect(signer()).resolves.toBe('signer-b');
-    await expect(signer()).resolves.toBe('signer-b');
-  });
-
-  test('carries no secret in its diagnostic line', async () => {
-    const read = readerWith(['signer-a', stsUnavailable()]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
-
-    await signer();
-    await signer();
-    expect(String(warn.mock.calls[0][0])).not.toContain('signer-a');
-  });
-
-  test('reports one line per reason and outcome per window', async () => {
-    const read = readerWith([stsUnavailable(), stsUnavailable(), stsUnavailable()]);
-    const signer = createBrowserSessionSigner({ read, now: () => clock });
+  test('reports one line per reason per report window', async () => {
+    const signer = createBrowserSessionSigner({
+      read: async () => Promise.reject(new Error('signer read failed')),
+      now: () => clock,
+    });
 
     await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
     await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
@@ -131,5 +97,72 @@ describe('browser-session signer', () => {
     clock += REPORT_WINDOW_MS;
     await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  test('carries no secret and no read text in its diagnostic line', async () => {
+    const signer = createBrowserSessionSigner({
+      read: async () => Promise.reject(new Error('the bundle named signer-a is unreadable')),
+      now: () => clock,
+    });
+
+    await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+    expect(loggedText()).not.toContain('signer-a');
+    expect(loggedText()).not.toContain('the bundle named');
+  });
+});
+
+describe('browser-session signer reasons through readNextAuthSecret', () => {
+  const cases: [string, () => Promise<string>][] = [
+    ['unavailable', () => Promise.reject(new SecretUnavailableError('unavailable'))],
+    ['denied', () => Promise.reject(new SecretUnavailableError('denied'))],
+    ['missing', async () => '   '],
+    [
+      'load',
+      () => {
+        const failure = new Error('The STS secret transport did not load in time');
+        markStsTransportLoadFailure(failure);
+        return Promise.reject(failure);
+      },
+    ],
+    ['transport', () => Promise.reject(new Error('unclassified read failure'))],
+  ];
+
+  test.each(cases)('keeps the %s reason and reports it', async (reason, read) => {
+    const restore = installSelectedRead(read);
+    const signer = createBrowserSessionSigner({ read: readNextAuthSecret, now: () => clock });
+    try {
+      await expect(signer()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+      expect(logged()).toEqual({
+        event: 'browser_session_signer_unavailable',
+        route: 'browser_session',
+        reason,
+      });
+      expect(loggedText()).not.toContain('unclassified read failure');
+    } finally {
+      restore();
+    }
+  });
+
+  test('keeps the replacement message of a refused or unclassified read', async () => {
+    const restore = installSelectedRead(() =>
+      Promise.reject(new SecretUnavailableError('denied'))
+    );
+    try {
+      await expect(readNextAuthSecret()).rejects.toMatchObject({
+        name: 'SecretUnavailableError',
+        reason: 'denied',
+      });
+    } finally {
+      restore();
+    }
+
+    const restorePlain = installSelectedRead(() => Promise.reject(new Error('raw read text')));
+    try {
+      await expect(readNextAuthSecret()).rejects.toThrow(
+        /^The Web token signer is not configured$/
+      );
+    } finally {
+      restorePlain();
+    }
   });
 });

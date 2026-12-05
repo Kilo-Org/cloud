@@ -31,18 +31,38 @@ export class StsSecretReadConfigError extends Error {
 
 const loadFailures = new WeakSet<object>();
 
+/**
+ * The sanitized reason of a failed read, remembered on the error a wrapper threw in its place:
+ * `readNextAuthSecret` replaces the error with one that carries its own message, and a caller
+ * that turns that failure into an answer must still see what the read failed with.
+ */
+const carriedReasons = new WeakMap<object, StsSecretReadFailureReason>();
+
 /** Marks an error as a failed transport load; the error itself is rethrown unchanged. */
 export function markStsTransportLoadFailure(error: unknown): void {
   if (typeof error === 'object' && error !== null) loadFailures.add(error);
 }
 
 /**
- * The emitted reason of a failed STS read. The client's reason is matched by value, without
- * importing the client, so the light reader keeps its no-transport import graph; anything that
- * is not one of those values is `transport`. Nothing of the error is copied out.
+ * Records `reason` on `error`, which the caller rethrows unchanged. It copies no error text, so a
+ * replacement error keeps its own message and this classification only.
+ */
+export function markStsSecretReadFailure(error: unknown, reason: StsSecretReadFailureReason): void {
+  if (typeof error === 'object' && error !== null) carriedReasons.set(error, reason);
+}
+
+/**
+ * The emitted reason of a failed STS read. A replacement error's recorded reason answers first;
+ * the client's reason is matched by value, without importing the client, so the light reader keeps
+ * its no-transport import graph; anything that is not one of those values is `transport`. Nothing
+ * of the error is copied out.
  */
 export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailureReason {
-  if (typeof error === 'object' && error !== null && loadFailures.has(error)) return 'load';
+  if (typeof error === 'object' && error !== null) {
+    const carried = carriedReasons.get(error);
+    if (carried !== undefined) return carried;
+    if (loadFailures.has(error)) return 'load';
+  }
   if (error instanceof StsSecretReadConfigError) return 'config';
   if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {
     return error.reason;

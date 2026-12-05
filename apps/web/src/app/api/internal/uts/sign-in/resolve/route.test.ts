@@ -388,7 +388,11 @@ it('holds an account while support can still carry out its deletion request', as
 });
 
 it.each([
-  ['blocked', { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' }, 'account_blocked'],
+  [
+    'blocked',
+    { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' },
+    'account_blocked',
+  ],
   ['deleted', { blocked_reason: createSoftDeletedBlockedReason() }, 'account_deleted'],
 ] satisfies [string, Partial<typeof kilocode_users.$inferInsert>, string][])(
   'answers the %s status before sending an SSO member to SSO',

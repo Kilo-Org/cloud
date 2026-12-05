@@ -12,8 +12,4 @@ identity:
 audiences: [web]
 scopes:
   - web:mcp-catalog-token.mint
-# The gateway mint key the `rewrite` job spends model calls with, from /ci. The App
-# key that opens the PR is not in this bundle: the `open-pr` job runs in its own
-# environment under ci-kilo-app-changelog-pr, so a job that runs repository code can
-# never read it.
-secrets: [MCP_CATALOG_TOKEN_SECRET]
+secrets: []

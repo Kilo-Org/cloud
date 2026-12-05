@@ -150,25 +150,13 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Read the changelog mint key from STS
-        id: sts-notes
-        if: steps.check.outputs.should_build == 'true' && vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'
-        continue-on-error: true
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-kilo-app-release-notes
-          secrets: MCP_CATALOG_TOKEN_SECRET
-
       # The token belongs to the internal benchmarking bot account. A failed
       # mint leaves the notes on the deterministic block without failing the
-      # release. The service-token arm never retries with the shared secret.
+      # release.
       - name: Mint changelog token
         id: mint-notes
-        if: steps.check.outputs.should_build == 'true' && (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' || steps.sts-notes.outcome == 'success')
+        if: steps.check.outputs.should_build == 'true'
         continue-on-error: true
-        env:
-          MCP_CATALOG_MINT_AUTH: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}
-          MCP_CATALOG_TOKEN_SECRET: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
         run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Notes for the changelog

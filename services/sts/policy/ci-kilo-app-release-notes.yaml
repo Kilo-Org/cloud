@@ -12,4 +12,4 @@ identity:
 audiences: [web]
 scopes:
   - web:mcp-catalog-token.mint
-secrets: [MCP_CATALOG_TOKEN_SECRET]
+secrets: []

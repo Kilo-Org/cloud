@@ -1189,7 +1189,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               : this.githubUserAuthorizationService.selectUserAuthorization(params),
           matchesIdentity: (identity, auth) => this.matchesSessionIdentity(identity, auth),
           formatAuthorization: (url, token) => this.formatUpstreamAuthorization(url, token),
-          githubFetchForInstallation: installationId => this.egress.forInstallation(installationId),
         });
       }
 
@@ -1371,7 +1370,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         expectedIntegrationId,
         allowAuthenticationRecovery
       );
-      return this.githubService.getToken(installationId, appType);
+      return this.githubService.getToken(
+        installationId,
+        appType,
+        undefined,
+        allowAuthenticationRecovery
+      );
     });
   }
 

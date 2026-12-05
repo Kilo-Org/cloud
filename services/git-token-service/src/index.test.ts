@@ -30,6 +30,14 @@ const serviceMocks = vi.hoisted(() => ({
   getBitbucketWorkspaceAuthorization: vi.fn(),
 }));
 
+const egressMocks = vi.hoisted(() => ({
+  forInstallation: vi.fn(),
+}));
+
+vi.mock('./github-egress.js', () => ({
+  createGitHubEgressRoutes: () => ({ forInstallation: egressMocks.forInstallation }),
+}));
+
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {
     env: unknown;
@@ -126,6 +134,7 @@ import gitTokenServiceWorker, {
 } from './index.js';
 import { GitHubTokenGenerationError } from './github-token-service.js';
 import { GitHubInstallationAccessDeniedError } from './installation-lookup-service.js';
+import { GitHubSessionCapabilityCodec } from './github-session-capability.js';
 import { DrizzleQueryError } from 'drizzle-orm';
 
 const privateQueryFailureText =
@@ -159,6 +168,7 @@ async function expectFixedRpcFailure(call: () => Promise<unknown>, operation: st
 }
 
 beforeEach(() => {
+  egressMocks.forInstallation.mockReset().mockResolvedValue(null);
   serviceMocks.hasGitLabProjectCredentialCandidates.mockReset().mockResolvedValue(false);
   serviceMocks.resolveGitLabCredential.mockReset().mockImplementation(async (actor, selector) => {
     const latestIntegrationLookup = serviceMocks.findGitLabIntegration.mock.results.at(-1)?.value;
@@ -570,7 +580,7 @@ describe('GitLab credential broker HTTP authorization', () => {
   });
 });
 
-function createService(): GitTokenRPCEntrypoint {
+function createService(overrides: Record<string, unknown> = {}): GitTokenRPCEntrypoint {
   return new GitTokenRPCEntrypoint(
     {} as ExecutionContext,
     {
@@ -581,6 +591,7 @@ function createService(): GitTokenRPCEntrypoint {
         SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
       }),
       GITHUB_APP_BOT_USER_ID: '240665456',
+      ...overrides,
     } as unknown as CloudflareEnv
   );
 }
@@ -602,7 +613,21 @@ describe('GitTokenRPCEntrypoint.getToken', () => {
       '00000000-0000-4000-8000-000000000002',
       false
     );
-    expect(serviceMocks.getToken).toHaveBeenCalledWith('123', 'lite');
+    expect(serviceMocks.getToken).toHaveBeenCalledWith('123', 'lite', undefined, false);
+  });
+
+  it('forwards authentication recovery to the token service', async () => {
+    await expect(createService().getToken('123', 'lite', undefined, true)).resolves.toBe(
+      'installation-token'
+    );
+
+    expect(serviceMocks.assertActiveAssociationForInstallation).toHaveBeenCalledWith(
+      '123',
+      'lite',
+      undefined,
+      true
+    );
+    expect(serviceMocks.getToken).toHaveBeenCalledWith('123', 'lite', undefined, true);
   });
 
   it('does not redeem a cached installation token after association access is revoked', async () => {
@@ -1724,6 +1749,115 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       expect(fetch).not.toHaveBeenCalled();
     }
   );
+
+  it('keeps an OAuth user task issuance off the egress and on the direct transport', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      allowUserAuthorization: true,
+      taskScope,
+    });
+
+    expect(issued).toMatchObject({ success: true, source: 'user' });
+    expect(egressMocks.forInstallation).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+    ).toContain('https://api.github.com/repos/acme/repo');
+  });
+
+  it('keeps an OAuth user redemption and its scoped-token exchange direct', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      allowUserAuthorization: true,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    vi.mocked(fetch).mockClear();
+    egressMocks.forInstallation.mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/repo',
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+      authorization: 'Bearer scoped-user-token',
+    });
+    expect(egressMocks.forInstallation).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+        .some(url => url.endsWith('/applications/synthetic-app-id/token/scoped'))
+    ).toBe(true);
+  });
+
+  it('keeps a legacy user-attachment repository check direct for a provided token', async () => {
+    serviceMocks.selectUserAuthorization.mockResolvedValue({
+      selected: true,
+      token: 'synthetic-provided-token',
+      credentialSource: 'provided_token',
+      gitAuthor: { name: 'octocat', email: 'octocat@example.com' },
+    });
+    vi.mocked(fetch)
+      .mockReset()
+      .mockImplementation(async () => Response.json({ id: 101, full_name: 'acme/repo' }));
+    // A stored capability from an earlier version: user source and a repository ID.
+    const capability = new GitHubSessionCapabilityCodec(
+      Buffer.alloc(32, 7).toString('base64')
+    ).issue({
+      userId: 'user_1',
+      outboundContainerId,
+      owner: 'acme',
+      repo: 'repo',
+      repositoryId: 101,
+      source: 'user',
+      identity: {
+        installationId: '123',
+        accountLogin: 'acme',
+        appType: 'standard',
+        gitAuthor: { name: 'octocat', email: 'octocat@example.com' },
+        commitCoAuthor: {
+          name: 'fixture-connect[bot]',
+          email: '100000001+fixture-connect[bot]@users.noreply.github.com',
+        },
+      },
+    });
+    const service = createService({
+      GITHUB_APP_SLUG: 'fixture-connect',
+      GITHUB_APP_BOT_USER_ID: '100000001',
+    });
+    vi.mocked(fetch).mockClear();
+    egressMocks.forInstallation.mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability,
+        outboundContainerId,
+        requestMethod: 'POST',
+        requestUrl: 'https://uploads.github.com/user-attachments/assets?repository_id=101',
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+      authorization: 'Bearer synthetic-provided-token',
+    });
+    expect(egressMocks.forInstallation).not.toHaveBeenCalled();
+    const [input, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(String(input)).toBe('https://api.github.com/repos/acme/repo');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer synthetic-provided-token');
+  });
 
   it('issues and redeems a repository-ID capability by that ID, even after a rename', async () => {
     serviceMocks.findInstallationForRepositoryId.mockResolvedValue({

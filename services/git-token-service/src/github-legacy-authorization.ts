@@ -13,7 +13,6 @@ import type {
 import { validateLegacyGitHubRequest } from './github-legacy-policy.js';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
-import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 
 const GITHUB_REPOSITORY_METADATA_MAX_BYTES = 64 * 1024;
 const GITHUB_REPOSITORY_METADATA_TIMEOUT_MS = 10_000;
@@ -26,12 +25,11 @@ export async function verifyLegacyGitHubRepositoryId(
   owner: string,
   repo: string,
   expectedRepositoryId: number,
-  token: string,
-  githubFetch: GitHubEgressFetch | null = null
+  token: string
 ): Promise<'source_unavailable' | 'repository_mismatch' | null> {
   let response: Response;
   try {
-    response = await (githubFetch ?? fetch)(`https://api.github.com/repos/${owner}/${repo}`, {
+    response = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
       method: 'GET',
       headers: {
         Accept: 'application/vnd.github+json',
@@ -78,8 +76,6 @@ type LegacyAuthorizationDeps = {
     auth: GetCloudAgentAuthForRepoSuccess
   ) => boolean;
   formatAuthorization: (url: string, token: string) => string;
-  /** The egress `fetch` for an installation credential; user credentials stay direct. */
-  githubFetchForInstallation: (installationId: string) => Promise<GitHubEgressFetch | null>;
 };
 
 /** Retains the authorization policy of existing container-bound workspaces. */
@@ -157,20 +153,11 @@ export async function redeemLegacyGitHubCapability(
     }
   }
   if (upstream.repositoryId !== undefined) {
-    let githubFetch: GitHubEgressFetch | null = null;
-    if (source === 'installation') {
-      try {
-        githubFetch = await deps.githubFetchForInstallation(auth.installationId);
-      } catch {
-        return { success: false, reason: 'source_unavailable' };
-      }
-    }
     const repositoryFailure = await verifyLegacyGitHubRepositoryId(
       claims.owner,
       claims.repo,
       upstream.repositoryId,
-      token,
-      githubFetch
+      token
     );
     if (repositoryFailure !== null) return { success: false, reason: repositoryFailure };
   }

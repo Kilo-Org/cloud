@@ -354,11 +354,16 @@ export class GitHubTokenService {
   /**
    * Get a token for the entire installation (not scoped to a specific repo).
    * Use getTokenForRepo when you know the specific repository.
+   *
+   * `allowAuthenticationRecovery` is set only after the caller admitted an association marked
+   * `auth_invalid_at` for an already-authorized recovery mint. It keeps an enrolled installation
+   * on the egress when the association is otherwise active.
    */
   async getToken(
     installationId: string,
     appType: GitHubAppType = 'standard',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    allowAuthenticationRecovery = false
   ): Promise<string> {
     const numericId = this.validateInstallationId(installationId);
 
@@ -369,7 +374,10 @@ export class GitHubTokenService {
     }
 
     const credentials = await this.getCredentials(appType);
-    const { token, expiresAt } = await this.generateToken(numericId, credentials, { signal });
+    const { token, expiresAt } = await this.generateToken(numericId, credentials, {
+      signal,
+      allowAuthenticationRecovery,
+    });
     await this.cacheToken(cacheKey, token, expiresAt);
 
     return token;
@@ -446,16 +454,20 @@ export class GitHubTokenService {
       repositoryIds,
       signal,
       refresh,
+      allowAuthenticationRecovery = false,
     }: {
       repositoryNames?: string[];
       permissions?: RepositoryPermissions;
       repositoryIds?: number[];
       signal?: AbortSignal;
       refresh?: true;
+      allowAuthenticationRecovery?: boolean;
     }
   ): Promise<Token> {
     try {
-      const githubFetch = await this.egress.forInstallation(String(installationId));
+      const githubFetch = await this.egress.forInstallation(String(installationId), {
+        allowAuthenticationRecovery,
+      });
       const request = this.octokitRequest(githubFetch, signal);
       const auth = createAppAuth({
         appId: credentials.appId,

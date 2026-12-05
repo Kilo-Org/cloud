@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { getWorkerDb } from '@kilocode/db/client';
+import { platform_integrations } from '@kilocode/db/schema';
+import type { SQL } from 'drizzle-orm';
 import {
   GITHUB_EGRESS_INSTALLATION_CACHE_TTL_MS,
   createGitHubEgressInstallationResolver,
@@ -27,6 +30,28 @@ function fakeDb(
         }),
       };
     },
+  } as unknown as GitHubEgressInstallationDb;
+}
+
+/** A fake database that also renders the `where` condition as SQL for inspection. */
+function inspectingDb(
+  rows: () => OrganizationRow[],
+  onQuery: (sql: string) => void
+): GitHubEgressInstallationDb {
+  return {
+    select: () => ({
+      from: () => ({
+        where: async (condition: unknown) => {
+          const query = getWorkerDb('postgres://unused:unused@localhost:0/unused')
+            .select()
+            .from(platform_integrations)
+            .where(condition as SQL)
+            .toSQL();
+          onQuery(query.sql);
+          return rows();
+        },
+      }),
+    }),
   } as unknown as GitHubEgressInstallationDb;
 }
 
@@ -164,6 +189,59 @@ describe('createGitHubEgressInstallationResolver', () => {
         ]),
       })
     ).resolves.toBe('shared');
+  });
+
+  it('excludes an auth-invalid association unless the mint is an authorized recovery', async () => {
+    const conditions: string[] = [];
+    const db = inspectingDb(
+      () => [{ organizationId: ENROLLED_ORGANIZATION }],
+      sql => {
+        conditions.push(sql);
+      }
+    );
+    const resolver = createGitHubEgressInstallationResolver();
+
+    await expect(
+      resolver.forInstallation({
+        installationId: '1',
+        organizationIds: ENROLLED_ORGANIZATION,
+        db,
+      })
+    ).resolves.toBe('shared');
+    await expect(
+      resolver.forInstallation({
+        installationId: '2',
+        organizationIds: ENROLLED_ORGANIZATION,
+        db,
+        allowAuthenticationRecovery: true,
+      })
+    ).resolves.toBe('shared');
+
+    expect(conditions[0]).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(conditions[1]).not.toContain('"platform_integrations"."auth_invalid_at"');
+  });
+
+  it('keeps the default and recovery lookups in separate cache entries', async () => {
+    let selects = 0;
+    const db = fakeDb(
+      () => {
+        selects += 1;
+        // The first lookup through the default route finds no active association.
+        return selects === 1 ? [] : [{ organizationId: ENROLLED_ORGANIZATION }];
+      },
+      () => {}
+    );
+    const resolver = createGitHubEgressInstallationResolver();
+    const active = { installationId: '1', organizationIds: ENROLLED_ORGANIZATION, db };
+    const recovery = { ...active, allowAuthenticationRecovery: true };
+
+    await expect(resolver.forInstallation(active)).resolves.toBe('direct');
+    await expect(resolver.forInstallation(recovery)).resolves.toBe('shared');
+    expect(selects).toBe(2);
+
+    await expect(resolver.forInstallation(active)).resolves.toBe('direct');
+    await expect(resolver.forInstallation(recovery)).resolves.toBe('shared');
+    expect(selects).toBe(2);
   });
 
   it('reads the mapping once per installation within the cache lifetime', async () => {

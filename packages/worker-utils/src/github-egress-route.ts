@@ -30,6 +30,11 @@ export type GitHubEgressInstallationRouteParams = {
   installationId: string | null | undefined;
   /** The raw `GITHUB_EGRESS_ORG_IDS` value. */
   organizationIds: string | null | undefined;
+  /**
+   * Includes an association marked `auth_invalid_at`. Only an already-authorized recovery mint
+   * sets this; every other lookup excludes such an association. Defaults to false.
+   */
+  allowAuthenticationRecovery?: boolean;
   /** Reads the organization associations of the installation. */
   db: GitHubEgressInstallationDb;
 };
@@ -77,7 +82,9 @@ export function resolveGitHubEgressRouteForOrganization(
  * never supplies the organization. Only active organization-owned associations count, and an
  * installation shared by several organizations is shared when any of them is enrolled: the same
  * installation makes the same GitHub calls for every owner, so the enrolled owner's IP allow list
- * applies. An unknown, user-owned, inactive or unlisted installation stays direct.
+ * applies. An unknown, user-owned, inactive or unlisted installation stays direct. An association
+ * marked `auth_invalid_at` counts only for an authorized recovery mint, which passes
+ * `allowAuthenticationRecovery`.
  */
 export function createGitHubEgressInstallationResolver(
   options: { now?: () => number; ttlMs?: number; maxEntries?: number } = {}
@@ -92,14 +99,18 @@ export function createGitHubEgressInstallationResolver(
   const ttlMs = options.ttlMs ?? GITHUB_EGRESS_INSTALLATION_CACHE_TTL_MS;
   const maxEntries = options.maxEntries ?? GITHUB_EGRESS_INSTALLATION_CACHE_MAX_ENTRIES;
   // Only a completed lookup is cached. A pending lookup belongs to the request that started it,
-  // because an isolate cannot share one request's database I/O with another request.
+  // because an isolate cannot share one request's database I/O with another request. The default
+  // and recovery lookups cache under different keys: one excludes auth-invalid associations and
+  // the other includes them, so they can differ for the same installation.
   const cache = new Map<string, { expiresAt: number; organizationIds: readonly string[] }>();
 
   async function lookupOrganizationIds(
     db: GitHubEgressInstallationDb,
-    installationId: string
+    installationId: string,
+    allowAuthenticationRecovery: boolean
   ): Promise<readonly string[]> {
-    const cached = cache.get(installationId);
+    const cacheKey = `${installationId}:${allowAuthenticationRecovery ? 'recovery' : 'active'}`;
+    const cached = cache.get(cacheKey);
     if (cached !== undefined && cached.expiresAt > now()) return cached.organizationIds;
 
     const rows = await db
@@ -113,7 +124,7 @@ export function createGitHubEgressInstallationResolver(
           eq(platform_integrations.integration_status, 'active'),
           isNotNull(platform_integrations.owned_by_organization_id),
           isNull(platform_integrations.suspended_at),
-          isNull(platform_integrations.auth_invalid_at),
+          allowAuthenticationRecovery ? undefined : isNull(platform_integrations.auth_invalid_at),
           isNull(platform_integrations.github_disconnected_at)
         )
       );
@@ -121,8 +132,8 @@ export function createGitHubEgressInstallationResolver(
     const organizationIds = [
       ...new Set(rows.flatMap(row => (row.organizationId === null ? [] : [row.organizationId]))),
     ];
-    cache.delete(installationId);
-    cache.set(installationId, { expiresAt: now() + ttlMs, organizationIds });
+    cache.delete(cacheKey);
+    cache.set(cacheKey, { expiresAt: now() + ttlMs, organizationIds });
     for (const oldest of cache.keys()) {
       if (cache.size <= maxEntries) break;
       cache.delete(oldest);
@@ -136,7 +147,11 @@ export function createGitHubEgressInstallationResolver(
     if (!params.installationId) return { route: 'direct', organizationId: null };
     const enrolled = parseGitHubEgressOrganizationIds(params.organizationIds);
     if (enrolled.size === 0) return { route: 'direct', organizationId: null };
-    const organizationIds = await lookupOrganizationIds(params.db, params.installationId);
+    const organizationIds = await lookupOrganizationIds(
+      params.db,
+      params.installationId,
+      params.allowAuthenticationRecovery === true
+    );
     const organizationId = organizationIds.find(id => enrolled.has(id));
     return organizationId === undefined
       ? { route: 'direct', organizationId: null }

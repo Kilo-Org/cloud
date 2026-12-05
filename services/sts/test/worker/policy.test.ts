@@ -850,11 +850,7 @@ ${GRANT}
           `secrets: []\n${GRANT}`,
           'secrets: [KILOCODE_MAINTAINER_APP_KEY]',
         ],
-        [
-          'a secret beside the grant',
-          'secrets: []',
-          'secrets: [KILOCODE_MAINTAINER_APP_KEY]',
-        ],
+        ['a secret beside the grant', 'secrets: []', 'secrets: [KILOCODE_MAINTAINER_APP_KEY]'],
         [
           'another repository in the grant',
           'repositories: [Kilo-Org/kilocode]',

@@ -362,16 +362,38 @@ describe('the admin routes', () => {
     expect(secretReads()).toBe(0);
   });
 
-  it('refuses an STS token on an /admin path outside the table', async () => {
-    const { env } = makeEnv(PRODUCTION);
+  it('answers 404 on a path outside the table without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
     const response = await call(
       testApp(),
       { method: 'DELETE', path: '/admin/config' },
       env,
       bearer(await token('adminWrite'))
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(404);
+    expect(secretReads()).toBe(0);
     expect(fetches).toEqual([]);
+  });
+
+  it('serves /health and answers 404 on an unmatched path without reading the secret', async () => {
+    const { env, secretReads } = makeEnv();
+    const health = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/health',
+      {},
+      env
+    );
+    expect(health.status).toBe(200);
+    await expect(health.json()).resolves.toEqual({
+      status: 'ok',
+      service: 'auto-routing-benchmark',
+    });
+    const unmatched = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/no-such-path',
+      {},
+      env
+    );
+    expect(unmatched.status).toBe(404);
+    expect(secretReads()).toBe(0);
   });
 
   it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {

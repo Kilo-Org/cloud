@@ -214,12 +214,12 @@ describe('the internal routes', () => {
     expect(response.status).toBe(500);
   });
 
-  it('keeps the shared secret on /health', async () => {
-    const { env } = makeEnv(PRODUCTION);
-    expect(
-      (await call(testApp(), { method: 'GET', path: '/health' }, env, bearer(LEGACY_SECRET))).status
-    ).toBe(200);
-    expect((await call(testApp(), { method: 'GET', path: '/health' }, env)).status).toBe(401);
+  it('serves /health as public static liveness without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const health = { method: 'GET', path: '/health' };
+    expect((await call(testApp(), health, env)).status).toBe(200);
+    expect((await call(testApp(), health, env, bearer(LEGACY_SECRET))).status).toBe(200);
+    expect(secretReads()).toBe(0);
   });
 });
 
@@ -271,18 +271,19 @@ describe('STS token checks', () => {
 });
 
 describe('unregistered paths', () => {
-  it('are refused without reaching a handler, whatever the credential', async () => {
+  it('answer 404 without reaching a handler or reading the secret, whatever the credential', async () => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const hono = testApp();
     for (const route of [
       { method: 'GET', path: '/admin/unregistered' },
       { method: 'GET', path: '/decide' },
     ]) {
-      expect((await call(hono, route, env)).status).toBe(401);
-      expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(401);
-      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(401);
+      expect((await call(hono, route, env)).status).toBe(404);
+      expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(404);
+      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(404);
     }
     expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
   });
 });
 

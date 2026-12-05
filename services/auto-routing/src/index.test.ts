@@ -1177,10 +1177,8 @@ describe('auto routing worker', () => {
     });
   });
 
-  it('returns health without requiring classifier payload fields', async () => {
-    const response = await request('/health', {
-      headers: { authorization: 'Bearer classifier-token' },
-    });
+  it('returns health as public static liveness without requiring a credential', async () => {
+    const response = await request('/health');
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({

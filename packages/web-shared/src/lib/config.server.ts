@@ -444,8 +444,11 @@ export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
 );
 
 // Auto routing benchmark worker
-export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = getEnvVariable(
-  'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH'
+// The Benchmark Worker's `/internal/case-admit` accepts only an STS `case-inference` token in
+// production, so the gateway pins its sender there; staging, previews and local development keep
+// the configured switch for the rollback.
+export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH')
 );
 export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
   'https://auto-routing-benchmark.kiloapps.io';
@@ -491,8 +494,11 @@ export const O11Y_ALERTING_SENDER_AUTH = productionPinnedSenderAuth(
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');
 // The credential for AI Gateway's US-region usage handoffs: unset, empty or `legacy`
-// sends the internal secret; `sts` sends a service token.
-export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
+// sends the internal secret; `sts` sends a service token. The receiving usage-record routes are
+// STS-only in production, so the gateway pins its sender there.
+export const WEB_INTERNAL_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('WEB_INTERNAL_SENDER_AUTH')
+);
 
 /**
  * Binary session-bound MFA step-up switch.

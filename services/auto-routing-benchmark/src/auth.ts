@@ -28,17 +28,17 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { HonoEnv } from './hono-env';
-import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import { requestContext } from './secrets';
 
 /**
  * The credential of the STS-governed routes (`/admin/*`, `POST /internal/case-admit` and the
  * client-eval forwards) (design 6.5, decision D59: the shared `INTERNAL_API_SECRET` bearer moved
  * to an STS service token with the `auto-routing-benchmark` audience, which is now these routes'
- * only credential). Other paths keep the shared secret.
+ * only credential). Every other path is public or has its own guard: `/health` liveness, the
+ * RFC 9728 metadata, the capability-guarded case-inference and container routes, and the 404.
  */
 
 /** The STS audience of this Worker; all of its route scopes belong to it. */
@@ -218,10 +218,6 @@ export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Respon
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-function unauthorized(c: Context<HonoEnv>): Response {
-  return c.json({ error: 'Unauthorized' }, 401);
-}
-
 function misconfigured(reason: string): Response {
   console.error(
     JSON.stringify({ event: 'auto_routing_benchmark_admin_auth_misconfigured', reason })
@@ -229,9 +225,9 @@ function misconfigured(reason: string): Response {
   return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
 }
 
-function refusedLog(family: RouteFamily | null, status: number, reason: string): void {
+function refusedLog(family: RouteFamily, status: number, reason: string): void {
   // Never the credential: the route family and its scope, the status and the rule only.
-  const scope = family === null ? null : ROUTE_CONTRACTS[family].scope;
+  const scope = ROUTE_CONTRACTS[family].scope;
   console.warn(
     JSON.stringify({ event: 'auto_routing_benchmark_sts_refused', family, scope, status, reason })
   );
@@ -242,11 +238,6 @@ function refusedLog(family: RouteFamily | null, status: number, reason: string):
  * verifier per environment, built on the first STS request, serves the isolate.
  */
 export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
-  // The shared-secret check, unchanged: `Authorization: Bearer <INTERNAL_API_SECRET>`.
-  const legacy = backendAuthMiddleware<HonoEnv>(
-    c => readAutoRoutingBenchmarkSecret(c.env, 'INTERNAL_API_SECRET', requestContext(c)),
-    { receiver: RECEIVER, route: COUNTER_ROUTE }
-  );
   const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
@@ -304,19 +295,11 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
   }
 
   return async (c, next) => {
-    const method = c.req.method;
-    const path = c.req.path;
-    const caseAdmit = method === 'POST' && path === BENCHMARK_CASE_ADMIT_PATH;
-    const clientEval = method === 'POST' && CLIENT_EVAL_PATHS.includes(path);
-    // Every other path keeps the shared secret; the case-inference and container routes precede
-    // this middleware.
-    if (!caseAdmit && !clientEval && !path.startsWith('/admin/')) return legacy(c, next);
-
-    const family = routeFamily(method, path);
-    if (family === null) {
-      refusedLog(null, 401, 'no_route_scope');
-      return unauthorized(c);
-    }
+    // Everything the guard does not govern is public or has its own guard: `/health`, the
+    // RFC 9728 metadata, the case-inference and container routes that precede this middleware,
+    // and the 404 of an unmatched path. None reads a credential.
+    const family = routeFamily(c.req.method, c.req.path);
+    if (family === null) return next();
     const env: Env & AdminCredentialEnv = c.env;
     const config = stsRouteConfig(env);
     if ('error' in config) return misconfigured(config.error);

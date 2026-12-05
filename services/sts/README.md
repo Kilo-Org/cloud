@@ -795,7 +795,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
+| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -1833,8 +1833,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
   - `ci-db-migrate-app-staging` (staging STS -> `deploy-staging.yml`, env `staging`, target `app`)
   - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
-    `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; retains
-    `UTS_MIGRATION_DB_PASSWORD` until cutover completes)
+    `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
+    secret)
 
 ### Database roles and UTS `CREATE ROLE` coverage
 
@@ -2036,33 +2036,23 @@ on argv.
        }
      }
      ```
-4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). Keep GitHub
-   repository variable `DB_MIGRATION_CREDENTIAL_SOURCE` unset (defaults to `secret`).
-5. **Staging cutover and proof (staging environment ONLY):**
-   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` **only on the GitHub `staging` environment**
-     (Settings -> Environments -> `staging` -> Environment variables). Do **not** set it at
-     repository scope yet: `deploy-production.yml` (`environment: production`) and
-     `uts-production-migrations.yml` (`environment: uts-production-migrations`) also read
-     `vars.DB_MIGRATION_CREDENTIAL_SOURCE`, whereas setting it on the `staging` environment alone
-     affects only `deploy-staging.yml` (`db-gate`).
-   - Dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
-     `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
-     revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
-     Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
-6. **Production cutover and proof (after staging is proven):**
-   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` on the `uts-production-migrations` and `production`
-     GitHub environments (or at repository scope, removing the `staging` environment override).
+4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline).
+5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
+   `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
+   revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
+   Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
+6. **Production proof (after staging is proven):**
    - Dispatch `uts-production-migrations.yml` on `main` with `mode=status` first -> confirm green
      status read, revoke, and audit events.
    - Dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
-   - Instant rollback at any point before step 7: set `DB_MIGRATION_CREDENTIAL_SOURCE=secret` (or
-     delete the variable on the affected environment / repository).
-7. **Post-cutover secret removal (after 24–48 h green in production):**
-   - Delete `POSTGRES_URL` from GitHub `staging` and `production` environments.
-   - Remove `UTS_MIGRATION_DB_PASSWORD` from `services/sts/policy/ci-uts-migrate.yaml`, remove the
-     legacy `Read the admin login from STS` arm and `DB_MIGRATION_CREDENTIAL_SOURCE` selector from
-     the three workflows, deploy STS, and delete `/ci/ci-uts-migrate/UTS_MIGRATION_DB_PASSWORD` in
-     production Infisical.
+7. **Post-cutover secret removal:** the three workflows read only the lease, so nothing reads
+   `POSTGRES_URL`, `UTS_MIGRATION_DB_PASSWORD` or `DB_MIGRATION_CREDENTIAL_SOURCE` any more:
+   - Delete `POSTGRES_URL` from the GitHub `staging` and `production` environments.
+   - Delete `/ci/ci-uts-migrate/UTS_MIGRATION_DB_PASSWORD` in production Infisical.
+   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on both environments.
+   - Rollback is a revert of the lease-only workflow change, which restores the arms and needs
+     those secrets again.
+
 ## Cloudflare deploy tokens
 
 STS mints one Cloudflare account API token for one CI deploy (design 4.4, 4.5 and 6.1 job 3). The

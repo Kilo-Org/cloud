@@ -52,9 +52,6 @@ outputs:
   EXPO_TOKEN:
     description: 'Expo access token of the kilo-app release (ci-kilo-app-release)'
     value: ${{ steps.bundle.outputs.EXPO_TOKEN }}
-  UTS_MIGRATION_DB_PASSWORD:
-    description: 'Password of the UTS identity-store admin login (ci-uts-migrate)'
-    value: ${{ steps.bundle.outputs.UTS_MIGRATION_DB_PASSWORD }}
   COMMUNITY_CONTRIBUTIONS_APP_KEY:
     description: 'Read-only GitHub App private key of the community dashboard cron sync, read only from its own /ci folder (ci-community-dashboard-cron)'
     value: ${{ steps.bundle.outputs.COMMUNITY_CONTRIBUTIONS_APP_KEY }}

@@ -288,7 +288,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'staging',
     environment: 'staging',
     workflow: 'uts-staging-migrations.yml',
-    events: ['push', 'workflow_dispatch'],
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     secrets: [],
     dynamic: [
       {

@@ -1289,7 +1289,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
       production,
       ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
     ],
-    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
+    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers', 'uts-migrations']],
   ]) {
     assert.deepEqual(
       [...deployment.jobs['deploy-workers'].needs].sort(),
@@ -2499,11 +2499,23 @@ test('deployment gate only deploys changes since the last complete run', () => {
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
       github_app_relay_changed: 'false',
+      uts_db_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
       /Deploying candidate/
     );
+
+    // The identity store's schema inputs gate the staging migration run over
+    // the same window, so a failed migration is retried by the next release.
+    mkdirSync(join(directory, 'services/uts/drizzle'), { recursive: true });
+    writeFileSync(join(directory, 'services/uts/drizzle/0001_probe.sql'), 'select 1;\n');
+    commit('identity store schema');
+    assert.equal(runGate(deployedSha).uts_db_changed, 'true');
+    writeFileSync(join(directory, 'services/uts/drizzle/0002_probe.sql'), 'select 2;\n');
+    commit('identity store schema follow-up');
+    assert.equal(runGate(git('rev-parse', 'HEAD~2')).uts_db_changed, 'true');
+    assert.equal(runGate(git('rev-parse', 'HEAD')).uts_db_changed, 'false');
 
     writeFileSync(join(directory, 'services/kiloclaw/file'), 'worker');
     commit('worker');
@@ -3362,6 +3374,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
               ['decide-apps', 'write'],
               ['deploy-workers', 'write'],
               ['detect-workers', 'write'],
+              ...(name === 'staging' ? [['uts-migrations', 'write']] : []),
             ]
           : []),
         ...(name === 'production'

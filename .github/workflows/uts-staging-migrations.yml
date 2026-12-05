@@ -1,13 +1,13 @@
 name: UTS staging migrations
 
 # Applies the pending staging identity-store migrations through the UTS launcher
-# (services/uts/README.md, "Staging migrations from CI"). ci.yml calls it when a push to main
-# changes the identity store's schema, with the pushed commit checked out, so a commit's migrations
-# are applied before CI reports success; the staging deploy starts only from a successful main CI
-# run and deploys the same commit, so the uts-staging Worker it deploys cannot go live before that
-# commit's migrations. A dispatch on main reads the ledger, or applies everything pending for
-# recovery. The migrate job runs in the GitHub environment staging (deployments from main only) and
-# issues a short-lived migration login from STS staging (workload ci-uts-migrate-staging).
+# (services/uts/README.md, "Staging migrations from CI"). deploy-staging.yml calls it for the
+# candidate it selected, before the Worker deploy, so the uts-staging Worker never goes live
+# before the migrations of its commit; the launcher applies everything pending, so a commit whose
+# migration failed is applied by the next run. A dispatch on main reads the ledger, or applies
+# everything pending for recovery. The migrate job runs in the GitHub environment staging
+# (deployments from main only) and issues a short-lived migration login from STS staging
+# (workload ci-uts-migrate-staging).
 on:
   workflow_dispatch:
     inputs:
@@ -18,11 +18,23 @@ on:
         options: [status, apply]
         default: status
   workflow_call:
+    inputs:
+      ref:
+        description: 'The commit whose migrations to apply, and the launcher to run'
+        required: true
+        type: string
+      mode:
+        description: 'status reads the ledger; apply applies every pending migration'
+        required: false
+        type: string
+        default: apply
 
 permissions: {}
 
+# A read-only status dispatch keeps its own pending slot: one status run can never evict a queued
+# apply run (GitHub keeps one pending run per group).
 concurrency:
-  group: uts-staging-migrations
+  group: uts-staging-migrations-${{ inputs.mode == 'status' && 'status' || 'apply' }}
   cancel-in-progress: false
 
 jobs:
@@ -37,6 +49,7 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Setup pnpm
@@ -80,6 +93,7 @@ jobs:
         env:
           BLACKSMITH_VM_ID: ''
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Setup Node

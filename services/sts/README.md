@@ -803,7 +803,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
-| `ci-uts-migrate-staging` | staging | `staging` | `uts-staging-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
+| `ci-uts-migrate-staging` | staging | `staging` | `uts-staging-migrations.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -1844,8 +1844,9 @@ Rules the loader enforces (`src/policy/schema.ts`):
 - At most one `db-migration-lease` grant per policy (`maxPerRun <= maxPerHour`).
 - `workflow_run` is refused except for the pinned `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows:
   `Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main` (environment
-  `production`, target `app`) and `deploy-staging.yml@refs/heads/main` (environment `staging`,
-  target `app`), holding only the `db-migration-lease` grant.
+  `production`, target `app`), `deploy-staging.yml@refs/heads/main` (environment `staging`, target
+  `app`) and `uts-staging-migrations.yml@refs/heads/main` (environment `staging`, target `uts`,
+  called by `deploy-staging.yml`), each holding only the `db-migration-lease` grant.
 - Shipped policies:
   - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
   - `ci-db-migrate-app-staging` (staging STS -> `deploy-staging.yml`, env `staging`, target `app`)
@@ -1853,7 +1854,7 @@ Rules the loader enforces (`src/policy/schema.ts`):
     `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
     secret)
   - `ci-uts-migrate-staging` (staging STS -> `uts-staging-migrations.yml`, env `staging`, events
-    `[push, workflow_dispatch]`, target `uts`; reads no secret)
+    `[workflow_run, schedule, workflow_dispatch]`, target `uts`; reads no secret)
 
 ### Database roles and UTS `CREATE ROLE` coverage
 

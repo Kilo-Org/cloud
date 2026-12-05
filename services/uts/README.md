@@ -2785,13 +2785,14 @@ pending list before retrying; do not remove ledger rows or run unreviewed down S
 #### Staging migrations from CI
 
 The workflow `UTS staging migrations` (`.github/workflows/uts-staging-migrations.yml`) applies the
-pending staging migrations on `main` before a staging deploy can use the commit. `ci.yml`'s
-`uts-migrations-staging` job calls it only when the push changes the identity store's schema
-(`services/uts/migrations/**`, `services/uts/drizzle/**`, `services/uts/src/db/**`, or the
-migrator's scripts and CA bundle), with the pushed commit checked out, so a commit's migrations are
-applied before CI reports success. The staging deploy (`deploy-staging.yml`) starts only from a
-successful `main` CI run and deploys the same commit, so the `uts-staging` Worker cannot go live
-before the migrations of its commit; a failed apply fails CI, and with it the Worker deploy.
+pending staging migrations for the candidate the staging deploy selected. `deploy-staging.yml`'s
+`uts-migrations` job calls it with that candidate's SHA when the window since the last completed
+staging release changed the identity store's schema (`services/uts/migrations/**`,
+`services/uts/drizzle/**`, `services/uts/src/db/**`, or the migrator's scripts and CA bundle), and
+`deploy-workers` waits for it. A release therefore never deploys a `uts-staging` Worker ahead of
+that commit's migrations, and a failed apply stops the Worker deploy and the release record. The
+window starts at the last completed release, so a commit whose migration run failed is included in
+the next run's diff, and the launcher applies everything pending either way.
 
 The run uses the same launcher and modes as the production workflow below against
 `staging-migration-target.json` (the staging identity store's project reference and the same
@@ -2799,8 +2800,9 @@ Supabase Root 2021 CA digest) in the GitHub environment `staging`, which admits 
 `main` only. It issues its short-lived migration login from staging STS through
 `.github/actions/sts-db-lease` (workload `ci-uts-migrate-staging`,
 `services/sts/policy/ci-uts-migrate-staging.yaml`) and revokes it at job end, so CI holds no
-stored database password. Dispatch `UTS staging migrations` on `main` with `mode: status` to read
-the ledger, or `mode: apply` to apply everything pending.
+stored database password. A read-only `status` dispatch uses its own concurrency group, so it
+never evicts a queued `apply`. Dispatch `UTS staging migrations` on `main` with `mode: status` to
+read the ledger, or `mode: apply` to apply everything pending.
 
 The staging STS configuration carries that target: `DB_MIGRATION_LEASE_UTS` in the `staging`
 block of `services/sts/wrangler.jsonc`, bound to the `sts-db-mig-lease-uts-staging` Hyperdrive

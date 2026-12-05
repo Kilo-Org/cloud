@@ -1,8 +1,9 @@
-# The UTS staging migration run: the migrate job of uts-staging-migrations.yml, which ci.yml calls
-# on every push to main that changes the identity store's schema (and which is dispatchable by hand
-# on main), in GitHub environment staging, which admits main only (services/uts/README.md, "Staging
+# The UTS staging migration run: the migrate job of uts-staging-migrations.yml, which
+# deploy-staging.yml calls for the candidate it selected (and which is dispatchable by hand on
+# main), in GitHub environment staging, which admits main only (services/uts/README.md, "Staging
 # migrations from CI"). It reads no secret: the run issues a short-lived migration login through
-# the db-migration-lease grant below.
+# the db-migration-lease grant below. workflow_run with schedule and workflow_dispatch uses
+# Q71_DB_MIGRATION_LEASE_CARVE_OUT, as deploy-staging.yml does.
 workload: ci-uts-migrate-staging
 environments: [staging]
 identity:
@@ -13,7 +14,7 @@ identity:
   environment: staging
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/uts-staging-migrations.yml@refs/heads/main]
-  events: [push, workflow_dispatch]
+  events: [workflow_run, schedule, workflow_dispatch]
 secrets: []
 dynamic:
   - grant: db-migration-lease

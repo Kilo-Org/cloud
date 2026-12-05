@@ -61,7 +61,10 @@ type SendOutcome =
 const CANCELLED = Symbol('deadline');
 
 /** Race a promise against the caller's deadline, so a held token mint cannot outlive it. */
-function withinDeadline<T>(pending: Promise<T>, deadline?: AbortSignal): Promise<T | typeof CANCELLED> {
+function withinDeadline<T>(
+  pending: Promise<T>,
+  deadline?: AbortSignal
+): Promise<T | typeof CANCELLED> {
   if (deadline === undefined) return pending;
   if (deadline.aborted) return Promise.resolve(CANCELLED);
   const aborted = Promise.withResolvers<typeof CANCELLED>();

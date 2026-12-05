@@ -1059,10 +1059,12 @@ it('releases a delivery the caller cancelled without a receiver cooldown', async
   });
   const [state] = await db.select().from(drainState);
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
-  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual([
-    { status: 'pending', claimId: null },
-    { status: 'pending', claimId: null },
-  ]);
+  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual(
+    [
+      { status: 'pending', claimId: null },
+      { status: 'pending', claimId: null },
+    ]
+  );
 });
 
 it('releases rows whose continuity readback the deadline cancelled', async () => {
@@ -1155,10 +1157,12 @@ it('settles immediately when a sender aborts the deadline before returning', asy
   });
   const [state] = await db.select().from(drainState);
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
-  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual([
-    { status: 'pending', claimId: null },
-    { status: 'pending', claimId: null },
-  ]);
+  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual(
+    [
+      { status: 'pending', claimId: null },
+      { status: 'pending', claimId: null },
+    ]
+  );
 });
 
 it('still settles the wave when the upfront cooldown write fails', async () => {
@@ -1194,9 +1198,9 @@ it('still settles the wave when the upfront cooldown write fails', async () => {
     expect(failure.cause).toMatchObject({
       message: expect.stringContaining('fixture pause failure'),
     });
-    expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject(
-      { status: 'completed' }
-    );
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject({
+      status: 'completed',
+    });
     const [state] = await db.select().from(drainState);
     expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
   } finally {

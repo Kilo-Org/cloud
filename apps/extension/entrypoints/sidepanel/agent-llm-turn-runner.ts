@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- option and tool-context objects are listed in the order the runner forwards them */
 /* eslint-disable import/max-dependencies */
 import type {
   AgentConversationEvent,
@@ -57,7 +58,8 @@ interface RunDangerousLlmTurnOptions {
   readonly signal?: AbortSignal | undefined;
   readonly supportsImages?: boolean;
   readonly thinkingEffort?: string | undefined;
-  readonly token: string;
+  readonly getGatewayToken: () => Promise<string>;
+  readonly getWebSearchToken: () => Promise<string>;
   readonly updateAssistantMessage: (eventId: string, text: string) => void;
   readonly updateThinkingBlock: (eventId: string, text: string) => void;
   readonly onAssistantStreaming?: ((eventId: string | undefined) => void) | undefined;
@@ -95,7 +97,7 @@ export const runDangerousLlmTurn = ({
     fetch: options.fetch,
     organizationId: options.organizationId,
     signal: options.signal,
-    token: options.token,
+    getToken: options.getWebSearchToken,
   });
 
   // The fixed tool set never changes within a turn; WebMCP page tools are appended per-request by prepareTools.
@@ -109,6 +111,7 @@ export const runDangerousLlmTurn = ({
 
   return runLlmTurn<DangerousToolCallEvent>({
     ...options,
+    getToken: options.getGatewayToken,
     // eslint-disable-next-line require-await -- async normalizes the sync no-executor error branch into the Promise<EvalTabResult> the runner expects.
     executeToolCall: async (toolCall): Promise<EvalTabResult> => {
       if (isKiloBrowserToolCallEvent(toolCall)) {

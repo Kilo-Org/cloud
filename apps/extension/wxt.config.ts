@@ -2,6 +2,7 @@ import { defineConfig } from 'wxt';
 import tailwindcss from '@tailwindcss/vite';
 import { loadEnv } from 'vite';
 
+import { buildOutputRoot } from './scripts/build-output-root';
 import { sbomModulesPlugin } from './scripts/sbom-modules-plugin';
 
 const posthogApiKey = process.env['VITE_POSTHOG_API_KEY'];
@@ -25,6 +26,8 @@ export default defineConfig({
         },
         id:
           browser === 'firefox' &&
+          mode !== 'production' &&
+          mode !== 'e2e' &&
           loadEnv(mode, import.meta.dirname, 'VITE_')['VITE_EXTENSION_UTS_TARGET'] === 'dev'
             ? 'browser-agent-uts-local@kilo.ai'
             : 'browser-agent@kilo.ai',
@@ -60,6 +63,7 @@ export default defineConfig({
         : ['alarms', 'contextMenus', 'debugger', 'identity', 'scripting', 'storage', 'tabGroups'],
   }),
   modules: ['@wxt-dev/module-react'],
+  outDir: buildOutputRoot(process.argv),
   vite: () => ({
     plugins: [tailwindcss(), sbomModulesPlugin()],
   }),

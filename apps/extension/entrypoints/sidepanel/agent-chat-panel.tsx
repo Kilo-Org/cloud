@@ -46,7 +46,6 @@ import {
   CONVERSATION_CREATED_EVENT,
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
 import {
   closeStoredConversationTab,
@@ -63,6 +62,7 @@ import {
   updateStoredConversationSettings,
   useStoredAgentConversations,
 } from './agent-conversation-storage';
+import { useAccountCredential } from './account-credential-context';
 import { AgentFooterControls } from './agent-footer-controls';
 import { ContextDonut } from './context-donut';
 import { runDangerousLlmTurn, runSafeLlmTurn } from './agent-turn-runners';
@@ -103,7 +103,6 @@ import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { hydrateStoredDrafts, persistDraft } from './agent-draft-storage';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 const emptyDefaultConversationEvents = (): AgentConversationEvent[] => [];
@@ -297,6 +296,7 @@ export const AgentChatPanel = ({
   organizationId: string | undefined;
 }): JSX.Element | null => {
   const store = useStore();
+  const credential = useAccountCredential();
   const [conversationStore, setConversationStore, isConversationStoreLoaded] =
     useStoredAgentConversations(emptyDefaultConversationEvents);
   const { memories } = useAgentMemories();
@@ -401,13 +401,13 @@ export const AgentChatPanel = ({
 
       try {
         const compacted = await compactConversationEvents({
-          apiBaseUrl,
+          apiBaseUrl: credential.apiBaseUrl,
           events: conversation.events,
           fetch: fetchFromWindow,
           keepRecentExchanges,
           model: runModel,
           organizationId,
-          token: auth.token,
+          token: await credential.tokenFor('kilo-gateway:inference'),
         });
 
         if (compacted !== undefined) {
@@ -431,7 +431,7 @@ export const AgentChatPanel = ({
     // Compaction is a single short gateway call; no abort wiring until it proves slow.
     // eslint-disable-next-line react-hooks/exhaustive-deps — isModelInCatalog is a component-scope helper reading modelOptions from the render closure; modelOptions is listed so the callback re-captures it when the catalog changes.
     [
-      auth.token,
+      credential,
       isConversationStoreLoaded,
       modelOptions,
       organizationId,
@@ -843,7 +843,7 @@ export const AgentChatPanel = ({
       captureEvent(MESSAGE_SENT_EVENT, { mode: runMode });
       await runTurn({
         allowWebMcpInSafeMode,
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         appendEvents: runState.appendRunEvents,
         browserCaller,
         conversationEvents: conversationEventsForGateway,
@@ -857,6 +857,8 @@ export const AgentChatPanel = ({
             storageArea: storage,
           }),
         fetch: fetchFromWindow,
+        getGatewayToken: () => credential.tokenFor('kilo-gateway:inference'),
+        getWebSearchToken: () => credential.tokenFor('kilo-api:exa.search'),
         maxToolRounds: maxAgentToolRounds,
         model: runModel,
         onAssistantStreaming: eventId => {
@@ -873,7 +875,6 @@ export const AgentChatPanel = ({
         thinkingEffort: runThinkingEffort,
         toRemoteMcpToolCallEvents: toolCalls =>
           toRemoteMcpToolCallEvents(toolCalls, remoteMcpRoutes),
-        token: auth.token,
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
         workflowToolContext: {

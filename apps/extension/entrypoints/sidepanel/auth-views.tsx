@@ -3,9 +3,11 @@ import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import type { StoredAuth } from '@/src/shared/auth';
+import type { AccountCredential } from '@/src/shared/account-credential';
 import { normalizeOrganizationId } from '@/src/shared/organization-normalization';
 import { loadSidePanelMode, saveSidePanelMode } from '@/src/shared/side-panel-mode';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';
+import { AccountCredentialProvider } from './account-credential-context';
 import { AgentChatPanel } from './agent-chat-panel';
 import { AgentsMode } from './agents-mode';
 import { AgentsModeSwitch } from './agents-mode-switch';
@@ -151,16 +153,18 @@ export const ValidationErrorView = ({
 
 export const SignedInView = ({
   auth,
+  credential,
   onSignOut,
 }: {
   auth: StoredAuth;
+  credential: AccountCredential;
   onSignOut: () => void;
 }): JSX.Element => {
   const [headerBeforeSettings, setHeaderBeforeSettings] = useState<ReactNode>();
   const [mode, setMode] = useState<SidePanelMode>('browser');
   const userSelectedMode = useRef(false);
   const { organizationOptions, selectOrganization, selectedOrganizationId } =
-    useOrganizationCreditAccount(auth.token);
+    useOrganizationCreditAccount(credential, auth.token);
 
   // Hydrate persisted panel mode on mount (async WXT storage).
   useEffect(() => {
@@ -187,43 +191,45 @@ export const SignedInView = ({
   const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
 
   return (
-    <Shell>
-      <ShellHeader>
-        <SignedInHeaderActions
+    <AccountCredentialProvider value={credential}>
+      <Shell>
+        <ShellHeader>
+          <SignedInHeaderActions
+            auth={auth}
+            beforeSettings={mode === 'browser' ? headerBeforeSettings : undefined}
+            onOrganizationChange={selectOrganization}
+            onSignOut={onSignOut}
+            organizationOptions={organizationOptions}
+            selectedOrganizationId={selectedOrganizationId}
+          />
+        </ShellHeader>
+        <AgentsModeSwitch mode={mode} onModeChange={handleModeChange} />
+        {mode === 'browser' ? (
+          <>
+            <PendingMemorySaveCard />
+            <PendingWorkflowSaveCard />
+          </>
+        ) : null}
+        <AgentChatPanel
           auth={auth}
-          beforeSettings={mode === 'browser' ? headerBeforeSettings : undefined}
-          onOrganizationChange={selectOrganization}
-          onSignOut={onSignOut}
-          organizationOptions={organizationOptions}
-          selectedOrganizationId={selectedOrganizationId}
+          isVisible={mode === 'browser'}
+          onHeaderBeforeSettingsChange={setHeaderBeforeSettings}
+          organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
         />
-      </ShellHeader>
-      <AgentsModeSwitch mode={mode} onModeChange={handleModeChange} />
-      {mode === 'browser' ? (
-        <>
-          <PendingMemorySaveCard />
-          <PendingWorkflowSaveCard />
-        </>
-      ) : null}
-      <AgentChatPanel
-        auth={auth}
-        isVisible={mode === 'browser'}
-        onHeaderBeforeSettingsChange={setHeaderBeforeSettings}
-        organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
-      />
-      <div
-        className={mode === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
-        data-mode={mode}
-      >
-        <ExtensionAgentsProvider
-          auth={auth}
-          isActive={mode === 'agents'}
-          key={`${auth.token}:${selectedOrganizationId}`}
-          organizationId={agentsOrgId}
+        <div
+          className={mode === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
+          data-mode={mode}
         >
-          <AgentsMode />
-        </ExtensionAgentsProvider>
-      </div>
-    </Shell>
+          <ExtensionAgentsProvider
+            credential={credential}
+            isActive={mode === 'agents'}
+            key={`${auth.token}:${selectedOrganizationId}`}
+            organizationId={agentsOrgId}
+          >
+            <AgentsMode />
+          </ExtensionAgentsProvider>
+        </div>
+      </Shell>
+    </AccountCredentialProvider>
   );
 };

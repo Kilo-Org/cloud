@@ -96,11 +96,12 @@ const DbMigrationTargetConfigSchema = z
   ])
   .refine(
     target => {
-      const host =
+      const clientHost =
         target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
-      return target.sslMode !== 'disable' || isLoopbackHost(host);
+      const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
+      return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
     },
-    { message: 'sslMode disable is allowed only for loopback hosts' }
+    { message: 'sslMode must be verify-full for non-loopback hosts' }
   );
 
 const DbMigrationTargetsMapSchema = z.strictObject({

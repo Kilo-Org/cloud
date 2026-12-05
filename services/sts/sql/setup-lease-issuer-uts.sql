@@ -75,14 +75,20 @@ DECLARE
 BEGIN
   IF to_regrole('kilo_lease_issuer') IS NULL THEN
     EXECUTE format(
-      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD %L',
+      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
       pw
     );
   ELSE
     EXECUTE format(
-      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD %L',
+      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
       pw
     );
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'kilo_lease_issuer' AND (rolsuper OR rolreplication OR rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'kilo_lease_issuer has unexpected superuser/replication/bypassrls attribute';
   END IF;
   PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', '', true);
 
@@ -212,6 +218,8 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.cleanup_owned(username text) RETURNS v
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   tracked record;
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  granted_inherit boolean := false;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
   SELECT l.role, l.migration_role, r.rolcanlogin, r.rolsuper
@@ -225,7 +233,17 @@ BEGIN
   IF tracked.rolsuper OR tracked.rolcanlogin THEN
     RAISE EXCEPTION 'role % must be non-superuser and NOLOGIN before cleanup', username;
   END IF;
+  -- On PG 16.0-16.15 and 17.0-17.11, non-superuser REASSIGN OWNED requires USAGE (INHERIT TRUE)
+  -- on the destination role. `0000_roles.sql` grants `uts_owner TO postgres WITH INHERIT FALSE`,
+  -- so grant INHERIT temporarily inside this transaction and revoke it immediately after.
+  IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', tracked.migration_role, 'USAGE') THEN
+    EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
+    granted_inherit := true;
+  END IF;
   EXECUTE format('REASSIGN OWNED BY %I TO %I', username, tracked.migration_role::text);
+  IF granted_inherit THEN
+    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres', tracked.migration_role::text);
+  END IF;
   EXECUTE format('DROP OWNED BY %I', username);
 END
 $$;
@@ -256,7 +274,7 @@ BEGIN
 
   BEGIN
     EXECUTE format(
-      'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
+      'CREATE ROLE %I LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
       username, password_verifier, valid_until
     );
   EXCEPTION WHEN OTHERS THEN
@@ -300,6 +318,7 @@ BEGIN
   END IF;
   PERFORM kilo_mig_lease.end_sessions(username);
   BEGIN
+    EXECUTE format('REVOKE uts_owner FROM %I', username);
     IF pg_ver >= 160000 THEN
       EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
     ELSE

@@ -1876,16 +1876,20 @@ Rules the loader enforces (`src/policy/schema.ts`):
 ### Database roles and UTS `CREATE ROLE` coverage
 
 - **Issuer login (`kilo_lease_issuer`):** `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE
-  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4`, with server-side log redaction settings
-  (`log_statement = 'none'`, `log_min_duration_statement = -1`, `log_min_error_statement = 'panic'`,
-  `pgaudit.log = 'none'`). Holds `ADMIN` on the target migration role with `INHERIT FALSE, SET FALSE`
-  on PG 16+ (`WITH ADMIN OPTION` on PG 15), so it can delegate the role without holding schema
-  privileges itself.
-- **`app` target (`sql/setup-lease-issuer-app.sql`):** grants `kilo_app_migrator` (default, safe on
-  both PG 15 and PG 17; PG 15 operators may optionally pass `-v migration_role=postgres`) with
-  `SET TRUE, INHERIT FALSE` (PG 16+) and runs `ALTER ROLE <login> SET role = '<migration_role>'`.
-  Every table, index, and ledger row Drizzle creates is therefore owned by `<migration_role>`,
-  never by the ephemeral login.
+  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 6` (above Hyperdrive's `origin_connection_limit: 5`),
+  with server-side log redaction settings (`log_statement = 'none'`,
+  `log_min_duration_statement = -1`, `log_min_error_statement = 'panic'`, `pgaudit.log = 'none'`).
+  Holds `ADMIN` on the target migration role with `INHERIT FALSE, SET FALSE` on PG 16+
+  (`WITH ADMIN OPTION` on PG 15), so it can delegate the role without holding schema privileges
+  itself.
+- **`app` target (`sql/setup-lease-issuer-app.sql` + `sql/transfer-app-public-owner.sql`):**
+  always creates and grants `kilo_app_migrator` (safe on both PG 15 and PG 17 without exposing
+  `postgres`'s `CREATEROLE` rights) with `SET TRUE, INHERIT FALSE` (PG 16+) and runs
+  `ALTER ROLE <login> SET role = 'kilo_app_migrator'`. Every table, index, type, routine, and
+  Drizzle ledger row created during migrations is owned by `kilo_app_migrator`, never the
+  ephemeral login. Existing `public` objects owned by `postgres` (tables, standalone sequences,
+  views, enums/types, and functions/procedures) are transferred per-object in autocommit mode with
+  `SET lock_timeout = '2s'` by `sql/transfer-app-public-owner.sql`.
 - **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
   FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
   `uts_migrations` and `SELECT, INSERT` on `uts_migrations.applied` so `services/uts/scripts/migrator.ts`
@@ -1927,79 +1931,145 @@ Rules the loader enforces (`src/policy/schema.ts`):
 Run in staging first, verify end-to-end, then repeat for production. Never print or pass passwords
 on argv.
 
-1. **Create `kilo_lease_issuer` on each target database (as `postgres` on the primary):**
+1. **Create `kilo_lease_issuer` on each target database (as `postgres` on the primary, with a
+   mode `0600` `PGPASSFILE` and `PG*` env vars — never put a password URL on argv):**
    - Main app DB (staging, then production):
      ```sh
+     pgpass=$(mktemp); chmod 0600 "$pgpass"
+     trap 'rm -f "$pgpass"' EXIT
+     printf '%s:5432:postgres:postgres:%s\n' "$APP_DB_HOST" "$APP_POSTGRES_PASSWORD" >"$pgpass"
+
      export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
-     psql "<app primary direct URL with sslmode=verify-full>" -v ON_ERROR_STOP=1 \
-       -f services/sts/sql/setup-lease-issuer-app.sql
+     PGHOST="$APP_DB_HOST" PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+       PGPASSFILE="$pgpass" \
+       psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-app.sql
+
+     # Transfer existing `public` relations, user types, and routines to `kilo_app_migrator`
+     # one object per autocommit transaction with `lock_timeout = '2s'` (re-run if a busy table
+     # times out):
+     PGHOST="$APP_DB_HOST" PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+       PGPASSFILE="$pgpass" \
+       psql -v ON_ERROR_STOP=1 -f services/sts/sql/transfer-app-public-owner.sql
      ```
-     (On a PG 15 app DB keeping `postgres` as schema owner, add `-v migration_role=postgres`; on
-     PG 16/17 with existing `public` tables owned by `postgres`, review and pass
-     `-v transfer_public_owner=1`.)
    - UTS DB (production `ngggrkxdmuyzmfcuopql`, PG 17):
      ```sh
+     pgpass=$(mktemp); chmod 0600 "$pgpass"
+     trap 'rm -f "$pgpass"' EXIT
+     printf '%s:5432:postgres:postgres.%s:%s\n' \
+       "aws-0-eu-central-1.pooler.supabase.com" "ngggrkxdmuyzmfcuopql" "$UTS_POSTGRES_PASSWORD" >"$pgpass"
+
      export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
-     psql "<UTS primary URL with sslmode=verify-full>" -v ON_ERROR_STOP=1 \
-       -f services/sts/sql/setup-lease-issuer-uts.sql
+     PGHOST=aws-0-eu-central-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres \
+       PGUSER=postgres.ngggrkxdmuyzmfcuopql \
+       PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+       PGPASSFILE="$pgpass" \
+       psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
      ```
 2. **Store the issuer passwords in Infisical `/ci/minting` (readable only by `sts-minting-<env>`):**
    - Staging Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`
    - Production Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`,
      `DB_MIGRATION_ISSUER_UTS_PASSWORD`
    - Never place either secret in `/shared` or `/workloads/*` (enforced by `MINTING_SECRET_NAMES`).
-3. **Create caching-disabled Hyperdrive configs for Supabase targets and bind them in `services/sts/wrangler.jsonc`:**
-   ```sh
-   wrangler hyperdrive create sts-db-mig-lease-app-staging \
-     --connection-string="postgresql://kilo_lease_issuer.<ref>:<pw>@<pooler>:5432/postgres" \
-     --caching-disabled=true
-   wrangler hyperdrive create sts-db-mig-lease-app-prod \
-     --connection-string="postgresql://kilo_lease_issuer.<ref>:<pw>@<pooler>:5432/postgres" \
-     --caching-disabled=true
-   wrangler hyperdrive create sts-db-mig-lease-uts-prod \
-     --connection-string="postgresql://kilo_lease_issuer.ngggrkxdmuyzmfcuopql:<pw>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres" \
-     --caching-disabled=true
-   ```
-   Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
-   `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS`, e.g.:
-   ```json
-   {
-     "app": {
-       "mode": "hyperdrive",
-       "binding": "DB_MIGRATION_LEASE_APP",
-       "clientHost": "<app pooler host>",
-       "clientPort": 5432,
-       "clientDatabase": "postgres",
-       "poolerProjectRef": "<app 20-char ref>",
-       "sslMode": "verify-full"
-     },
-     "uts": {
-       "mode": "hyperdrive",
-       "binding": "DB_MIGRATION_LEASE_UTS",
-       "clientHost": "aws-0-eu-central-1.pooler.supabase.com",
-       "clientPort": 5432,
-       "clientDatabase": "postgres",
-       "poolerProjectRef": "ngggrkxdmuyzmfcuopql",
-       "sslMode": "verify-full"
+3. **Ensure the Supabase Root 2021 CA is uploaded in Cloudflare, create caching-disabled
+   Hyperdrive configs via stdin (no passwords on argv), and bind them in `services/sts/wrangler.jsonc`:**
+   - Verify or upload the Supabase CA once per Cloudflare account and capture its certificate ID
+     (`SUPABASE_CA_ID`):
+     ```sh
+     npx wrangler cert list
+     # If `supabase-ca` is not yet uploaded:
+     npx wrangler cert upload certificate-authority \
+       --ca-cert services/migration-proxy/container/ca-bundle.pem \
+       --name supabase-ca
+     ```
+   - Create each Hyperdrive config via the Cloudflare API (`POST /hyperdrive/configs`) with the
+     JSON payload piped on stdin from `jq` (reading `env.KILO_LEASE_ISSUER_PASSWORD`) and the
+     Cloudflare API token passed via `curl --config` (never on argv). Set
+     `caching.disabled: true`, `origin_connection_limit: 5` (within `kilo_lease_issuer`'s
+     `CONNECTION LIMIT 6`), and `mtls: { ca_certificate_id, sslmode: "verify-full" }`:
+     ```sh
+     create_hyperdrive() {
+       local name=$1 host=$2 user=$3
+       jq -n \
+         --arg name "$name" \
+         --arg host "$host" \
+         --arg user "$user" \
+         --arg ca_id "$SUPABASE_CA_ID" \
+         '{
+           name: $name,
+           origin: {
+             scheme: "postgres",
+             host: $host,
+             port: 5432,
+             database: "postgres",
+             user: $user,
+             password: env.KILO_LEASE_ISSUER_PASSWORD
+           },
+           caching: { disabled: true },
+           origin_connection_limit: 5,
+           mtls: { ca_certificate_id: $ca_id, sslmode: "verify-full" }
+         }' | curl -fsS \
+         --config <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+         -H 'Content-Type: application/json' \
+         -X POST --data-binary @- \
+         "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/hyperdrive/configs" \
+         | jq -r '.result | {id, name, caching, origin_connection_limit, mtls}'
      }
-   }
-   ```
+
+     # Run once per target with that target's KILO_LEASE_ISSUER_PASSWORD in env:
+     create_hyperdrive sts-db-mig-lease-app-staging "<staging-pooler>" "kilo_lease_issuer.<staging-ref>"
+     create_hyperdrive sts-db-mig-lease-app-prod    "<prod-pooler>"    "kilo_lease_issuer.<prod-ref>"
+     create_hyperdrive sts-db-mig-lease-uts-prod    "aws-0-eu-central-1.pooler.supabase.com" "kilo_lease_issuer.ngggrkxdmuyzmfcuopql"
+     ```
+   - Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
+     `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
+   - Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
+     `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
+     require `sslMode: "verify-full"`):
+     ```json
+     {
+       "app": {
+         "mode": "hyperdrive",
+         "binding": "DB_MIGRATION_LEASE_APP",
+         "clientHost": "<app pooler host>",
+         "clientPort": 5432,
+         "clientDatabase": "postgres",
+         "poolerProjectRef": "<app 20-char ref>",
+         "sslMode": "verify-full"
+       },
+       "uts": {
+         "mode": "hyperdrive",
+         "binding": "DB_MIGRATION_LEASE_UTS",
+         "clientHost": "aws-0-eu-central-1.pooler.supabase.com",
+         "clientPort": 5432,
+         "clientDatabase": "postgres",
+         "poolerProjectRef": "ngggrkxdmuyzmfcuopql",
+         "sslMode": "verify-full"
+       }
+     }
+     ```
 4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). Keep GitHub
    repository variable `DB_MIGRATION_CREDENTIAL_SOURCE` unset (defaults to `secret`).
-5. **Staging cutover and proof:**
-   - Set repository (or staging environment) variable `DB_MIGRATION_CREDENTIAL_SOURCE=lease` for
-     staging first (or dispatch `deploy-staging.yml` with `DB_MIGRATION_CREDENTIAL_SOURCE=lease`).
-   - Confirm `db-gate` issues `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts`
-     and `drizzle migrate`, revokes the lease at job end, emits
-     `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to Axiom, and leaves zero `kilo_mig_*`
-     roles in `pg_roles`.
-6. **Production cutover and proof:**
-   - Set repository variable `DB_MIGRATION_CREDENTIAL_SOURCE=lease`.
+5. **Staging cutover and proof (staging environment ONLY):**
+   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` **only on the GitHub `staging` environment**
+     (Settings -> Environments -> `staging` -> Environment variables). Do **not** set it at
+     repository scope yet: `deploy-production.yml` (`environment: production`) and
+     `uts-production-migrations.yml` (`environment: uts-production-migrations`) also read
+     `vars.DB_MIGRATION_CREDENTIAL_SOURCE`, whereas setting it on the `staging` environment alone
+     affects only `deploy-staging.yml` (`db-gate`).
+   - Dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
+     `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
+     revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
+     Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
+6. **Production cutover and proof (after staging is proven):**
+   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` on the `uts-production-migrations` and `production`
+     GitHub environments (or at repository scope, removing the `staging` environment override).
    - Dispatch `uts-production-migrations.yml` on `main` with `mode=status` first -> confirm green
      status read, revoke, and audit events.
    - Dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
    - Instant rollback at any point before step 7: set `DB_MIGRATION_CREDENTIAL_SOURCE=secret` (or
-     delete the variable).
+     delete the variable on the affected environment / repository).
 7. **Post-cutover secret removal (after 24–48 h green in production):**
    - Delete `POSTGRES_URL` from GitHub `staging` and `production` environments.
    - Remove `UTS_MIGRATION_DB_PASSWORD` from `services/sts/policy/ci-uts-migrate.yaml`, remove the

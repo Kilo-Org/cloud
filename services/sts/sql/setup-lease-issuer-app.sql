@@ -1,31 +1,24 @@
 -- Idempotent, PostgreSQL 15 and 17 safe setup for the STS DB migration lease issuer on the main
 -- application database (`target: app`).
 --
--- Run as `postgres` against the primary database:
+-- Run as `postgres` against the primary database using PG* environment variables and a 0600
+-- PGPASSFILE (never pass passwords on command-line argv):
 --
---   KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
---     psql "<primary URL>" -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-app.sql
+--   PGHOST=<host> PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+--   PGSSLMODE=verify-full PGSSLROOTCERT=services/migration-proxy/container/ca-bundle.pem \
+--   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
+--     psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-app.sql
 --
--- Options:
---   -v migration_role=kilo_app_migrator   (default; PG 15 & PG 17 safe)
---   -v migration_role=postgres            (PG 15 only, when keeping `postgres` as schema owner)
---   -v transfer_public_owner=1            (optional: reassign postgres-owned non-extension objects
---                                          in `public` to `kilo_app_migrator`)
+-- This script creates `kilo_app_migrator` (the NOLOGIN owner role for app migrations, safe on both
+-- PG 15 and PG 17 without delegating `postgres`'s CREATEROLE rights), transfers `drizzle` schema
+-- ownership to it, and creates/rotates `kilo_lease_issuer` and the `kilo_mig_lease` helpers.
+-- To transfer existing `public` objects owned by `postgres` to `kilo_app_migrator` safely without
+-- holding multi-table locks, run `services/sts/sql/transfer-app-public-owner.sql` afterward.
 --
 -- Re-running rotates `kilo_lease_issuer`'s password and refreshes all `kilo_mig_lease` helpers.
 -- Never run with `psql -a` or `-e` (which echo statements).
 
 \set ON_ERROR_STOP 1
-
-\if :{?migration_role}
-\else
-  \set migration_role kilo_app_migrator
-\endif
-
-\if :{?transfer_public_owner}
-\else
-  \set transfer_public_owner 0
-\endif
 
 \if :{?issuer_password}
 \else
@@ -34,7 +27,7 @@
 
 \if :{?issuer_password}
 \else
-  \echo 'Set KILO_LEASE_ISSUER_PASSWORD in the environment (or -v issuer_password=...)'
+  \echo 'Set KILO_LEASE_ISSUER_PASSWORD in the environment'
   DO $$ BEGIN RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD is not set'; END $$;
 \endif
 
@@ -53,24 +46,14 @@ $$;
 BEGIN;
 
 SELECT FROM pg_catalog.set_config('kilo_mig_lease.issuer_password', :'issuer_password', true);
-SELECT FROM pg_catalog.set_config('kilo_mig_lease.migration_role', :'migration_role', true);
-SELECT FROM pg_catalog.set_config('kilo_mig_lease.transfer_public', :'transfer_public_owner', true);
 
--- 1. Validate caller, version compatibility, and password strength.
+-- 1. Validate caller and password strength.
 DO $$
 DECLARE
-  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
   pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
-  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
 BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'setup-lease-issuer-app.sql must be run as postgres, not %', session_user;
-  END IF;
-  IF mig_role !~ '^[a-z_][a-z0-9_]{0,62}$' THEN
-    RAISE EXCEPTION 'invalid migration_role identifier: %', mig_role;
-  END IF;
-  IF mig_role = 'postgres' AND pg_ver >= 160000 THEN
-    RAISE EXCEPTION 'migration_role=postgres is unsupported on PostgreSQL 16+ (use kilo_app_migrator)';
   END IF;
   IF length(pw) < 32 THEN
     RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD must be at least 32 characters';
@@ -78,108 +61,103 @@ BEGIN
 END
 $$;
 
--- 2. Ensure migration owner role exists (when not using `postgres` on PG 15).
+-- 2. Ensure `kilo_app_migrator` exists and owns `drizzle` (PG 15 and PG 17 safe).
 DO $$
 DECLARE
-  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
-  transfer_public text := pg_catalog.current_setting('kilo_mig_lease.transfer_public');
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   obj record;
 BEGIN
-  IF mig_role <> 'postgres' THEN
-    IF to_regrole(mig_role) IS NULL THEN
-      EXECUTE format(
-        'CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
-        mig_role
-      );
-    END IF;
-    IF pg_ver >= 160000 THEN
-      EXECUTE format('GRANT %I TO postgres WITH ADMIN TRUE, INHERIT TRUE, SET TRUE', mig_role);
-    ELSE
-      EXECUTE format('GRANT %I TO postgres WITH ADMIN OPTION', mig_role);
-    END IF;
-
-    EXECUTE format('GRANT USAGE, CREATE ON SCHEMA public TO %I', mig_role);
-    EXECUTE 'CREATE SCHEMA IF NOT EXISTS drizzle';
-    EXECUTE format('ALTER SCHEMA drizzle OWNER TO %I', mig_role);
-    EXECUTE format('GRANT USAGE, CREATE ON SCHEMA drizzle TO %I', mig_role);
-
-    -- Reassign any existing postgres-owned relations in `drizzle` so Drizzle can update its ledger.
-    FOR obj IN
-      SELECT c.relkind, n.nspname, c.relname
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'drizzle'
-        AND c.relowner = 'postgres'::regrole
-        AND c.relkind IN ('r', 'p', 'S', 'v', 'm')
-    LOOP
-      IF obj.relkind = 'S' THEN
-        EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-      ELSIF obj.relkind = 'v' THEN
-        EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-      ELSIF obj.relkind = 'm' THEN
-        EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-      ELSE
-        EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-      END IF;
-    END LOOP;
-
-    IF transfer_public = '1' THEN
-      FOR obj IN
-        SELECT c.relkind, n.nspname, c.relname
-        FROM pg_catalog.pg_class c
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND c.relowner = 'postgres'::regrole
-          AND c.relkind IN ('r', 'p', 'S', 'v', 'm')
-          AND NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_depend d
-            WHERE d.classid = 'pg_catalog.pg_class'::regclass
-              AND d.objid = c.oid
-              AND d.deptype = 'e'
-          )
-      LOOP
-        IF obj.relkind = 'S' THEN
-          EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-        ELSIF obj.relkind = 'v' THEN
-          EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-        ELSIF obj.relkind = 'm' THEN
-          EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-        ELSE
-          EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', obj.nspname, obj.relname, mig_role);
-        END IF;
-      END LOOP;
-    END IF;
+  IF to_regrole('kilo_app_migrator') IS NULL THEN
+    CREATE ROLE kilo_app_migrator NOLOGIN NOCREATEDB NOCREATEROLE;
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'kilo_app_migrator' AND (rolsuper OR rolreplication OR rolbypassrls OR rolcanlogin)
+  ) THEN
+    RAISE EXCEPTION 'kilo_app_migrator has unexpected superuser/replication/bypassrls/login attribute';
+  END IF;
+
+  -- On PG 16+, creating a role already gives `postgres` ADMIN TRUE; passing ADMIN TRUE again to
+  -- oneself fails with "ADMIN option cannot be granted back to your own grantor". Grant only
+  -- INHERIT TRUE, SET TRUE so `postgres` retains full access to objects `kilo_app_migrator` owns.
+  IF pg_ver >= 160000 THEN
+    GRANT kilo_app_migrator TO postgres WITH INHERIT TRUE, SET TRUE;
+  ELSE
+    GRANT kilo_app_migrator TO postgres;
+  END IF;
+
+  GRANT USAGE, CREATE ON SCHEMA public TO kilo_app_migrator;
+  CREATE SCHEMA IF NOT EXISTS drizzle;
+  ALTER SCHEMA drizzle OWNER TO kilo_app_migrator;
+  GRANT USAGE, CREATE ON SCHEMA drizzle TO kilo_app_migrator;
+
+  -- Reassign existing postgres-owned relations in `drizzle` so Drizzle can update its ledger.
+  -- Exclude column-owned sequences (`SERIAL`/`IDENTITY`, deptype 'a'/'i'): PostgreSQL rejects
+  -- `ALTER SEQUENCE ... OWNER TO` on them and transfers them automatically with their owning table.
+  FOR obj IN
+    SELECT c.relkind, n.nspname, c.relname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'drizzle'
+      AND c.relowner = 'postgres'::regrole
+      AND c.relkind IN ('r', 'p', 'S', 'v', 'm')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass
+          AND d.objid = c.oid
+          AND d.deptype IN ('a', 'i', 'e')
+      )
+    ORDER BY c.oid
+  LOOP
+    IF obj.relkind = 'S' THEN
+      EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO kilo_app_migrator', obj.nspname, obj.relname);
+    ELSIF obj.relkind = 'v' THEN
+      EXECUTE format('ALTER VIEW %I.%I OWNER TO kilo_app_migrator', obj.nspname, obj.relname);
+    ELSIF obj.relkind = 'm' THEN
+      EXECUTE format(
+        'ALTER MATERIALIZED VIEW %I.%I OWNER TO kilo_app_migrator',
+        obj.nspname,
+        obj.relname
+      );
+    ELSE
+      EXECUTE format('ALTER TABLE %I.%I OWNER TO kilo_app_migrator', obj.nspname, obj.relname);
+    END IF;
+  END LOOP;
 END
 $$;
 
 -- 3. Create or update the dedicated non-superuser `kilo_lease_issuer` login.
+-- CONNECTION LIMIT 6 accommodates Hyperdrive's `origin_connection_limit: 5` plus 1 spare slot.
 DO $$
 DECLARE
-  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
   pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
 BEGIN
   IF to_regrole('kilo_lease_issuer') IS NULL THEN
     EXECUTE format(
-      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD %L',
+      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
       pw
     );
   ELSE
     EXECUTE format(
-      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD %L',
+      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
       pw
     );
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'kilo_lease_issuer' AND (rolsuper OR rolreplication OR rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'kilo_lease_issuer has unexpected superuser/replication/bypassrls attribute';
+  END IF;
   PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', '', true);
 
-  -- Grant ADMIN on the migration role without INHERIT or SET (PG 16+) so the issuer can delegate
+  -- Grant ADMIN on `kilo_app_migrator` without INHERIT or SET (PG 16+) so the issuer can delegate
   -- it to ephemeral logins without holding schema privileges itself.
   IF pg_ver >= 160000 THEN
-    EXECUTE format('GRANT %I TO kilo_lease_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE', mig_role);
+    GRANT kilo_app_migrator TO kilo_lease_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
   ELSE
-    EXECUTE format('GRANT %I TO kilo_lease_issuer WITH ADMIN OPTION', mig_role);
+    GRANT kilo_app_migrator TO kilo_lease_issuer WITH ADMIN OPTION;
   END IF;
 END
 $$;
@@ -211,15 +189,9 @@ CREATE TABLE IF NOT EXISTS kilo_mig_lease.config (
   migration_role regrole NOT NULL
 );
 
-DO $$
-DECLARE
-  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
-BEGIN
-  INSERT INTO kilo_mig_lease.config (id, target, migration_role)
-  VALUES (1, 'app', mig_role::regrole)
-  ON CONFLICT (id) DO UPDATE SET target = EXCLUDED.target, migration_role = EXCLUDED.migration_role;
-END
-$$;
+INSERT INTO kilo_mig_lease.config (id, target, migration_role)
+VALUES (1, 'app', 'kilo_app_migrator'::regrole)
+ON CONFLICT (id) DO UPDATE SET target = EXCLUDED.target, migration_role = EXCLUDED.migration_role;
 
 CREATE TABLE IF NOT EXISTS kilo_mig_lease.lease_role (
   role oid PRIMARY KEY,
@@ -299,7 +271,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
   SELECT (count(*) FILTER (WHERE pg_catalog.pg_terminate_backend(pid)))::integer FROM targets
 $$;
 
--- Reassigns any objects accidentally owned by a blocked lease role to `migration_role` (never
+-- Reassigns any objects accidentally owned by a blocked lease role to `kilo_app_migrator` (never
 -- dropping migrated tables!), then revokes direct grants so `DROP ROLE` succeeds cleanly.
 CREATE OR REPLACE FUNCTION kilo_mig_lease.cleanup_owned(username text) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -348,7 +320,7 @@ BEGIN
 
   BEGIN
     EXECUTE format(
-      'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
+      'CREATE ROLE %I LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
       username, password_verifier, valid_until
     );
   EXCEPTION WHEN OTHERS THEN
@@ -362,8 +334,8 @@ BEGIN
     EXECUTE format('GRANT %I TO %I', mig_role, username);
   END IF;
 
-  -- Drizzle migrations execute DDL without `SET LOCAL ROLE`, so switch into `migration_role` on
-  -- session start so every created object is owned by `migration_role`, never the ephemeral login.
+  -- Drizzle migrations execute DDL without `SET LOCAL ROLE`, so switch into `kilo_app_migrator`
+  -- on session start so every created object is owned by `kilo_app_migrator`, never the login.
   EXECUTE format('ALTER ROLE %I SET role = %L', username, mig_role);
   PERFORM kilo_mig_lease.track_lease(username);
 END
@@ -385,6 +357,7 @@ $$;
 CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
 LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+  mig_role text;
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
@@ -395,10 +368,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = username AND rolcanlogin) THEN
     RAISE EXCEPTION 'lease role % still has LOGIN: commit block_lease first', username;
   END IF;
+  SELECT migration_role::text INTO STRICT mig_role FROM kilo_mig_lease.config WHERE id = 1;
   PERFORM kilo_mig_lease.end_sessions(username);
   BEGIN
-    -- `kilo_lease_issuer` created `username` (holds ADMIN OPTION), so it can grant temporary
-    -- membership to `postgres` even on non-superuser Supabase PG 17 for REASSIGN/DROP OWNED.
+    -- Revoke `migration_role` first so membership cannot form a cycle before granting `username`
+    -- temporarily to `postgres` for REASSIGN/DROP OWNED.
+    EXECUTE format('REVOKE %I FROM %I', mig_role, username);
     IF pg_ver >= 160000 THEN
       EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
     ELSE
@@ -434,5 +409,5 @@ COMMIT;
 
 SELECT rolname, rolinherit, rolcreaterole, rolcanlogin, rolconnlimit
 FROM pg_catalog.pg_roles
-WHERE rolname IN ('kilo_lease_issuer', :'migration_role')
+WHERE rolname IN ('kilo_lease_issuer', 'kilo_app_migrator')
 ORDER BY rolname;

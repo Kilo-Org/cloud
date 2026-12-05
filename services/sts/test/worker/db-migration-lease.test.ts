@@ -19,7 +19,7 @@ import type {
 import { SCRAM_VERIFIER_PATTERN } from '../../src/db-migration-leases/scram';
 import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub, getDenialStub } from '../../src/dos/stubs';
-import type { Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -594,5 +594,57 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       mode: 'hyperdrive',
       connectionString: 'postgresql://kilo_lease_issuer:hd@hyperdrive.local:5432/postgres',
     });
+  });
+
+  it('rejects sslMode other than verify-full for non-loopback hosts', () => {
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          app: {
+            mode: 'hyperdrive',
+            binding: 'DB_MIGRATION_LEASE_APP',
+            clientHost: 'aws-0-eu-central-1.pooler.supabase.com',
+            clientPort: 5432,
+            clientDatabase: 'postgres',
+            sslMode: 'require',
+          },
+        }),
+      })
+    ).toThrow(/sslMode must be verify-full for non-loopback hosts/);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          app: {
+            mode: 'direct',
+            host: 'db.example.supabase.co',
+            port: 5432,
+            database: 'postgres',
+            user: 'kilo_lease_issuer',
+            passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+            sslMode: 'require',
+          },
+        }),
+      })
+    ).toThrow(/sslMode must be verify-full for non-loopback hosts/);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          app: {
+            mode: 'direct',
+            host: '127.0.0.1',
+            port: 5432,
+            database: 'postgres',
+            user: 'kilo_lease_issuer',
+            passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+            sslMode: 'disable',
+          },
+        }),
+      })
+    ).not.toThrow();
   });
 });

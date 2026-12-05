@@ -10,7 +10,7 @@ import {
   type MouseEvent,
 } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
@@ -259,6 +259,10 @@ export default function CloudChatPage({
     discardLocalChat,
   } = useWorktreeChatTabs();
   const searchParams = useSearchParams();
+  const pathname = usePathname();
+  // A re-authentication returns to the same chat, including its workspace query.
+  const search = searchParams?.toString() ?? '';
+  const signInCallbackPath = search ? `${pathname}?${search}` : pathname;
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
@@ -1666,6 +1670,7 @@ export default function CloudChatPage({
       gitUrl={headerGitUrl}
       model={workspaceControlSession?.model ?? displayModel}
       modelDisplayName={workspaceControlSession ? undefined : modelDisplayName}
+      signInCallbackPath={signInCallbackPath}
       getSessionCostBreakdown={
         !workspaceControlSession && isCurrentSession && fetchedSessionData
           ? getCurrentSessionCostBreakdown

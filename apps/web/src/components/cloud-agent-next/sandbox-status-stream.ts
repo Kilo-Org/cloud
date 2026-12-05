@@ -9,7 +9,9 @@ import {
 import { sandboxStatusTicketRefusalStatus } from './sandbox-status-ticket';
 
 /** Why the subscription has no current evidence: a missing stream, or a refused ticket. */
-export type SandboxStatusDisconnectReason = 'transient' | 'refused';
+export type SandboxStatusDisconnectReason =
+  | { kind: 'transient' }
+  | { kind: 'refused'; status: number };
 
 export function subscribeSandboxStatus({
   baseUrl,
@@ -54,10 +56,10 @@ export function subscribeSandboxStatus({
                 onStreamFailure?.(state.code);
               }
             }
-            if (state.status !== 'connected') onDisconnected('transient');
+            if (state.status !== 'connected') onDisconnected({ kind: 'transient' });
           },
           onError: () => {
-            if (!disposed) onDisconnected('transient');
+            if (!disposed) onDisconnected({ kind: 'transient' });
           },
           onEvent: event => {
             if (
@@ -68,7 +70,7 @@ export function subscribeSandboxStatus({
               return;
             const snapshot = baseGetSandboxStatusNextOutputSchema.safeParse(event.data);
             if (!snapshot.success) {
-              onDisconnected('transient');
+              onDisconnected({ kind: 'transient' });
               return;
             }
             onSnapshot(snapshot.data);
@@ -82,7 +84,11 @@ export function subscribeSandboxStatus({
         // request the same way, so retrying only repeats it. The next focus or
         // visibility change starts a fresh subscription with a fresh cookie.
         const refusalStatus = sandboxStatusTicketRefusalStatus(error);
-        onDisconnected(refusalStatus === null ? 'transient' : 'refused');
+        onDisconnected(
+          refusalStatus === null
+            ? { kind: 'transient' }
+            : { kind: 'refused', status: refusalStatus }
+        );
         if (refusalStatus !== null) return;
         retryTimer = setTimeout(connect, retryDelayMs);
         retryDelayMs = Math.min(retryDelayMs * 2, 30_000);

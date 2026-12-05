@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
+import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 
 import { buildTrpcErrorResponse, createClientError, projectTrpcErrorData } from './trpc-error.js';
 
@@ -75,6 +76,25 @@ describe('createClientError', () => {
       clientError: {
         code: 'SANDBOX_CONNECT_FAILED',
         message: 'Admission failed',
+        retryable: true,
+      },
+    });
+  });
+
+  it('projects the wrapper socket-loss marker as a retryable client error', () => {
+    expect(
+      projectTrpcErrorData(
+        { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+        'Agent board is temporarily unavailable',
+        { error: WRAPPER_SOCKET_LOSS_ERROR_CODE, retryable: true }
+      )
+    ).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      error: WRAPPER_SOCKET_LOSS_ERROR_CODE,
+      retryable: true,
+      clientError: {
+        code: WRAPPER_SOCKET_LOSS_ERROR_CODE,
+        message: 'Agent board is temporarily unavailable',
         retryable: true,
       },
     });

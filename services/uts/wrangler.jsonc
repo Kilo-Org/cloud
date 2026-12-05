@@ -58,6 +58,8 @@
     "UTS_WEB_AUTHORITY_CALLERS": "on",
     // Web owns browser exposure and starts sending only after these receivers are deployed.
     "UTS_BROWSER_SESSIONS": "on",
+    // Temporarily on to ensure bot-internal-bouncer-watch and bot-internal-benchmark via admin.internalBotUsers.ensureInternalBot; removed immediately afterward.
+    "UTS_INTERNAL_BOT_ENSURE_MODE": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own

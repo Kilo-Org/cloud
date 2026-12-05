@@ -58,6 +58,28 @@ describe('grantIssueFailure', () => {
     });
   });
 
+  it('names an IP allow-list denial with its own reason', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError('github', 'github_ip_allow_list'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'github_ip_allow_list',
+      stage: 'credential_grant_failed',
+    });
+  });
+
+  it('names a member IP allow-list denial with its own reason and the member stage', () => {
+    const error = new EnvironmentMemberCredentialError('acme/gadgets', {
+      cause: new ScmCapabilityIssueError('github', 'github_ip_allow_list'),
+    });
+    expect(grantIssueFailure(error, 'credential_grant_failed')).toEqual({
+      reason: 'github_ip_allow_list',
+      stage: 'member_credential_failed:acme_gadgets',
+    });
+  });
+
   it('leaves a known member denial on the repository-access reason', () => {
     const error = new EnvironmentMemberCredentialError('acme/gadgets', {
       cause: new ScmCapabilityIssueError('github', 'repository_not_installed'),

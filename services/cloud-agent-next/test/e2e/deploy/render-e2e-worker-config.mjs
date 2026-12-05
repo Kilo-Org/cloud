@@ -371,6 +371,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   delete vars.SESSION_INGEST_CALLER_AUTH;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
   delete vars.CALLBACK_SENDER_AUTH_WEB;
+  delete vars.CALLBACK_SENDER_AUTH_CODE_REVIEW;
   delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
   config.vars = vars;
 

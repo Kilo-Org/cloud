@@ -307,7 +307,11 @@ async function resolve(
   // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
   // SSO goes to SSO. This runs before the copy, which refuses such an account until its WorkOS
   // method is proven.
-  if (input.provider !== 'workos' && input.provider !== 'passkey' && (await ssoRequiredFor(subject)))
+  if (
+    input.provider !== 'workos' &&
+    input.provider !== 'passkey' &&
+    (await ssoRequiredFor(subject))
+  )
     return refuse('sso_required', ssoRequired);
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;

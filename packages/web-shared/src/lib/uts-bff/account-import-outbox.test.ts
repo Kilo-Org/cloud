@@ -81,7 +81,6 @@ async function seedAccounts(ids: string[], verified = true, database: DrizzleCon
   }
 }
 
-
 const continuityLegacy = {
   issuer: 'https://auth.openai.com',
   clientId: 'fixture-web',
@@ -979,9 +978,7 @@ it('settles the rest of a wave when one snapshot read rejects, then rethrows', a
   });
   try {
     for (const id of ids) await enqueueUtsAccountImport(id);
-    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
-      'continuity read failed'
-    );
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow('continuity read failed');
     // The unaffected row still settles.
     expect((await db.select().from(outbox).where(eq(outbox.user_id, ids[1])))[0]).toMatchObject({
       status: 'completed',
@@ -1141,7 +1138,11 @@ it('does not count a refusal whose claim was scrubbed before settlement', async 
   await enqueueUtsAccountImport(id);
   const send: SendUtsImport = async ({ app_user_id }) => {
     await db.transaction(tx => scrubUtsAccountImport(tx, app_user_id));
-    return { result: { outcome: 'refused', error: 'identity_taken' }, status: 409, retryAfterMs: 0 };
+    return {
+      result: { outcome: 'refused', error: 'identity_taken' },
+      status: 409,
+      retryAfterMs: 0,
+    };
   };
   const result = await drainUtsAccounts(all, send, deadline());
   expect(result).toMatchObject({ claimed_count: 1, conflict_count: 0, invariant_failure_count: 1 });
@@ -1198,12 +1199,12 @@ it('does not wait past the deadline for a stalled delivery', async () => {
   });
   const [state] = await db.select().from(drainState);
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
-  expect(
-    await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)
-  ).toEqual([
-    { status: 'pending', claimId: null },
-    { status: 'pending', claimId: null },
-  ]);
+  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual(
+    [
+      { status: 'pending', claimId: null },
+      { status: 'pending', claimId: null },
+    ]
+  );
 });
 
 it('keeps settling the wave when the first settlement fails', async () => {
@@ -1271,9 +1272,9 @@ it('keeps a receiver cooldown when the paused row fails to settle', async () => 
     );
   try {
     await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow();
-    expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject(
-      { status: 'completed' }
-    );
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject({
+      status: 'completed',
+    });
     // The receiver cooldown commits before the rows settle, so its own failed settlement keeps it.
     const [state] = await db.select().from(drainState);
     expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);

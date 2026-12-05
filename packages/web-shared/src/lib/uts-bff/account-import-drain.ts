@@ -335,8 +335,7 @@ export async function drainUtsAccounts(
         });
         let pauseMs: number | undefined;
         for (const decision of decisions) {
-          if (decision?.pauseMs !== undefined)
-            pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
+          if (decision?.pauseMs !== undefined) pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
         }
         if (pauseMs !== undefined) await pauseUtsImportDrain(leaseId, pauseMs);
 

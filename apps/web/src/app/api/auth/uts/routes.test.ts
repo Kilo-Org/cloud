@@ -58,6 +58,7 @@ import {
   organization_audit_logs,
   organization_memberships,
   organizations,
+  uts_web_authority_versions,
   web_browser_authorities,
   web_browser_continuations,
 } from '@kilocode/db/schema';
@@ -2154,13 +2155,14 @@ describe('organization resource mint with inherited membership', () => {
     });
     const [parent] = await db
       .insert(organizations)
-      .values({
-        name: 'Parent',
-        sso_domain: domain,
-        external_org_id: workosOrganizationId,
-        require_seats: false,
-      })
+      .values({ name: 'Parent', sso_domain: domain, require_seats: false })
       .returning();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: parent.id,
+      source_version: 1,
+      workos_organization_id: workosOrganizationId,
+    });
     const [child] = await db
       .insert(organizations)
       .values({

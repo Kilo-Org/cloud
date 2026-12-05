@@ -28,7 +28,12 @@ function minted(request: MintRequest): MintResult {
   };
 }
 
-function harness(mode?: string, bind = true, sts: 'present' | 'missing' = 'present') {
+function harness(
+  mode?: string,
+  bind = true,
+  sts: 'present' | 'missing' = 'present',
+  environment?: string
+) {
   const bindingFetch = vi.fn(async (_request: Request) =>
     Response.json({ result: { data: output } })
   );
@@ -40,6 +45,7 @@ function harness(mode?: string, bind = true, sts: 'present' | 'missing' = 'prese
   vi.stubGlobal('fetch', urlFetch);
   const env = {
     CLOUD_AGENT_NEXT_URL: base,
+    ENVIRONMENT: environment,
     CLOUD_AGENT_NEXT_CALLER_AUTH: mode,
     CLOUD_AGENT_NEXT: bind ? { fetch: bindingFetch } : undefined,
     ...(sts === 'present' ? { STS: { mintTokens: mint } } : {}),
@@ -198,6 +204,36 @@ describe('Cloud Agent Next caller transport', () => {
       expect(header).not.toHaveProperty('x-internal-api-key');
     }
   });
+
+  it.each([undefined, '', 'legacy', 'binding'])(
+    'pins confirmed production to scoped STS under %j',
+    async mode => {
+      const { env, secretRead, urlFetch, bindingFetch, mint } = harness(
+        mode,
+        true,
+        'present',
+        'production'
+      );
+      const { client, credential } = createCloudAgentNextCaller(env);
+      await expect(
+        client.prepareSession({ ...customerHeaders, ...(await credential('prepare')) }, input)
+      ).resolves.toEqual(output);
+      expect(bindingFetch).not.toHaveBeenCalled();
+      expect(secretRead).not.toHaveBeenCalled();
+      expect(mint).toHaveBeenCalledExactlyOnceWith({
+        tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+      });
+      expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...customerHeaders,
+          [PREPARE_HEADER]: 'Bearer token:cloud-agent-next:session.prepare',
+        },
+        body: JSON.stringify(input),
+      });
+    }
+  );
 
   it.each([
     ['binding', false, 'missing'],

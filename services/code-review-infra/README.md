@@ -29,6 +29,10 @@ and any other value refuses every read.
 
 ### Cloud Agent Next caller credential
 
+The confirmed production deployment (`ENVIRONMENT=production`) is pinned to `sts` whatever the
+switch says, so it never sends the shared key or a native binding. Only a non-production
+deployment reads `CLOUD_AGENT_NEXT_CALLER_AUTH`:
+
 Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
 shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
 and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
@@ -48,10 +52,11 @@ scopes to this workload.
 Prefer `sts` over `binding`: the binding's props travel in this Worker's own deployment, so a
 callee rollout can leave a window where they are not delivered, and the callee then refuses
 every call with `Invalid or missing internal API key`. The STS token travels in the request, so
-neither Worker's rollout affects it. `binding` remains for a rollback and needs the receiver's
-`INTERNAL_API_CALLER_ACCEPT` set to `legacy-and-binding`; `sts` needs
-`INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is `legacy-and-sts`). Keep the shared-key
-path while web, webhook ingestion, or security analysis still uses it.
+neither Worker's rollout affects it. `binding` and `legacy` remain only as non-production
+rollback arms; `binding` needs the receiver's `INTERNAL_API_CALLER_ACCEPT` set to
+`legacy-and-binding`, and `sts` needs `INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is
+`legacy-and-sts`). Keep the shared-key path while web, webhook ingestion, or security analysis
+still uses it.
 
 ### Production secret rollback
 

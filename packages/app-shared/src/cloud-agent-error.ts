@@ -28,6 +28,15 @@ export type CloudAgentErrorFields = {
 export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
+/**
+ * The worker's client error code for an Agent board or background activity read
+ * whose wrapper socket stayed lost after the single replay. The read answers a
+ * retryable 503, both readers retry with backoff, and the worker logs the loss
+ * in Axiom. The web Sentry initializer drops that expected outcome; every other
+ * worker failure keeps its report.
+ */
+export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
 export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
   'Initial session admission could not be confirmed';
 

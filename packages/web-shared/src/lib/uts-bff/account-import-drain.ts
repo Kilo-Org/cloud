@@ -69,6 +69,9 @@ type SourceRead =
   | { kind: 'aborted' }
   | { kind: 'failed'; error: unknown };
 
+/** The first error of a wave, tagged so a rejection reason of `undefined` is not lost. */
+type WaveFailure = { error: unknown };
+
 /** Release a claim this tick cannot use, with no backoff and no receiver-failure count. */
 const WORK_BUDGET: Decision = {
   settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
@@ -115,6 +118,9 @@ function decideDelivery(
         refusal: 'invalid_snapshot_contract',
         invariantFailure: true,
       };
+    case 'budget_exhausted':
+      // The deadline cancelled this call; it says nothing about the receiver.
+      return WORK_BUDGET;
     case 'unavailable': {
       const retryMs = Math.max(backoff, retryAfterMs);
       const throttled = status === 429;
@@ -164,19 +170,9 @@ function decideDeliveredSnapshot(
   snapshot: AccountImportRequest | WebMirrorImportRequest,
   delivery: AccountImportDelivery,
   backoff: number,
-  mirror: boolean,
-  deadline: AbortSignal
+  mirror: boolean
 ): Decision {
   const { result } = delivery;
-  // A request this tick cancelled says nothing about the receiver. A real 429 or 5xx reply still
-  // counts, even when the deadline expired while it was in flight.
-  if (
-    deadline.aborted &&
-    result.outcome === 'unavailable' &&
-    (delivery.status === null || delivery.status === 200)
-  ) {
-    return WORK_BUDGET;
-  }
   if (
     mirror &&
     (result.outcome === 'imported' || result.outcome === 'already_imported') &&
@@ -203,18 +199,32 @@ function decideDeliveredSnapshot(
  * Deliver inside the tick's deadline. A sender that ignores its signal, such as a stalled token
  * mint, must not hold the wave; its later outcome is discarded and the row releases as work budget.
  */
+const CANCELLED_DELIVERY: AccountImportDelivery = {
+  result: { outcome: 'budget_exhausted' },
+  status: null,
+  retryAfterMs: 0,
+};
+
 function deliverWithinDeadline(
   send: SendUtsImport,
   snapshot: AccountImportRequest | WebMirrorImportRequest,
   deadline: AbortSignal
 ): Promise<AccountImportDelivery> {
-  const delivery = send(snapshot, deadline);
-  delivery.catch(() => {});
-  if (deadline.aborted) return delivery;
+  if (deadline.aborted) return Promise.resolve(CANCELLED_DELIVERY);
   const { promise: cancelled, resolve } = Promise.withResolvers<AccountImportDelivery>();
-  const cancel = () =>
-    resolve({ result: { outcome: 'unavailable' }, status: null, retryAfterMs: 0 });
+  const cancel = () => resolve(CANCELLED_DELIVERY);
+  // The listener is installed before the call, so a sender that aborts the controller while
+  // starting (or synchronously) still settles this row at once instead of stalling the wave.
   deadline.addEventListener('abort', cancel, { once: true });
+  let delivery: Promise<AccountImportDelivery>;
+  try {
+    delivery = send(snapshot, deadline);
+  } catch (error) {
+    deadline.removeEventListener('abort', cancel);
+    return Promise.reject(error);
+  }
+  delivery.catch(() => {});
+  if (deadline.aborted) resolve(CANCELLED_DELIVERY);
   return Promise.race([delivery, cancelled]).finally(() =>
     deadline.removeEventListener('abort', cancel)
   );
@@ -284,9 +294,11 @@ export async function drainUtsAccounts(
         counts.claimed_count += claims.length;
 
         const reads = await loadSources(claims, mirror, readContinuity, deadline);
-        let waveError = reads.find(
-          (read): read is Extract<SourceRead, { kind: 'failed' }> => read.kind === 'failed'
-        )?.error;
+        let failure: WaveFailure | null = null;
+        const recordFailure = (error: unknown) => {
+          failure ??= { error };
+        };
+        for (const read of reads) if (read.kind === 'failed') recordFailure(read.error);
         // One receiver pause from a snapshot read means the receiver is unavailable. No delivery
         // starts for the rest of the wave; those rows release without a receiver-failure count.
         const receiverPaused = reads.some(
@@ -297,6 +309,8 @@ export async function drainUtsAccounts(
           const read = reads[index];
           if (read.kind !== 'source') return { claim, backoff, decision: WORK_BUDGET };
           const source = read.source;
+          if (source.outcome === 'budget_exhausted')
+            return { claim, backoff, decision: WORK_BUDGET };
           if (source.outcome !== 'snapshot')
             return { claim, backoff, decision: decideSnapshot(source, backoff) };
           if (deadline.aborted) return { claim, backoff, decision: WORK_BUDGET };
@@ -321,7 +335,7 @@ export async function drainUtsAccounts(
         for (const [index, result] of deliveries.entries()) {
           if (result.status === 'fulfilled')
             delivered.set(sending[index].claim.subjectKey, result.value);
-          else waveError ??= result.reason;
+          else recordFailure(result.reason);
         }
 
         // Resolve the whole wave before any row settles, so the longest receiver cooldown is
@@ -331,13 +345,20 @@ export async function drainUtsAccounts(
           const delivery = delivered.get(row.claim.subjectKey);
           // A thrown delivery has an unknown outcome: leave its claim to expire and replay.
           if (delivery === undefined) return null;
-          return decideDeliveredSnapshot(row.snapshot, delivery, row.backoff, mirror, deadline);
+          return decideDeliveredSnapshot(row.snapshot, delivery, row.backoff, mirror);
         });
         let pauseMs: number | undefined;
         for (const decision of decisions) {
           if (decision?.pauseMs !== undefined) pauseMs = Math.max(pauseMs ?? 0, decision.pauseMs);
         }
-        if (pauseMs !== undefined) await pauseUtsImportDrain(leaseId, pauseMs);
+        if (pauseMs !== undefined) {
+          try {
+            await pauseUtsImportDrain(leaseId, pauseMs);
+          } catch (error) {
+            // The cooldown write failed; the rows below still settle under their own fences.
+            recordFailure(error);
+          }
+        }
 
         // Settle every independent row of the wave. One failed settlement must not strand the
         // rows whose deliveries succeeded.
@@ -353,7 +374,7 @@ export async function drainUtsAccounts(
               decision.pauseMs ?? 0
             );
           } catch (error) {
-            waveError ??= error;
+            recordFailure(error);
             continue;
           }
           if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
@@ -368,7 +389,7 @@ export async function drainUtsAccounts(
             else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
           }
         }
-        if (waveError !== undefined) throw waveError;
+        if (failure !== null) throw failure.error;
         if (pauseMs !== undefined) break;
       }
     } finally {

@@ -315,6 +315,7 @@ async function resolve(
     return refuse('sso_required', ssoRequired);
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
+  if (source.outcome === 'budget_exhausted') return retry;
   if (source.outcome !== 'snapshot') return refuse(source.reason);
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   const snapshot = source.snapshot;
@@ -395,6 +396,7 @@ async function resolve(
   const { result } = await operator.deliverAccountImport(snapshot);
   if (
     result.outcome === 'unavailable' ||
+    result.outcome === 'budget_exhausted' ||
     result.outcome === 'retry_later' ||
     (result.outcome === 'refused' && result.error === 'stale')
   )

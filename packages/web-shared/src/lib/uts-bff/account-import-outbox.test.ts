@@ -1038,35 +1038,188 @@ it('does not start snapshot reads after the deadline, and releases their rows', 
   }
 });
 
-it.each([null, 200] as const)(
-  'releases a delivery the deadline cancelled (status %s) without a receiver cooldown',
-  async status => {
-    const ids = ['cancel-a', 'cancel-b'];
-    await seedAccounts(ids);
+it('releases a delivery the caller cancelled without a receiver cooldown', async () => {
+  const ids = ['cancel-a', 'cancel-b'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const controller = new AbortController();
+  const send: SendUtsImport = async () => {
+    controller.abort();
+    return { result: { outcome: 'budget_exhausted' }, status: null, retryAfterMs: 0 };
+  };
+  expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+    claimed_count: 2,
+    completed_count: 0,
+    retry_count: 0,
+    sender_failure_count: 0,
+    throttled_count: 0,
+    invariant_failure_count: 0,
+  });
+  const [state] = await db.select().from(drainState);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
+  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual([
+    { status: 'pending', claimId: null },
+    { status: 'pending', claimId: null },
+  ]);
+});
+
+it('releases rows whose continuity readback the deadline cancelled', async () => {
+  const ids = ['budget-continuity-a', 'budget-continuity-b'];
+  await seedAccounts(ids);
+  await seedContinuityProofs(ids);
+  const restoreEnvironment = stageContinuityEnvironment();
+  const read = jest
+    .spyOn(utsAccountOperator, 'readImportContinuity')
+    .mockResolvedValue({ status: 'budget_exhausted' });
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  try {
     for (const id of ids) await enqueueUtsAccountImport(id);
-    const controller = new AbortController();
-    const send: SendUtsImport = async () => {
-      controller.abort();
-      return { result: { outcome: 'unavailable' }, status, retryAfterMs: 0 };
-    };
-    expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+    expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
       claimed_count: 2,
       completed_count: 0,
       retry_count: 0,
       sender_failure_count: 0,
       throttled_count: 0,
-      invariant_failure_count: 0,
     });
+    expect(send).not.toHaveBeenCalled();
     const [state] = await db.select().from(drainState);
     expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
-    expect(
-      await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)
-    ).toEqual([
-      { status: 'pending', claimId: null },
-      { status: 'pending', claimId: null },
+    expect(await db.select({ last: outbox.last_outcome }).from(outbox)).toEqual([
+      { last: 'work_budget' },
+      { last: 'work_budget' },
     ]);
+  } finally {
+    read.mockRestore();
+    restoreEnvironment();
+  }
+});
+
+it.each([
+  { status: 200, invariant: 1, senderFailures: 0 },
+  { status: null, invariant: 0, senderFailures: 1 },
+] as const)(
+  'keeps a genuine failure that settles before a slow sibling hits the deadline ($status)',
+  async ({ status, invariant, senderFailures }) => {
+    const [failed, slow] = ['genuine-fail', 'slow-sibling'];
+    await seedAccounts([failed, slow]);
+    for (const id of [failed, slow]) await enqueueUtsAccountImport(id);
+    const controller = new AbortController();
+    const send: SendUtsImport = async ({ app_user_id }) => {
+      if (app_user_id === failed)
+        return { result: { outcome: 'unavailable' }, status, retryAfterMs: 0 };
+      await sleep(30);
+      controller.abort();
+      return { result: { outcome: 'budget_exhausted' }, status: null, retryAfterMs: 0 };
+    };
+    expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+      claimed_count: 2,
+      completed_count: 0,
+      retry_count: 1,
+      invariant_failure_count: invariant,
+      sender_failure_count: senderFailures,
+    });
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(25_000);
   }
 );
+
+it('settles immediately when a sender aborts the deadline before returning', async () => {
+  const ids = ['sync-abort-a', 'sync-abort-b'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const controller = new AbortController();
+  const send: SendUtsImport = () => {
+    controller.abort();
+    return new Promise<never>(() => {});
+  };
+  expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
+    claimed_count: 2,
+    completed_count: 0,
+    retry_count: 0,
+    sender_failure_count: 0,
+    throttled_count: 0,
+  });
+  const [state] = await db.select().from(drainState);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
+  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual([
+    { status: 'pending', claimId: null },
+    { status: 'pending', claimId: null },
+  ]);
+});
+
+it('still settles the wave when the upfront cooldown write fails', async () => {
+  const [paused, accepted] = ['pause-write-fails', 'pause-write-accepted'];
+  await seedAccounts([paused, accepted]);
+  for (const id of [paused, accepted]) await enqueueUtsAccountImport(id);
+  await db.execute(sql`CREATE SEQUENCE fixture_pause_failure_seq`);
+  await db.execute(sql`
+    CREATE FUNCTION fixture_pause_failure() RETURNS trigger AS $$
+    BEGIN
+      IF NEW.next_dispatch_at > OLD.next_dispatch_at + interval '60 seconds' THEN
+        IF nextval('fixture_pause_failure_seq') = 1 THEN
+          RAISE EXCEPTION 'fixture pause failure';
+        END IF;
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql
+  `);
+  await db.execute(
+    sql`CREATE TRIGGER fixture_pause_failure BEFORE UPDATE ON ${drainState} FOR EACH ROW EXECUTE FUNCTION fixture_pause_failure()`
+  );
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async ({ app_user_id }) =>
+      app_user_id === paused
+        ? { result: { outcome: 'unavailable' }, status: 429, retryAfterMs: 120_000 }
+        : { result: { outcome: 'imported' }, status: 200, retryAfterMs: 0 }
+    );
+  try {
+    const failure = await drainUtsAccounts(all, send, deadline()).catch(error => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.cause).toMatchObject({
+      message: expect.stringContaining('fixture pause failure'),
+    });
+    expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject(
+      { status: 'completed' }
+    );
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  } finally {
+    await db.execute(sql`DROP TRIGGER IF EXISTS fixture_pause_failure ON ${drainState}`);
+    await db.execute(sql`DROP FUNCTION IF EXISTS fixture_pause_failure()`);
+    await db.execute(sql`DROP SEQUENCE IF EXISTS fixture_pause_failure_seq`);
+  }
+});
+
+it('keeps the upfront longest cooldown when the long row fails to settle', async () => {
+  const [long, short] = ['cooldown-long', 'cooldown-short'];
+  await seedAccounts([long, short]);
+  for (const id of [long, short]) await enqueueUtsAccountImport(id);
+  await db.execute(
+    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_long CHECK (NOT (user_id = 'cooldown-long' AND last_outcome IS NOT NULL))`
+  );
+  const send = jest
+    .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
+    .mockImplementation(async ({ app_user_id }) => ({
+      result: { outcome: 'unavailable' },
+      status: 429,
+      retryAfterMs: app_user_id === long ? 120_000 : 40_000,
+    }));
+  try {
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow();
+    const [state] = await db.select().from(drainState);
+    expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+    const [shortRow] = await db.select().from(outbox).where(eq(outbox.user_id, short));
+    expect(shortRow.available_at.getTime() - Date.now()).toBeGreaterThan(35_000);
+  } finally {
+    await db.execute(sql`ALTER TABLE ${outbox} DROP CONSTRAINT reject_fixture_long`);
+  }
+});
 
 it.each([
   { status: 429, throttled: 2, senderFailures: 0 },
@@ -1161,17 +1314,22 @@ it('claims around a due row another connection holds', async () => {
   if (!lease) throw new Error('missing lease');
   try {
     await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx
         .select({ key: outbox.subject_key })
         .from(outbox)
         .where(eq(outbox.user_id, ids[0]))
         .for('update');
-      expect((await claimUtsImportBatch(lease, all, 8)).map(claim => claim.userId)).toEqual([
-        ids[1],
-        ids[2],
-      ]);
+      // A blocked claim means SKIP LOCKED is missing; bound it so the test fails instead of
+      // holding the row lock until Jest's teardown timeout.
+      const claim = claimUtsImportBatch(lease, all, 8);
+      claim.catch(() => {});
+      const claimed = await Promise.race([claim, sleep(1_000).then(() => 'blocked' as const)]);
+      if (claimed === 'blocked') throw new Error('claim waited on the held row');
+      expect(claimed.map(entry => entry.userId).sort()).toEqual([ids[1], ids[2]].sort());
     });
-    expect((await claimUtsImportBatch(lease, all, 8)).map(claim => claim.userId)).toEqual([ids[0]]);
+    const rest = await claimUtsImportBatch(lease, all, 8);
+    expect(rest.map(entry => entry.userId).sort()).toEqual([ids[0]]);
   } finally {
     await releaseUtsImportDrain(lease);
   }

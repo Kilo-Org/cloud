@@ -70,8 +70,63 @@ describe('account import delivery', () => {
 
   it('never starts HTTP after the work deadline', async () => {
     const account = operator(() => Response.json({ outcome: 'imported', account_id: 'fixture' }));
-    await account.deliverAccountImport(snapshot, AbortSignal.abort());
+    expect(await account.deliverAccountImport(snapshot, AbortSignal.abort())).toEqual({
+      result: { outcome: 'budget_exhausted' },
+      status: null,
+      retryAfterMs: 0,
+    });
     expect(account.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('keeps the receiver status when its body cannot be read', async () => {
+    let reads = 0;
+    class UnreadableBody extends Response {
+      override json(): Promise<unknown> {
+        reads++;
+        return Promise.reject(new Error('aborted'));
+      }
+    }
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(
+        async () => new UnreadableBody(null, { status: 503, headers: { 'Retry-After': '7' } })
+      );
+    const mint = vi.fn().mockResolvedValue('synthetic-token');
+    const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: 503,
+      retryAfterMs: 7000,
+    });
+    expect(reads).toBe(0);
+  });
+
+  it('cancels a held token mint at the caller deadline', async () => {
+    const mint = Promise.withResolvers<string>();
+    const fetchImpl = vi.fn<typeof fetch>();
+    const account = createUtsAccountOperator({ issuer, mint: () => mint.promise, fetchImpl });
+    const controller = new AbortController();
+    const delivery = account.deliverAccountImport(snapshot, controller.signal);
+    controller.abort();
+    expect(await delivery).toEqual({
+      result: { outcome: 'budget_exhausted' },
+      status: null,
+      retryAfterMs: 0,
+    });
+    mint.resolve('synthetic-token');
+    await mint.promise;
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('reports a genuine network failure as unavailable', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
+    const mint = vi.fn().mockResolvedValue('synthetic-token');
+    const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: null,
+      retryAfterMs: 0,
+    });
   });
 });
 
@@ -94,7 +149,7 @@ it('returns on the scan deadline even while the service token mint is held', asy
   const deadline = new AbortController();
   const reading = account.readImportContinuity(deadline.signal);
   deadline.abort();
-  expect(await reading).toEqual({ status: 'unavailable', retryAfterMs: 0 });
+  expect(await reading).toEqual({ status: 'budget_exhausted' });
   mint.resolve('synthetic-token');
   await mint.promise;
   expect(fetchImpl).not.toHaveBeenCalled();

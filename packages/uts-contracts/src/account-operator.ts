@@ -38,7 +38,9 @@ export type AccountImportResult =
   | Omit<Extract<AccountImportAnswer, { outcome: 'imported' }>, 'account_id'>
   | Omit<Extract<AccountImportAnswer, { outcome: 'already_imported' }>, 'account_id'>
   | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
-  | { outcome: 'unsupported_snapshot' | 'unavailable' };
+  | { outcome: 'unsupported_snapshot' | 'unavailable' }
+  // The caller's deadline cancelled the call before the receiver answered.
+  | { outcome: 'budget_exhausted' };
 
 export type AccountRetireResult =
   | { outcome: 'applied' | 'already_applied' | 'no_subject' }
@@ -50,6 +52,25 @@ export type AccountImportDelivery = {
   status: number | null;
   retryAfterMs: number;
 };
+
+type SendOutcome =
+  | { kind: 'response'; status: number; body: unknown; retryAfterMs: number }
+  | { kind: 'cancelled' }
+  | { kind: 'failed' };
+
+const CANCELLED = Symbol('deadline');
+
+/** Race a promise against the caller's deadline, so a held token mint cannot outlive it. */
+function withinDeadline<T>(pending: Promise<T>, deadline?: AbortSignal): Promise<T | typeof CANCELLED> {
+  if (deadline === undefined) return pending;
+  if (deadline.aborted) return Promise.resolve(CANCELLED);
+  const aborted = Promise.withResolvers<typeof CANCELLED>();
+  const abort = () => aborted.resolve(CANCELLED);
+  deadline.addEventListener('abort', abort, { once: true });
+  return Promise.race([pending, aborted.promise]).finally(() =>
+    deadline.removeEventListener('abort', abort)
+  );
+}
 
 function retryAfterMs(value: string | null): number {
   if (value === null) return 0;
@@ -76,12 +97,18 @@ export function createUtsAccountOperator({
     data: object,
     deadline?: AbortSignal,
     exactReplay?: ImportReplayMode
-  ) {
+  ): Promise<SendOutcome> {
+    if (deadline?.aborted) return { kind: 'cancelled' };
+    let token: string | typeof CANCELLED;
     try {
-      deadline?.throwIfAborted();
-      const token = await mint({ audience: UTS_INTERNAL_AUDIENCE, scope });
-      deadline?.throwIfAborted();
-      const response = await fetchImpl(new URL(path, issuer), {
+      token = await withinDeadline(mint({ audience: UTS_INTERNAL_AUDIENCE, scope }), deadline);
+    } catch {
+      return { kind: 'failed' };
+    }
+    if (token === CANCELLED) return { kind: 'cancelled' };
+    let response: Response;
+    try {
+      response = await fetchImpl(new URL(path, issuer), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -95,15 +122,16 @@ export function createUtsAccountOperator({
             ? AbortSignal.timeout(8_000)
             : AbortSignal.any([deadline, AbortSignal.timeout(8_000)]),
       });
-      const body: unknown = await response.json().catch(() => null);
-      return {
-        status: response.status,
-        body,
-        retryAfterMs: retryAfterMs(response.headers.get('Retry-After')),
-      };
     } catch {
-      return null;
+      return deadline?.aborted ? { kind: 'cancelled' } : { kind: 'failed' };
     }
+    const retry = retryAfterMs(response.headers.get('Retry-After'));
+    // A 429 or 5xx reply is the receiver's answer. Reading its body could be cancelled by the same
+    // deadline, so the status and Retry-After are kept without a body read.
+    if (response.status === 429 || response.status >= 500)
+      return { kind: 'response', status: response.status, body: null, retryAfterMs: retry };
+    const body: unknown = await response.json().catch(() => null);
+    return { kind: 'response', status: response.status, body, retryAfterMs: retry };
   }
 
   async function deliverImport(
@@ -129,11 +157,15 @@ export function createUtsAccountOperator({
       deadline,
       exactReplay
     );
-    const answer = AccountImportAnswerSchema.safeParse(response?.body).data;
+    if (response.kind === 'cancelled')
+      return { result: { outcome: 'budget_exhausted' }, status: null, retryAfterMs: 0 };
+    if (response.kind === 'failed')
+      return { result: { outcome: 'unavailable' }, status: null, retryAfterMs: 0 };
+    const answer = AccountImportAnswerSchema.safeParse(response.body).data;
     let result: AccountImportResult = { outcome: 'unavailable' };
     if (answer?.outcome === 'imported' || answer?.outcome === 'already_imported') {
       if (
-        response?.status === 200 &&
+        response.status === 200 &&
         answer.account_id === request.data.app_user_id &&
         answer.source_version === (mirror ? request.data.source_version : undefined)
       ) {
@@ -142,10 +174,10 @@ export function createUtsAccountOperator({
           result = receipt;
         }
       }
-    } else if (response?.status === 409) {
+    } else if (response.status === 409) {
       if (answer?.outcome === 'refused' || answer?.outcome === 'retry_later') result = answer;
     }
-    return { result, status: response?.status ?? null, retryAfterMs: response?.retryAfterMs ?? 0 };
+    return { result, status: response.status, retryAfterMs: response.retryAfterMs };
   }
 
   async function checkPrimary(path: string, data: object) {
@@ -158,7 +190,7 @@ export function createUtsAccountOperator({
         send(path, UTS_ACCOUNT_CHECK_SCOPE, data, deadline),
         timeout.promise,
       ]);
-      return response?.status === 200
+      return response?.kind === 'response' && response.status === 200
         ? (AccountCheckAnswerSchema.safeParse(response.body).data?.exists ?? null)
         : null;
     } finally {
@@ -179,24 +211,21 @@ export function createUtsAccountOperator({
     ): Promise<AccountImportContinuityRead> {
       const timeout = AbortSignal.timeout(8_000);
       const signal = deadline === undefined ? timeout : AbortSignal.any([deadline, timeout]);
-      if (signal.aborted) return { status: 'unavailable', retryAfterMs: 0 };
-      const aborted = Promise.withResolvers<null>();
-      const onAbort = () => aborted.resolve(null);
-      signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        const response = await Promise.race([
-          send(UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {}, signal),
-          aborted.promise,
-        ]);
-        if (response === null || response.status === 429 || response.status >= 500) {
-          return { status: 'unavailable', retryAfterMs: response?.retryAfterMs ?? 0 };
-        }
-        if (response.status !== 200) return { status: 'invalid' };
-        const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
-        return registrations ? { status: 'read', registrations } : { status: 'invalid' };
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-      }
+      const response = await send(
+        UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
+        UTS_ACCOUNT_IMPORT_SCOPE,
+        {},
+        signal
+      );
+      // The ticket's deadline ended the readback; the receiver never answered.
+      if (deadline?.aborted) return { status: 'budget_exhausted' };
+      if (response.kind === 'failed' || response.kind === 'cancelled')
+        return { status: 'unavailable', retryAfterMs: 0 };
+      if (response.status === 429 || response.status >= 500)
+        return { status: 'unavailable', retryAfterMs: response.retryAfterMs };
+      if (response.status !== 200) return { status: 'invalid' };
+      const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
+      return registrations ? { status: 'read', registrations } : { status: 'invalid' };
     },
     async importAccount(
       snapshot: AccountImportRequest,
@@ -208,7 +237,7 @@ export function createUtsAccountOperator({
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {
         app_user_id: appUserId,
       });
-      return response?.status === 200
+      return response.kind === 'response' && response.status === 200
         ? (AccountCheckAnswerSchema.safeParse(response.body).data ?? null)
         : null;
     },
@@ -232,10 +261,11 @@ export function createUtsAccountOperator({
           source_version: 0,
         }
       );
-      const answer = SubjectOperationAnswerSchema.safeParse(response?.body).data;
-      if (response?.status === 409 && answer?.outcome === 'refused') return answer;
+      if (response.kind !== 'response') return { outcome: 'unavailable' };
+      const answer = SubjectOperationAnswerSchema.safeParse(response.body).data;
+      if (response.status === 409 && answer?.outcome === 'refused') return answer;
       if (
-        response?.status === 200 &&
+        response.status === 200 &&
         (answer?.outcome === 'applied' ||
           answer?.outcome === 'already_applied' ||
           answer?.outcome === 'no_subject') &&

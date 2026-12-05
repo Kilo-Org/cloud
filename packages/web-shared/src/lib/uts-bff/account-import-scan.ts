@@ -84,6 +84,7 @@ export async function scanUtsAccounts(
         refusals: { [source.reason]: 1 },
       } as const;
     }
+    if (source.outcome === 'budget_exhausted') return { ...empty, state: 'budget' } as const;
     if (source.outcome === 'snapshot') {
       eligible++;
       admissionIds.push(row.id);

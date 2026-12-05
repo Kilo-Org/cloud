@@ -307,20 +307,22 @@ async function resolve(
     );
     return outcome;
   };
-  const source = await loadWebAccountMirror(subject);
-  if (source.outcome === 'temporarily_unavailable') return retry;
-  if (source.outcome !== 'snapshot') return refuse(source.reason);
-  if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
-  const snapshot = source.snapshot;
-  // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
-  // SSO goes to SSO. It runs after the blocked or deleted answer above, so that status wins, and
-  // before the copy, which refuses such an account until its WorkOS method is proven.
-  if (
+  const goesToSso =
     input.provider !== 'workos' &&
     input.provider !== 'passkey' &&
-    (await ssoRequiredFor(subject))
-  )
-    return refuse('sso_required', ssoRequired);
+    (await ssoRequiredFor(subject));
+  const source = await loadWebAccountMirror(subject);
+  if (source.outcome === 'temporarily_unavailable') return retry;
+  if (source.outcome !== 'snapshot') {
+    // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
+    // SSO goes to SSO, even while the copy cannot run.
+    if (goesToSso) return refuse('sso_required', ssoRequired);
+    return refuse(source.reason);
+  }
+  // The blocked or deleted answer comes before the SSO redirect, so that status wins over it.
+  if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
+  if (goesToSso) return refuse('sso_required', ssoRequired);
+  const snapshot = source.snapshot;
   if (input.provider === 'passkey') {
     const key = snapshot.passkeys.find(row => row.credential_id === input.subject);
     if (!key || input.rpId !== snapshot.rp_id || snapshot.sso_authority !== null) return refused;

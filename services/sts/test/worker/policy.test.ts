@@ -111,7 +111,6 @@ const WEB_PRODUCTION_SECRETS = [
   'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS',
   'BOT_TOKEN_MINT_SECRET',
   'BYOK_ENCRYPTION_KEY',
-  'BYOK_KMS_SERVICE_TOKEN',
   'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY',
   'CALLBACK_TOKEN_SECRET',
   'CF_ANALYTICS_ENGINE_TOKEN',
@@ -316,7 +315,6 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
-  'BYOK_KMS_SERVICE_TOKEN',
   'CLAUDE_FEDERATION_PRIVATE_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2',
@@ -1556,21 +1554,9 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants every production Web secret and only pending revocations beyond them', () => {
-    // G5-2F step 1 removed the enrollment first, so the policy may keep granting
-    // `BYOK_KMS_SERVICE_TOKEN` until the follow-up PR revokes it: this parity assertion passes
-    // with or without that grant. The shipped-policy snapshots (`WEB_PRODUCTION_SECRETS` above)
-    // follow deliberate YAML changes, so that PR updates them instead.
-    const PENDING_REVOCATIONS: readonly string[] = ['BYOK_KMS_SERVICE_TOKEN'];
+  it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyFor('production', 'web')?.secrets ?? [];
-    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
-    expect(
-      granted.filter(
-        name =>
-          !PENDING_REVOCATIONS.includes(name) &&
-          !WEB_PRODUCTION_SECRET_NAMES.some(enrolled => enrolled === name)
-      )
-    ).toEqual([]);
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

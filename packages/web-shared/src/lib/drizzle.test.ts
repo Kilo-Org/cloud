@@ -740,6 +740,39 @@ describe('drizzle', () => {
         if (!destroyed) reader.release();
       }
     });
+
+    it('ends the pinned reader when the cleanup fails', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      try {
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        try {
+          await insertTestUser();
+          await expect(
+            cleanupDbForTest({
+              async onVacuumAttempt() {
+                throw new Error('cleanup fixture failure');
+              },
+            })
+          ).rejects.toThrow('cleanup fixture failure');
+        } finally {
+          if (!ended) {
+            await reader.query('ROLLBACK');
+            ended = true;
+          }
+        }
+        // The backend must be idle, never idle in transaction, so no open transaction returns to
+        // the pool even though the cleanup threw.
+        const { rows } = await db.execute<{ open: number }>(sql`
+          SELECT count(*)::int AS open FROM pg_stat_activity
+          WHERE datname = current_database() AND state LIKE 'idle in transaction%'
+        `);
+        expect(rows[0].open).toBe(0);
+      } finally {
+        if (!ended) await reader.query('ROLLBACK').catch(() => {});
+        reader.release();
+      }
+    });
   });
 });
 

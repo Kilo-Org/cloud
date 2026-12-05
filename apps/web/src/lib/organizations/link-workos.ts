@@ -2,7 +2,6 @@ import { getWorkOsClient } from '@/lib/workos';
 import { organizations, uts_web_authority_versions } from '@kilocode/db/schema';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import {
-  db,
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
@@ -132,7 +131,9 @@ function lockWorkosMove(tx: DrizzleTransaction, workosOrgId: string) {
  * would let UTS admit non-SSO methods for a domain Web still requires SSO on.
  */
 function refuseSsoRequired(livePredecessors: readonly OrganizationRow[]) {
-  const requiring = livePredecessors.find(row => row.deleted_at === null && row.sso_domain !== null);
+  const requiring = livePredecessors.find(
+    row => row.deleted_at === null && row.sso_domain !== null
+  );
   if (!requiring) return;
   throw new LinkWorkosRefused(
     'previous_org_requires_sso',

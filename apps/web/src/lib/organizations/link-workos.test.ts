@@ -257,7 +257,10 @@ describe('linkWorkos', () => {
 
   it('refuses when a recorded predecessor still requires SSO', async () => {
     const target = await seedOrganization(`Link target ${crypto.randomUUID()}`);
-    const previous = await seedOrganization(`Link previous ${crypto.randomUUID()}`, 'previous.test');
+    const previous = await seedOrganization(
+      `Link previous ${crypto.randomUUID()}`,
+      'previous.test'
+    );
     await db.insert(uts_web_authority_versions).values({
       stream: 'organization',
       subject: previous.id,

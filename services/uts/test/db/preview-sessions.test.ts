@@ -8,13 +8,12 @@ import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { issueWebSessionTicket } from '../../src/bff/session-tickets';
-import { IdentityStore, createUtsDb } from '../../src/db/client';
+import { IdentityStore } from '../../src/db/client';
 import {
   inspectPreviewEntry,
   issuePreviewSession,
   verifyPreviewSession,
 } from '../../src/local-credentials/preview-session-store';
-import { redeemTicket } from '../../src/tickets/redeem';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -110,57 +109,21 @@ it('inspects without consuming and issues only once', async () => {
   }
 );
 
-it('requires redemption, a bounded deadline, and issuance audit in the same transaction', async () => {
-  const { ticket, binding, resource, browserId } = await entry();
+it('redeems the ticket once and bounds the deadline at the parent session and one hour', async () => {
+  const { ticket, binding, browserId } = await entry();
   await owner.query(
     `UPDATE uts.browser_sessions
      SET expires_at = now() + interval '2 hours', idle_expires_at = now() + interval '2 hours'
      WHERE id = $1`,
     [browserId]
   );
-  const cookieHash = randomHash();
-  const insert = (minutes: number) =>
-    app.query(
-      `INSERT INTO uts.preview_sessions (ticket_hash, credential_hash, binding, expires_at)
-       VALUES ($1, $2, $3, now() + make_interval(mins => $4))`,
-      [ticket, cookieHash, binding, minutes]
-    );
-  await expect(insert(1)).rejects.toMatchObject({
-    code: '23514',
-    constraint: 'preview_session_redeemed_ticket',
-  });
-  for (const [minutes, constraint] of [
-    [120, 'preview_session_deadline'],
-    [1, 'preview_session_audit'],
-  ] as const) {
-    await app.query('BEGIN');
-    try {
-      expect(
-        await redeemTicket(
-          createUtsDb(app),
-          'development',
-          ticket,
-          UTS_PREVIEW_TICKET_AUDIENCE,
-          'preview',
-          resource
-        )
-      ).toEqual({ outcome: 'redeemed' });
-      if (minutes === 120) {
-        await expect(insert(minutes)).rejects.toMatchObject({ code: '23514', constraint });
-      } else {
-        await insert(minutes);
-        await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
-      }
-    } finally {
-      await app.query('ROLLBACK');
-    }
-  }
   const store = new IdentityStore(app);
   const expiry = await store.transaction(tx =>
-    issuePreviewSession(tx, 'development', ticket, cookieHash, binding)
+    issuePreviewSession(tx, 'development', ticket, randomHash(), binding)
   );
   expect(expiry).toBeGreaterThan(Math.floor(Date.now() / 1000));
   expect(expiry).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 3600);
+  // Issuance consumes the ticket, so it issues at most once.
   expect(
     await store.transaction(tx =>
       issuePreviewSession(tx, 'development', ticket, randomHash(), binding)

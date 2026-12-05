@@ -253,6 +253,7 @@ describe('the membership role at mint', () => {
     expect(exchanged).toMatchObject({ outcome: 'issued', orgId: null, orgRole: null });
     expect(await refresh()).toMatchObject({ outcome: 'issued', orgId: null, orgRole: null });
   });
+});
 
 describe('token lifetimes in the audit row', () => {
   it('lists 300 seconds for a 5-minute scope and 600 for the others, in token order', async () => {

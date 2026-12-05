@@ -13,16 +13,19 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IdentityStore, IdentityStoreError, withIdentityStore } from '../../src/db/client';
 import { RelayReadRowSchema, identityStoreOutbox } from '../../src/audit/outbox';
+import type { AuditOutbox } from '../../src/audit/relay';
 import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
 
 const CHECK_VIOLATION = '23514';
 
 let db: TestDatabase;
 let app: pg.Client;
+let outbox: AuditOutbox;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   app = await db.connect('uts_app_a');
+  outbox = identityStoreOutbox(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -573,7 +576,6 @@ describe('relay batches', () => {
 
 describe('the relay watermark advance', () => {
   const INVALID_PARAMETER = '22023';
-  const outbox = identityStoreOutbox(new IdentityStore(app));
 
   async function insertIntoShard(shard: number, count: number) {
     let inserted = 0;

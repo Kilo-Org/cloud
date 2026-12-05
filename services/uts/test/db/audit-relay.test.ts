@@ -17,11 +17,13 @@ const INVALID_PARAMETER = '22023';
 let db: TestDatabase;
 let app: pg.Client;
 let owner: pg.Client;
+let outbox: AuditOutbox;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   app = await db.connect('uts_app_a');
   owner = await db.connectAsOwner();
+  outbox = identityStoreOutbox(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -220,7 +222,6 @@ describe('audit outbox relay against the identity store', () => {
 });
 
 describe('the relay watermark advance', () => {
-  const outbox = identityStoreOutbox(new IdentityStore(app));
 
   /**
    * Every row of `shard` past its watermark, oldest first, once all of them are below the horizon.

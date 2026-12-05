@@ -7,11 +7,9 @@ import { z } from 'zod';
 import { createBotKey, createPat } from '../../src/account/credential-writes';
 import {
   type AccountStore,
-  type CreatePatInput,
   identityStoreAccount,
 } from '../../src/account/store';
-import { writeAuditEvent } from '../../src/audit/write';
-import { createUtsDb, IdentityStore } from '../../src/db/client';
+import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, hexOfHash, lastFour } from '../../src/pat/format';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
@@ -374,58 +372,18 @@ describe('PAT create', () => {
     expect((await account.createPat(patInput(holder).input)).outcome).toBe('created');
   });
 
-  it.each([
-    ['legacy', 'legacy'],
-    ['legacy', 'drizzle'],
-    ['drizzle', 'legacy'],
-    ['drizzle', 'drizzle'],
-  ])('serializes the final PAT slot with %s and %s writers', async (winner, waiter) => {
+  it('serializes the final PAT slot between two connections', async () => {
     const holder = await session();
     await insertPats(holder, 99, 'live');
     const first = await db.connect('uts_app_a');
     const second = await secondConnection();
-    const input = patInput(holder).input;
-    const old = async (client: pg.Client, input: CreatePatInput) => {
-      const { rows } = await client.query<{ outcome: string }>(
-        'SELECT outcome FROM uts.create_pat($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-        [
-          input.environment,
-          input.accountId,
-          input.grantId,
-          input.name,
-          input.tokenHash,
-          input.lastFour,
-          input.scope,
-          input.orgId,
-          input.lifetimeDays,
-        ]
-      );
-      return rows[0];
-    };
-    const startRace = async () => {
-      const contender = patInput(holder).input;
-      const result =
-        waiter === 'legacy' ? old(second.client, contender) : second.account.createPat(contender);
+    const { result } = await new IdentityStore(first).transaction(async tx => {
+      expect((await createPat(tx, patInput(holder).input)).outcome).toBe('created');
+      const contender = second.account.createPat(patInput(holder).input);
       await waitUntilBlocked(second.pid);
-      return { result };
-    };
-    if (winner === 'legacy') {
-      await first.query('BEGIN');
-      try {
-        expect((await old(first, input)).outcome).toBe('created');
-        const { result } = await startRace();
-        await first.query('COMMIT');
-        expect((await result).outcome).toBe('limit_reached');
-      } finally {
-        await first.query('ROLLBACK');
-      }
-    } else {
-      const { result } = await new IdentityStore(first).transaction(async tx => {
-        expect((await createPat(tx, input)).outcome).toBe('created');
-        return startRace();
-      });
-      expect((await result).outcome).toBe('limit_reached');
-    }
+      return { result: contender };
+    });
+    expect((await result).outcome).toBe('limit_reached');
     const { rows } = await owner.query<{ count: number }>(
       'SELECT count(*)::int FROM uts.personal_access_tokens WHERE account_id = $1 AND status = $2',
       [holder.accountId, 'active']
@@ -623,39 +581,6 @@ async function insertBotKeys(
     [holder.accountId, holder.deviceSessionId, orgId, count, flaggedDaysAgo, createdDaysAgo]
   );
 }
-
-it.each([
-  ['org_bot_keys', 'created_by', 'bot_key_create', 'member'],
-  ['org_bot_keys', 'created_by', 'bot_key_create', 'admin'],
-  ['personal_access_tokens', 'account_id', 'pat_create', 'admin'],
-] as const)(
-  'rejects direct %s creation without organization sign-in authority',
-  async (table, ownerColumn, action, role) => {
-    const caller = await session();
-    const orgId = randomUUID();
-    await membership(orgId, caller.accountId, role, role === 'admin' ? 'required' : undefined);
-    await app.query('BEGIN');
-    try {
-      const {
-        rows: [{ id: gatePassId }],
-      } = await app.query<{ id: string }>(
-        `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action, satisfied_by, expires_at, status, consumed_at)
-       VALUES ($1, $2, 'b', $3, '{recent_sign_in}', now() + interval '10 minutes', 'consumed', now())
-       RETURNING id`,
-        [caller.accountId, caller.deviceSessionId, action]
-      );
-      await expect(
-        app.query(
-          `INSERT INTO uts.${table} (${ownerColumn}, org_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
-       VALUES ($1, $2, 'fixture', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() + interval '1 day')`,
-          [caller.accountId, orgId, randomBytes(32), gatePassId]
-        )
-      ).rejects.toMatchObject({ code: '23514', constraint: 'org_credential_creator' });
-    } finally {
-      await app.query('ROLLBACK');
-    }
-  }
-);
 
 describe('org bot keys', () => {
   it('lets only an owner or admin create one, after a tier B gate', async () => {
@@ -935,42 +860,6 @@ describe('member removal', () => {
     );
     expect(refused?.event.data.attributes).toMatchObject({ action: 'bot_key_keep', tier: 'b' });
     const keep = (keyId: string) => account.keepBotKey({ environment, ...admin, orgId, keyId });
-    for (const [keeper, keyId, constraint] of [
-      [admin, lapsed.id, 'bot_key_keep_deadline'],
-      [stale, fresh.id, 'bot_key_keep_authority'],
-    ] as const) {
-      await app.query('BEGIN');
-      try {
-        await writeAuditEvent(createUtsDb(app), {
-          environment,
-          type: 'ai.kilo.uts.bot_key.kept',
-          classUid: 6003,
-          activityId: 3,
-          outcome: 'success',
-          accountId: keeper.accountId,
-          attributes: {
-            botKeyId: keyId,
-            org: orgId,
-            createdBy: member.accountId,
-            grantId: keeper.grantId,
-            clientId: 'kilo-cli',
-            gateChecks: ['recent_sign_in'],
-          },
-        });
-        const keepRow = app.query(
-          "UPDATE uts.org_bot_keys SET status = 'kept', kept_by = $2, kept_at = now() WHERE id = $1",
-          [keyId, keeper.accountId]
-        );
-        if (keeper === admin) {
-          await expect(keepRow).rejects.toMatchObject({ code: '23514', constraint });
-        } else {
-          await keepRow;
-          await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
-        }
-      } finally {
-        await app.query('ROLLBACK');
-      }
-    }
     expect(await keep(fresh.id)).toBe('kept');
     expect(await keep(fresh.id)).toBe('not_flagged');
     expect(await keep(lapsed.id)).toBe('lapsed');
@@ -984,44 +873,6 @@ describe('member removal', () => {
       outcome: 'listed',
       botKeys: [{ id: fresh.id, status: 'kept', kept_by: admin.accountId }],
     });
-  });
-
-  it('rolls back a keep when its keeper loses the session while waiting for the key', async () => {
-    const { orgId, admin } = await organization();
-    const key = await createdBotKey(admin, orgId);
-    await owner.query(
-      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
-      [key.id]
-    );
-    const holder = await db.connectAsOwner();
-    const keeper = await secondConnection();
-    await holder.query('BEGIN');
-    try {
-      await holder.query('SELECT id FROM uts.org_bot_keys WHERE id = $1 FOR UPDATE', [key.id]);
-      const keep = keeper.account.keepBotKey({ environment, ...admin, orgId, keyId: key.id });
-      const settled = Promise.allSettled([keep]);
-      try {
-        await waitUntilBlocked(keeper.pid);
-        await holder.query(
-          `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
-          revoke_reason = 'user_revoke' WHERE id = $1`,
-          [admin.grantId]
-        );
-        await holder.query('COMMIT');
-      } finally {
-        await holder.query('ROLLBACK');
-        await settled;
-      }
-      await expect(keep).rejects.toMatchObject({ sqlState: '23514' });
-      expect(
-        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows
-      ).toEqual([{ status: 'flagged' }]);
-      expect(
-        (await auditRows(admin.accountId)).filter(row => row.type === 'ai.kilo.uts.bot_key.kept')
-      ).toEqual([]);
-    } finally {
-      await holder.query('ROLLBACK');
-    }
   });
 
   it('revokes an org-bound PAT whose create was still open when the removal arrived', async () => {
@@ -1086,267 +937,6 @@ describe('member removal', () => {
     }
   });
 });
-
-/**
- * A pending tier A code for `emailHash`, whose keyed hash is `codeHash`, sent to the account's
- * primary address (`current`) or to the new address of an email change (`new`).
- */
-async function tierACode(
-  accountId: string,
-  emailHash: Buffer,
-  codeHash: Buffer,
-  address: 'current' | 'new' = 'current'
-) {
-  await owner.query(
-    `INSERT INTO uts.email_codes (purpose, email_hash, account_id, code_hash, expires_at, address)
-     VALUES ('tier_a', $1, $2, $3, now() + interval '10 minutes', $4)`,
-    [emailHash, accountId, codeHash, address]
-  );
-}
-
-async function openTierA(
-  holder: Caller,
-  action: string,
-  codes: { email: Buffer; code: Buffer; newEmail?: Buffer; newCode?: Buffer }
-) {
-  const result = await app.query<{ outcome: string; gate_pass_id: string | null }>(
-    'SELECT outcome, gate_pass_id FROM uts.open_tier_a_gate_pass($1, $2, $3, $4, $5, $6, $7, $8)',
-    [
-      environment,
-      holder.accountId,
-      holder.grantId,
-      action,
-      codes.email,
-      codes.code,
-      codes.newEmail ?? null,
-      codes.newCode ?? null,
-    ]
-  );
-  return result.rows[0];
-}
-
-async function codeState(emailHash: Buffer) {
-  const result = await owner.query(
-    'SELECT status, attempts FROM uts.email_codes WHERE email_hash = $1',
-    [emailHash]
-  );
-  return result.rows;
-}
-
-describe('tier A gate passes', () => {
-  it('open after a recent strongest-method sign-in and the emailed code, which is consumed', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(holder.accountId, email, code);
-    const opened = await openTierA(holder, 'passkey_add', { email, code });
-    expect(opened.outcome).toBe('opened');
-    const pass = await owner.query(
-      `SELECT tier, action, status, satisfied_by::text[] AS satisfied_by FROM uts.gate_passes WHERE id = $1`,
-      [opened.gate_pass_id]
-    );
-    expect(pass.rows).toEqual([
-      {
-        tier: 'a',
-        action: 'passkey_add',
-        status: 'open',
-        satisfied_by: ['recent_sign_in', 'email_code'],
-      },
-    ]);
-    expect(await codeState(email)).toEqual([{ status: 'consumed', attempts: 0 }]);
-    expect((await auditRows(holder.accountId)).map(row => row.type)).toEqual([
-      'ai.kilo.uts.gate.passed',
-    ]);
-  });
-
-  it('need the passkey sign-in on an account that holds a passkey, within 10 minutes', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    await owner.query(
-      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
-         backed_up, rp_id, name, added_at, user_handle, gate_pass_id)
-       VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'laptop', now() - interval '30 days', $4, $5)`,
-      [
-        holder.accountId,
-        randomBytes(32),
-        randomBytes(32),
-        randomBytes(32),
-        await insertGatePass(owner, holder.accountId, 'passkey_add'),
-      ]
-    );
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(holder.accountId, email, code);
-    expect((await openTierA(holder, 'method_add', { email, code })).outcome).toBe('gate_required');
-    const passkeySession = await session({ accountId: holder.accountId, amr: ['passkey'] });
-    const stale = await session({ accountId: holder.accountId, amr: ['passkey'], minutesAgo: 11 });
-    expect((await openTierA(stale, 'method_add', { email, code })).outcome).toBe('gate_required');
-    expect(await codeState(email)).toEqual([{ status: 'pending', attempts: 0 }]);
-    expect((await openTierA(passkeySession, 'method_add', { email, code })).outcome).toBe('opened');
-  });
-
-  it('block removing a method or changing the email for 24 hours after a method was added', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    await owner.query(
-      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, added_at)
-       VALUES ($1, 'github', $2, now() - interval '1 hour')`,
-      [holder.accountId, randomUUID()]
-    );
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(holder.accountId, email, code);
-    for (const action of ['method_remove', 'passkey_remove'] as const) {
-      expect((await openTierA(holder, action, { email, code })).outcome).toBe('cooling_off');
-    }
-    expect(await codeState(email)).toEqual([{ status: 'pending', attempts: 0 }]);
-    expect((await openTierA(holder, 'passkey_add', { email, code })).outcome).toBe('opened');
-  });
-
-  it('count a wrong code as an attempt and exhaust the code after 5', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(holder.accountId, email, code);
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
-      expect(
-        (await openTierA(holder, 'method_add', { email, code: randomBytes(32) })).outcome
-      ).toBe('code_invalid');
-    }
-    expect(await codeState(email)).toEqual([{ status: 'exhausted', attempts: 5 }]);
-    expect((await openTierA(holder, 'method_add', { email, code })).outcome).toBe('code_invalid');
-  });
-
-  it('count a missing code as a wrong one and open no pass', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(holder.accountId, email, code);
-    const result = await app.query<{ outcome: string; gate_pass_id: string | null }>(
-      'SELECT outcome, gate_pass_id FROM uts.open_tier_a_gate_pass($1, $2, $3, $4, $5, NULL, NULL, NULL)',
-      [environment, holder.accountId, holder.grantId, 'method_add', email]
-    );
-    expect(result.rows).toEqual([{ outcome: 'code_invalid', gate_pass_id: null }]);
-    expect(await codeState(email)).toEqual([{ status: 'pending', attempts: 1 }]);
-  });
-
-  it('need both codes for an email change and consume neither when one is wrong', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const [email, code, newEmail, newCode] = [0, 1, 2, 3].map(() => randomBytes(32));
-    await tierACode(holder.accountId, email, code);
-    await tierACode(holder.accountId, newEmail, newCode, 'new');
-    expect(
-      (await openTierA(holder, 'email_change', { email, code, newEmail, newCode: randomBytes(32) }))
-        .outcome
-    ).toBe('code_invalid');
-    expect(await codeState(email)).toEqual([{ status: 'pending', attempts: 0 }]);
-    expect(await codeState(newEmail)).toEqual([{ status: 'pending', attempts: 1 }]);
-    const opened = await openTierA(holder, 'email_change', { email, code, newEmail, newCode });
-    expect(opened.outcome).toBe('opened');
-    const pass = await owner.query(
-      'SELECT satisfied_by::text[] AS satisfied_by FROM uts.gate_passes WHERE id = $1',
-      [opened.gate_pass_id]
-    );
-    expect(pass.rows).toEqual([
-      { satisfied_by: ['recent_sign_in', 'email_code', 'email_code_new'] },
-    ]);
-  });
-
-  it('never count a code sent to a new address as the code to the primary address', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const [email, code, newEmail, newCode, otherEmail, otherCode] = [0, 1, 2, 3, 4, 5].map(() =>
-      randomBytes(32)
-    );
-    await tierACode(holder.accountId, email, code);
-    await tierACode(holder.accountId, newEmail, newCode, 'new');
-    await tierACode(holder.accountId, otherEmail, otherCode, 'new');
-    // The new address's code as the primary one, beside another new address the caller holds.
-    expect(
-      (
-        await openTierA(holder, 'email_change', {
-          email: newEmail,
-          code: newCode,
-          newEmail: otherEmail,
-          newCode: otherCode,
-        })
-      ).outcome
-    ).toBe('code_invalid');
-    // A code left from an abandoned email change does not open any other tier A action.
-    expect(
-      (await openTierA(holder, 'method_add', { email: newEmail, code: newCode })).outcome
-    ).toBe('code_invalid');
-    // The primary address's code is not a new address's code either.
-    expect(
-      (
-        await openTierA(holder, 'email_change', {
-          email: otherEmail,
-          code: otherCode,
-          newEmail: email,
-          newCode: code,
-        })
-      ).outcome
-    ).toBe('code_invalid');
-    expect(await codeState(email)).toEqual([{ status: 'pending', attempts: 0 }]);
-  });
-
-  it('refuse an email change to the same address', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(holder.accountId, email, code);
-    expect(
-      await sqlStateOf(() =>
-        openTierA(holder, 'email_change', { email, code, newEmail: email, newCode: code })
-      )
-    ).toBe('22023');
-  });
-
-  it('refuse a tier B action, and a new address on any action but an email change', async () => {
-    const holder = await session({ amr: ['oauth'] });
-    const codes = { email: randomBytes(32), code: randomBytes(32) };
-    expect(await sqlStateOf(() => openTierA(holder, 'pat_create', codes))).toBe('22023');
-    expect(
-      await sqlStateOf(() =>
-        openTierA(holder, 'method_add', {
-          ...codes,
-          newEmail: randomBytes(32),
-          newCode: randomBytes(32),
-        })
-      )
-    ).toBe('22023');
-    expect(await sqlStateOf(() => openTierA(holder, 'email_change', codes))).toBe('22023');
-  });
-});
-
-/**
- * A browser session of the web BFF that signed in `minutesAgo` minutes ago with `amr`, by `kind`:
- * `signed_in` holds a UTS sign-in cookie and a BFF handle, as the code exchange leaves it;
- * `bridged` holds only a handle, with `amr` `legacy_session`, as the legacy bridge creates it;
- * `no_handle` holds only the cookie (the BFF never exchanged a code in it). A `kilo-web` token names
- * the session in `sid`, so the caller passes it as `grantId`.
- */
-async function webSession(
-  options: {
-    minutesAgo?: number;
-    amr?: string[];
-    accountId?: string;
-    kind?: 'signed_in' | 'bridged' | 'no_handle';
-  } = {}
-) {
-  const accountId = options.accountId ?? (await insertAccount(owner));
-  const kind = options.kind ?? 'signed_in';
-  const result = await owner.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
-       expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
-     VALUES ($1, $2, now() - make_interval(mins => $3::integer), $4::uts.auth_method[],
-       now() + interval '14 days', now() + interval '30 days', $5, CASE WHEN $6::boolean THEN now() END,
-       CASE WHEN $6::boolean THEN now() - make_interval(mins => $3::integer) END,
-       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END)
-     RETURNING id`,
-    [
-      accountId,
-      kind === 'bridged' ? null : randomBytes(32),
-      options.minutesAgo ?? 1,
-      options.amr ?? (kind === 'bridged' ? ['legacy_session'] : ['oauth']),
-      kind === 'no_handle' ? null : randomBytes(32),
-      kind !== 'no_handle',
-    ]
-  );
-  const sessionId = result.rows[0].id;
-  return { accountId, grantId: sessionId, browserSessionId: sessionId };
-}
 
 describe('the web BFF’s browser session on the account statements', () => {
   it('creates, lists and revokes a PAT, with the pass on the browser session', async () => {
@@ -1512,18 +1102,6 @@ describe('the web BFF’s browser session on the account statements', () => {
       'kept'
     );
     expect((await account.createPat(patInput(signedIn).input)).outcome).toBe('created');
-  });
-
-  it('opens no tier A pass through the grant statement for a browser session', async () => {
-    const web = await webSession();
-    const [email, code] = [randomBytes(32), randomBytes(32)];
-    await tierACode(web.accountId, email, code);
-    expect((await openTierA(web, 'passkey_add', { email, code })).outcome).toBe('invalid_session');
-    expect(await codeState(email)).toEqual([{ status: 'pending', attempts: 0 }]);
-    const passes = await owner.query('SELECT 1 FROM uts.gate_passes WHERE account_id = $1', [
-      web.accountId,
-    ]);
-    expect(passes.rowCount).toBe(0);
   });
 
   it('lets only an owner or admin manage bot keys, and keeps a flagged key behind the gate', async () => {

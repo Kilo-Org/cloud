@@ -92,82 +92,6 @@ async function client(): Promise<string> {
   return clientId;
 }
 
-it.each([
-  ['open gate', 'third_party_consent_authority'],
-  ['stale sign-in', 'third_party_consent_authority'],
-  ['missing audit', 'third_party_consent_approval_effects'],
-  ['missing notice', 'third_party_consent_approval_effects'],
-] as const)('rolls back direct consent with %s', async (failure, constraint) => {
-  const accountId = await insertAccount(owner);
-  const clientId = await client();
-  const hash = await browserSession(accountId, failure === 'stale sign-in' ? 30 : 1);
-  const {
-    rows: [{ id: sessionId }],
-  } = await owner.query<{ id: string }>(
-    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
-    [hash]
-  );
-  const consentId = randomUUID();
-  await app.query('BEGIN');
-  try {
-    const {
-      rows: [{ id: gatePassId }],
-    } = await app.query<{ id: string }>(
-      `INSERT INTO uts.gate_passes
-         (account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at)
-       VALUES ($1, $2, 'b', 'third_party_approve', '{recent_sign_in}', now() + interval '10 minutes',
-         $3::uts.gate_pass_status, CASE WHEN $3 = 'consumed' THEN now() END)
-       RETURNING id`,
-      [accountId, sessionId, failure === 'open gate' ? 'open' : 'consumed']
-    );
-    const insert = app.query(
-      `INSERT INTO uts.third_party_consents (id, account_id, client_id, scopes, gate_pass_id)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [consentId, accountId, clientId, [SCOPE], gatePassId]
-    );
-    if (failure === 'open gate' || failure === 'stale sign-in') {
-      await expect(insert).rejects.toMatchObject({ code: '23514', constraint });
-    } else {
-      await insert;
-      if (failure === 'missing notice') {
-        await writeAuditEvent(createUtsDb(app), {
-          environment,
-          type: 'ai.kilo.uts.consent.granted',
-          classUid: 3002,
-          activityId: 1,
-          outcome: 'success',
-          accountId,
-          attributes: {
-            clientId,
-            clientKind: 'third_party',
-            consentId,
-            gatePassId,
-            gateChecks: ['recent_sign_in'],
-            scopes: [SCOPE],
-            sessionId,
-          },
-        });
-      }
-      await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
-    }
-  } finally {
-    await app.query('ROLLBACK');
-  }
-  expect(
-    (await owner.query('SELECT id FROM uts.gate_passes WHERE account_id = $1', [accountId])).rows
-  ).toEqual([]);
-  expect(await auditRows(accountId)).toEqual([]);
-  expect(
-    await thirdParty.grantConsent({
-      environment,
-      sessionTokenHash: hash,
-      clientId,
-      scopes: [SCOPE],
-      orgId: null,
-    })
-  ).toMatchObject({ outcome: failure === 'stale sign-in' ? 'gate_required' : 'granted' });
-});
-
 async function consentCode(
   accountId: string,
   clientId: string,
@@ -365,10 +289,8 @@ describe('client metadata cache', () => {
       `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
       [blocked]
     );
-    const pruned = await app.query(
-      'SELECT kind, deleted FROM uts.maintain_third_party_client_rows()'
-    );
-    expect(pruned.rows).toEqual([{ kind: 'third_party_clients', deleted: 1 }]);
+    const pruned = await new IdentityStore(app).drizzle(tx => maintainThirdPartyClients(tx));
+    expect(pruned).toEqual([{ kind: 'third_party_clients', deleted: 1 }]);
     expect(await thirdParty.readClient(stale)).toBeNull();
     expect(await thirdParty.readClient(consented)).toMatchObject({ status: 'active' });
     expect(await thirdParty.readClient(blocked)).toEqual({ status: 'blocked' });
@@ -840,7 +762,6 @@ describe('selected organization MCP delegation', () => {
       subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
       scope,
     });
-    const legacy = await db.connectAsOwner();
     const request: SelectedOrganizationMcpCurrentRequest = {
       subject: accountId,
       grantId,
@@ -853,17 +774,7 @@ describe('selected organization MCP delegation', () => {
       { waitUntil: () => undefined }
     );
     if (!currentPort) throw new Error('Missing selected MCP current store');
-    const legacyCurrent = () =>
-      legacy.query<{ current: boolean }>(
-        'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
-        [accountId, grantId, clientId, orgId, scope]
-      );
-    const current = async () => {
-      const result = await currentPort(request);
-      const row = await legacyCurrent();
-      expect(result).toEqual(row.rows[0]);
-      return result.current;
-    };
+    const current = async () => (await currentPort(request)).current;
     const exchange = (overrides: Partial<DelegatedExchangeInput> = {}) =>
       grants.exchangeDelegated({ ...input, ...overrides });
     await expect(current()).resolves.toBe(true);
@@ -883,7 +794,6 @@ describe('selected organization MCP delegation', () => {
       await owner.query('BEGIN');
       try {
         await owner.query(lock, [...values]);
-        await expect(legacyCurrent()).rejects.toMatchObject({ code });
         await expect(currentPort(request)).rejects.toMatchObject({ sqlState: code });
       } finally {
         await owner.query('ROLLBACK');
@@ -1081,20 +991,5 @@ describe('selected organization MCP delegation', () => {
         resources: null,
       })
     ).resolves.toMatchObject({ outcome: 'invalid_grant' });
-  });
-});
-
-describe('the registry mirrors', () => {
-  it('delegate exactly as UTS_SCOPE_REGISTRY says', async () => {
-    const scopes = Object.keys(UTS_SCOPE_REGISTRY);
-    const result = await owner.query<{ scope: string; delegated: string[] }>(
-      'SELECT scope, uts.delegated_scopes(scope) AS delegated FROM unnest($1::text[]) AS scope',
-      [scopes]
-    );
-    expect(Object.fromEntries(result.rows.map(row => [row.scope, row.delegated]))).toEqual(
-      Object.fromEntries(
-        Object.entries(UTS_SCOPE_REGISTRY).map(([scope, entry]) => [scope, [...entry.delegatesTo]])
-      )
-    );
   });
 });

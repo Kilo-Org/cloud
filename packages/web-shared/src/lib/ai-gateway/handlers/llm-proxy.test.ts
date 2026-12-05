@@ -4099,6 +4099,31 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
   });
 
+  it('does not advertise discovery for a URL on another origin', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      // Even with canonical host signals, a URL on another origin is not this resource.
+      const response = await handleLlmProxyRequest(
+        makeDiscoveryRequest(
+          makeBody(),
+          'https://gateway-alias.example.test/api/v1/chat/completions'
+        )
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
   it('applies free-model rate limiting to a latest alias by the free model it serves', async () => {
     setAnonymousAuth();
     mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>

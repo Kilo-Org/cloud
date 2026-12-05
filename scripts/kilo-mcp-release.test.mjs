@@ -451,6 +451,8 @@ test('a git failure fails the check instead of reading as an empty history', () 
 // main. Only the `tag` job may hold it, so only that job requests an OIDC token
 // and none of its steps install, build, or run deployed code.
 
+const SELECTOR = "vars.CLOUD_MCP_RELEASE_KEY_SOURCE == 'sts'";
+
 function releaseWorkflow() {
   return load(readFileSync(WORKFLOW, 'utf8'));
 }
@@ -479,14 +481,14 @@ test('the release jobs run on Blacksmith and use the pinned checkout', () => {
   }
 });
 
-test('the release tag token is minted from STS only by the isolated tag job', () => {
+test('the App key is read from STS only by the isolated tag job', () => {
   const { prepare, tag } = releaseWorkflow().jobs;
 
-  assert.equal(prepare.permissions['id-token'], undefined, 'prepare must not request OIDC');
+  assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(
-    prepare.steps.some(step => step.uses?.includes('sts-')),
+    prepare.steps.some(step => step.uses?.includes('sts-bundle')),
     false,
-    'prepare must not call STS'
+    'prepare must not read the bundle'
   );
   assert.ok(prepare.steps.some(step => step.name === 'Install dependencies'));
   assert.match(stepNamed(prepare, 'Build the deployed bundle').run, /wrangler deploy --dry-run/);
@@ -496,13 +498,26 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
   assert.equal(tag.needs, 'prepare');
   assert.equal(tag.if, "${{ needs.prepare.outputs.release == 'true' }}");
   assert.deepEqual(tag.permissions, { contents: 'write', 'id-token': 'write' });
-  assert.equal(tag.environment, 'release-kilo-mcp');
+  assert.equal(tag.environment, `\${{ ${SELECTOR} && 'release-kilo-mcp' || 'release' }}`);
+
+  const read = stepNamed(tag, 'Read the release key from STS');
+  assert.equal(read.uses, './.sts-bundle/.github/actions/sts-bundle');
+  assert.equal(read.if, `${SELECTOR} && steps.tag-check.outputs.exists != 'true'`);
+  assert.deepEqual(read.with, {
+    workload: 'ci-kilo-mcp-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
 
   const mint = stepNamed(tag, 'Mint the release tag token');
-  assert.equal(mint.uses, './.sts-github-app-token/.github/actions/sts-github-app-token');
+  assert.match(mint.uses, /^actions\/create-github-app-token@/);
   assert.equal(mint.if, "steps.tag-check.outputs.exists != 'true'");
-  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
-  assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
+  assert.equal(
+    mint.with['private-key'],
+    "${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_MCP_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}"
+  );
+  assert.equal(mint.with.repositories, 'cloud');
+  assert.equal(mint.with['permission-contents'], 'write');
+  assert.equal(mint.with['permission-workflows'], 'write');
   const tagStep = stepNamed(tag, 'Tag the release');
   assert.equal(tagStep.env.RELEASE_TOKEN, '${{ steps.release-token.outputs.token }}');
   assert.equal(tagStep.if, mint.if);
@@ -512,7 +527,8 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
   for (const step of tag.steps) {
     assert.ok(
       step.uses === undefined ||
-        step.uses === './.sts-github-app-token/.github/actions/sts-github-app-token' ||
+        step.uses === './.sts-bundle/.github/actions/sts-bundle' ||
+        step.uses.startsWith('actions/create-github-app-token@') ||
         step.uses === blacksmithCheckout,
       `tag job must not use another action: ${step.uses}`
     );
@@ -520,17 +536,17 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
       assert.doesNotMatch(step.run, /\b(pnpm|npm|yarn|wrangler|node)\b/, step.name);
     }
   }
-  assert.equal(tag.steps.length, 5);
+  assert.equal(tag.steps.length, 6);
   assert.equal(tag.outputs, undefined, 'no token leaves the job: the runner drops a masked output');
 
   // The local action executes its workspace copy, so it is checked out from main
   // into its own directory instead of from the deployed candidate.
   const action = stepNamed(tag, 'Checkout the STS action from the workflow commit');
   assert.equal(action.with.ref, '${{ github.sha }}');
-  assert.equal(action.with.path, '.sts-github-app-token');
+  assert.equal(action.with.path, '.sts-bundle');
   assert.equal(action.with['persist-credentials'], false);
-  assert.match(action.with['sparse-checkout'], /\.github\/actions\/sts-github-app-token\//);
-  assert.ok(tag.steps.indexOf(action) < tag.steps.indexOf(mint));
+  assert.match(action.with['sparse-checkout'], /\.github\/actions\/sts-bundle\//);
+  assert.ok(tag.steps.indexOf(action) < tag.steps.indexOf(read));
 });
 
 test('the release, changelog and SBOM behavior stays in the keyless publish job', () => {
@@ -555,13 +571,17 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
   assert.match(stepNamed(publish, 'Land the changelog section').run, /release-notes\.mjs land/);
 });
 
-test('the changelog PR opens from a job that mints its token from STS and runs no repository code', () => {
+test('the changelog PR opens from a job that reads the key and runs no repository code', () => {
   const open = releaseWorkflow().jobs['open-pr'];
 
   assert.ok(open, 'the open-pr job is missing');
   assert.deepEqual(open.needs, ['prepare', 'tag', 'publish']);
   assert.equal(open.if, "${{ needs.prepare.outputs.release == 'true' }}");
-  assert.equal(open.environment, 'release-kilo-mcp', 'the policy names this environment');
+  assert.equal(
+    open.environment,
+    `\${{ ${SELECTOR} && 'release-kilo-mcp' || 'release' }}`,
+    'the policy names this environment'
+  );
   assert.deepEqual(open.permissions, {
     contents: 'read',
     'pull-requests': 'write',
@@ -569,14 +589,19 @@ test('the changelog PR opens from a job that mints its token from STS and runs n
     'id-token': 'write',
   });
   assert.equal(open.outputs, undefined, 'no token leaves the job');
-  assert.equal(
-    open.steps.some(step => step.uses === './.github/actions/sts-bundle'),
-    false
-  );
+  const read = stepNamed(open, 'Read the App key from STS');
+  assert.equal(read.uses, './.github/actions/sts-bundle');
+  assert.equal(read.if, SELECTOR);
+  assert.deepEqual(read.with, {
+    workload: 'ci-kilo-mcp-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
   const mint = stepNamed(open, 'Mint the PR token');
-  assert.equal(mint.uses, './.github/actions/sts-github-app-token');
-  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
-  assert.equal(mint.with.permissions.trim(), 'contents: read\npull_requests: write');
+  assert.match(mint.uses, /^actions\/create-github-app-token@/);
+  assert.equal(mint.with.repositories, 'cloud');
+  assert.equal(mint.with['permission-contents'], 'read');
+  assert.equal(mint.with['permission-pull-requests'], 'write');
+  assert.equal(mint.with['skip-token-revoke'], undefined, 'the minting job uses its own token');
   for (const step of open.steps) {
     assert.doesNotMatch(step.run ?? '', /\b(?:pnpm|npm|npx|yarn|node|wrangler)\b/, step.name);
   }

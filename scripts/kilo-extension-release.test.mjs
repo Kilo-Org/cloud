@@ -70,20 +70,27 @@ test('store builds use public config and release tags use the scoped App key', (
   assert.match(release.if, /github\.ref == 'refs\/heads\/main'/);
   assert.equal(release.environment, 'release');
   assert.equal(release.permissions['id-token'], 'write');
+  const read = release.steps.find(step => step.id === 'sts-release-key');
   const mint = release.steps.find(step => step.id === 'release-token');
+  assert.equal(read.uses, './.github/actions/sts-bundle');
+  assert.deepEqual(read.with, {
+    workload: 'ci-cloud-extension-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
   assert.equal(
-    release.steps.some(step => step.uses === './.github/actions/sts-bundle'),
-    false,
-    'release mints its token directly from STS instead of reading an App key bundle'
+    read.if,
+    "vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE == 'sts' && steps.tag.outputs.exists != 'true'"
   );
   assert.equal(mint.if, "steps.tag.outputs.exists != 'true'");
-  assert.equal(mint.uses, './.github/actions/sts-github-app-token');
-  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
-  assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
-  // The STS App token reaches only the jobs that run no repository code: the
-  // release that tags and publishes, and the job that opens the bump PR. The
-  // token cannot cross jobs: the action masks it and the runner drops a masked
-  // job output, so open-pr mints its own.
+  assert.equal(
+    mint.with['private-key'],
+    "${{ steps.sts-release-key.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}"
+  );
+  assert.ok(release.steps.indexOf(read) < release.steps.indexOf(mint));
+  // The App key reaches only the jobs that run no repository code: the release
+  // that tags and publishes, and the job that opens the bump PR. The token
+  // cannot cross jobs: the action masks it and the runner drops a masked job
+  // output, so open-pr mints its own.
   const minting = Object.entries(workflow.jobs)
     .filter(([, job]) => job.permissions?.['id-token'] !== undefined)
     .map(([id]) => id)
@@ -95,14 +102,17 @@ test('store builds use public config and release tags use the scoped App key', (
   assert.equal(open.environment, 'release');
   assert.equal(open.permissions['id-token'], 'write');
   assert.equal(open.permissions['pull-requests'], 'write');
-  assert.equal(
-    open.steps.some(step => step.uses === './.github/actions/sts-bundle'),
-    false
+  assert.deepEqual(open.steps.find(step => step.uses === './.github/actions/sts-bundle').with, {
+    workload: 'ci-cloud-extension-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
+  const prToken = open.steps.find(step =>
+    step.uses?.startsWith('actions/create-github-app-token@')
   );
-  const prToken = open.steps.find(step => step.uses === './.github/actions/sts-github-app-token');
-  assert.ok(prToken, 'open-pr must mint its PR token from STS');
-  assert.equal(prToken.with.repositories, 'Kilo-Org/cloud');
-  assert.equal(prToken.with.permissions.trim(), 'contents: read\npull_requests: write');
+  assert.equal(prToken.with.repositories, 'cloud');
+  assert.equal(prToken.with['permission-contents'], 'read');
+  assert.equal(prToken.with['permission-pull-requests'], 'write');
+  assert.equal(prToken.with['skip-token-revoke'], undefined, 'the minting job uses its own token');
   for (const step of open.steps) {
     assert.doesNotMatch(step.run ?? '', /\b(?:pnpm|npm|npx|yarn|node)\b/, step.name);
   }

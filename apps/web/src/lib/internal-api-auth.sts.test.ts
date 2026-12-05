@@ -168,6 +168,7 @@ const PRODUCTION_STRICT_SELECTORS = [
   'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+  'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
   'USAGE_RECEIPTS_RECEIVER_AUTH',
@@ -178,7 +179,6 @@ const SWITCHES = [
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
-  'MODELS_HEALTH_RECEIVER_AUTH',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
   'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
@@ -362,6 +362,7 @@ describe('strict internal service edges', () => {
       'user-data-export',
     ],
     ['scim_sync', 'web:scim.sync', 'cloudflare-scim-sync', 'scim-sync'],
+    ['models_health', 'web:models-health.read', 'models-health-check', 'models-health-check'],
   ] as const satisfies readonly (readonly [InternalServiceEdge, string, string, string])[];
 
   it.each(cases)('%s requires a scoped STS token for %s', async (edge, scope, workload, caller) => {
@@ -370,7 +371,9 @@ describe('strict internal service edges', () => {
         ? { authorization: ['Bearer', 'retired-profile-fixture'].join(' ') }
         : edge === 'glanceable_snapshot'
           ? { 'x-internal-secret': internalApiSecret }
-          : secret;
+          : edge === 'models_health'
+            ? { authorization: `Bearer ${internalApiSecret}` }
+            : secret;
     const refused = await authorize(edge, legacy);
     const response = await expectRefused(refused, 401);
     expect(response.headers.get('www-authenticate')).toContain(
@@ -403,6 +406,19 @@ describe('an edge that retains its receiver switch', () => {
     expect(await authorize('scim_sync', secret)).toEqual({
       result: { credential: 'legacy' },
       legacyCalls: 1,
+    });
+  });
+
+  it('preserves MODELS_HEALTH_RECEIVER_AUTH outside production', async () => {
+    expect(await authorize('models_health', secret)).toEqual({
+      result: { credential: 'legacy' },
+      legacyCalls: 1,
+    });
+    process.env.MODELS_HEALTH_RECEIVER_AUTH = 'dual';
+    const probe = { workload: 'models-health-check', scope: 'web:models-health.read' };
+    expect((await authorize('models_health', await bearer(probe))).result).toEqual({
+      credential: 'sts',
+      scope: probe.scope,
     });
   });
 
@@ -1103,10 +1119,10 @@ describe('the /api/internal protected-resource metadata', () => {
         'web:security-notifications.dispatch',
         'web:security-notifications.lifecycle',
         'web:code-review.status-callback',
+        'web:models-health.read',
       ]),
       bearer_methods_supported: ['header'],
     });
-    expect(metadata.scopes_supported).not.toContain('web:models-health.read');
     expect(keySetFetches).toHaveLength(before);
   });
 

@@ -111,18 +111,24 @@ ordinary local startup does not require this credential.
 
 ### Model health monitor
 
-`MODELS_HEALTH_SECRET` is a dedicated server-only credential for `GET /api/models/up`. `[SECRET]`
+`MODELS_HEALTH_SECRET` is a dedicated server-only credential for the non-production legacy arm of `GET /api/models/up`. `[SECRET]`
 The caller must send `Authorization: Bearer <configured value>`; an unset or empty value
 answers `401` with `{ "healthy": false }`, and the endpoint accepts no other credential,
 including request parameters. Every response carries `Cache-Control: no-store`.
+Vercel production pins the route to STS: it requires a scoped `web:models-health.read` token
+from the `models-health-check` workload and never reads `MODELS_HEALTH_SECRET` or
+`MODELS_HEALTH_RECEIVER_AUTH`. Outside production, `MODELS_HEALTH_RECEIVER_AUTH` selects the
+arm: unset, empty or `legacy` keeps only this bearer check, `dual` also accepts the STS token,
+and `sts` accepts only the token.
 
-For initial deployment or rotation, the owner adds a newly generated
+For initial deployment or rotation of the non-production arm, the owner adds a newly generated
 `MODELS_HEALTH_SECRET` in Infisical under `/workloads/web` (else `/shared`), grants the `web` STS workload read, and coordinates
 the application deployment with the external monitor's header update. Order the cutover so no
 poll lands on an unroutable credential: set the secret first, then add the `Authorization:
 Bearer` header to the external monitor, then deploy the application. Verify the monitor after
 the deployment and header update. Only one configured secret is accepted; deployment and
-monitor configuration must agree.
+monitor configuration must agree. Production rotates the `models-health-check` STS grant
+instead: its monitor presents that scoped token and no shared secret.
 
 Keep the credential out of tracked defaults. For local monitor development, generate a
 separate value with `openssl rand -base64 32` and set it in the local environment; ordinary
@@ -232,7 +238,7 @@ Usage-accounting transport is selected from deployment labels alone: staging wit
 - `USAGE_WRITER_URL` - Complete LLM usage-writer endpoint (`/api/internal/usage/record`) used by the Cloudflare `usage-ingest` consumer in production and staging, and by older staging `kilocode-ai-gateway` deployments that still contain the retired Vercel Queues consumer. Configure it in each consuming runtime to target the corresponding Frankfurt-only `kilocode-app` writer. The Cloudflare consumer derives the sibling Exa and Enkrypt writer endpoints by replacing that path suffix. No default. [SERVER]
 - `USAGE_WRITER_SECRET` - Writer authentication secret used by the Cloudflare `usage-ingest` consumer in production and staging and by older staging `kilocode-ai-gateway` deployments that still contain the retired Vercel Queues consumer; must match the target `kilocode-app` writer's `INTERNAL_API_SECRET`. That retired publisher and consumer also used it with a queue-specific HMAC purpose to authenticate the complete usage envelope before writer I/O. No additional signing credential is required. `[SECRET]`
 - `USAGE_RECORD_AUTH` - Production always requires the writer's scoped STS token; this switch governs non-production deployments. Unset, empty or `legacy` retains the internal API secret. `dual` also accepts an STS token of one writer's own scope from that writer's workload with its exact `x-usage-write-source`: `web:usage.record` from `usage-ingest` with `queue` (all three routes); `web:usage.region-handoff.record` from `ai-gateway` with `region_handoff` on `/api/internal/usage/record` and with no source on the Enkrypt route; `web:usage.classifier.record` from `auto-routing` and `web:usage.benchmark-grader.record` from `auto-routing-benchmark`, both with no source, on `/api/internal/usage/record` only. No scope admits another writer's source, so the queue scope never admits a region handoff. `sts` accepts only those tokens: any internal API secret header gets 401 before the secret is compared or the body read, and there is no secret fallback after a token refusal, a key-set outage or a missing STS deployment (503). Set `sts` only after every writer (the queue consumer, both `sfo1` region handoffs, the classifier and the grader) sends STS. Use the deployment's canonical app origin and set `STS_URL` to its canonical issuer. Do not send both credentials. Other values refuse requests. To roll back, set `sts` back to `dual` first; from `dual`, set each writer's switch to `legacy` before changing this setting. [SERVER]
-- `*_RECEIVER_AUTH` - Production always requires a scoped STS token on the BYOC, hosted workspace refresh, auto-routing pool pins and production profile, usage receipts, compute balance alert, glanceable snapshot, security notification, data export ready, SCIM, MCP catalog mint, and Benchmark bot mint internal routes. Their previous switches still govern non-production deployments. Production does not read those switches or the shared credential for those routes. Other internal routes retain their own settings. [SERVER]
+- `*_RECEIVER_AUTH` - Production always requires a scoped STS token on the BYOC, hosted workspace refresh, auto-routing pool pins and production profile, usage receipts, compute balance alert, glanceable snapshot, models health, security notification, data export ready, SCIM, MCP catalog mint, and Benchmark bot mint internal routes. Their previous switches still govern non-production deployments. Production does not read those switches or the shared credential for those routes. Other internal routes retain their own settings. [SERVER]
 - `USAGE_WRITER_PROTECTION_BYPASS` - Optional target-writer deployment-protection automation bypass, read by the Cloudflare `usage-ingest` consumer in production and staging and by older staging `kilocode-ai-gateway` deployments that still contain the retired Vercel Queues consumer. When configured, sent as `x-vercel-protection-bypass`; needed only when the target writer deployment is protected. `[SECRET]`
 - `SCIM_PROTECTION_BYPASS` - Optional Vercel automation bypass for the `scim-sync` Worker, sent as `x-vercel-protection-bypass`. Needed only under `--env staging`, because `staging-app.kilo.ai` has Deployment Protection enabled and its edge answers before Next.js runs; `app.kilo.ai` is unprotected and binds none. A plain Worker secret (`wrangler secret put`), not a Secrets Store binding, so production can omit it without failing the deploy. Generated by Vercel under the project's Protection Bypass for Automation. `[SECRET]`
 - `USAGE_INGEST_PUBLISH_SECRET` - Optional dedicated Bearer secret for the gateway usage publisher helper when `USAGE_PUBLISHER_AUTH` is absent or `legacy`; not used for STS requests. Must match the usage-ingest Worker's setting of the same name. Separate from `INTERNAL_API_SECRET` and user credentials. Use only a synthetic matching value in local fixtures. `[SECRET]`

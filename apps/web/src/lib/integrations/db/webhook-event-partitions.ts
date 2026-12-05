@@ -36,6 +36,32 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 const CREATE_PARTITION_LOCK_TIMEOUT = '2s';
 
 /**
+ * Storage parameters for each partition, as `pg_class.reloptions` stores them; a
+ * partitioned parent cannot carry them. Almost all of a partition's size is TOAST
+ * (event payloads). Freezing it in small, throttled vacuums through its day avoids
+ * one anti-wraparound vacuum, about a week later, that freezes the whole TOAST
+ * table at once and writes WAL faster than the us-west replica receives it.
+ * Migration 0432 set them on the partitions that existed before it, and
+ * tuneWebhookEventPartitions repairs any attached partition that lacks them.
+ */
+export const WEBHOOK_EVENT_PARTITION_RELOPTIONS = ['fillfactor=90', 'autovacuum_freeze_min_age=0'];
+export const WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS = [
+  'autovacuum_freeze_min_age=0',
+  'autovacuum_vacuum_insert_scale_factor=0',
+  'autovacuum_vacuum_insert_threshold=20000',
+  'autovacuum_vacuum_cost_delay=20',
+];
+const PARTITION_STORAGE_OPTIONS = [
+  ...WEBHOOK_EVENT_PARTITION_RELOPTIONS,
+  ...WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS.map(option => `toast.${option}`),
+].join(', ');
+
+/** Same reasoning as CREATE_PARTITION_LOCK_TIMEOUT, though this lock blocks no writes. */
+const TUNE_PARTITION_LOCK_TIMEOUT = '2s';
+/** Bounds a run's lock waits; the whole retention window is repaired within a few runs. */
+export const TUNE_PARTITIONS_PER_RUN = 20;
+
+/**
  * SQLSTATEs a later run can clear on its own: a lock or statement timeout, or
  * another run's detach still pending. With days of partitions provisioned ahead,
  * one of these is not worth failing a run over.
@@ -148,7 +174,7 @@ export async function provisionWebhookEventPartitions(
           sql.raw(
             `CREATE TABLE "public"."${name}" PARTITION OF "public"."${PARENT_TABLE}" ` +
               `FOR VALUES FROM ('${isoDay(day)} 00:00:00+00') TO ('${isoDay(nextDay)} 00:00:00+00') ` +
-              `WITH (fillfactor = 90)`
+              `WITH (${PARTITION_STORAGE_OPTIONS})`
           )
         );
       });
@@ -173,6 +199,54 @@ export async function provisionWebhookEventPartitions(
   const unresolved = errors.filter(({ name }) => !attachedAfter.has(name));
 
   return { created, errors: unresolved, missingSoon };
+}
+
+/**
+ * Adds the storage parameters to attached partitions that lack them: ones that
+ * predate them, that migration 0432 skipped because a vacuum held the lock, or
+ * that a deployment without this code created. Cron only, so a lock wait never
+ * delays a webhook insert. A lock timeout is transient, so a later run retries,
+ * and each run alters at most TUNE_PARTITIONS_PER_RUN partitions.
+ */
+export async function tuneWebhookEventPartitions(
+  fromDb: PartitionDb
+): Promise<{ tuned: string[]; remaining: number; errors: PartitionError[] }> {
+  const heapOptions = `{${WEBHOOK_EVENT_PARTITION_RELOPTIONS.join(',')}}`;
+  const toastOptions = `{${WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS.join(',')}}`;
+  const { rows } = await fromDb.execute<{ name: string }>(sql`
+    SELECT c.relname AS name
+    FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+    LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
+    WHERE i.inhparent = 'public.webhook_events_v2'::regclass
+      AND NOT i.inhdetachpending
+      AND c.relname ~ '^webhook_events_v2_[0-9]{4}_[0-9]{2}_[0-9]{2}$'
+      AND NOT (
+        coalesce(c.reloptions, '{}') @> ${heapOptions}::text[]
+        AND coalesce(t.reloptions, '{}') @> ${toastOptions}::text[]
+      )
+    ORDER BY c.relname
+  `);
+
+  const tuned: string[] = [];
+  const errors: PartitionError[] = [];
+  for (const { name } of rows.slice(0, TUNE_PARTITIONS_PER_RUN)) {
+    try {
+      await fromDb.transaction(async tx => {
+        await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${TUNE_PARTITION_LOCK_TIMEOUT}'`));
+        await tx.execute(
+          sql.raw(`ALTER TABLE "public"."${name}" SET (${PARTITION_STORAGE_OPTIONS})`)
+        );
+      });
+      tuned.push(name);
+    } catch (error) {
+      // Retention dropped it after the listing.
+      if (postgresErrorCode(error) === '42P01') continue;
+      errors.push({ name, error });
+    }
+  }
+  return { tuned, remaining: Math.max(rows.length - TUNE_PARTITIONS_PER_RUN, 0), errors };
 }
 
 export type WebhookEventPartitionRetention = {

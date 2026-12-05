@@ -23,8 +23,8 @@
     // Public Ed25519 keys only. The matching private key is the Web workload secret
     // GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY, delivered to Web by STS.
     "GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"kilo-web-gts-20261204\",\"x\":\"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs\"}]}",
-    // Roll back the Web sender to legacy before dropping dual acceptance.
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // Production admits only STS service tokens; the switch governs non-production deployments.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",

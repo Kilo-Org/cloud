@@ -33,8 +33,8 @@ export async function resetBundleObject(stub: DurableObjectStub): Promise<void> 
     [
       'bundle-keys',
       'bundle-fill-id',
-      'bundle-provenance-v1',
       'bundle-generation',
+      'bundle-provenance-v1',
       'bundle-last-write-legacy',
     ]
   );
@@ -77,11 +77,6 @@ export async function resetTokenKeySetObject(stub: DurableObjectStub): Promise<v
   await runInDurableObject(stub, (_instance, state) => state.abort('test reset')).catch(
     () => undefined
   );
-}
-
-/** The aborted instance also forgets its manager access token. */
-export async function resetLeaseObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, ['lease', 'lease_replica_sweep']);
 }
 
 /** The aborted instance also forgets its app key and installation, and its manager access token. */

@@ -13,7 +13,7 @@ import { withDORetry } from '../util/do-retry';
 import { expectedSecret, secretUnavailableResponse } from '../secrets';
 import {
   callbackAuthMisconfigured,
-  callbackCredentialAcceptance,
+  executionCallbackAcceptance,
   executionCallbackStsCheck,
   EXECUTION_CALLBACK_WORKLOAD,
   mixedCredentials,
@@ -102,7 +102,7 @@ async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
 ): Promise<Response | 'sts' | null> {
-  const acceptance = callbackCredentialAcceptance(c.env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
+  const acceptance = executionCallbackAcceptance(c.env);
   if (acceptance === null) return callbackAuthMisconfigured('accept_mode');
   if (acceptance.binding && callbackBindingCaller.safeParse(serviceBindingProps(c)).success) {
     if (

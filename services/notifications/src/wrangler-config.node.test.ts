@@ -77,7 +77,7 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',

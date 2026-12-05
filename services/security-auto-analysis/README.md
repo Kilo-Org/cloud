@@ -240,9 +240,11 @@ serving source anymore.
 
 **Callback service binding:**
 
-`SECURITY_CALLBACK_CREDENTIAL_ACCEPT` is unset by default (`legacy-only`). Use
-`legacy-and-binding` to accept legacy HTTP HMACs alongside the binding, or `binding-only` to
-refuse HTTP callback authentication on the legacy routes. The dedicated binding route requires
+`SECURITY_CALLBACK_CREDENTIAL_ACCEPT` is unset by default (`legacy-only`). Production
+(`ENVIRONMENT=production`) always pins `binding-only` in code, whatever the switch says; the
+switch governs the development environment only. Use `legacy-and-binding` to accept legacy HTTP
+HMACs alongside the binding in development, or `binding-only` to refuse HTTP callback
+authentication on the legacy routes. The dedicated binding route requires
 exactly `props: { caller: 'cloud-agent-next' }`, the current random attempt proof in the typed
 request body, and a running attempt. Its URL is routing only and carries no authorization.
 The consumer rechecks attempt state. Remediation settlement also conditions the final write on the
@@ -257,7 +259,7 @@ existing checks. Restore the preceding selector value (or unset it if previously
 back receiver admission. Enable receiver admission before switching any sender; deterministic
 restart targets must still deliver over legacy HMAC.
 
-Production sets `legacy-and-binding` here and `SECURITY_CALLBACK_TARGET_AUTH=binding`, and Cloud
+Production pins `binding-only` here and sets `SECURITY_CALLBACK_TARGET_AUTH=binding`, and Cloud
 Agent Next sets `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding`. Both deploy orders are
 safe: the receiver admits binding callers before any typed target exists, Cloud Agent Next already
 delivers typed targets, and targets prepared before the switch keep their HMAC, which this value
@@ -268,10 +270,10 @@ serving, and older deterministic or potentially logged proofs have settled over 
 Next, and finally set `SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates
 typed targets; the proof is never in their URL, and previously prepared targets still carry their
 original HMAC.
-A deterministic restart claim is never a binding proof. With the binding writer set, the
-restart uses the existing HMAC path only if the receiver accepts legacy credentials; otherwise
-the replacement launch fails before session preparation. Exclude public compatibility ingress
-before `binding-only`, and prove a full legacy drain.
+A restart claim is upgraded to a random attempt proof before launch (`src/db/queries.ts`), so the
+deterministic `manual-restart:<commandId>` value never travels as a callback credential and the
+binding path serves every restart. Exclude public compatibility ingress before `binding-only`,
+and prove a full legacy drain.
 
 Rollback floor: stop the writer first. Restore `legacy-and-binding` if the receiver had moved to
 `binding-only`, then unset `SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker

@@ -842,6 +842,30 @@ it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound
   expect(nextAuthGet).not.toHaveBeenCalled();
 });
 
+it.each([undefined, 'legacy'] as const)(
+  'pins the confirmed production sender to STS when the switch is %s',
+  async mode => {
+    if (mode === undefined) delete process.env[senderFlag];
+    else process.env[senderFlag] = mode;
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockDestination = 'https://git-token-service.kilosessions.ai';
+    await fixture('sts-only');
+
+    const { headers } = await gitTokenServiceAuth(
+      disconnect,
+      userId,
+      undefined,
+      JSON.stringify(expected)
+    );
+
+    expect(mockServiceToken).toHaveBeenCalledTimes(1);
+    expect(headers[INTERNAL_SERVICE_AUTHORIZATION_HEADER]).toMatch(/^Bearer /);
+    expect(headers.Authorization).toBeUndefined();
+    expect(mockReadSecret).toHaveBeenCalledWith('GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY');
+  }
+);
+
 it('refuses an off-origin destination before requesting either credential', async () => {
   process.env[senderFlag] = 'sts';
   process.env.VERCEL_ENV = 'production';

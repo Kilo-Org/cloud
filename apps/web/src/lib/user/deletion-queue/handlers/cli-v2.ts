@@ -211,8 +211,12 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     });
     return configurationMissing();
   }
+  // Confirmed Vercel production always sends only an STS token, whatever the switch says.
   const leafErasureSender = resolveServiceSenderAuth({
-    auth: process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
+    auth:
+      process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'
+        ? 'sts'
+        : process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
     url: SESSION_INGEST_WORKER_URL,
     runtime: process.env,
   });

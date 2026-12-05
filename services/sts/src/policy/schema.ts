@@ -8,16 +8,12 @@ import {
   DbMigrationLeaseTargetSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
-  LEASE_GRANT_MAX_TTL_SECONDS,
-  LEASE_MIN_TTL_SECONDS,
-  LeaseGrantSchema,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   ScopeSchema,
   SecretNameSchema,
   StsEnvironmentSchema,
   WorkloadNameSchema,
-  type LeaseGrant,
   type StsEnvironment,
   isRegisteredStsScope,
   scopeAudience,
@@ -492,27 +488,6 @@ function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): 
   );
 }
 
-/**
- * The most active leases a policy may allow per grant: `replica-read` covers bouncer-watch's hourly
- * and daily runs, which overlap.
- */
-export const LEASE_MAX_ACTIVE_CEILING: Readonly<Record<LeaseGrant, number>> = {
-  'replica-read': 4,
-};
-
-/**
- * One database lease grant (design 6.3 `dynamic`): the Infisical dynamic secret, the longest and
- * the default lifetime a request gets, and how many leases of it the workload may hold at once.
- */
-const LeaseDynamicGrantSchema = z.strictObject({
-  grant: LeaseGrantSchema,
-  maxTtlSeconds: z.number().int().min(LEASE_MIN_TTL_SECONDS),
-  defaultTtlSeconds: z.number().int().min(LEASE_MIN_TTL_SECONDS),
-  maxActive: z.number().int().min(1),
-});
-
-export type LeaseDynamicGrant = z.infer<typeof LeaseDynamicGrantSchema>;
-
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
 /** The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. */
@@ -725,25 +700,12 @@ export const DbMigrationLeaseGrantSchema = z.strictObject({
 
 export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
-  LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
   GithubAppTokenGrantSchema,
   DbMigrationLeaseGrantSchema,
 ]);
 
 export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
-
-export function isLeaseDynamicGrant(entry: DynamicGrant): entry is LeaseDynamicGrant {
-  return LeaseGrantSchema.safeParse(entry.grant).success;
-}
-
-/** The policy's lease entry for `grant`, or undefined when it lists none. */
-export function leaseDynamicGrant(
-  policy: Policy,
-  grant: LeaseGrant
-): LeaseDynamicGrant | undefined {
-  return policy.dynamic.filter(isLeaseDynamicGrant).find(entry => entry.grant === grant);
-}
 
 /** The policy's Cloudflare deploy-token entry, or undefined when it lists none. */
 export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | undefined {
@@ -791,13 +753,10 @@ export const PolicySchema = z.strictObject({
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
   scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-  /**
-   * Database leases and CI deploy tokens it may request, one entry per grant; empty requests none
-   * (default deny).
-   */
+  /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
   dynamic: z
     .array(DynamicGrantSchema)
-    .max(LeaseGrantSchema.options.length + GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 3)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
     .default([]),
   environmentGrants: z
     .partialRecord(
@@ -889,16 +848,15 @@ export const PolicySnapshotEntrySchema = z.strictObject({
   // Left out for a policy without token grants, and in a snapshot stored before grants existed.
   audiences: z.array(z.string()).default([]),
   scopes: z.array(z.string()).default([]),
-  // Written only for a policy with lease grants, so a reader from before leases parses the rest.
+  // Written only for a policy with dynamic grants, so an older reader parses the rest.
   dynamic: z.array(z.string()).optional(),
 });
 
 export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
 
 /**
- * Dynamic grants (design 6.3): at most one entry per grant, lease lifetimes within the grant's
- * ceiling, and each grant only for the identity it was built for. `replica-read` serves Workers in
- * the account (bouncer-watch); `cloudflare-deploy` serves GitHub jobs.
+ * Dynamic grants (design 6.3): at most one entry per grant, lifetimes within the grant's ceiling,
+ * and each grant only for the identity it was built for. `cloudflare-deploy` serves GitHub jobs.
  */
 function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   const problems: string[] = [];
@@ -940,21 +898,6 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
       problems.push(...dbMigrationLeaseProblems(policy, entry));
       continue;
-    }
-    const ceiling = LEASE_GRANT_MAX_TTL_SECONDS[entry.grant];
-    if (entry.maxTtlSeconds > ceiling) {
-      problems.push(`dynamic ${entry.grant}: maxTtlSeconds is above ${ceiling}`);
-    }
-    if (entry.defaultTtlSeconds > entry.maxTtlSeconds) {
-      problems.push(`dynamic ${entry.grant}: defaultTtlSeconds is above maxTtlSeconds`);
-    }
-    if (entry.maxActive > LEASE_MAX_ACTIVE_CEILING[entry.grant]) {
-      problems.push(
-        `dynamic ${entry.grant}: maxActive is above ${LEASE_MAX_ACTIVE_CEILING[entry.grant]}`
-      );
-    }
-    if (entry.grant === 'replica-read' && policy.identity.kind !== 'worker-binding') {
-      problems.push('dynamic replica-read is only for a worker-binding policy');
     }
   }
   return problems;

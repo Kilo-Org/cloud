@@ -153,18 +153,15 @@ function retryAfterHeaderSeconds(header: string): number | undefined {
   return Number.isFinite(date) ? (date - Date.now()) / 1000 : undefined;
 }
 
-/**
- * Seconds a retryable answer asks the user to wait: its `Retry-After` (seconds or an HTTP date),
- * else the time until GitHub's `x-ratelimit-reset`, clamped to one second and five minutes.
- * Undefined when the answer names no valid delay, so the page asks for two seconds.
- */
-function retryAfterSeconds(response: Response): number | undefined {
-  const header = response.headers.get('Retry-After');
-  const resetHeader = response.headers.get('x-ratelimit-reset');
-  const reset = resetHeader === null ? Number.NaN : Number(resetHeader);
-  const fromHeader = header === null ? undefined : retryAfterHeaderSeconds(header);
-  const fromReset = Number.isFinite(reset) ? reset - Date.now() / 1000 : undefined;
-  const seconds = fromHeader ?? fromReset;
+/** Seconds until GitHub's `x-ratelimit-reset`, when the answer names one. */
+function resetDelay(response: Response): number | undefined {
+  const header = response.headers.get('x-ratelimit-reset');
+  const reset = header === null ? Number.NaN : Number(header);
+  return Number.isFinite(reset) ? reset - Date.now() / 1000 : undefined;
+}
+
+/** One delay clamped to the 1..300 seconds a sign-in page may ask for. */
+function clampedDelay(seconds: number | undefined): number | undefined {
   if (seconds === undefined || !Number.isFinite(seconds)) return undefined;
   return Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS);
 }
@@ -195,15 +192,16 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
   // A redirect is never followed: the upstream breaks its contract whatever the body says.
   if (response.status >= 300 && response.status < 400) throw new ProviderError('refused', reason);
-  // A 403 is a rate limit when the budget is spent, or when GitHub's secondary throttling names a
-  // Retry-After even with budget left.
-  const remaining = response.headers.get('x-ratelimit-remaining');
-  const retryDelay = retryAfterSeconds(response);
-  const rateLimited =
-    response.status === 429 ||
-    (response.status === 403 && (remaining === '0' || retryDelay !== undefined));
-  if (response.status >= 500 || rateLimited)
-    throw new ProviderError('retryable', reason, retryDelay);
+  const retryHeader = response.headers.get('Retry-After');
+  const headerDelay = retryHeader === null ? undefined : retryAfterHeaderSeconds(retryHeader);
+  // A 403 is a rate limit only when the budget is spent or the answer names a Retry-After:
+  // GitHub sends x-ratelimit-reset on every ordinary answer, so it classifies nothing by itself.
+  const throttled =
+    response.headers.get('x-ratelimit-remaining') === '0' || headerDelay !== undefined;
+  if (response.status >= 500)
+    throw new ProviderError('retryable', reason, clampedDelay(headerDelay));
+  if (response.status === 429 || (response.status === 403 && throttled))
+    throw new ProviderError('retryable', reason, clampedDelay(headerDelay ?? resetDelay(response)));
   if (
     response.status === 401 ||
     code === 'invalid_client' ||

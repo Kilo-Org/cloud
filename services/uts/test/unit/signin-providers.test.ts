@@ -618,6 +618,24 @@ describe('OpenID Connect identity', () => {
     expect(result.failure.retryAfterSeconds).toBeLessThanOrEqual(90);
   });
 
+  it('keeps an ordinary forbidden 403 a denial even with a rate-limit reset', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response(JSON.stringify({ message: 'Forbidden' }), {
+          status: 403,
+          headers: {
+            'x-ratelimit-remaining': '4999',
+            'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+          },
+        }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'denied', reason: 'token_403' },
+    });
+  });
+
   it('reads the rate-limit reset when the answer names no Retry-After', async () => {
     const spec = testSpec();
     standIn({

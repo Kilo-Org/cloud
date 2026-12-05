@@ -118,7 +118,7 @@ const SetChildMembershipsSchema = OrganizationIdInputSchema.extend({
 
 const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 
-type OwnerAuthority = { elevated: boolean };
+type OwnerAuthority = { elevated: boolean; staffAdmitted: boolean };
 
 const OWNER_AUTHORITY_AUDIT_ACTION = 'organization.owner_authority.elevate' as const;
 
@@ -188,14 +188,14 @@ async function requireOwnerAuthority(
     ...(actorRoles !== undefined ? { membershipRows: actorRoles } : {}),
   });
   if (access.kind === 'member') {
-    if (access.role === 'owner') return { elevated: false };
-    if (!targetOwner) return { elevated: false };
+    if (access.role === 'owner') return { elevated: false, staffAdmitted: false };
+    if (!targetOwner) return { elevated: false, staffAdmitted: false };
     return requirePlatformAdminOwnerBypass(ctx, organizationId);
   }
   if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
     throw ownerRoleDenied();
   }
-  return { elevated: targetOwner };
+  return { elevated: targetOwner, staffAdmitted: true };
 }
 
 function ownerRoleDenied(): TRPCError {
@@ -217,8 +217,10 @@ async function requirePlatformAdminOwnerBypass(
   if (!ctx.user.is_admin || isSupportAccessEnabled()) {
     throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
   }
-  await requireOrganizationStaffAuthority(ctx, organizationId);
-  return { elevated: true };
+  await requireOrganizationStaffAuthority(ctx, organizationId, undefined, async () => {
+    await requireLiveOrganization(organizationId);
+  });
+  return { elevated: true, staffAdmitted: true };
 }
 
 async function getDirectOrganizationRole(
@@ -464,6 +466,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       // membership and rechecks the same authority against the locked role, so
       // a target promoted to owner before the plan cannot be demoted by an
       // admin who was cleared only for the former role.
+      let lockedStaffAdmitted = false;
       const authorizeLockedRole = async (
         lockedRole: OrganizationRole,
         actorRoles: { role: OrganizationRole }[]
@@ -474,7 +477,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             message: 'Member role changed; retry the operation',
           });
         }
-        await requireOwnerAuthority(
+        const lockedAuthority = await requireOwnerAuthority(
           ctx,
           organizationId,
           {
@@ -483,6 +486,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           },
           actorRoles
         );
+        if (lockedAuthority.staffAdmitted) lockedStaffAdmitted = true;
       };
 
       return runElevatedOrganizationWrite(
@@ -496,6 +500,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           action: 'organization.member.role.update',
           message: `Changed member role from ${targetMember.role} to ${role}`,
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role, role },
+          didElevate: () => lockedStaffAdmitted,
         },
         async () => {
           const updatedUser = await findUserById(memberId);

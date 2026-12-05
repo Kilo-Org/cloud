@@ -404,14 +404,13 @@ export async function runElevatedOrganizationWrite<TResult>(
   // membership (e.g. self-removal) is judged by the roles it started with.
   const heldRoles = await bypassedOrganizationHeldRoles(ctx, write);
   // No bypass: an admin acting within a role they hold, or an ordinary user,
-  // writes nothing here. An enclosing organization mutation audit still owns
-  // the staff admission that produced the call, so leave its record count
-  // alone.
-  if (heldRoles === undefined) return adminAuditScope.run(state, run);
+  // writes nothing here unless `didElevate` reports that a locked in-run
+  // authorization check later elevated via staff authority.
+  if (heldRoles === undefined && !write.didElevate) return adminAuditScope.run(state, run);
 
   // This write is the audit of the enclosing scope, so an outer wrapper must
   // not also record the same staff admission.
-  noteAdminAuditRecordCall();
+  if (heldRoles !== undefined) noteAdminAuditRecordCall();
 
   let outcome: AdminAuditOutcome | undefined;
   try {
@@ -428,14 +427,20 @@ export async function runElevatedOrganizationWrite<TResult>(
     outcome = { outcome: 'failure', errorCode: adminAuditErrorCode(error) };
     throw error;
   } finally {
-    if (outcome) {
+    const elevatedInRun = heldRoles === undefined && (write.didElevate?.() ?? false);
+    if ((heldRoles !== undefined || elevatedInRun) && outcome) {
+      if (elevatedInRun) noteAdminAuditRecordCall();
       await writeAdminActions(ctx, [
         {
           ...outcome,
           action: write.action,
           target: organizationActionTarget(write.organizationId),
           message: write.message,
-          metadata: { ...write.metadata, ...state.metadata, heldRoles },
+          metadata: {
+            ...write.metadata,
+            ...state.metadata,
+            heldRoles: elevatedInRun ? [] : heldRoles,
+          },
         },
       ]);
     }
@@ -450,6 +455,12 @@ export type ElevatedOrganizationWrite<TResult> = {
   message: string;
   metadata?: Record<string, unknown>;
   outcomeOf?: (result: TResult) => AdminAuditOutcome;
+  /**
+   * Optional callback evaluated in `finally` when the pre-write role check did
+   * not observe a bypass (for example, when a locked in-transaction recheck
+   * later admits staff after a concurrent demotion).
+   */
+  didElevate?: () => boolean;
 };
 
 export type OrganizationMutationAudit = {

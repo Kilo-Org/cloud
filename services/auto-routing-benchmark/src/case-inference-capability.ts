@@ -28,24 +28,14 @@ export async function issueCaseInferenceCapability(
   };
 }
 
-/** One candidate secret the case capability may be signed with. */
-export type CaseCapabilityCandidate = {
-  secret: string;
-  /**
-   * True only for the shared `INTERNAL_API_SECRET`. Its acceptance is a legacy shared-secret
-   * acceptance and is reported as such; the dedicated split secret must never be counted that way.
-   */
-  legacy: boolean;
-};
-
 /**
- * Accepts any configured candidate secret. The split capability secret is tried first and the
- * shared `INTERNAL_API_SECRET` stays as its fallback, so a Worker deployed before STS serves the
- * new name still verifies tokens this Worker's own issuer signs during the cutover. Only the
- * legacy fallback reports an internal-auth acceptance.
+ * Verifies a capability against the configured signing secrets, skipping a blank value with the
+ * same check `verifyCallbackToken` applies. The route configures only the dedicated
+ * `BENCHMARK_CASE_CAPABILITY_SECRET`; the shared `INTERNAL_API_SECRET` is the non-production
+ * legacy gateway arm's assignment signing key and never a capability verifier.
  */
 export async function verifyCaseInferenceCapability(
-  secrets: readonly CaseCapabilityCandidate[],
+  secrets: readonly string[],
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseInvocation | null> {
@@ -74,19 +64,15 @@ export async function verifyCaseInferenceCapability(
     return null;
 
   const token = authorization.slice('Bearer '.length);
-  const caller = headers.get('x-kilo-caller');
-  for (const candidate of secrets) {
+  for (const secret of secrets) {
     // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
-    if (candidate.secret.trim().length === 0) continue;
+    if (secret.trim().length === 0) continue;
     if (
       await verifyCallbackToken({
-        secret: candidate.secret,
+        secret,
         token,
         scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
         resourceParts: benchmarkCaseCapabilityParts(invocation.data),
-        ...(candidate.legacy
-          ? { observation: { receiver: 'auto-routing-benchmark', caller } }
-          : {}),
       })
     )
       return invocation.data;

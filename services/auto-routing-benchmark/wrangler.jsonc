@@ -71,8 +71,11 @@
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing-benchmark.yaml grants INTERNAL_API_SECRET, BOT_TOKEN_MINT_SECRET and
-  // OPENROUTER_API_KEY, each resolved from /shared. The Secrets Store bindings remain for rollback.
+  // auto-routing-benchmark.yaml grants BENCHMARK_CASE_CAPABILITY_SECRET, BOT_TOKEN_MINT_SECRET
+  // and OPENROUTER_API_KEY, the latter two resolved from /shared. INTERNAL_API_SECRET serves only
+  // the non-production legacy gateway arm, so the policy no longer grants it. The Secrets Store
+  // bindings remain for rollback: a shared-key rollback must restore that grant and deploy it
+  // first (src/secrets.ts).
   "services": [
     {
       "binding": "STS",
@@ -134,6 +137,10 @@
     // (routing table + classifier winner) so the next read repopulates.
     { "binding": "AUTO_ROUTING_CONFIG", "id": "4316b8db31e347e19cfadad1b6386ad5" },
   ],
+  // INTERNAL_API_SECRET_PROD stays bound as the post-cutover rollback copy the deletion pass
+  // owns; no read serves it. Production reads the STS bundle, whose policy no longer grants the
+  // name. A shared-key rollback must restore that grant in
+  // services/sts/policy/auto-routing-benchmark.yaml and deploy it first (src/secrets.ts).
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET_PROD",

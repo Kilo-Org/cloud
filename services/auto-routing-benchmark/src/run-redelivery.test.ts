@@ -309,25 +309,22 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       [inferenceProxy.invocationHeader]: inferenceProxy.invocation,
     });
     expect(inferenceProxy.invocationHeader).toBe(BENCHMARK_CASE_HEADER);
+    await expect(verifyCaseInferenceCapability([CAPABILITY_SECRET], headers, NOW)).resolves.toEqual(
+      {
+        engineIdentity: computeEngineIdentity('decider', 'efficient'),
+        runId: RUN_ID,
+        model: claim.model,
+        variant: claim.variant,
+        caseId,
+        repetition: claim.rep,
+        generation: 1,
+        startedAt: NOW,
+      }
+    );
+    // Issuance uses the split capability secret: the same token must not verify under the
+    // shared internal secret.
     await expect(
-      verifyCaseInferenceCapability([{ secret: CAPABILITY_SECRET, legacy: false }], headers, NOW)
-    ).resolves.toEqual({
-      engineIdentity: computeEngineIdentity('decider', 'efficient'),
-      runId: RUN_ID,
-      model: claim.model,
-      variant: claim.variant,
-      caseId,
-      repetition: claim.rep,
-      generation: 1,
-      startedAt: NOW,
-    });
-    // Issuance moved off the shared key: the same token must not verify as its legacy arm.
-    await expect(
-      verifyCaseInferenceCapability(
-        [{ secret: LEGACY_INTERNAL_SECRET, legacy: true }],
-        headers,
-        NOW
-      )
+      verifyCaseInferenceCapability([LEGACY_INTERNAL_SECRET], headers, NOW)
     ).resolves.toBeNull();
     // A case capability never carries the platform bot token for inference.
     expect(inferenceProxy.catalog?.authorization).toBe('Bearer kilo-user-token');

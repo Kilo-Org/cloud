@@ -1,7 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type * as ServiceTokenClientModule from '@kilocode/service-token-client';
 import type { ServiceTokens } from '@kilocode/service-token-client';
+import type * as GitHubEgressRouteModule from '@kilocode/worker-utils/github-egress-route';
 import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
 import { createGitHubEgressRoutes, type GitHubEgressEnv } from './github-egress.js';
+import { testSts } from './sts-test-fixture';
+
+const routeMocks = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock('@kilocode/worker-utils/github-egress-route', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubEgressRouteModule>();
+  routeMocks.resolve.mockImplementation(actual.resolveGitHubEgressInstallationRoute);
+  return { ...actual, resolveGitHubEgressInstallationRoute: routeMocks.resolve };
+});
+
+const serviceTokensMock = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock('@kilocode/service-token-client', async importOriginal => ({
+  ...(await importOriginal<typeof ServiceTokenClientModule>()),
+  createWorkerServiceTokens: serviceTokensMock.create,
+}));
 
 const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
@@ -36,6 +52,8 @@ let logSpy: MockInstance<typeof console.log>;
 
 beforeEach(() => {
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  routeMocks.resolve.mockClear();
+  serviceTokensMock.create.mockReset();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -43,6 +61,10 @@ afterEach(() => {
 
 function loggedLines(): Record<string, unknown>[] {
   return logSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+}
+
+function routeFailures(): Record<string, unknown>[] {
+  return loggedLines().filter(line => line.event === 'github_egress_route_failed');
 }
 
 describe('createGitHubEgressRoutes', () => {
@@ -166,5 +188,104 @@ describe('createGitHubEgressRoutes', () => {
     expect(serialized).not.toContain(STS_TOKEN);
     expect(serialized).not.toContain('installation-token');
     expect(serialized).not.toContain('/repos/o/r');
+  });
+
+  it('passes the authorized recovery option to the shared resolver', async () => {
+    routeMocks.resolve.mockImplementationOnce(async params => {
+      expect(params.allowAuthenticationRecovery).toBe(true);
+      return { route: 'shared', organizationId: ORGANIZATION };
+    });
+    const routes = createGitHubEgressRoutes(env(), undefined, {
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      serviceTokens: fakeTokens(),
+      transport: vi.fn(async () => Response.json({ id: 101 })),
+    });
+
+    await expect(
+      routes.forInstallation('214', { allowAuthenticationRecovery: true })
+    ).resolves.not.toBeNull();
+    expect(routeMocks.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ allowAuthenticationRecovery: true })
+    );
+  });
+
+  it('logs one closed code when the enrollment query fails and keeps no raw error', async () => {
+    const failure = new Error('synthetic enrollment query detail');
+    const routes = createGitHubEgressRoutes(env(), undefined, {
+      db: {
+        select: () => {
+          throw failure;
+        },
+      } as unknown as GitHubEgressInstallationDb,
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(routes.forInstallation('215')).rejects.toBe(failure);
+    expect(routeFailures()).toEqual([
+      {
+        event: 'github_egress_route_failed',
+        caller: 'git-token-service',
+        code: 'egress_route_source_unavailable',
+      },
+    ]);
+    expect(JSON.stringify(loggedLines())).not.toContain('synthetic enrollment query detail');
+  });
+
+  it('logs one closed code when the enrollment database is not configured', async () => {
+    const routes = createGitHubEgressRoutes(
+      { GITHUB_EGRESS_ORG_IDS: ORGANIZATION, GITHUB_EGRESS_ORIGIN: ORIGIN },
+      undefined,
+      { serviceTokens: fakeTokens() }
+    );
+
+    await expect(routes.forInstallation('216')).rejects.toThrow('HYPERDRIVE');
+    expect(routeFailures()).toEqual([
+      {
+        event: 'github_egress_route_failed',
+        caller: 'git-token-service',
+        code: 'egress_route_invalid_configuration',
+      },
+    ]);
+  });
+
+  it('logs one closed code when the STS binding is missing', async () => {
+    const routes = createGitHubEgressRoutes(env(), undefined, {
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      transport: vi.fn(async () => Response.json({ id: 101 })),
+    });
+
+    await expect(routes.forInstallation('217')).rejects.toThrow('STS');
+    expect(routeFailures()).toEqual([
+      {
+        event: 'github_egress_route_failed',
+        caller: 'git-token-service',
+        code: 'egress_route_invalid_configuration',
+      },
+    ]);
+  });
+
+  it('shares one service-token client across route resolvers in the isolate', async () => {
+    const client = { get: vi.fn(async () => STS_TOKEN) };
+    serviceTokensMock.create.mockReturnValue(client);
+    const binding = testSts({});
+    const transport = vi.fn(async () => Response.json({ id: 101 }));
+    const first = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      transport,
+    });
+    const second = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      transport,
+    });
+
+    const firstFetch = await first.forInstallation('218');
+    const secondFetch = await second.forInstallation('219');
+    if (firstFetch === null || secondFetch === null) throw new Error('Expected the shared route');
+    await firstFetch('https://api.github.com/repos/o/r');
+    await secondFetch('https://api.github.com/repos/o/r');
+
+    expect(serviceTokensMock.create).toHaveBeenCalledOnce();
+    expect(serviceTokensMock.create).toHaveBeenCalledWith(binding);
+    expect(client.get).toHaveBeenCalledTimes(2);
   });
 });

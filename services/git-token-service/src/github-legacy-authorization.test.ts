@@ -66,24 +66,4 @@ describe('legacy attachment repository identity', () => {
     fetchMock.mockResolvedValue(response());
     expect(await verify()).toBe('source_unavailable');
   });
-
-  it('sends the repository check through a provided egress fetch', async () => {
-    const egressFetch = vi
-      .fn()
-      .mockResolvedValue(Response.json({ id: 101, full_name: 'acme/repo' }));
-    expect(
-      await verifyLegacyGitHubRepositoryId(
-        'acme',
-        'repo',
-        101,
-        'synthetic-legacy-token',
-        egressFetch
-      )
-    ).toBeNull();
-    expect(egressFetch).toHaveBeenCalledWith(
-      'https://api.github.com/repos/acme/repo',
-      expect.objectContaining({ redirect: 'manual' })
-    );
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
 });

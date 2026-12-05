@@ -90,8 +90,10 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
  * sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
  * for its `INTERNAL_CREDENTIAL_ACCEPT` shared-key admission arm, `cloud-agent-next` for its
  * local `pnpm dev` and e2e profiles and `auto-routing-benchmark` for its local
- * `BENCHMARK_CASE_GATEWAY_AUTH=legacy` assignment signing. Production pins every one of those to
- * STS, so the policy grants nothing.
+ * `BENCHMARK_CASE_GATEWAY_AUTH=legacy` assignment signing. `auto-routing-benchmark` also keeps
+ * `BOT_TOKEN_MINT_SECRET` for its local `BENCHMARK_BOT_MINT_SENDER_AUTH=legacy` Web mint.
+ * Production mints every bot token at UTS and pins the STS sender, so the policy grants none of
+ * them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'session-ingest': ['INTERNAL_API_SECRET'],
@@ -99,7 +101,7 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
-  'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
+  'auto-routing-benchmark': ['BOT_TOKEN_MINT_SECRET', 'INTERNAL_API_SECRET'],
 };
 
 /** Names a shipped policy keeps for a deployment the current reader does not serve (rollback). */

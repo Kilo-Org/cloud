@@ -690,6 +690,14 @@ the custom staging target keeps its environment values. `ai-gateway` grants it t
 staging target alone, because production no longer enrolls it; a rollback that re-admits the
 shared key there must restore this grant first.
 
+`web` does not read `BOT_TOKEN_MINT_SECRET` from its bundle: a Vercel production deployment
+answers `410 use_uts_bot_token` on `POST /api/internal/bot-token` before it reads a credential,
+so the legacy mint's shared secret serves staging, previews and local development from their
+environment values alone. A rollback to the shared-secret mint must first restore and deploy this
+grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
+`apps/web/src/production-secret-names.ts` (otherwise `sts-secret-reader.ts` reads the environment
+value instead of the STS bundle).
+
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
@@ -712,7 +720,7 @@ Workloads with a policy, all over `worker-binding`:
 | `uts` | staging, production | `services/uts/wrangler.jsonc`; reads stay on the Worker secrets until `SECRETS_SOURCE` is `sts`; the `uts-local` config binds no STS |
 | `kilo-ai-attribution` | production | `services/ai-attribution/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `auto-routing` | production | `services/auto-routing/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` binding is the rollback copy and serves no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` from its local STS bundle, and a shared-key rollback must restore and deploy the grant first |
+| `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
 | `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads stay on the legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
 | `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; provider configuration stays on legacy Worker secrets until `PROVIDER_SECRETS_SOURCE` is `sts` |

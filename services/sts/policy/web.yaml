@@ -73,6 +73,13 @@ scopes:
 # secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
 # reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
 # primary.
+# BOT_TOKEN_MINT_SECRET is not granted: a Vercel production deployment answers
+# `410 use_uts_bot_token` on POST /api/internal/bot-token before it reads a credential, so no
+# production Web path reads the shared mint secret; staging, previews and local development keep
+# their environment value. A rollback to the shared-secret mint must first restore and deploy this
+# grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
+# `apps/web/src/production-secret-names.ts` so production reads it over STS rather than an
+# environment value.
 environmentGrants:
   custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
@@ -210,7 +217,6 @@ environmentGrants:
       - ARTIFICIAL_ANALYSIS_API_KEY
       - BITBUCKET_CLIENT_SECRET
       - BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
-      - BOT_TOKEN_MINT_SECRET
       - BYOK_ENCRYPTION_KEY
       - BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY
       - CALLBACK_TOKEN_SECRET

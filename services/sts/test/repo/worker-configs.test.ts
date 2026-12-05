@@ -187,7 +187,9 @@ describe('repository Worker configs', () => {
   });
 
   it('deploy the benchmark Web mint on an STS proof, not the shared secret', () => {
-    // Unsetting this var is the rollback to BOT_TOKEN_MINT_SECRET; production must send the proof.
+    // Unsetting this var is the rollback to the shared mint secret, which needs the Web mint
+    // restored and auto-routing-benchmark.yaml's BOT_TOKEN_MINT_SECRET grant deployed first;
+    // production must send the proof.
     const { config } = readWorkerConfig(repoRoot, 'services/auto-routing-benchmark/wrangler.jsonc');
     expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBe('sts');
   });

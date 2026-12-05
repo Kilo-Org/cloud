@@ -2034,6 +2034,111 @@ describe('terminal paid run', () => {
     ).toBe(SLOTS);
   });
 
+  it('completes a request whose slots were satisfied by results copied into its run', async () => {
+    // Initialization may copy a historical result into the paid run after staging and before
+    // chunks execute, so the canonical case run legitimately stays queued while the row is
+    // done work. The close must promote it and complete the request, not fail it.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(
+        `INSERT INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision)
+        SELECT ?, model, variant, case_id, 1, 10, 0, rep, 0, 0, 3
+        FROM paid_benchmark_request_cases WHERE request_id = ?`
+      )
+      .run(runId, requestId);
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'completed', failure_reason: null });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'done'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    // The queued canonical slots are closed cleanly by the completion, never left live.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE status IN ('queued', 'running')`
+      )
+    ).toBe(0);
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox WHERE id = ?',
+        `pins:${requestId}`
+      )
+    ).toBe(1);
+  });
+
+  it('closes a terminal request whose pending output belongs to a retired engine', async () => {
+    // Recovery only scans the deployed engine, so a retired engine's output is never graded
+    // and must not defer the close forever. The request and its run carry the retired
+    // identity, as a confirmation made before an engine rollover does.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ?,
+          engine_identity = 'retired-engine' WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET engine_identity = 'retired-engine'
+        WHERE request_id = ?`
+      )
+      .run(requestId);
+    // A confirmation made before an engine rollover keeps one identity across its display
+    // rows and its canonical case runs.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET engine_identity = 'retired-engine'
+        WHERE engine_identity = ?`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, '{}', 3, 0)`
+      )
+      .run(runId, slot.model, slot.variant, slot.case_id, slot.rep);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_retryable FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'failed', failure_retryable: 1 });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
   it('keeps a preparing sibling request’s canonical slot queued when a terminal request closes', async () => {
     // A sibling already staged this canonical slot and counts it in `staged_cases`; closing
     // the terminal request must not cancel work the sibling is about to activate.

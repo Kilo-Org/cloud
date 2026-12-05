@@ -2700,6 +2700,32 @@ function guardedPaidRequestFailStatements(
 }
 
 /**
+ * Promote a display slot whose usable result already sits under this request's own run.
+ * `initializeScheduledRun` can copy a historical result into the paid run after staging and
+ * before chunks execute, so the canonical case run legitimately stays `queued` while the work
+ * is done. Counting that row as live would fail a run that actually completed; `done` is the
+ * state the display sync writes for a result that arrived after staging.
+ */
+function promoteCopiedRunResultStatement(
+  db: D1Database,
+  input: { requestId: string; runId: string; now?: number }
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE paid_benchmark_request_cases AS rc
+      SET status = 'done', reason = NULL, updated_at = ?
+      WHERE rc.request_id = ? AND rc.status IN ('queued', 'running')
+        AND EXISTS (
+          SELECT 1 FROM case_results AS res
+          WHERE res.run_id = ? AND res.model = rc.model AND res.variant = rc.variant
+            AND res.case_id = rc.case_id AND res.rep = rc.rep
+            AND res.error IS NULL AND res.timed_out = 0 AND res.exit_code = 0
+        )`
+    )
+    .bind(iso(input.now ?? Date.now()), input.requestId, input.runId);
+}
+
+/**
  * Close an active request whose own deterministic run is terminal, as one atomic decision.
  *
  * `finishPaidBenchmarkRequest` first syncs display rows and counts them, then reads the run
@@ -2734,6 +2760,8 @@ export function closeTerminalIncompletePaidRequestStatements(
     requestId: string;
     router: string;
     runId: string;
+    /** The engine recovery currently scans; outputs of retired engines are never graded. */
+    currentEngineIdentity: string;
     reason: string;
     now?: number;
   }
@@ -2803,6 +2831,7 @@ export function closeTerminalIncompletePaidRequestStatements(
     JOIN benchmark_runs AS output_run ON output_run.id = pending_output.run_id
     WHERE output_row.request_id = ? AND output_row.status IN ('queued', 'running')
       AND output_run.router = ?
+      AND output_run.engine_identity = ?
       AND output_run.engine_identity = output_row.engine_identity
       AND NOT EXISTS (
         SELECT 1 FROM case_results AS settled_result
@@ -2816,6 +2845,13 @@ export function closeTerminalIncompletePaidRequestStatements(
   )`;
   return [
     ...syncPaidRequestCaseDisplayStatements(db, { requestId: input.requestId, now: input.now }),
+    // A reused result copied into this run after staging is done work even though its
+    // canonical case run stayed queued; promote it before the guard so it is not counted live.
+    promoteCopiedRunResultStatement(db, {
+      requestId: input.requestId,
+      runId: input.runId,
+      now: input.now,
+    }),
     ...guardedPaidRequestFailStatements(db, {
       requestId: input.requestId,
       reason,
@@ -2837,6 +2873,7 @@ export function closeTerminalIncompletePaidRequestStatements(
         input.router,
         input.requestId,
         input.router,
+        input.currentEngineIdentity,
       ],
       now: input.now,
     }),

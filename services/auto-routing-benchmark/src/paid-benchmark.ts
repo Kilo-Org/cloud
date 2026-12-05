@@ -646,6 +646,7 @@ export async function finishPaidBenchmarkRequest(
         requestId: request.id,
         router,
         runId,
+        currentEngineIdentity: computeEngineIdentity('decider', router),
         reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
         now: options.now,
       })

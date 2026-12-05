@@ -283,6 +283,24 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
+  {
+    workload: 'ci-uts-migrate-staging',
+    stsEnvironment: 'staging',
+    environment: 'staging',
+    workflow: 'uts-staging-migrations.yml',
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'db-migration-lease',
+        target: 'uts',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 60,
+      },
+    ],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */

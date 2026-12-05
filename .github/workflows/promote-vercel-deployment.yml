@@ -3,10 +3,6 @@ name: Promote Vercel Deployment
 on:
   workflow_call:
     inputs:
-      use_sts:
-        description: 'Read promotion credentials from STS instead of caller secrets'
-        required: true
-        type: boolean
       deployment_url:
         description: 'Vercel deployment URL to promote'
         required: true
@@ -29,20 +25,12 @@ on:
         description: 'SHA-256 of vercel-cli.tgz in that artifact, from the same install job'
         required: true
         type: string
-    secrets:
-      VERCEL_TOKEN:
-        description: 'Legacy source: Vercel token used to promote the deployment'
-        required: false
-      AXIOM_ANNOTATION_TOKEN:
-        description: 'Legacy source: optional Axiom token used to annotate the deployment'
-        required: false
 
 permissions:
   contents: read
 
 jobs:
-  # The caller selects the credential source before passing any secrets. The
-  # STS arm also checks main here and has no fallback. It promotes and
+  # The job reads its credentials from STS and has no fallback. It promotes and
   # annotates with the verified CLI the caller installed. An annotation error
   # never fails promotion. The secure proxy matches a separate team-token-only
   # policy and cannot read the Axiom token.
@@ -55,7 +43,7 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     # The STS policy names this environment; its branch policy keeps it to main.
-    environment: ${{ inputs.use_sts && github.ref == 'refs/heads/main' && inputs.axiom_annotation_dataset == '' && 'production-vercel-promote-secure-proxy' || 'production' }}
+    environment: ${{ inputs.axiom_annotation_dataset == '' && 'production-vercel-promote-secure-proxy' || 'production' }}
     permissions:
       contents: read
       id-token: write
@@ -63,7 +51,6 @@ jobs:
     steps:
       # Only for the local sts-bundle action; nothing else is read from the tree.
       - name: Checkout the STS action
-        if: inputs.use_sts && github.ref == 'refs/heads/main'
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         env:
           BLACKSMITH_VM_ID: ''
@@ -73,10 +60,9 @@ jobs:
 
       # Both reads come before the CLI reaches the runner: every step ahead of a
       # read is trusted. This read has no continue-on-error, so a refused or
-      # failed read stops the job instead of falling back to the legacy secret.
+      # failed read stops the job.
       - name: Read the Vercel token from STS
         id: sts
-        if: inputs.use_sts && github.ref == 'refs/heads/main'
         uses: ./.github/actions/sts-bundle
         with:
           workload: ${{ inputs.axiom_annotation_dataset == '' && 'ci-vercel-promote-secure-proxy' || 'ci-vercel-promote' }}
@@ -86,7 +72,7 @@ jobs:
       # requests no dataset (the secure proxy) reads no Axiom token at all.
       - name: Read the Axiom annotation token from STS
         id: sts_axiom
-        if: inputs.use_sts && github.ref == 'refs/heads/main' && inputs.axiom_annotation_dataset != ''
+        if: inputs.axiom_annotation_dataset != ''
         continue-on-error: true
         uses: ./.github/actions/sts-bundle
         with:
@@ -115,7 +101,7 @@ jobs:
         env:
           DEPLOYMENT_URL: ${{ inputs.deployment_url }}
           VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
-          VERCEL_TOKEN: ${{ inputs.use_sts && steps.sts.outputs.VERCEL_TOKEN || !inputs.use_sts && secrets.VERCEL_TOKEN || '' }}
+          VERCEL_TOKEN: ${{ steps.sts.outputs.VERCEL_TOKEN }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [[ -z "$VERCEL_TOKEN" ]]; then
@@ -130,13 +116,13 @@ jobs:
         # a successful promotion because Axiom/Vercel is flaky or slow to update.
         continue-on-error: true
         env:
-          AXIOM_ANNOTATION_TOKEN: ${{ inputs.use_sts && steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN || !inputs.use_sts && secrets.AXIOM_ANNOTATION_TOKEN || '' }}
+          AXIOM_ANNOTATION_TOKEN: ${{ steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN }}
           AXIOM_DATASET: ${{ inputs.axiom_annotation_dataset }}
           AXIOM_ORG_ID: kilo-code-nvjh
           DEPLOYMENT_URL: ${{ inputs.deployment_url }}
           EXPECTED_PROJECT: ${{ inputs.axiom_expected_project }}
           VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
-          VERCEL_TOKEN: ${{ inputs.use_sts && steps.sts.outputs.VERCEL_TOKEN || !inputs.use_sts && secrets.VERCEL_TOKEN || '' }}
+          VERCEL_TOKEN: ${{ steps.sts.outputs.VERCEL_TOKEN }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ -z "$AXIOM_ANNOTATION_TOKEN" ]; then

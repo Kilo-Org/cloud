@@ -1,3 +1,4 @@
+import { WorkosConnectionIdSchema } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 
 /**
@@ -25,6 +26,16 @@ const QuerySchema = z.object({
   sso: z.literal('true').optional(),
   domain: z.string().max(320).optional(),
 });
+
+/**
+ * A WorkOS connection id (`conn_…`) an IdP-initiated sign-in named, or null. Bad input is dropped,
+ * never forwarded or thrown; the issuer checks whether its synced SSO authority serves it.
+ */
+export function normalizeConnectionId(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const parsed = WorkosConnectionIdSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 /**
  * The validated hint of a sign-in page query, or null when there is none. Callers pass one value

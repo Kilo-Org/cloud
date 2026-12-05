@@ -347,7 +347,11 @@ const successfulCliResult = {
 const env = {
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
-  STS: stsBinding({ INTERNAL_API_SECRET: 'internal-secret', BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
+  STS: stsBinding({
+    BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
+    INTERNAL_API_SECRET: 'internal-secret',
+    BOT_TOKEN_MINT_SECRET: 'mint-secret',
+  }),
   KILO_CLI_API_URL: 'http://host.docker.internal:3000',
   KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
   BENCH_RESULT_URL: 'https://bench.test/container/case-result',
@@ -813,7 +817,13 @@ describe('processJob — scheduler-owned execution', () => {
         BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         BOT_TOKEN_MINT_SECRET: { get: legacyGet },
-        STS: { ...stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-secret' }), mintTokens },
+        STS: {
+          ...stsBinding({
+            BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
+            BOT_TOKEN_MINT_SECRET: 'mint-secret',
+          }),
+          mintTokens,
+        },
       };
       const approved = frozenApproved ? frozen : changed;
       const observed: unknown[] = [];
@@ -3769,6 +3779,7 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
       INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
       BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
       STS: stsBinding({
+        BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
         INTERNAL_API_SECRET: 'internal-secret',
         BOT_TOKEN_MINT_SECRET: 'mint-secret',
       }),

@@ -79,7 +79,11 @@ secret to the local receiver, whose caller acceptance stays `legacy-only`.
 
 Session Ingest's HTTP receiver must accept binding callers first; its separate RPC setting does
 not change how HTTP is authenticated. Rollback is `legacy`, while the receiver still accepts
-the internal secret (`legacy-and-binding`).
+the internal secret (`legacy-and-binding`). In production that rollback also needs the
+`INTERNAL_API_SECRET` grant restored in `services/sts/policy/cloud-agent-next.yaml` and deployed
+first: production reads every secret over STS, so without the grant the secret read answers
+`not_granted` and the scoped proxy returns 502. The retained Secrets Store binding does not serve
+that read.
 
 ## API Documentation
 
@@ -337,7 +341,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 **Authentication:** These endpoints require dual authentication:
 
-- `x-internal-api-key` header matching `INTERNAL_API_SECRET` env var (server-to-server trust)
+- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only`); non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
 - Standard customer token via `Authorization: Bearer <token>` (user identity)
 
 #### `prepareSession`

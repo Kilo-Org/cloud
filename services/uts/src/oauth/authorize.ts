@@ -8,6 +8,7 @@ import {
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_TOKENS_PER_CALL,
+  WorkosConnectionIdSchema,
   audienceOfScope,
   firstPartyClient,
 } from '@kilocode/uts-contracts';
@@ -118,6 +119,12 @@ export type PendingAuthorization = {
   freshAfterMs?: number;
   /** The `kilo-web` sign-in's SSO routing hint, shown first on the sign-in page. */
   signInHint?: AuthorizationSignInHint;
+  /**
+   * The WorkOS connection an IdP-initiated sign-in names (`connection_id` on the Web sign-in
+   * endpoint). The hand-off may start that connection's SSO flow at once; the callback still
+   * checks the profile's connection, organization and verified domain.
+   */
+  ssoConnectionId?: string;
 };
 
 type ApprovalSubject = {
@@ -423,6 +430,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   // first. A malformed or repeated hint is dropped; it never changes the issuer, audience,
   // organization, callback or return host.
   let signInHint: AuthorizationSignInHint | undefined;
+  let ssoConnectionId: string | undefined;
   if (client.kind === 'confidential_web') {
     const sso = params.one('sso');
     const domain = params.one('domain');
@@ -430,6 +438,16 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       signInHint = {
         domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
       };
+    }
+    // The IdP-initiated sign-in (`connection_id`): the shape is checked here, and the store checks
+    // whether the connection is one its synced SSO authority serves. Only this client may name a
+    // connection: a public client cannot prove it, and a repeated or malformed value is dropped.
+    const connection = params.one('connection_id');
+    if (
+      connection.status === 'present' &&
+      WorkosConnectionIdSchema.safeParse(connection.value).success
+    ) {
+      ssoConnectionId = connection.value;
     }
   }
 
@@ -441,6 +459,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     orgHint,
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
     ...(signInHint === undefined ? {} : { signInHint }),
+    ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');

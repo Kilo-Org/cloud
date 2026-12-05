@@ -71,10 +71,6 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
-import {
-  browserSessionSetup,
-  startBrowserSignIn,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
@@ -156,6 +152,34 @@ async function startWithBinding() {
   }
   const binding = firstPair(setCookie);
   return { started: await start(navigation(url, { cookie: binding })), binding };
+}
+
+/** A real start's pending callback: the transaction cookie the start route stored. */
+async function pendingBrowserFlow(userId: string) {
+  const { started, binding } = await startWithBinding();
+  const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+  const { verifier } = JSON.parse(
+    Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+  ) as { verifier: string };
+  const state = new URL(started.headers.get('location') ?? '').searchParams.get('state') ?? '';
+  const code = uts.issueCode(
+    userId,
+    REDIRECT_URI,
+    createHash('sha256').update(verifier).digest('base64url')
+  );
+  return {
+    binding,
+    transaction,
+    request: () =>
+      callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
+          {
+            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      ),
+  };
 }
 
 /** The start route, a fake UTS sign-in, and the callback; the browser's cookies afterwards. */
@@ -814,52 +838,18 @@ describe('UTS browser session routes', () => {
 
   test('a UTS_BROWSER_SESSIONS rollback stops a pending UTS flow and keeps the NextAuth fallback', async () => {
     const owner = await insertTestUser();
-    const signed = await signIn(owner.id);
-    const setup = browserSessionSetup();
-    if (setup === null) throw new Error('Expected a development setup');
-    const pendingStart = startBrowserSignIn(setup, '/profile');
-    const transaction = pendingStart.setCookie.split(';')[0];
-    const { verifier } = JSON.parse(
-      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
-    ) as { verifier: string };
-    const pendingState = new URL(pendingStart.location).searchParams.get('state') ?? '';
-    const pendingCode = uts.issueCode(
-      owner.id,
-      REDIRECT_URI,
-      createHash('sha256').update(verifier).digest('base64url')
-    );
-    const pendingCallback = () =>
-      callback(
-        new NextRequest(
-          `${REDIRECT_URI}?${new URLSearchParams({
-            code: pendingCode,
-            state: pendingState,
-            iss: uts.issuer,
-          })}`,
-          {
-            headers: { cookie: `${signed.cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-          }
-        )
-      );
-    const before = await readBrowserAuthority(signed.cookie, false);
-    if (before.kind !== 'current') throw new Error('Expected the signed-in authority');
+    const flow = await pendingBrowserFlow(owner.id);
+    const cookie = `${flow.binding}; ${flow.transaction}`;
+    const before = await readBrowserAuthority(cookie, false);
+    if (before.kind !== 'initial') throw new Error('Expected a pending initial authority');
     const callsBefore = uts.calls.length;
     process.env.UTS_BROWSER_SESSIONS = 'off';
     try {
-      browserSends(signed.binding);
-      const startOff = await start(
-        navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
-          cookie: signed.binding,
-        })
-      );
-      expect(startOff.status).toBe(404);
-      expect(startOff.headers.getSetCookie()).toEqual([]);
-      const callbackOff = await pendingCallback();
-      expect(callbackOff.status).toBe(404);
-      expect(callbackOff.headers.getSetCookie()).toEqual([]);
+      const replayed = await flow.request();
+      expect(replayed.status).toBe(404);
+      expect(replayed.headers.getSetCookie()).toEqual([]);
       expect(uts.calls.length).toBe(callsBefore);
-      const after = await readBrowserAuthority(signed.cookie, false);
-      expect(after).toEqual(before);
+      expect(await readBrowserAuthority(cookie, false)).toEqual(before);
       const legacyToken = {
         sub: owner.id,
         kiloUserId: owner.id,
@@ -877,6 +867,19 @@ describe('UTS browser session routes', () => {
     } finally {
       process.env.UTS_BROWSER_SESSIONS = 'on';
     }
+  });
+
+  test('the same pending UTS flow publishes when UTS_BROWSER_SESSIONS is on', async () => {
+    const owner = await insertTestUser();
+    const flow = await pendingBrowserFlow(owner.id);
+    const completed = await flow.request();
+    expect(completed.status).toBe(303);
+    expect(
+      completed.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+    expect(uts.calls.some(call => call.path === '/token')).toBe(true);
   });
 
   test('a start with an orphan authority cookie expires it and binds the browser', async () => {

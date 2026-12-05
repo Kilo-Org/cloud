@@ -24,6 +24,9 @@ import {
 const NOW = Date.parse('2026-10-16T12:00:00.000Z');
 const RUN_ID = 'canceled-invocation';
 const SLOTS = JSON.stringify({ slots: 1 });
+/** The dedicated key that signs a case capability; the shared key must never sign one. */
+const CAPABILITY_SECRET = 'case-capability-secret';
+const LEGACY_INTERNAL_SECRET = 'case-inference-secret';
 
 type Sent = { body: BenchmarkJobMessage; delaySeconds?: number };
 
@@ -96,12 +99,13 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       },
       BENCH_RUNNER: { idFromName: (name: string) => name, get: () => container },
       BENCHMARK_SCHEDULER_CONFIG: SLOTS,
-      // Every provider call goes through the case-scoped capability, so the worker needs its
-      // signing secret even in this harness.
-      INTERNAL_API_SECRET_PROD: { get: async () => 'case-inference-secret' },
+      // Every provider call goes through the case-scoped capability, which is signed only with
+      // the dedicated key; the shared key stays bound to prove it is not used.
+      INTERNAL_API_SECRET_PROD: { get: async () => LEGACY_INTERNAL_SECRET },
       BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
       STS: stsBinding({
-        INTERNAL_API_SECRET: 'case-inference-secret',
+        BENCHMARK_CASE_CAPABILITY_SECRET: CAPABILITY_SECRET,
+        INTERNAL_API_SECRET: LEGACY_INTERNAL_SECRET,
         BOT_TOKEN_MINT_SECRET: 'mint-secret',
       }),
       KILO_WEB_API_BASE_URL: 'https://app.test',
@@ -306,11 +310,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     });
     expect(inferenceProxy.invocationHeader).toBe(BENCHMARK_CASE_HEADER);
     await expect(
-      verifyCaseInferenceCapability(
-        [{ secret: 'case-inference-secret', legacy: true }],
-        headers,
-        NOW
-      )
+      verifyCaseInferenceCapability([{ secret: CAPABILITY_SECRET, legacy: false }], headers, NOW)
     ).resolves.toEqual({
       engineIdentity: computeEngineIdentity('decider', 'efficient'),
       runId: RUN_ID,
@@ -321,6 +321,14 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       generation: 1,
       startedAt: NOW,
     });
+    // Issuance moved off the shared key: the same token must not verify as its legacy arm.
+    await expect(
+      verifyCaseInferenceCapability(
+        [{ secret: LEGACY_INTERNAL_SECRET, legacy: true }],
+        headers,
+        NOW
+      )
+    ).resolves.toBeNull();
     // A case capability never carries the platform bot token for inference.
     expect(inferenceProxy.catalog?.authorization).toBe('Bearer kilo-user-token');
   }
@@ -590,4 +598,84 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     expect(runRequests).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['blank', '   ' as string | undefined],
+    ['missing', undefined],
+  ])(
+    'refuses the paid start when the dedicated capability secret is %s',
+    async (_state, capabilitySecret) => {
+      // Keep only the chunk this test defers, so the reclaim below is deterministic.
+      sqlite.prepare('DELETE FROM scheduler_chunks WHERE id <> ?').run(claim.id);
+      env = {
+        ...env,
+        STS: stsBinding({
+          BENCHMARK_CASE_CAPABILITY_SECRET: capabilitySecret,
+          INTERNAL_API_SECRET: LEGACY_INTERNAL_SECRET,
+          BOT_TOKEN_MINT_SECRET: 'mint-secret',
+        }),
+      } as unknown as Env;
+
+      await processJob(env, delivery);
+
+      // The shared key is present and usable, yet nothing is signed or sent: without the
+      // dedicated key the case cannot be attributed to a payer, so the chunk backs off.
+      expect(runRequests).toHaveLength(0);
+      expect(schedulerWaits.map(wait => wait.reason)).toEqual(['infrastructure']);
+      expect(storedChunk(claim.id)).toEqual({
+        status: 'pending',
+        token: null,
+        slot: null,
+      });
+      expect(sent).toContainEqual({
+        body: {
+          runId: RUN_ID,
+          kind: 'decider',
+          model: claim.model,
+          schedulerWake: true,
+        },
+        delaySeconds: expect.any(Number),
+      });
+      // The key is validated before anything is written, so the refusal leaves no paid start
+      // for the next claim to read as an in-flight attempt.
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_executions').get()?.n).toBe(0);
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM benchmark_case_runs').get()?.n).toBe(0);
+
+      // Restoring the key lets the deferred chunk re-admit cleanly: it launches instead of
+      // failing the lane as an ambiguous execution of our own orphaned write.
+      env = {
+        ...env,
+        STS: stsBinding({
+          BENCHMARK_CASE_CAPABILITY_SECRET: CAPABILITY_SECRET,
+          INTERNAL_API_SECRET: LEGACY_INTERNAL_SECRET,
+          BOT_TOKEN_MINT_SECRET: 'mint-secret',
+        }),
+      } as unknown as Env;
+      const retryAt = NOW + 60_000;
+      vi.setSystemTime(retryAt);
+      const [reclaim] = await claimScheduledChunks(
+        env.BENCH_DB,
+        schedulerConfig(SLOTS),
+        retryAt,
+        'reclaim'
+      );
+      if (!reclaim) throw new Error('Expected the deferred chunk to be claimable again');
+      const job = processJob(env, {
+        runId: RUN_ID,
+        kind: 'decider',
+        model: reclaim.model,
+        claimId: reclaim.id,
+        claimToken: reclaim.token,
+      });
+      await expect(
+        Promise.race([
+          job.then(() => 'settled' as const),
+          runStarted.promise.then(() => 'started' as const),
+        ])
+      ).resolves.toBe('started');
+      expect(runRequests).toHaveLength(1);
+      expect(laneFailures()).toEqual([]);
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM scheduler_executions').get()?.n).toBe(1);
+    }
+  );
 });

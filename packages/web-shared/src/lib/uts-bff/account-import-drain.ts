@@ -24,16 +24,19 @@ import {
 import type { SourceRefusal } from './account-import-source';
 import {
   loadUtsAccountSnapshot,
-  loadWebAccountMirror,
+  loadWebAccountMirrors,
   type AccountSnapshotRefusal,
   type AccountSnapshotResult,
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
 
 /** Rows one tick may claim. The 45 s deadline normally ends a tick first. */
-const MAX_BATCH = 2_500;
-/** Deliveries in flight together. UTS runs on Workers and serves small concurrent bursts. */
-export const UTS_IMPORT_BATCH_CONCURRENCY = 8;
+const MAX_BATCH = 10_000;
+/**
+ * Deliveries in flight together. UTS runs on Workers and serves small concurrent bursts; its
+ * dedicated import store keeps this well under its PostgreSQL connection limit.
+ */
+export const UTS_IMPORT_BATCH_CONCURRENCY = 32;
 /** Snapshot reads in flight together, so a wave keeps the Web primary pool shallow. */
 const SNAPSHOT_CONCURRENCY = 2;
 const MIN_RETRY_MS = 30_000;
@@ -240,13 +243,32 @@ function deliverWithinDeadline(
   );
 }
 
-/** Read snapshots a few at a time so one wave never needs more than two primary connections. */
+/** Read snapshots so one wave never needs more than two primary connections. */
 async function loadSources(
   claims: UtsImportClaim[],
   mirror: boolean,
   readContinuity: UtsImportContinuityReader,
   deadline: AbortSignal
 ): Promise<SourceRead[]> {
+  if (mirror) {
+    if (deadline.aborted) {
+      // Do not start reads the tick cannot use; release their rows as work budget.
+      return claims.map((): SourceRead => ({ kind: 'aborted' }));
+    }
+    try {
+      const sources = await loadWebAccountMirrors(
+        claims.map(claim => claim.userId),
+        readContinuity
+      );
+      return sources.map(source =>
+        source.outcome === 'read_failed'
+          ? ({ kind: 'failed', error: source.error } as const)
+          : ({ kind: 'source', source } as const)
+      );
+    } catch (error) {
+      return claims.map((): SourceRead => ({ kind: 'failed', error }));
+    }
+  }
   const reads: SourceRead[] = [];
   for (let index = 0; index < claims.length; index += SNAPSHOT_CONCURRENCY) {
     if (deadline.aborted) {
@@ -257,11 +279,7 @@ async function loadSources(
     const results = await Promise.allSettled(
       claims
         .slice(index, index + SNAPSHOT_CONCURRENCY)
-        .map(claim =>
-          mirror
-            ? loadWebAccountMirror(claim.userId, readContinuity)
-            : loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity)
-        )
+        .map(claim => loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity))
     );
     for (const result of results)
       reads.push(

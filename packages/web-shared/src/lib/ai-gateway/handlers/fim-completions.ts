@@ -10,6 +10,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { getGatewayUserFromAuth } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
   countAndStoreFimUsage,
   credentialUnreadableResponse,
@@ -98,7 +99,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     passThroughAuthFailure: true,
   });
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
   const requestBodyText = await requesBodyTextPromise;
   debugSaveProxyRequest(requestBodyText);

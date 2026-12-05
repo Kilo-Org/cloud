@@ -1,9 +1,9 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   KILO_API_AUDIENCE,
-  AuthorizationServerMetadataSchema,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  AuthorizationServerMetadataSchema,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   IntrospectionResponseSchema,
@@ -13,6 +13,7 @@ import {
   UTS_MAX_TOKENS_PER_CALL,
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
+  gatewayEndpointResource,
   resourceOriginOf,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
@@ -194,6 +195,47 @@ describe('token endpoint: authorization_code', () => {
     });
     expect(claims.exp - claims.iat).toBe(600);
     expect(signerOfTokenKid(kid)).toBe(await signerForGrant(exchange.grantId));
+  });
+
+  it('accepts an AI gateway endpoint URL as the resource of a token request', async () => {
+    const key = await dpopKey();
+    const resource = gatewayEndpointResource(config.environment, '/api/v1/chat/completions');
+    if (resource === null) throw new Error('missing AI gateway endpoint resource');
+    const request = async (target: string) =>
+      formRequest(
+        '/token',
+        {
+          grant_type: 'authorization_code',
+          code: randomCredential(),
+          redirect_uri: 'http://127.0.0.1:4100/callback',
+          client_id: 'kilo-cli',
+          code_verifier: VERIFIER,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          resource: target,
+        },
+        { DPoP: await dpopProof(key) }
+      );
+    const refused = await call(await request(`${resource}/extra`), oauthDeps(fakeGrants().access));
+    expect(refused.status).toBe(400);
+    expect(await errorOf(refused)).toBe('invalid_target');
+
+    const grants = fakeGrants({
+      exchangeCode: async () => ({
+        outcome: 'issued',
+        refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+        ...minted({ scopes: [KILO_GATEWAY_INFERENCE_SCOPE] }),
+      }),
+    });
+    const accepted = await call(await request(resource), oauthDeps(grants.access));
+    expect(accepted.status).toBe(200);
+    const body = TokenResponseSchema.parse(await accepted.json());
+    expect(body.issued_tokens.map(token => token.audience)).toEqual([KILO_GATEWAY_AUDIENCE]);
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'exchangeCode',
+        input: { scopes: [KILO_GATEWAY_INFERENCE_SCOPE], resources: [KILO_GATEWAY_AUDIENCE] },
+      },
+    ]);
   });
 
   it('mints one token per extension scope at the per-call cap and refuses a ninth', async () => {
@@ -813,6 +855,35 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
+  it('accepts an AI gateway endpoint URL as the resource of a gateway inference request', async () => {
+    const resource = gatewayEndpointResource(config.environment, '/api/v1/messages');
+    if (resource === null) throw new Error('missing AI gateway endpoint resource');
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const accepted = await call(
+      authorizeUrl({ ...base, scope: KILO_GATEWAY_INFERENCE_SCOPE, resource }),
+      oauthDeps(grants.access, { handoff: approve })
+    );
+    expect(redirectOf(accepted).searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'issueCode',
+        input: {
+          audiences: [KILO_GATEWAY_AUDIENCE],
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        },
+      },
+    ]);
+
+    // Only the registered path names the gateway: a near miss is not its resource.
+    const unregistered = fakeGrants();
+    const refused = await call(
+      authorizeUrl({ ...base, scope: KILO_GATEWAY_INFERENCE_SCOPE, resource: `${resource}/extra` }),
+      oauthDeps(unregistered.access, { handoff: approve })
+    );
+    expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_target');
+    expect(unregistered.calls).toEqual([]);
+  });
+
   it('persists more than eight registered CLI scopes for a personal grant', async () => {
     const cliScopes = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(
@@ -1171,6 +1242,47 @@ describe('authorization endpoint', () => {
     );
     expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
     expect(grants.calls).toEqual([]);
+  });
+
+  it('carries the WorkOS connection hint to the hand-off only for the web BFF', async () => {
+    const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    let publicPending: PendingAuthorization | undefined;
+    await call(
+      authorizeUrl({ ...base, connection_id: CONNECTION }),
+      oauthDeps(fakeGrants().access, {
+        handoff: async (_request, pending) => {
+          publicPending = pending;
+          return { status: 'denied' };
+        },
+      })
+    );
+    // The public client's request reached the hand-off, just without the connection hint.
+    expect(publicPending).toBeDefined();
+    expect(publicPending?.ssoConnectionId).toBeUndefined();
+
+    let webPending: PendingAuthorization | undefined;
+    const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    const deps = oauthDeps(fakeGrants().access, {
+      config: { ...config, webBrowserSignIn: true },
+      handoff: async (_request, pending) => {
+        webPending = pending;
+        return { status: 'denied' };
+      },
+    });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    await call(
+      authorizeUrl({
+        ...webBase,
+        client_id: 'kilo-web',
+        redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+        scope: 'session-ingest:instances.read',
+        connection_id: CONNECTION,
+      }),
+      deps
+    );
+    expect(webPending?.ssoConnectionId).toBe(CONNECTION);
+    // The connection is its own hint: it never doubles as the page's SSO domain hint.
+    expect(webPending?.signInHint).toBeUndefined();
   });
 
   /** A third-party client whose metadata names one redirect URI. */

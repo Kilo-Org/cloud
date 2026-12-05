@@ -4,6 +4,7 @@ import {
   browserSessionSetup,
   isAppOriginRequest,
   isAppOriginSubmission,
+  isSpeculativeRequest,
   safeReturnPath,
   startBrowserRecovery,
   startBrowserSignIn,
@@ -33,19 +34,6 @@ const START_PATH = '/api/auth/uts/start';
 function single(params: URLSearchParams, name: string): string | null {
   const values = params.getAll(name);
   return values.length === 1 ? values[0] : null;
-}
-
-/**
- * Whether this request is a speculative fetch (a prefetch or prerender), which must never start a
- * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
- * cover the browser's own speculation.
- */
-function isSpeculative(request: Request): boolean {
-  if (request.method === 'HEAD') return true;
-  if (request.headers.get('next-router-prefetch') === '1') return true;
-  if (request.headers.get('x-middleware-prefetch') === '1') return true;
-  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
-  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
 }
 
 function escapeHtml(value: string): string {
@@ -128,7 +116,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (!isAppOriginRequest(setup, request, new URL(request.url))) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
-  if (isSpeculative(request)) return browserSessionResponse({ status: 204 });
+  if (isSpeculativeRequest(request)) return browserSessionResponse({ status: 204 });
   if (!isSameOriginNavigation(request)) {
     // A reauth or recovery credential is never echoed through a cross-site page: fail closed.
     if (reauth.length > 0) {

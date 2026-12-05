@@ -30,6 +30,35 @@ export async function authorizationFormBinding(
   return base64url(await sha256(JSON.stringify([sessionId, request.url])));
 }
 
+/**
+ * The IdP-initiated confirmation card's binding: the named connection, the request URL, the
+ * browser session the card was rendered for (`'anonymous'` without one), and the organization and
+ * verified domains the card showed. A POST verifies it against the same state it reads now, so a
+ * browser that signed into another issuer account in another tab, and a connection whose
+ * organization or domains changed, both fail the check instead of starting an unshown flow.
+ */
+export async function idpConfirmationBinding(
+  view: {
+    connectionId: string;
+    sessionId: string;
+    organizationId: string;
+    domains: readonly string[];
+  },
+  request: Request
+): Promise<string> {
+  return base64url(
+    await sha256(
+      JSON.stringify([
+        view.connectionId,
+        view.sessionId,
+        view.organizationId,
+        view.domains,
+        request.url,
+      ])
+    )
+  );
+}
+
 /** The JSON body of a sign-in page call, or the error response; see `isSameOriginPost`. */
 export async function readSameOriginJson<Schema extends z.ZodType>(
   request: Request,

@@ -64,6 +64,7 @@ function storeRecording(withCode = true) {
   const store: ProviderSignInStore = {
     startFlow: unexpected,
     ssoDispatchOf: unexpected,
+    ssoConnectionCard: unexpected,
     readFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,

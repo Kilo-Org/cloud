@@ -555,14 +555,28 @@ describe('Web lifecycle authority outbox', () => {
     await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
     );
-    // A confirmed connection conflict freezes the operation with its no-write proof.
-    await db
-      .update(uts_web_authority_outbox)
-      .set({
-        attempts: 1,
-        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_connection_conflict":true}'::jsonb`,
+    // The receiver confirms the connection conflict wrote nothing, which freezes the materialized
+    // operation with its proof.
+    const send = jest.fn(async () => ({
+      state: 'retry' as const,
+      confirmedSsoConnectionConflict: true as const,
+    }));
+    await expect(
+      drainWebAuthority({
+        lookupSso: async () => ({
+          id: 'org_fixture',
+          connectionIds: ['conn_fixture'],
+          verifiedDomains: [domain],
+        }),
+        send,
       })
+    ).resolves.toMatchObject({ retry: 1 });
+    const [frozen] = await db
+      .select()
+      .from(uts_web_authority_outbox)
       .where(eq(uts_web_authority_outbox.subject, org.id));
+    expect(frozen.body).toMatchObject({ prewrite_connection_conflict: true });
+
     await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
     );

@@ -7,7 +7,7 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
 const admissionInput = z.strictObject({

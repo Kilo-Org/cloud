@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -596,10 +597,12 @@ export const codingPlansRouter = createTRPCRouter({
     }));
   }),
 
-  listSubscriptions: baseProcedure.query(async ({ ctx }) => {
-    const subscriptions = await listOwnedSubscriptions(ctx.user.id);
-    return subscriptions.map(toCodingPlanSubscriptionView);
-  }),
+  listSubscriptions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .query(async ({ ctx }) => {
+      const subscriptions = await listOwnedSubscriptions(ctx.user.id);
+      return subscriptions.map(toCodingPlanSubscriptionView);
+    }),
 
   adminListSubscriptions: adminProcedure
     .input(AdminListSubscriptionsInputSchema)
@@ -670,6 +673,7 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   getUsage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .output(CodingPlanUsageOutputSchema)
     .query(async ({ input, ctx }) => {

@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_OUTPUT_DETECTOR_IDS,
@@ -208,6 +209,7 @@ function savedOutputGuardrail(organizationId: string, settings: OrganizationSett
 
 export const organizationGuardrailsRouter = createTRPCRouter({
   get: organizationAdminProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(OrganizationGuardrailsResponseSchema)
     .query(async ({ input }) => {
       const organization = await requireGuardrailsOrganization(input.organizationId);
@@ -220,6 +222,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
     }),
 
   update: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(OrganizationIdInputSchema.extend(OrganizationGuardrailsUpdateSchema.shape))
     .output(OrganizationGuardrailsResponseSchema)
     .mutation(async ({ input, ctx }) => {

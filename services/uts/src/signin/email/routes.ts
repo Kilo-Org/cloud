@@ -37,6 +37,7 @@ import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
 import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
+import { emailHashes, newCode } from './codes';
 import type { RedeemedEmail, ResolvedEmailSignIn, SsoDispatch } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 import { startSso } from '../sso/routes';
@@ -87,42 +88,7 @@ import { startSso } from '../sso/routes';
  * cannot sign a visitor into an account it chose.
  */
 
-const CODE_DIGITS = 6;
 const CODE_FORMAT = /^\d{6}$/;
-
-/** A uniform six-digit code: rejection sampling over 32-bit values. */
-function newCode(): string {
-  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
-  for (;;) {
-    const [value] = crypto.getRandomValues(new Uint32Array(1));
-    if (value < limit) return String(value % 1_000_000).padStart(CODE_DIGITS, '0');
-  }
-}
-
-async function keyedHash(key: Uint8Array, label: string, value: string): Promise<Uint8Array> {
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    key,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  return new Uint8Array(
-    await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(`${label}:${value}`))
-  );
-}
-
-/** The keyed hashes of an address and of a code sent to it; a code's hash names its address. */
-export async function emailHashes(
-  key: Uint8Array,
-  email: string,
-  code: string
-): Promise<{ emailHash: Uint8Array; codeHash: Uint8Array }> {
-  return {
-    emailHash: await keyedHash(key, 'kilo-uts-email', email),
-    codeHash: await keyedHash(key, 'kilo-uts-email-code', `${email}:${code}`),
-  };
-}
 
 /** The binder cookie of one sign-in email, named after its link hash, like a flow's. */
 function emailCookieName(linkHash: Uint8Array): string {

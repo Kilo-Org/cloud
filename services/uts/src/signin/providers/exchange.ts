@@ -110,7 +110,7 @@ export type IdentityResult =
   | { status: 'ok'; identity: ProviderIdentity }
   | { status: 'failed'; failure: ProviderFailure };
 
-class ProviderError extends Error {
+export class ProviderError extends Error {
   override name = 'ProviderError';
   readonly failure: ProviderFailure;
   constructor(kind: ProviderFailure['kind'], reason: string, retryAfterSeconds?: number) {
@@ -351,7 +351,7 @@ function keySet(jwksUri: string): JWTVerifyGetKey {
   return keys;
 }
 
-const IdTokenClaimsSchema = z.looseObject({
+export const IdTokenClaimsSchema = z.looseObject({
   sub: z.string().min(1).max(512),
   iss: z.string(),
   nonce: z.string().optional(),
@@ -360,15 +360,15 @@ const IdTokenClaimsSchema = z.looseObject({
   hd: z.string().min(1).optional(),
 });
 
-async function verifyIdToken(
+export async function verifyIdToken(
   spec: OidcSpec,
-  clientId: string,
+  audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
   try {
     const { payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
       issuer: [...spec.endpoints.issuers],
-      audience: clientId,
+      audience: typeof audience === 'string' ? audience : [...audience],
       algorithms: [...spec.idTokenAlgorithms],
       requiredClaims:
         spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],

@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 
 import { getCodeReviewAnalyticsDashboard } from '@/lib/code-reviews/analytics/db';
@@ -27,33 +28,36 @@ const SetEnabledInputSchema = z.object({
 });
 
 export const codeReviewAnalyticsRouter = createTRPCRouter({
-  getDashboard: baseProcedure.input(GetDashboardInputSchema).query(async ({ ctx, input }) => {
-    const role = await ensureOrganizationAccess(ctx, input.organizationId);
-    const owner = { type: 'org' as const, id: input.organizationId };
-    const canManage = role === 'owner' || role === 'billing_manager';
-    const endDate = new Date();
-    const startDate = new Date(endDate.getTime() - input.periodDays * DAY_IN_MS);
+  getDashboard: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .input(GetDashboardInputSchema)
+    .query(async ({ ctx, input }) => {
+      const role = await ensureOrganizationAccess(ctx, input.organizationId);
+      const owner = { type: 'org' as const, id: input.organizationId };
+      const canManage = role === 'owner' || role === 'billing_manager';
+      const endDate = new Date();
+      const startDate = new Date(endDate.getTime() - input.periodDays * DAY_IN_MS);
 
-    return timedUsageQuery(
-      {
-        db: readDb,
-        route: 'codeReviews.analytics.getDashboard',
-        queryLabel: 'code_review_analytics_dashboard',
-        scope: 'org',
-        period: `last-${input.periodDays}-days`,
-      },
-      tx =>
-        getCodeReviewAnalyticsDashboard({
-          db: tx,
-          owner,
-          platform: input.platform,
-          startDate: startDate.toISOString(),
-          endDate: endDate.toISOString(),
-          repository: input.repository,
-          canManage,
-        })
-    );
-  }),
+      return timedUsageQuery(
+        {
+          db: readDb,
+          route: 'codeReviews.analytics.getDashboard',
+          queryLabel: 'code_review_analytics_dashboard',
+          scope: 'org',
+          period: `last-${input.periodDays}-days`,
+        },
+        tx =>
+          getCodeReviewAnalyticsDashboard({
+            db: tx,
+            owner,
+            platform: input.platform,
+            startDate: startDate.toISOString(),
+            endDate: endDate.toISOString(),
+            repository: input.repository,
+            canManage,
+          })
+      );
+    }),
 
   setEnabled: baseProcedure.input(SetEnabledInputSchema).mutation(async ({ ctx, input }) => {
     await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);

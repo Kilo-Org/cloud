@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   getOrganizationById,
   mutateOrganizationSettings,
@@ -461,6 +462,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
   listAvailableModels: listAvailableModelsProcedure,
 
   getGatewaySettings: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(GatewaySettingsResponseSchema)
     .query(async ({ input }) => {
       const organization = await getOrganizationById(input.organizationId);
@@ -493,6 +495,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateGatewaySettings: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(UpdateGatewaySettingsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -600,6 +603,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateAllowLists: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(UpdateAllowListsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1129,6 +1133,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateMinimumBalanceAlert: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(UpdateMinimumBalanceAlertInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {

@@ -813,8 +813,13 @@ describe('manager reads', () => {
     const fill = await withPolicy(policies, refresher => buildBundle(refresher, 'o11y'));
     expect(fill).toMatchObject({
       status: 'built',
-      bundle: { stale: true, secrets: { [plain.name]: { value: plain.value } } },
-      provenance: { [alias]: { value: canonical.value, sharedTarget: canonical.name } },
+      bundle: {
+        stale: true,
+        secrets: {
+          [plain.name]: { value: plain.value },
+          [alias]: { value: canonical.value, sharedTarget: canonical.name },
+        },
+      },
     });
     const legacy = await readPinnedManagerSnapshots();
     expect(legacy.get('/workloads')).toEqual({ entries: [plain], refused: [] });
@@ -974,8 +979,12 @@ environmentGrants:
     const fill = await withCiPolicy(refresher => buildBundle(refresher, 'o11y'));
     expect(fill).toMatchObject({
       status: 'built',
-      bundle: { stale: true },
-      provenance: { [alias.name]: { value: shared.value, sharedTarget: shared.name } },
+      bundle: {
+        stale: true,
+        secrets: {
+          [alias.name]: { value: shared.value, sharedTarget: shared.name },
+        },
+      },
     });
 
     // A rollback refresher can reseal a legacy snapshot and leave the older sidecar behind.
@@ -1031,11 +1040,13 @@ environmentGrants:
       const current = await withCiPolicy(refresher => buildBundle(refresher, 'o11y'));
       expect(current).toMatchObject({
         status: 'built',
-        bundle: { stale: true, missing: expect.arrayContaining([name]) },
-        provenance: {
-          [name]: keepLastGood
-            ? { value: retained.value, aliasTarget: canonical.name }
-            : { value: canonical.value, sharedTarget: canonical.name },
+        bundle: {
+          stale: true,
+          secrets: {
+            [name]: keepLastGood
+              ? { value: retained.value, aliasTarget: canonical.name }
+              : { value: canonical.value, sharedTarget: canonical.name },
+          },
         },
       });
       const unsafe = await readPinnedValue();
@@ -1167,8 +1178,14 @@ environmentGrants:
     expect(next.secrets[alias]).toEqual({ value: 'second-fixture', version: 7 });
     expect((await ciBundleRow()).etag).not.toBe(firstCiEtag);
     if (ci.status !== 'built') throw new Error('expected a built CI bundle');
-    expect(ci.bundle.secrets.CI_RELEASE_KEY).toBeUndefined();
-    expect(ci.bundle.missing).toContain('CI_RELEASE_KEY');
+    expect(ci.bundle.secrets.CI_RELEASE_KEY).toEqual({
+      value: 'second-fixture',
+      version: 7,
+      id: 'canonical-id',
+      sharedTarget: 'CANONICAL',
+      source: 'own',
+    });
+    expect(ci.bundle.missing).not.toContain('CI_RELEASE_KEY');
   });
 
   it('reports duplicate memberships and reference mappings without including any values', async () => {

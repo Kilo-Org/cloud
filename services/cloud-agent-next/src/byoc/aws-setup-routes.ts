@@ -1,12 +1,10 @@
 import type { Hono } from 'hono';
 import { awsSetupRequestSchema } from '@kilocode/worker-utils/aws-onboarding-api';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { HonoContext } from '../hono-context.js';
 import { logger } from '../logger.js';
-import {
-  checkInternalApiKey,
-  credentialAcceptance,
-  INTERNAL_API_KEY_HEADER,
-} from '../internal-service-auth.js';
+import { INTERNAL_ROUTES, requireInternalApi } from '../internal-route-auth.js';
+import { INTERNAL_API_KEY_HEADER, logStsRefusal } from '../internal-service-auth.js';
 import { requestContext } from '../request-context.js';
 import { readBoundedBody } from '../utils/read-bounded-body.js';
 import {
@@ -19,14 +17,18 @@ import { AwsSetupError } from './aws-errors.js';
 /** Only the trusted web service supplies owner-bound persisted envelopes. */
 export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
   app.post('/internal/byoc/aws/setup', async c => {
-    const acceptance = credentialAcceptance(c.env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT);
-    if (acceptance === null) return c.json({ error: 'server_misconfigured' }, 500);
-    if (!acceptance.legacy) return c.text('Invalid or missing internal API key', 401);
-    const ctx = requestContext(c);
-    const key = await checkInternalApiKey(c.req.header(INTERNAL_API_KEY_HEADER), c.env, ctx);
-    if (key === 'unconfigured') return c.text('Internal API secret not configured', 500);
-    if (key === 'mismatch') return c.text('Invalid or missing internal API key', 401);
+    if (
+      c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER) !== undefined &&
+      c.req.header(INTERNAL_API_KEY_HEADER) !== undefined
+    ) {
+      // Two credentials: answer neither, so no request is decided by the weaker one.
+      logStsRefusal(INTERNAL_ROUTES.byocAwsSetup.label, 401, 'mixed_credentials');
+      return c.text('Invalid or missing internal API key', 401);
+    }
+    const unauthorized = await requireInternalApi(c, 'byocAwsSetup');
+    if (unauthorized) return unauthorized;
     c.header('Cache-Control', 'no-store');
+    const ctx = requestContext(c);
     const body = await readBoundedBody(c.req.raw, 64 * 1024);
     let decoded: unknown;
     try {

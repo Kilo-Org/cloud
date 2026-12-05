@@ -732,7 +732,10 @@ cp .dev.vars.example .dev.vars
 
 The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) take only
 STS where `ENVIRONMENT=production`, whatever `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other
-environments read that selector. `prepareSession`, `updateSession`, `cleanupSession` and both
+environments read that selector. `POST /internal/byoc/aws/setup` is the temporary exception: its
+Web sender still sends `x-internal-api-key`, so production admits either that secret or a
+`cloud-agent-next:byoc.aws-setup` token there, and never both on one request.
+`prepareSession`, `updateSession`, `cleanupSession` and both
 `x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
 `x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
 service token of audience `cloud-agent-next` with the action's one scope in
@@ -767,7 +770,8 @@ the shared key on STS failure.
   only after `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
 - `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
   BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
-  the production Web sender must stay on `sts`.
+  the production Web sender must stay on `sts`. The AWS setup route is not on this switch: its
+  sender keeps reading the shared secret until it moves to STS in a later change.
 
 Roll back the tRPC sender to `legacy` (or unset) while its receiver still accepts legacy. Keep
 tRPC in `legacy-and-sts` when using the

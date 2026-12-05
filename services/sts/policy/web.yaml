@@ -162,6 +162,7 @@ environmentGrants:
       - cloud-agent-next:byoc-runtime-identity.read
       - cloud-agent-next:byoc-snapshot-build.start
       - cloud-agent-next:byoc-snapshot-build.cleanup
+      - cloud-agent-next:byoc.aws-setup
       - cloud-agent-next:streams.close
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import

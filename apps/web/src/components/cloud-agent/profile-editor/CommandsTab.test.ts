@@ -114,11 +114,15 @@ describe('CommandsTab multi-line commands', () => {
     return { element, field };
   }
 
-  const SCRIPT = ['if [ -f pnpm-lock.yaml ]; then', '  pnpm install --frozen-lockfile', 'fi'].join(
-    '\n'
-  );
+  // The script ends in a newline, as a pasted or typed script often does.
+  const SCRIPT = [
+    'if [ -f pnpm-lock.yaml ]; then',
+    '  pnpm install --frozen-lockfile',
+    'fi',
+    '',
+  ].join('\n');
 
-  it('accepts a multi-line script and stores its line breaks unchanged', async () => {
+  it('accepts a multi-line script and stores its text unchanged', async () => {
     const { element, field } = await openAddForm();
 
     expect(field.tagName).toBe('TEXTAREA');
@@ -139,19 +143,23 @@ describe('CommandsTab multi-line commands', () => {
     });
   });
 
-  it('does not save on Enter, so the return key adds a line to the script', async () => {
+  it('does not save on Enter and leaves the newline to the field', async () => {
     const { field } = await openAddForm();
 
     await act(async () => {
       type(field, SCRIPT);
     });
+    const enter = new Event('keydown', { bubbles: true, cancelable: true });
+    Object.defineProperty(enter, 'key', { value: 'Enter' });
     await act(async () => {
-      const enter = new Event('keydown', { bubbles: true });
-      Object.defineProperty(enter, 'key', { value: 'Enter' });
       field.dispatchEvent(enter);
     });
 
+    // Nothing saved, and nothing swallowed the key: the field's own default
+    // inserts the newline. A handler that canceled the key would fail here even
+    // if it never called the save.
     expect(mutateAsync).not.toHaveBeenCalled();
+    expect(enter.defaultPrevented).toBe(false);
     expect(field.value).toBe(SCRIPT);
   });
 });

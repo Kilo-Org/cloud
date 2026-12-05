@@ -1546,6 +1546,7 @@ describe('Agent Profiles Router', () => {
           'if [ -f pnpm-lock.yaml ]; then',
           '  pnpm install --frozen-lockfile',
           'fi',
+          '',
         ].join('\n');
 
         await caller.agentProfiles.setCommands({ profileId, commands: [script] });

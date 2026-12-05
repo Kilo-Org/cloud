@@ -33,6 +33,8 @@ export function CommandsTab({
   const [saving, setSaving] = useState(false);
 
   const handleAdd = async () => {
+    // Only whitespace separates a blank draft from a command. A script keeps
+    // its own text, including a leading or trailing newline.
     if (!newCommand.trim()) {
       toast.error('Command is required');
       return;
@@ -42,7 +44,7 @@ export function CommandsTab({
     try {
       await mutations.setCommands.mutateAsync({
         profileId,
-        commands: [...current, newCommand.trim()],
+        commands: [...current, newCommand],
         organizationId,
       });
       toast.success('Command added');

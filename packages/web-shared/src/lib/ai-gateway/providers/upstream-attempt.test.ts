@@ -426,7 +426,7 @@ describe('upstream model catalog validation', () => {
     expect(result.type).toBe(type);
   });
 
-  it.each(['direct-byok', 'mistral', 'custom', 'custom-public', 'partner', 'dev-tools'] as const)(
+  it.each(['direct-byok', 'custom', 'custom-public', 'partner', 'dev-tools'] as const)(
     'does not validate %s models against a gateway catalog',
     async providerId => {
       const result = await attempt({

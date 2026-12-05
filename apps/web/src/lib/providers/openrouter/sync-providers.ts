@@ -76,7 +76,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { buildVercelModelIdOverrides } from '@/lib/providers/openrouter/vercel-model-id-overrides';
 import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
-import { injectSupportedFimModels } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
 import { injectVirtualModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
@@ -258,8 +257,6 @@ export async function renderProviders(params: {
       providerData.models.splice(0, 0, extraModel.model);
     }
   }
-
-  injectSupportedFimModels(providerModelData);
 
   applyFreeEndpointDataPolicy({
     providerModelData,

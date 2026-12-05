@@ -111,7 +111,7 @@ import {
   getGatewayUserFromAuth,
   resolveGatewayBearer,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
-import { POST as fim } from './fim/completions/route';
+import { POST as embeddings } from './embeddings/route';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -704,13 +704,6 @@ describe('gateway models audience authentication', () => {
     await jest.isolateModulesAsync(async () => {
       const routes = [
         [
-          'http://localhost/api/v1/fim/completions',
-          (await import('./fim/completions/route')).POST,
-          { model: 'not-a-fim-model', prompt: 'test' },
-          400,
-          { error: 'not-a-fim-model is not a supported FIM model' },
-        ],
-        [
           'http://localhost/api/v1/embeddings',
           (await import('./embeddings/route')).POST,
           { model: privateModel, input: 'test' },
@@ -1281,14 +1274,14 @@ describe('gateway models audience authentication', () => {
       });
     }
     expect((await modelsRequest(token)).status).toBe(403);
-    const completion = await fim(
-      new NextRequest('http://localhost/api/v1/fim/completions', {
+    const embedding = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ model: 'codestral-latest', prompt: 'hello' }),
+        headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': '203.0.113.7' },
+        body: JSON.stringify({ model: 'mistralai/codestral-embed-2505', input: 'hello' }),
       })
     );
-    expect(completion.status).toBe(403);
+    expect(embedding.status).toBe(403);
 
     headers.set('x-kilocode-organizationid', crypto.randomUUID());
     await expect(resolveGatewayBearer(headers, 'ci-chat')).resolves.toMatchObject({
@@ -1377,14 +1370,14 @@ describe('gateway models audience authentication', () => {
       expect(catalog.status).toBe(403);
       expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
 
-      const completion = await fim(
-        new NextRequest('http://localhost/api/v1/fim/completions', {
+      const embedding = await embeddings(
+        new NextRequest('http://localhost/api/v1/embeddings', {
           method: 'POST',
-          headers,
-          body: JSON.stringify({ model: 'codestral-latest', prompt: 'hello' }),
+          headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': '203.0.113.7' },
+          body: JSON.stringify({ model: 'mistralai/codestral-embed-2505', input: 'hello' }),
         })
       );
-      expect(completion.status).toBe(403);
+      expect(embedding.status).toBe(403);
 
       const generic = await getGatewayUserFromAuth(headers);
       expect(generic.authFailedResponse?.status).toBe(403);

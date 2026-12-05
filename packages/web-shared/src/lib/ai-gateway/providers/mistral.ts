@@ -11,9 +11,6 @@ import {
 export function isMistralModel(model: string) {
   return model.includes('mistral');
 }
-export function isCodestralModel(model: string) {
-  return model.includes('codestral');
-}
 
 export function applyMistralModelSettings(requestToMutate: GatewayRequest) {
   if (requestToMutate.kind !== 'chat_completions') {

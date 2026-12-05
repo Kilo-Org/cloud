@@ -115,10 +115,7 @@ export type VercelUserByokInferenceProviderId = z.infer<
   typeof VercelUserByokInferenceProviderIdSchema
 >;
 
-export const DirectUserByokInferenceProviderIdSchema = z.enum([
-  ...DIRECT_BYOK_PROVIDER_IDS,
-  'codestral',
-]);
+export const DirectUserByokInferenceProviderIdSchema = z.enum(DIRECT_BYOK_PROVIDER_IDS);
 
 export type DirectUserByokInferenceProviderId = z.infer<
   typeof DirectUserByokInferenceProviderIdSchema
@@ -173,7 +170,6 @@ export const UserByokTestModels = {
   [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'deepseek-v3.2',
   [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'bytedance-seed-code',
   [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'Qwen/Qwen3-30B-A3B',
-  [DirectUserByokInferenceProviderIdSchema.enum.codestral]: 'mistral/codestral',
   [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'openai/gpt-5.6-luna',
   [DirectUserByokInferenceProviderIdSchema.enum['kimi-coding']]: 'kimi-for-coding',
   [DirectUserByokInferenceProviderIdSchema.enum['inceptron-byok']]: 'moonshotai/Kimi-K2.6',
@@ -287,13 +283,6 @@ export function openRouterToVercelInferenceProviderId(providerId: string): strin
   return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
 }
 
-/** The Vercel provider a user BYOK key is sent to. Vercel serves Codestral keys as Mistral keys. */
-export function getVercelProviderIdForUserByok(providerId: string): string {
-  return providerId === DirectUserByokInferenceProviderIdSchema.enum.codestral
-    ? VercelUserByokInferenceProviderIdSchema.enum.mistral
-    : providerId;
-}
-
 /**
  * The Vercel providers the request's own `provider.ignore` names. Kilo's provider preferences are
  * added to the request later and never apply to the caller's keys.
@@ -321,9 +310,7 @@ export function isVercelUserByokProviderAllowed(
   allowedProviders: ReadonlySet<string> | undefined
 ): boolean {
   if (!allowedProviders) return true;
-  const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(
-    getVercelProviderIdForUserByok(providerId)
-  ).data;
+  const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId).data;
   if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
   return [...allowedProviders].some(
     provider => openRouterToVercelInferenceProviderId(provider) === vercelProviderId

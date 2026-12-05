@@ -44,9 +44,8 @@ async function assertionOf() {
     authenticatorData,
     Buffer.from(await crypto.subtle.digest('SHA-256', clientData)),
   ]);
-  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-    'sign',
-  ]);
+  const algorithm: EcKeyGenParams = { name: 'ECDSA', namedCurve: 'P-256' };
+  const keys = await crypto.subtle.generateKey(algorithm, true, ['sign']);
   const raw = new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey));
   const signature = new Uint8Array(
     await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, signed)

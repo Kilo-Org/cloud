@@ -760,7 +760,7 @@ describe('one address field', () => {
     expect(email).toContain('<input type="hidden" name="email" value="person@corp.example">');
     expect(email).toContain('<input type="hidden" name="device_code" value="bcdf ghjk">');
     // The choice starts nothing and sends nothing: its own forms post to the two routes.
-    expect(setCookies(response ?? new Response())).toEqual([]);
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
     expect(calls).toEqual([]);
     expect(mail).toEqual([]);
   });

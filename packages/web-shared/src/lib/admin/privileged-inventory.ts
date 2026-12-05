@@ -1087,7 +1087,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       {
         // Owner authority for staff below owner: the owner-role admission keeps
         // its own kind, so only a real membership is an ordinary owner.
-        snippet: "if(actorRole!=='owner'&&(!ctx.user.is_admin||isSupportAccessEnabled()))",
+        snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
+        use: 'prefilter',
+      },
+      {
+        // A locked recheck with no member row is a staff caller: only a
+        // platform admin can have been admitted there.
+        snippet: 'if(!ctx.user.is_admin)',
         use: 'prefilter',
       },
     ],

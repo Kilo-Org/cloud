@@ -31,12 +31,12 @@ import {
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import {
-  ensureOrganizationAccess,
   observeMembershipRole,
   OrganizationIdInputSchema,
   organizationAdminMutationProcedure,
   organizationBillingMutationProcedure,
   organizationMemberProcedure,
+  organizationAccessRole,
   requireLiveOrganization,
   requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
@@ -178,21 +178,62 @@ async function requireOwnerAuthority(
   target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null },
   actorRoles?: { role: OrganizationRole }[]
 ): Promise<OwnerAuthority> {
-  const actorRole = await ensureOrganizationAccess(
-    ctx,
-    organizationId,
-    ORGANIZATION_MANAGE_ROLES,
-    actorRoles
-  );
-  if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return { elevated: false };
-  if (actorRole !== 'owner' && (!ctx.user.is_admin || isSupportAccessEnabled())) {
+  const targetOwner = target.currentRole === 'owner' || target.nextRole === 'owner';
+
+  // A locked transaction already read the actor's rows; judge from them and
+  // never read the membership table again.
+  if (actorRoles !== undefined) {
+    if (actorRoles.some(row => row.role === 'owner')) return { elevated: false };
+    if (!actorRoles.some(row => row.role === 'admin')) {
+      // No manage role row: the unlocked admission admitted a staff caller. A
+      // support grant it verified keeps owner authority; one without a grant
+      // was already refused there.
+      if (!ctx.user.is_admin) throw ownerRoleDenied();
+      if (!targetOwner) return { elevated: false };
+      if (isSupportAccessEnabled()) return { elevated: true };
+      return requirePlatformAdminOwnerBypass(ctx, organizationId);
+    }
+    if (!targetOwner) return { elevated: false };
+    return requirePlatformAdminOwnerBypass(ctx, organizationId);
+  }
+
+  // One admission decides both halves: a real owner is `member`, a staff or
+  // support admission keeps its own kind, and an org admin needs the bypass.
+  const access = await resolveOrganizationAccess(ctx, organizationId, {
+    roles: ORGANIZATION_MANAGE_ROLES,
+  });
+  if (access.kind === 'member') {
+    if (access.role === 'owner') return { elevated: false };
+    if (!targetOwner) return { elevated: false };
+    return requirePlatformAdminOwnerBypass(ctx, organizationId);
+  }
+  if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
+    throw ownerRoleDenied();
+  }
+  return { elevated: targetOwner };
+}
+
+function ownerRoleDenied(): TRPCError {
+  return new TRPCError({
+    code: 'UNAUTHORIZED',
+    message: 'You do not have the required organizational role to access this feature',
+  });
+}
+
+/**
+ * The platform-admin escape hatch for an organization admin acting on an
+ * owner. Reuses the staff admission, so the caller's owner authority is the
+ * one this request measured.
+ */
+async function requirePlatformAdminOwnerBypass(
+  ctx: OrganizationAccessContext,
+  organizationId: string
+): Promise<OwnerAuthority> {
+  if (!ctx.user.is_admin || isSupportAccessEnabled()) {
     throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
   }
-  // A real owner admission is `member`; a staff or support admission keeps its
-  // own kind. Deciding from that observed admission needs no extra membership
-  // read and cannot be flipped by a concurrent demotion.
-  const access = await resolveOrganizationAccess(ctx, organizationId, { roles: ['owner'] });
-  return { elevated: access.kind !== 'member' };
+  await requireOrganizationStaffAuthority(ctx, organizationId);
+  return { elevated: true };
 }
 
 async function getDirectOrganizationRole(

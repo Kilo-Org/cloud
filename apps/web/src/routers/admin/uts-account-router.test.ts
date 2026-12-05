@@ -230,9 +230,15 @@ it('enforces the pinned account, preserves the durable audit, and redacts both t
         operator.id,
         canary.id,
       ]);
+      // The non-superadmin admin passes its own step-up, so the refusal it gets
+      // is the chained superadmin check, not a missing proof.
+      await insertUtsImportStepUpProofs(admin.id, 'test-web-session', [canary.id]);
       await expect(
         regularAdmin.admin.utsAccount.importAccount({ userId: canary.id })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Superadmin access required',
+      });
       await expect(
         bearer.admin.utsAccount.importAccount({ userId: canary.id })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });

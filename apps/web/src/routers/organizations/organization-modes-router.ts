@@ -1,6 +1,5 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  ensureOrganizationAccess,
   OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
@@ -105,7 +104,7 @@ function getOrganizationAutoSettings(
   return settings.org_auto_model ?? DEFAULT_ORGANIZATION_AUTO_MODEL_SETTINGS;
 }
 
-type OrganizationAccessContext = Parameters<typeof ensureOrganizationAccess>[0];
+type OrganizationAccessContext = Parameters<typeof resolveOrganizationAccessWithRoles>[0];
 
 /**
  * Records a resolver-level mode write that a staff or support admission
@@ -141,11 +140,19 @@ async function applyOrganizationAutoRouteChange(
   modeSlug: string,
   routeModel: string | null,
   ctx: OrganizationAccessContext,
-  tx?: DrizzleTransaction
+  tx?: DrizzleTransaction,
+  onElevated?: () => void
 ): Promise<OrganizationSettings> {
   await assertOrganizationAutoWriteEnabled(ctx.user.id);
   assertOrganizationAutoEligible(organization);
-  await ensureOrganizationAccess(ctx, organization.id, ORGANIZATION_MANAGE_ROLES);
+  const access = await resolveOrganizationAccessWithRoles(
+    ctx,
+    organization.id,
+    ORGANIZATION_MANAGE_ROLES
+  );
+  // The authorization that admits the route change is also the one that may
+  // elevate: report it before any later statement in the transaction can throw.
+  if (access.kind !== 'member') onElevated?.();
   const orgAutoModel = getOrganizationAutoSettings(organization.settings);
   const currentRoute = orgAutoModel.routes[modeSlug];
   if (routeModel === null && !currentRoute) {
@@ -362,7 +369,10 @@ export const organizationModesRouter = createTRPCRouter({
                 createdMode.slug,
                 route_model,
                 ctx,
-                tx
+                tx,
+                () => {
+                  elevated = true;
+                }
               );
 
               const nextRoute = nextSettings.org_auto_model?.routes[createdMode.slug];
@@ -541,7 +551,10 @@ export const organizationModesRouter = createTRPCRouter({
                   nextSlug,
                   route_model,
                   ctx,
-                  tx
+                  tx,
+                  () => {
+                    elevated = true;
+                  }
                 );
                 const nextRoute = nextSettings.org_auto_model?.routes[nextSlug];
                 if (previousRoute !== nextRoute) {
@@ -683,7 +696,10 @@ export const organizationModesRouter = createTRPCRouter({
                   lockedMode.slug,
                   route_model,
                   ctx,
-                  tx
+                  tx,
+                  () => {
+                    elevated = true;
+                  }
                 );
                 const nextRoute = nextSettings.org_auto_model?.routes[lockedMode.slug];
                 if (previousRoute !== nextRoute) {

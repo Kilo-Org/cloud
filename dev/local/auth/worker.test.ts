@@ -8,6 +8,20 @@ import { renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
+void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/code-review-infra'), 0);
+  assert.equal(
+    config.vars?.ENVIRONMENT,
+    'development',
+    'the local profile must not inherit production and pin the caller to STS'
+  );
+  assert.equal(
+    config.vars?.CLOUD_AGENT_NEXT_CALLER_AUTH,
+    undefined,
+    'the dropped legacy switch leaves the caller on the shared key'
+  );
+});
+
 void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
   assert.equal(

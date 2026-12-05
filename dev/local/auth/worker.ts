@@ -67,6 +67,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
     vars: {
+      // wrangler.jsonc declares production at the top level; the local profile must not pin the
+      // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
+      ENVIRONMENT: 'development',
       BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
       CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',

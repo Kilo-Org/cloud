@@ -168,7 +168,10 @@ describe('the secrets copier table for batch D', () => {
     const sessionIngest = await proveWorker({
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
-      names: ['NEXTAUTH_SECRET', 'INTERNAL_API_SECRET', 'SESSION_SHARE_JWT_SECRET'],
+      names: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],
+      // Production admits only the CLOUD_AGENT_NEXT binding, so it reads no shared internal
+      // secret; the retained store entry serves local development and the rollback profile.
+      retired: ['INTERNAL_API_SECRET_PROD'],
       reader: {
         source: 'legacy',
         read: async (env, name) => {
@@ -227,7 +230,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 10);
+    expect(rows).toHaveLength(2 + 4 + 10);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

@@ -83,6 +83,22 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
   'wrangler.toml': true,
 };
 
+/**
+ * Names a reader still maps while its shipped policy grants no such secret. `session-ingest` keeps
+ * `INTERNAL_API_SECRET` for local `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against
+ * the loopback broker): production admits only the `CLOUD_AGENT_NEXT` Worker binding (#13983), so
+ * the policy grants it nothing.
+ */
+const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
+  'session-ingest': ['INTERNAL_API_SECRET'],
+};
+
+/** Names a shipped policy keeps for a deployment the current reader does not serve (rollback). */
+const ROLLBACK_ONLY_POLICY_NAMES: Readonly<Record<string, readonly string[]>> = {
+  // The previous Attribution deployment still needs its old bundle name during rollback.
+  'kilo-ai-attribution': ['ADMIN_SECRET'],
+};
+
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */
 function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, string> } {
   const byDir = new Map<string, WorkerConfig>();
@@ -123,12 +139,32 @@ describe('policy secrets match the reader that serves them', () => {
     // the only place that can pin them.
     if (reader === undefined) continue;
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
-      const names = reader.map(([stsName]) => stsName);
-      // The previous Attribution deployment still needs its old bundle name during rollback.
-      if (policy.workload === 'kilo-ai-attribution') names.push('ADMIN_SECRET');
+      const names = reader
+        .map(([stsName]) => stsName)
+        .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name))
+        .concat(ROLLBACK_ONLY_POLICY_NAMES[policy.workload] ?? []);
       expect(names.sort()).toEqual([...policy.secrets].sort());
     });
   }
+
+  it('keeps every local-only reader name while its reader still declares it', () => {
+    const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>
+      names
+        .filter(name => !(readerOf.get(workload) ?? []).some(([declared]) => declared === name))
+        .map(name => `${workload}:${name}`)
+    );
+    expect(unknown).toEqual([]);
+  });
+
+  it('keeps every rollback-only policy name while its policy still grants it', () => {
+    const granted = new Map(policies.map(({ policy }) => [policy.workload, policy.secrets]));
+    const unknown = Object.entries(ROLLBACK_ONLY_POLICY_NAMES).flatMap(([workload, names]) =>
+      names
+        .filter(name => !(granted.get(workload) ?? []).includes(name))
+        .map(name => `${workload}:${name}`)
+    );
+    expect(unknown).toEqual([]);
+  });
 
   // A Worker with no bundle reader is skipped above, so a re-granted secret would go unnoticed.
   it.each(['container-usage-meter', 'cloudflare-security-sync'])(

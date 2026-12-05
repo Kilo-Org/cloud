@@ -148,7 +148,8 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-ingest.yaml grants NEXTAUTH_SECRET, INTERNAL_API_SECRET and SESSION_SHARE_JWT_SECRET.
+    // session-ingest.yaml grants NEXTAUTH_SECRET and SESSION_SHARE_JWT_SECRET. INTERNAL_API_SECRET
+    // stays a local development and rollback binding only.
     {
       "binding": "STS",
       "service": "sts",

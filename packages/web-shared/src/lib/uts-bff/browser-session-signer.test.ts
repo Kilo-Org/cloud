@@ -148,9 +148,7 @@ describe('browser-session signer reasons through readNextAuthSecret', () => {
   });
 
   test('keeps the replacement message of a refused or unclassified read', async () => {
-    const restore = installSelectedRead(() =>
-      Promise.reject(new SecretUnavailableError('denied'))
-    );
+    const restore = installSelectedRead(() => Promise.reject(new SecretUnavailableError('denied')));
     try {
       await expect(readNextAuthSecret()).rejects.toMatchObject({
         name: 'SecretUnavailableError',

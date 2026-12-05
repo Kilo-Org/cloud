@@ -105,7 +105,6 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     const { config, caller } = entry;
     return await serveLeaseRevoke(this.env, config, { caller, request: { leaseId }, waitUntil });
   }
-
 }
 
 /**

@@ -1732,7 +1732,6 @@ describe('phase 2 C1 grants under the shipped policies', () => {
       }
     }
   );
-
 });
 
 describe('canary denied probe', () => {

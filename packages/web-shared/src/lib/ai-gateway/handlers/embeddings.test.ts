@@ -868,6 +868,23 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
     }
 
+    it('refuses embeddings before provider selection when the member has No model access', async () => {
+      setUserAuth({});
+      mockedResolveModelDecision.mockResolvedValueOnce({
+        ...allowedModelDecision,
+        policy: { ...allowedModelDecision.policy, noModelAccess: true },
+      });
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: ProxyErrorType.model_not_allowed,
+      });
+      expect(mockedGetEmbeddingProvider).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
     it('rejects an OpenRouter-routed request when the organization disabled OpenRouter', async () => {
       setUserAuth({ disable_openrouter: true });
       enableGatewaySettings();

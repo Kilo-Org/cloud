@@ -60,6 +60,7 @@ export async function organizationMemberCatalog(params: {
     'member',
     { fromDb: params.fromDb ?? readDb, countryCode: params.countryCode }
   );
+  if (result.data.length === 0) return result;
   const [models, customRouters] = await Promise.all([
     addAutoRoutingModels(result.data),
     usableCustomRouters({

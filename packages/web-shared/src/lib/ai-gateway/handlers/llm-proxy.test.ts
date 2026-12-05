@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { LOCAL_FAKE_DETERMINISTIC_MODEL_ID } from '@kilocode/app-shared/local-fake-llm';
 import type { CustomPricingTiers, OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
@@ -2221,6 +2222,67 @@ describe('POST /api/v1/chat/completions request handling', () => {
     mockedEmitApiMetricsForResponse.mockReturnValue(undefined);
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
   });
+
+  it.each([LOCAL_FAKE_DETERMINISTIC_MODEL_ID, KILO_AUTO_EFFICIENT_MODEL.id])(
+    'rejects %s before model routing when the member has No model access',
+    async model => {
+      mockedGetUserFromAuth.mockResolvedValueOnce({
+        user: {
+          id: 'user-123',
+          google_user_email: 'test@example.com',
+          microdollars_used: 0,
+        } as User,
+        authFailedResponse: null,
+        organizationId: 'org-1',
+      });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings: {},
+        plan: 'enterprise',
+      });
+      jest.mocked(getOrganizationGroupPolicyContext).mockResolvedValueOnce({
+        organization: {
+          id: 'org-1',
+          plan: 'enterprise',
+          settings: {},
+        } as OrganizationGroupPolicyContext['organization'],
+        defaultPolicies: [{ type: 'model_access', data: { mode: 'none' } }],
+        groups: [],
+        policyRevision: 1,
+      });
+      const actual = jest.requireActual<{
+        evaluateEffectiveModelAccessPolicy: typeof evaluateEffectiveModelAccessPolicy;
+      }>('@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server');
+      jest
+        .mocked(evaluateEffectiveModelAccessPolicy)
+        .mockImplementationOnce(actual.evaluateEffectiveModelAccessPolicy);
+
+      await mockedApplyResolvedAutoModel.withImplementation(
+        async (_opts, request) => {
+          request.body.model = LOCAL_FAKE_DETERMINISTIC_MODEL_ID;
+          return { kind: 'ok', resolved: { model: request.body.model } };
+        },
+        async () => {
+          const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
+
+          expect(response.status).toBe(404);
+          expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
+          expect(getOrganizationGroupPolicyContext).toHaveBeenCalledWith(
+            expect.objectContaining({
+              organizationId: 'org-1',
+              subject: { type: 'member', kiloUserId: 'user-123' },
+            })
+          );
+          expect(mockedResolveOpenRouterModelAlias).not.toHaveBeenCalled();
+          expect(mockedFindCustomLlm).not.toHaveBeenCalled();
+          expect(mockedApplyResolvedAutoModel).not.toHaveBeenCalled();
+          expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        }
+      );
+    }
+  );
 
   it('rejects providerOptions and directs clients to provider', async () => {
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -9699,20 +9761,19 @@ describe('Enkrypt input guardrail', () => {
     expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
   });
 
-  it('handles a late organization-policy failure after rejecting an unfunded organization', async () => {
+  it('fails closed before funding or scanning when organization policy cannot be loaded', async () => {
     setOrganization(
       { enkrypt: { input_guardrail: { enabled: true, detectors: blockingDetectors } } },
       0
     );
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
-    const policy = Promise.withResolvers<never>();
-    jest.mocked(getOrganizationGroupPolicyContext).mockReturnValueOnce(policy.promise);
-
-    const response = await handleLlmProxyRequest(makeRequest(makeBody()));
-    policy.reject(new Error('Organization policy lookup failed'));
-    await Promise.resolve();
-
-    expect(response.status).toBe(402);
+    jest
+      .mocked(getOrganizationGroupPolicyContext)
+      .mockRejectedValueOnce(new Error('Organization policy lookup failed'));
+    await expect(handleLlmProxyRequest(makeRequest(makeBody()))).rejects.toThrow(
+      'Organization policy lookup failed'
+    );
+    expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });

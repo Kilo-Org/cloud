@@ -48,6 +48,7 @@ export async function loadAvailableModelsForOrganization(params: {
       fromDb,
     }
   );
+  if (result.data.length === 0) return result;
   const routers = await listUsableCustomRouters({
     userId,
     organizationId,

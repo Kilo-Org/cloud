@@ -384,6 +384,22 @@ describe('GET /api/openrouter/models', () => {
     });
   });
 
+  test('does not add routers or a Personal fallback to an empty organization catalog', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: 'org-1',
+      authFailedResponse: null,
+    } as never);
+    mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [] });
+
+    const response = await handleModelsRequest(request());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    await expect(response.json()).resolves.toEqual({ data: [] });
+    expect(mockedListUsableCustomRouters).not.toHaveBeenCalled();
+  });
+
   test('adds the custom routers usable in the organization context', async () => {
     const allowedModel = makeModel('openai/gpt-5.4-mini');
     mockedGetUserFromAuth.mockResolvedValue({

@@ -31,6 +31,7 @@ import {
   extractReasoningSetting,
   paidModelAuthRequiredResponse,
   unknownModelResponse,
+  modelNotAllowedResponse,
   lastUserPromptText,
   requestedLogprobs,
   requestedSamples,
@@ -248,6 +249,20 @@ export async function handleLlmProxyRequest(
       determineFallbackFeature(requestBodyParsed, request.headers.get('user-agent'))
   );
 
+  const organizationGroupContextPromise = callerPromise.then(async caller => {
+    if (caller.kind !== 'signed-in' || !caller.organizationId) return null;
+    return await getOrganizationGroupPolicyContext({
+      organizationId: caller.organizationId,
+      subject: { type: 'member', kiloUserId: caller.user.id },
+      fromDb: readDb,
+    });
+  });
+  const organizationGroupPolicyPromise = organizationGroupContextPromise.then(
+    context => context && evaluateEffectiveModelAccessPolicy(context)
+  );
+  // Refuse virtual models and route-specific exemptions before any routing or funding work.
+  if ((await organizationGroupPolicyPromise)?.noModelAccess) return modelNotAllowedResponse();
+
   // An unauthenticated caller has no balance, allowance, or payer. Type it as
   // the full read result so the union does not hide those optional fields.
   const anonymousBalance: BalanceAndOrgSettings = {
@@ -256,7 +271,7 @@ export async function handleLlmProxyRequest(
     plan: undefined,
   };
   // The free class belongs to the model that is served and billed, which a `~` alias names by its
-  // target. Started here so the funding read overlaps authentication.
+  // target.
   const balanceModel = resolveOpenRouterModelAlias(requestedModelLowerCased);
   // Some early returns never await it, so keep those paths from surfacing a lookup failure.
   void balanceModel.catch(() => {});
@@ -270,17 +285,6 @@ export async function handleLlmProxyRequest(
         })
       : anonymousBalance
   );
-  const organizationGroupContextPromise = callerPromise.then(async caller => {
-    if (caller.kind !== 'signed-in' || !caller.organizationId) return null;
-    return await getOrganizationGroupPolicyContext({
-      organizationId: caller.organizationId,
-      subject: { type: 'member', kiloUserId: caller.user.id },
-      fromDb: readDb,
-    });
-  });
-  const organizationGroupPolicyPromise = organizationGroupContextPromise.then(
-    context => context && evaluateEffectiveModelAccessPolicy(context)
-  );
   // Model resolution and provider selection both consult the caller's keys; read them once, lazily.
   let storedByokKeys: Promise<StoredByokKeys> | undefined;
   const loadStoredByokKeys = () =>
@@ -289,9 +293,6 @@ export async function handleLlmProxyRequest(
         ? getStoredByokKeys(readDb, byokOwner(caller.user.id, caller.organizationId))
         : NO_STORED_BYOK_KEYS
     ));
-  // Some early returns do not await organization policy. Keep those paths from
-  // surfacing policy-context failures as unhandled rejections.
-  void organizationGroupPolicyPromise.catch(() => {});
 
   const headers = readLlmProxyHeaders(request);
   // A benchmark case request's usage id is minted by the Worker and signed into the

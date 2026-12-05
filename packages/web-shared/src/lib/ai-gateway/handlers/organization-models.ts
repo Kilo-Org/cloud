@@ -247,7 +247,7 @@ export async function handleOrganizationModelsRequest(
     });
     return {
       ...result,
-      data: await addAutoRoutingModels(result.data),
+      data: result.data.length ? await addAutoRoutingModels(result.data) : [],
     };
   });
 }

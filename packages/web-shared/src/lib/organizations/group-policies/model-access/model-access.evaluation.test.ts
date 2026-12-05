@@ -276,6 +276,20 @@ describe('effective organization model access', () => {
     expect((await getEffectiveModelDecision(policy, 'openai/o3')).allowed).toBe(false);
   });
 
+  it('marks a zero grant without overriding an organization or group grant', () => {
+    const none = evaluateEffectiveModelAccessPolicy(context());
+    const defaultAccess = evaluateEffectiveModelAccessPolicy(context({ defaultPolicies: [] }));
+    const groupAccess = evaluateEffectiveModelAccessPolicy(
+      context({
+        groups: [{ id: GROUP_ID, policies: [{ type: 'model_access', data: { mode: 'all' } }] }],
+      })
+    );
+
+    expect(none.noModelAccess).toBe(true);
+    expect(defaultAccess.noModelAccess).toBeUndefined();
+    expect(groupAccess.noModelAccess).toBeUndefined();
+  });
+
   it('normalizes model suffixes before applying organization restrictions', async () => {
     const policy = evaluateEffectiveModelAccessPolicy(
       context({ defaultPolicies: [{ type: 'model_access', data: { mode: 'all' } }] })

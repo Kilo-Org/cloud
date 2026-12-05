@@ -75,6 +75,7 @@ export async function getAvailableModelsForOrganization(
   const context = await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
+  if (policy.noModelAccess) return { data: [] };
 
   // `getEnabledByokProviders` and `getAllowedDirectByokCatalogServing` read the
   // replica on purpose even when the caller injects `fromDb`, so the returned catalog mixes

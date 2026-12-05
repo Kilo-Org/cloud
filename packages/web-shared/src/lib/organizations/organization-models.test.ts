@@ -33,7 +33,11 @@ const mockGetContext = jest.fn(
   async (_params: { organizationId: string; subject: OrganizationPolicySubject }) => mockContext
 );
 /** Only the grant mode is read from the policy by the catalog filter under test. */
-type MockModelPolicy = { policyRevision: number; memberGrant: { mode: string } };
+type MockModelPolicy = {
+  policyRevision: number;
+  memberGrant: { mode: string };
+  noModelAccess?: true;
+};
 const mockPolicy: MockModelPolicy = {
   policyRevision: 7,
   memberGrant: { mode: 'selected' },
@@ -368,6 +372,19 @@ async function resultFor(policySubject = subject, audience: OrganizationModelAud
 }
 
 describe('organization model producer publication', () => {
+  it('does not publish special models when the member has no model grant', async () => {
+    mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, noModelAccess: true });
+    mockAutoEnabled = true;
+
+    await expect(
+      producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
+        countryCode: null,
+      })
+    ).resolves.toEqual({ data: [] });
+    expect(mockCustom).not.toHaveBeenCalled();
+    expect(mockByok).not.toHaveBeenCalled();
+  });
+
   describe.each(['byok', 'custom'] as const)('during %s lookup', stage => {
     describe.each(['expiry', 'invalidation'] as const)('%s', boundary => {
       it.each(['failure', 'hidden', 'verified'] as const)(

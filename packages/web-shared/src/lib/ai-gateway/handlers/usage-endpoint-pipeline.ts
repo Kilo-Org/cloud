@@ -33,6 +33,7 @@ import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-p
 import {
   extractHeaderAndLimitLength,
   makeErrorReadable,
+  modelNotAllowedResponse,
   modelDoesNotExistResponse,
   credentialUnreadableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
@@ -230,17 +231,17 @@ export async function handleUsageEndpointRequest<Body>(
 
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
-  let organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined;
-  const organizationDecision = () =>
-    (organizationDecisionPromise ??=
-      caller.kind === 'signed-in' && organizationId
-        ? resolveOrganizationMemberModelDecision({
-            organizationId,
-            kiloUserId: user.id,
-            modelId: requestedModelLowerCased,
-            fromDb: readDb,
-          }).then(({ decision }) => decision)
-        : Promise.resolve(undefined));
+  const access =
+    caller.kind === 'signed-in' && organizationId
+      ? await resolveOrganizationMemberModelDecision({
+          organizationId,
+          kiloUserId: user.id,
+          modelId: requestedModelLowerCased,
+          fromDb: readDb,
+        })
+      : undefined;
+  if (access?.policy.noModelAccess) return modelNotAllowedResponse();
+  const organizationDecision = () => Promise.resolve(access?.decision);
 
   // Anonymous callers can only use free models, so they have no balance or organization to check.
   const account =

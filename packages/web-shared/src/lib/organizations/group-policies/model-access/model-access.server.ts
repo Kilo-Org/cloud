@@ -41,6 +41,7 @@ export type EffectiveOrganizationModelPolicy = {
    */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
+  noModelAccess?: true;
   memberGrant:
     | { mode: 'unrestricted' }
     | { mode: 'organization_baseline' }
@@ -121,20 +122,25 @@ export function evaluateEffectiveModelAccessPolicy(
     };
   }
 
+  const modelAllowList = new Set(
+    selectedPolicies.flatMap(policy => policy.data.model_allow_list.map(normalizeModelId))
+  );
+  const providerAllowList = new Set(
+    normalizeInferenceProviderIds(
+      selectedPolicies.flatMap(policy => policy.data.provider_allow_list)
+    )
+  );
   return {
     ...organizationFields,
     requireModelInCurrentSnapshot: true,
+    ...(!includeOrganizationBaseline &&
+      !modelAllowList.size &&
+      !providerAllowList.size && { noModelAccess: true as const }),
     memberGrant: {
       mode: 'selected',
       includeOrganizationBaseline,
-      modelAllowList: new Set(
-        selectedPolicies.flatMap(policy => policy.data.model_allow_list.map(normalizeModelId))
-      ),
-      providerAllowList: new Set(
-        normalizeInferenceProviderIds(
-          selectedPolicies.flatMap(policy => policy.data.provider_allow_list)
-        )
-      ),
+      modelAllowList,
+      providerAllowList,
     },
   };
 }

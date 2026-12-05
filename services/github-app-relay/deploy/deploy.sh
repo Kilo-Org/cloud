@@ -24,6 +24,8 @@ RELAY_EXTERNAL_HEALTH_ATTEMPTS="${RELAY_EXTERNAL_HEALTH_ATTEMPTS:-30}"
 RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS="${RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS:-2}"
 RELAY_SKIP_BUILD="${RELAY_SKIP_BUILD:-false}"
 RELAY_SSH_KEY_EXPIRE_AFTER="${RELAY_SSH_KEY_EXPIRE_AFTER:-15m}"
+RELAY_SSH_ATTEMPTS="${RELAY_SSH_ATTEMPTS:-4}"
+RELAY_SSH_RETRY_SLEEP_SECONDS="${RELAY_SSH_RETRY_SLEEP_SECONDS:-5}"
 RELAY_OPT_DIR="${RELAY_OPT_DIR:-/opt/github-app-relay}"
 RELAY_SYSTEMD_DIR="${RELAY_SYSTEMD_DIR:-/etc/systemd/system}"
 RELAY_CADDY_DIR="${RELAY_CADDY_DIR:-/etc/caddy}"
@@ -32,7 +34,7 @@ GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 CURL_BIN="${CURL_BIN:-curl}"
 PNPM_BIN="${PNPM_BIN:-pnpm}"
 
-for var_name in RELAY_HEALTH_ATTEMPTS RELAY_EXTERNAL_HEALTH_ATTEMPTS; do
+for var_name in RELAY_HEALTH_ATTEMPTS RELAY_EXTERNAL_HEALTH_ATTEMPTS RELAY_SSH_ATTEMPTS; do
   if ! [[ "${!var_name}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::${var_name} must be a positive integer" >&2
     exit 1
@@ -62,28 +64,59 @@ elif [[ ! -f "${HOME:-}/.ssh/google_compute_engine" ]]; then
   SSH_KEY_ARGS=(--ssh-key-file="$TMP_DIR/id_ed25519" --ssh-key-expire-after="$RELAY_SSH_KEY_EXPIRE_AFTER")
 fi
 
+# Both helpers retry a transient transport/authentication failure. OS Login
+# intermittently rejects its own short-lived SSH certificate with "Certificate
+# does not contain an authorized principal"; the same key succeeds on the next
+# call, and that flake once failed a deploy after the cutover had passed every
+# health check. A remote command's own non-zero status is never retried.
 gcloud_ssh() {
   local remote_cmd="$1"
-  "$GCLOUD_BIN" compute ssh "$RELAY_GCP_INSTANCE" \
-    --project="$RELAY_GCP_PROJECT" \
-    --zone="$RELAY_GCP_ZONE" \
-    --tunnel-through-iap \
-    --quiet \
-    "${SSH_KEY_ARGS[@]}" \
-    --command="$remote_cmd" \
-    -- -T -o StrictHostKeyChecking=accept-new -o BatchMode=yes
+  local attempt=1 rc=0
+  while :; do
+    rc=0
+    "$GCLOUD_BIN" compute ssh "$RELAY_GCP_INSTANCE" \
+      --project="$RELAY_GCP_PROJECT" \
+      --zone="$RELAY_GCP_ZONE" \
+      --tunnel-through-iap \
+      --quiet \
+      "${SSH_KEY_ARGS[@]}" \
+      --command="$remote_cmd" \
+      -- -T -o StrictHostKeyChecking=accept-new -o BatchMode=yes || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      return 0
+    fi
+    if [[ "$rc" -ne 255 || "$attempt" -ge "$RELAY_SSH_ATTEMPTS" ]]; then
+      return "$rc"
+    fi
+    attempt=$((attempt + 1))
+    echo "SSH to ${RELAY_GCP_INSTANCE} failed with exit ${rc}; retrying (attempt ${attempt}/${RELAY_SSH_ATTEMPTS})..." >&2
+    sleep "$RELAY_SSH_RETRY_SLEEP_SECONDS"
+  done
 }
 
 gcloud_scp() {
-  "$GCLOUD_BIN" compute scp \
-    --project="$RELAY_GCP_PROJECT" \
-    --zone="$RELAY_GCP_ZONE" \
-    --tunnel-through-iap \
-    --quiet \
-    "${SSH_KEY_ARGS[@]}" \
-    --scp-flag=-o --scp-flag=StrictHostKeyChecking=accept-new \
-    --scp-flag=-o --scp-flag=BatchMode=yes \
-    "$@"
+  local attempt=1 rc=0
+  while :; do
+    rc=0
+    "$GCLOUD_BIN" compute scp \
+      --project="$RELAY_GCP_PROJECT" \
+      --zone="$RELAY_GCP_ZONE" \
+      --tunnel-through-iap \
+      --quiet \
+      "${SSH_KEY_ARGS[@]}" \
+      --scp-flag=-o --scp-flag=StrictHostKeyChecking=accept-new \
+      --scp-flag=-o --scp-flag=BatchMode=yes \
+      "$@" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      return 0
+    fi
+    if [[ "$attempt" -ge "$RELAY_SSH_ATTEMPTS" ]]; then
+      return "$rc"
+    fi
+    attempt=$((attempt + 1))
+    echo "SCP to ${RELAY_GCP_INSTANCE} failed with exit ${rc}; retrying (attempt ${attempt}/${RELAY_SSH_ATTEMPTS})..." >&2
+    sleep "$RELAY_SSH_RETRY_SLEEP_SECONDS"
+  done
 }
 
 if [[ "$RELAY_SKIP_BUILD" != "true" ]]; then

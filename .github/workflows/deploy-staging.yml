@@ -122,6 +122,31 @@ jobs:
           mode: revoke
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
           sts-url: https://sts-staging.kiloapps.io
+
+  # The identity-store gate: applies the candidate's pending staging migrations through the UTS
+  # launcher, beside the app database gate above and before any Worker deploy. It runs only when
+  # check-deployment-changes.yml diffed an identity-store schema input since the last completed
+  # release, so an unrelated release pays nothing. The called workflow pins the project and CA
+  # digest in its own revision, takes the migration login from STS staging and revokes it at job
+  # end; this job only grants the OIDC ceiling of its `migrate` job. The diff starts at the last
+  # completed release, so a commit whose migration failed is included in the next run's diff.
+  # deploy-workers and record-deployment below name a successful or skipped result, so a failed
+  # apply stops the Worker deploy and the release record.
+  uts-migrations:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.uts_db_changed == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/uts-staging-migrations.yml
+    with:
+      ref: ${{ needs.check-changes.outputs.target_sha }}
+      mode: apply
+
   # The Vercel CLI for both calls below, installed once without id-token.
   vercel-cli:
     needs: check-changes
@@ -207,11 +232,11 @@ jobs:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
       target_environment: staging
 
-  # The Worker deploy waits for the gate and the matrix above; the two Vercel
-  # staging deploys start earlier, beside the gate. record-deployment still
-  # requires every one of the three.
+  # The Worker deploy waits for both gates and the matrix above; the two Vercel
+  # staging deploys start earlier, beside the gates. record-deployment still
+  # requires every one of the legs, the identity-store gate included.
   deploy-workers:
-    needs: [check-changes, db-gate, detect-workers]
+    needs: [check-changes, db-gate, detect-workers, uts-migrations]
     # Guard: only the canonical repo may run this deploy or use its rollback token. Every needed
     # result is named, as production already does.
     if: >-
@@ -220,7 +245,8 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.detect-workers.result == 'success' &&
-        needs.db-gate.result == 'success'
+        needs.db-gate.result == 'success' &&
+        (needs.uts-migrations.result == 'success' || needs.uts-migrations.result == 'skipped')
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud-staging policy.
@@ -249,13 +275,14 @@ jobs:
         contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
 
   record-deployment:
-    needs: [check-changes, decide-apps, db-gate, deploy-app, deploy-ai-gateway, deploy-workers]
+    needs: [check-changes, decide-apps, db-gate, uts-migrations, deploy-app, deploy-ai-gateway, deploy-workers]
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
+        (needs.uts-migrations.result == 'success' || needs.uts-migrations.result == 'skipped') &&
         (needs.deploy-app.result == 'success' || needs.deploy-app.result == 'skipped') &&
         (needs.deploy-ai-gateway.result == 'success' || needs.deploy-ai-gateway.result == 'skipped') &&
         needs.deploy-workers.result == 'success'

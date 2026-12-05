@@ -1072,7 +1072,13 @@ test('successful main CI selects the tested deployment SHA', () => {
     assert.ok([production.jobs[job].needs].flat().includes('decide-apps'), job);
     assert.match(production.jobs[job].if, /should_deploy == 'true'/);
   }
-  for (const job of ['db-gate', 'deploy-app', 'deploy-ai-gateway', 'deploy-workers']) {
+  for (const job of [
+    'db-gate',
+    'uts-migrations',
+    'deploy-app',
+    'deploy-ai-gateway',
+    'deploy-workers',
+  ]) {
     assert.match(staging.jobs[job].if, /should_deploy == 'true'/);
     assert.ok([staging.jobs[job].needs].flat().includes('check-changes'));
   }
@@ -1301,7 +1307,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
       production,
       ['check-changes', 'db-gate', 'deploy-github-app-relay', 'detect-workers'],
     ],
-    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
+    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers', 'uts-migrations']],
   ]) {
     assert.deepEqual(
       [...deployment.jobs['deploy-workers'].needs].sort(),
@@ -1766,6 +1772,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'deploy-app': 'skipped' },
     { 'deploy-ai-gateway': 'skipped' },
     { 'deploy-app': 'skipped', 'deploy-ai-gateway': 'skipped' },
+    { 'uts-migrations': 'skipped' },
   ]) {
     assert.equal(
       run(stagingRecord, skipped),
@@ -1778,6 +1785,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'deploy-ai-gateway': 'failure' },
     { 'deploy-workers': 'failure' },
     { 'db-gate': 'failure' },
+    { 'uts-migrations': 'failure' },
   ]) {
     assert.equal(
       run(stagingRecord, failure),
@@ -2325,6 +2333,62 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
     '',
     'a deploy call must supply the matrix explicitly'
   );
+});
+
+test('the staging identity-store gate migrates the candidate before its Worker deploy', () => {
+  // The gate calls the workflow revision the manual dispatch reads, with the candidate's SHA, so
+  // the release cannot deploy a uts-staging Worker ahead of that commit's migrations. It runs only
+  // when the lookup diffed an identity-store schema input since the last completed release.
+  const gate = staging.jobs['uts-migrations'];
+  assert.equal(gate.needs, 'check-changes');
+  assert.equal(gate.uses, './.github/workflows/uts-staging-migrations.yml');
+  assert.deepEqual(gate.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.deepEqual(gate.with, {
+    ref: '${{ needs.check-changes.outputs.target_sha }}',
+    mode: 'apply',
+  });
+  assert.match(gate.if, /should_deploy == 'true'/);
+  assert.match(gate.if, /needs\.check-changes\.outputs\.uts_db_changed == 'true'/);
+
+  // `!cancelled()` replaces the implicit success() of a job condition, so a skipped gate must not
+  // fold into false: the helper mirrors the runner's rule rather than prefixing success().
+  const condition = job => {
+    const body = job.if
+      .replace(/^\$\{\{|\}\}$/g, '')
+      .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+    return /\b(always|cancelled|failure|success)\(/.test(body) ? body : `success() && (${body})`;
+  };
+  const runs = (job, results) => {
+    const needs = Object.fromEntries(
+      job.needs.map(id => [
+        id,
+        {
+          result: results[id] ?? 'success',
+          outputs: { should_deploy: 'true', uts_db_changed: 'true' },
+        },
+      ])
+    );
+    return runInNewContext(condition(job), {
+      needs,
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => false,
+      success: () => Object.values(needs).every(dependency => dependency.result === 'success'),
+    });
+  };
+  for (const job of ['deploy-workers', 'record-deployment']) {
+    assert.ok([staging.jobs[job].needs].flat().includes('uts-migrations'), job);
+    assert.equal(runs(staging.jobs[job], {}), true, `${job} deploys after an applied gate`);
+    assert.equal(
+      runs(staging.jobs[job], { 'uts-migrations': 'skipped' }),
+      true,
+      `${job} runs when no identity-store input changed`
+    );
+    assert.equal(
+      runs(staging.jobs[job], { 'uts-migrations': 'failure' }),
+      false,
+      `a failed identity-store migration must block ${job}`
+    );
+  }
 });
 
 test('deployment gate only deploys changes since the last complete run', () => {
@@ -3357,7 +3421,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP release may hold OIDC', () => {
+test('only Vercel stage, promotion, decision, db-gate, identity-store migration, Worker deploy and MCP release may hold OIDC', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
@@ -3394,6 +3458,9 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
               ['kilo-mcp-release', 'write'],
             ]
           : []),
+        // The staging identity-store gate calls a reusable workflow whose migrate job mints its
+        // short-lived migration login with OIDC; nothing else outside the list may request one.
+        ...(name === 'staging' ? [['uts-migrations', 'write']] : []),
       ].sort(),
       `${name} jobs with id-token`
     );

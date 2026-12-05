@@ -85,9 +85,11 @@ check. `legacy-and-binding` also accepts `props: { caller: 'cloud-agent-next' }`
 binding, and `binding-only` requires those props. Scoped session routes still require the user JWT.
 When binding admission is enabled, the caller is checked before the JWT lookup.
 
-Set the receiver to `legacy-and-binding` before setting `SESSION_INGEST_CALLER_AUTH=binding` on
-Cloud Agent Next. After the legacy drain, the receiver can move to `binding-only`. Roll back by
-restoring `legacy-and-binding` first if necessary, then unsetting the sender switch.
+Production deploys `legacy-and-binding`, so Cloud Agent Next can set
+`SESSION_INGEST_CALLER_AUTH=binding` next: its `SESSION_INGEST` binding already carries
+`props: { caller: 'cloud-agent-next' }`. After the legacy drain, the receiver can move to
+`binding-only`. Roll back by restoring `legacy-and-binding` first if necessary, then unsetting the
+sender switch.
 
 `SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
 `binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.

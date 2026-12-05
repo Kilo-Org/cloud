@@ -257,6 +257,11 @@
       "path": "/api/cron/prune-spend-alert-hourly",
       "requestMethod": "GET"
     },
+    "maintenance-notices": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/maintenance-notices",
+      "requestMethod": "GET"
+    },
     "usage-hourly-rollup": {
       "schedule": "7,22,37,52 * * * *",
       "path": "/api/cron/usage-hourly-rollup",

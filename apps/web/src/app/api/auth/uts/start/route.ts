@@ -10,14 +10,6 @@ import {
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
-import {
-  hasVerifiedUtsBrowser,
-  readBrowserSignInStage,
-  startIsAdmitted,
-  utsCallbackMayPublish,
-  type BrowserSignInStage,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import {
   getBrowserSessionState,
   getUserFromSessionForCredentialIssuance,
@@ -94,7 +86,6 @@ function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Resp
   const hint = requestedHint(params);
   if (hint?.sso) action.set('sso', 'true');
   if (hint?.domain) action.set('domain', hint.domain);
-  if (single(params, 'entry') === 'internal') action.set('entry', 'internal');
   const query = action.toString();
   const formAction = `${setup.appOrigin}${START_PATH}${query === '' ? '' : `?${query}`}`;
   return new Response(
@@ -139,40 +130,8 @@ function legacyEntry(setup: BrowserSessionSetup, params: URLSearchParams): Respo
 }
 
 /**
- * The ramp's admission (design §4.1): a start is minted only for a browser the ramp serves, or
- * one that already holds an established UTS session (a reauth of a live session). A binding or a
- * scoped authority cookie is a marker, not a session, and never admits a new UTS start: at
- * `off`/unavailable no new UTS issuance happens for anyone without a live session. A 404 is
- * today's "not selected" answer; an invalid stage answers 503.
- */
-async function admissionRefusal(
-  request: NextRequest,
-  stage: BrowserSignInStage
-): Promise<Response | null> {
-  const cookieHeader = request.headers.get('cookie');
-  const params = request.nextUrl.searchParams;
-  if (stage.kind === 'invalid') {
-    // A UTS-bound browser is admitted even when the flag is broken; everyone else gets a
-    // retryable 503, never a new UTS issuance.
-    return (await hasVerifiedUtsBrowser(cookieHeader))
-      ? null
-      : browserSessionResponse({
-          status: 503,
-          text: 'A new sign-in is unavailable. Your current session has not ended.',
-        });
-  }
-  const admitted = await startIsAdmitted(stage, {
-    cookieHeader,
-    bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
-    optIn: single(params, 'entry') === 'internal',
-  });
-  return admitted ? null : browserSessionResponse({ status: 404 });
-}
-
-/**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever the ramp does not serve this
- * browser (the NextAuth sign-in serves there). Only a navigation the app started (or a typed URL)
+ * 303 to the environment's UTS authorization endpoint. Only a navigation the app started (or a typed URL)
  * on the origin of the registered callback may start one, since the transaction cookie must come
  * back to that callback. A cross-site or headerless arrival gets a state-free Continue page and
  * makes its fresh start as a same-origin submission. `callbackPath` names the app page to return
@@ -196,9 +155,6 @@ export async function GET(request: NextRequest): Promise<Response> {
     }
     return continuePage(setup, request.nextUrl.searchParams);
   }
-  const stage = await readBrowserSignInStage();
-  const refused = await admissionRefusal(request, stage);
-  if (refused !== null) return refused;
   return startSignIn(request, setup);
 }
 
@@ -212,9 +168,6 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
   const legacy = legacyEntry(setup, request.nextUrl.searchParams);
   if (legacy !== null) return legacy;
-  const stage = await readBrowserSignInStage();
-  const refused = await admissionRefusal(request, stage);
-  if (refused !== null) return refused;
   return startSignIn(request, setup);
 }
 
@@ -224,12 +177,10 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const hint = requestedHint(params) ?? undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  const optIn = single(params, 'entry') === 'internal';
   // An ordinary start must not replace a live session, and must not mint a transaction when
-  // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
-  // stage-internal session answers exactly as the app itself would. Without any session cookie
-  // the answer is signed out, and the app's auth must not log a failure for every anonymous start.
-  let conversion: { userId: string; webSessionId: string } | null = null;
+  // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or UTS
+  // session answers exactly as the app itself would. Without any session cookie the answer is
+  // signed out, and the app's auth must not log a failure for every anonymous start.
   let endedSession = false;
   const liveRedirect = () => {
     const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
@@ -240,22 +191,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader))
   ) {
     const state = await getBrowserSessionState();
-    if (state.status === 'signed_in') {
-      // The stage-0 opt-in is explicit: a NextAuth-signed-in browser the internal stage admits
-      // proceeds to UTS bound to its own account, instead of being sent back to the app.
-      if (!optIn || state.family === 'uts') return liveRedirect();
-      const auth = await getUserFromSessionForCredentialIssuance();
-      const stage = await readBrowserSignInStage();
-      if (
-        auth.user === null ||
-        typeof auth.webSessionId !== 'string' ||
-        stage.kind !== 'internal' ||
-        !(await utsCallbackMayPublish(stage, auth.user))
-      ) {
-        return liveRedirect();
-      }
-      conversion = { userId: auth.user.id, webSessionId: auth.webSessionId };
-    }
+    if (state.status === 'signed_in') return liveRedirect();
     if (state.status === 'ended') endedSession = true;
     if (state.status === 'unavailable') {
       return browserSessionResponse({
@@ -346,7 +282,6 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       (recover
         ? isAppOriginSubmission(setup, request)
         : missingCredential ||
-          conversion !== null ||
           endedSession ||
           staleConversionReservation ||
           !browserReservationIsLive(authority))
@@ -377,18 +312,10 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           await storeBrowserContinuation(
             state,
             authority,
-            conversion === null
-              ? {
-                  kind: 'uts_start',
-                  ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-                }
-              : {
-                  kind: 'conversion',
-                  user_id: conversion.userId,
-                  facts: {
-                    nextauth_web_session_id: conversion.webSessionId,
-                  },
-                },
+            {
+              kind: 'uts_start',
+              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+            },
             600
           );
         }

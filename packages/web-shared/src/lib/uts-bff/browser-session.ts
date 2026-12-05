@@ -497,13 +497,6 @@ export type BrowserCallbackOutcome =
       /** The refused account, when the app has one. */
       userId?: string;
       setCookies: string[];
-    }
-  | {
-      /** The rollout refused the subject before the code could rotate its UTS session. */
-      kind: 'stage_refused';
-      returnTo: string;
-      userId?: string;
-      setCookies: string[];
     };
 
 /** Whether the app lets the UTS subject hold a web session, and the pepper it binds to. */
@@ -562,8 +555,7 @@ export async function completeBrowserSignIn(
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
-  >,
-  admitStage?: (subject: string) => Promise<boolean | null>
+  >
 ): Promise<BrowserCallbackOutcome> {
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
@@ -632,7 +624,7 @@ export async function completeBrowserSignIn(
 
   const { expectedSubject } = reservation ?? {};
   let subject = reauthSubject;
-  if (subject === undefined && (admitStage !== undefined || expectedSubject !== undefined)) {
+  if (subject === undefined && expectedSubject !== undefined) {
     const inspected = await setup.client.inspectCode({
       code,
       codeVerifier: transaction.verifier,
@@ -657,19 +649,6 @@ export async function completeBrowserSignIn(
       setCookies: [clearTransaction],
     };
   }
-  if (admitStage !== undefined && subject !== undefined) {
-    const eligible = await admitStage(subject);
-    if (eligible === null) return retry('rollout_check_unavailable', null);
-    if (!eligible) {
-      return {
-        kind: 'stage_refused',
-        returnTo: transaction.return_to,
-        userId: subject,
-        setCookies: [clearTransaction],
-      };
-    }
-  }
-
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,

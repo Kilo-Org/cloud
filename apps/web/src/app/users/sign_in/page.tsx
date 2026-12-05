@@ -6,8 +6,7 @@ import {
   signInRoutingHintFromSearch,
   type SignInRoutingHint,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -51,28 +50,20 @@ async function NextAuthSignInPage({
   );
 }
 
-function utsStartPath(
-  params: NextAppSearchParams,
-  internal: boolean,
-  hint: SignInRoutingHint | null
-): string {
+function utsStartPath(params: NextAppSearchParams, hint: SignInRoutingHint | null): string {
   const search = new URLSearchParams({ callbackPath: getSignInCallbackUrl(params) });
-  if (internal) search.set('entry', 'internal');
   if (hint?.sso) search.set('sso', 'true');
   if (hint?.domain) search.set('domain', hint.domain);
   return `/api/auth/uts/start?${search}`;
 }
 
 /**
- * The one browser sign-in entry. The ramp decides the surface per browser: the NextAuth form
- * (stage `off` for an unbound browser, a stage the browser is outside of, or an unreadable flag)
- * or the UTS sign-in, which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser
- * bound to the UTS family keeps the UTS entry at every stage: a live session redirects into the
- * app, while an ended, refused or missing one renders the UTS entry again (no cookie is changed by
- * this GET; the next sign-in rotates the dead handle and retires it on publication). At stage
- * `internal` only `?uts=1` opts in, and the entry carries `entry=internal` so the start route
- * admits the internal tester. An arrival from another site gets an app-origin Continue action. A
- * UTS error is shown with a retry.
+ * The one browser sign-in entry. Where the deployment serves UTS browser sessions, it goes to
+ * `/api/auth/uts/start` for a PKCE authorization flow; otherwise the NextAuth form stays. A browser
+ * bound to the UTS family renders the UTS entry, and a live session redirects into the app (no
+ * cookie is changed by this GET; the next sign-in rotates the dead handle and retires it on
+ * publication). An arrival from another site gets an app-origin Continue action. A UTS error is
+ * shown with a retry.
  * Explicit signup uses the Web account creation form, not a fallback for signing in.
  */
 export default async function SignInPage({
@@ -86,24 +77,20 @@ export default async function SignInPage({
   }
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
-  const entry = await utsSignInEntry(
-    cookieHeader,
-    params.uts === '1',
-    headersList.get(SIGNIN_BUCKET_HEADER)
-  );
+  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
   if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
 
   // The family binding chooses the UTS surface; only the live read may redirect a signed-in
   // browser into the app. A bound but dead handle renders the UTS entry below: the next sign-in
   // rotates it, and the previous handle is retired by the authority publication on success. No
-  // GET clears a cookie. An explicit reauth or the stage-0 opt-in skips the redirect.
+  // GET clears a cookie. An explicit reauth or the `?uts=1` opt-in skips the redirect.
   if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
   }
 
   const hint = signInRoutingHintFromSearch(params);
-  const startPath = utsStartPath(params, entry.internal, hint);
+  const startPath = utsStartPath(params, hint);
 
   if (params.error !== undefined) {
     return (

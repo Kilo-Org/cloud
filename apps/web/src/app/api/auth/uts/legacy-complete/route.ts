@@ -18,7 +18,7 @@ import {
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   ownsBrowserReservation,
   consumeBrowserContinuation,
@@ -118,9 +118,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       (requireReauth && !reauth) ||
       (reauth &&
         (selected.kind !== 'ended' ||
-          (!requireReauth &&
-            !isUtsRolloutRefusal(authority) &&
-            (await servesUtsBrowserSignIn(cookieHeader)))))
+          (!requireReauth && !isUtsRolloutRefusal(authority) && servesUtsBrowserSignIn())))
     ) {
       return refused(409, 'fresh_sign_in_required');
     }

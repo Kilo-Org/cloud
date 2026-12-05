@@ -95,11 +95,7 @@ import {
   utsBrowserSessionServingEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { BrowserSessionSsoDecision } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import {
-  nextAuthCookieIsRetired,
-  readBrowserSignInStage,
-  utsBrowserSessionServesAccount,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
@@ -232,12 +228,12 @@ async function readSession(
   onVerifiedToken?: (token: Record<string, unknown>) => void,
   requestHeaders?: Headers
 ): Promise<Session | null> {
-  // A request without a NextAuth cookie never reads the ramp, so ordinary traffic stays free of
-  // the flag read; a cookie the ramp retires for this browser is never decoded.
+  // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
+  // NextAuth cookie is the retired credential and is never decoded either.
   if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
     return null;
   }
-  if (await nextAuthCookieIsRetired(cookieHeader)) return null;
+  if (servesUtsBrowserSignIn()) return null;
   const options = await readSessionAuthOptions();
   const selectedOptions = onVerifiedToken
     ? {
@@ -400,11 +396,6 @@ async function resolveUtsBrowserSession(
   const admit = async (fromDb: typeof db): Promise<UtsBrowserSessionResolution> => {
     const user = await findUserById(session.subject, fromDb);
     if (!user) return fromDb === db ? ended('pending') : admit(db);
-    // Stage 0: only an internal tester may hold a UTS session. A session whose account left the
-    // cohort stops admitting here, before any authority is granted.
-    const eligible = await utsBrowserSessionServesAccount(await readBrowserSignInStage(), user);
-    if (eligible === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
-    if (!eligible) return fromDb === db ? ended('pending') : admit(db);
     // As for a NextAuth session, the primary decides whether the pepper rotated.
     const pepper =
       fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);
@@ -2196,7 +2187,7 @@ async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: strin
     if (
       pathname !== '/users/reconnect' &&
       hasNextAuthSessionCookie(headersList.get('cookie')) &&
-      (await nextAuthCookieIsRetired(headersList.get('cookie')))
+      servesUtsBrowserSignIn()
     ) {
       const callbackPath = new URL(signInUrl, 'http://localhost').searchParams.get('callbackPath');
       redirect(

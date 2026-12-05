@@ -11,7 +11,7 @@ const mockBrowserState = jest.fn();
 
 jest.mock('next/navigation', () => ({ redirect: (path: string) => mockRedirect(path) }));
 jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => ({
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
   utsSignInEntry: (...args: unknown[]) => mockEntry(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -43,7 +43,7 @@ beforeEach(() => {
   mockRedirect.mockClear();
 });
 
-const boundHint = { surface: 'uts', internal: false, alreadySignedIn: true } as const;
+const boundHint = { surface: 'uts', alreadySignedIn: true } as const;
 
 async function expectUtsEntry(): Promise<void> {
   await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
@@ -53,14 +53,11 @@ async function expectUtsEntry(): Promise<void> {
 }
 
 describe('a bound but dead UTS handle stays on the UTS entry', () => {
-  it.each(['off', 'internal', '10', '100'])(
-    'renders the UTS entry at stage %s without redirecting to the app',
-    async () => {
-      mockEntry.mockResolvedValue(boundHint);
-      mockBrowserState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
-      await expectUtsEntry();
-    }
-  );
+  it('renders the UTS entry without redirecting to the app', async () => {
+    mockEntry.mockResolvedValue(boundHint);
+    mockBrowserState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    await expectUtsEntry();
+  });
 
   it.each(['signed_out', 'refused'] as const)(
     'renders the UTS entry for a %s read',
@@ -84,7 +81,7 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
     );
   });
 
-  it('renders the NextAuth form for an unbound browser at off', async () => {
+  it('renders the NextAuth form where the deployment does not serve UTS', async () => {
     mockEntry.mockResolvedValue({ surface: 'nextauth' });
     const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('<h1>Welcome.</h1>');

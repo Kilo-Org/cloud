@@ -300,63 +300,6 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
-  test('a beforeExchange refusal keeps the established session and never calls UTS', async () => {
-    const prior = await signIn();
-    const signed = await startBrowserRecovery(setup, '/profile');
-    if (signed === null) throw new Error('expected a signed recovery start');
-    const pending = pendingOf(signed);
-    const callsBefore = uts.calls.length;
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
-      }),
-      admitAll,
-      async () => ({
-        kind: 'ready',
-        priorCookieHeader: prior.sessionCookie,
-        scoped: true,
-        reauthSubject: SUBJECT,
-      }),
-      // A rollback after the flow started refuses before the exchange, which is what rotates the
-      // old handle inside UTS.
-      async () => false
-    );
-    expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
-    expect(uts.calls.length).toBe(callsBefore);
-    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
-  });
-
-  test('an ordinary callback refuses before rotating the existing approved UTS handle', async () => {
-    const prior = await signIn();
-    const pending = start('/profile?tab=account');
-    const [handle] = prior.session.value.split('.');
-    const code = uts.issueCode(
-      SUBJECT,
-      REDIRECT_URI,
-      createHash('sha256').update(pending.verifier).digest('base64url'),
-      undefined,
-      { sessionHandle: handle }
-    );
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code, state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
-      }),
-      admitAll,
-      undefined,
-      async subject => subject !== SUBJECT
-    );
-    expect(outcome).toMatchObject({
-      kind: 'stage_refused',
-      userId: SUBJECT,
-      returnTo: '/profile?tab=account',
-    });
-    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
-  });
-
   test('a reauth defers the prior end, so a failed publication leaves the old session usable', async () => {
     const prior = await signIn();
     const signed = await startBrowserRecovery(setup, '/profile');

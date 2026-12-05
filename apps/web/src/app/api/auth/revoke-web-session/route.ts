@@ -6,7 +6,7 @@ import {
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   endInitialBrowserSession,
   hasBrowserBinding,
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     async () => {
       if (bound) {
         attempt.failureReason = 'browser_action_unavailable';
-        if ((await servesUtsBrowserSignIn(cookie)) || request.headers.has('authorization')) {
+        if (servesUtsBrowserSignIn() || request.headers.has('authorization')) {
           return refused();
         }
         try {

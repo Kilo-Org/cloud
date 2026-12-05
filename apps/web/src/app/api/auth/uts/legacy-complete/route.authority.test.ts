@@ -24,7 +24,7 @@ import {
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   readBrowserAuthority,
   readBrowserContinuation,
@@ -83,8 +83,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: jest.fn(),
   endBrowserSession: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'),
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin'),
   servesUtsBrowserSignIn: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -189,7 +189,7 @@ beforeEach(() => {
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
   jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: false });
   jest.mocked(publishBrowserAuthority).mockResolvedValue(publishedCookies);
-  jest.mocked(servesUtsBrowserSignIn).mockResolvedValue(true);
+  jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
 });
 
 test.each([
@@ -201,7 +201,7 @@ test.each([
 ] as const)(
   'scoped fallback proof on an ended binding (%s, UTS serves the browser: %s)',
   async (marker, utsServes, status) => {
-    jest.mocked(servesUtsBrowserSignIn).mockResolvedValue(utsServes);
+    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(utsServes);
     jest.mocked(readBrowserAuthority).mockResolvedValue({
       kind: 'ended',
       authority: { ...authority, state: 'ended', last_end_hash: marker },
@@ -575,7 +575,7 @@ test.each([
       reservation_rotated: false,
     } as BrowserAuthority;
     jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
-    jest.mocked(servesUtsBrowserSignIn).mockResolvedValue(utsServes);
+    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(utsServes);
     const store = new Map<string, BrowserContinuation>();
     jest
       .mocked(storeBrowserContinuation)

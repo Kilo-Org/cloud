@@ -22,7 +22,8 @@
  *
  * `INTERNAL_BOT_TOKEN_MINT_ISSUER=uts` retires the route: both arms answer 410
  * `{error:'use_uts_bot_token'}` and every caller mints at `POST /internal/bot-tokens` instead.
- * Unset keeps the two arms below, and is the rollback.
+ * Unset keeps the two arms below, and is the rollback. A Vercel production deployment always
+ * retires the route, whatever the switch says.
  *
  * URL: POST /api/internal/bot-token
  */
@@ -123,11 +124,24 @@ async function authorizeLegacyMint(req: NextRequest): Promise<NextResponse | nul
   return null;
 }
 
+/**
+ * Whether the route has retired. A Vercel production deployment always retires it, whatever
+ * `INTERNAL_BOT_TOKEN_MINT_ISSUER` says: Bouncer Watch and Auto Routing Benchmark mint at UTS in
+ * production, and `BOT_TOKEN_MINT_SECRET` is no longer enrolled, so a stale, missing or invalid
+ * value must not send a production request to the shared secret. Staging, previews and local
+ * development keep the configured value, where unset is the rollback.
+ */
+function retiresMint(): boolean {
+  return (
+    process.env.VERCEL_ENV === 'production' || process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER === 'uts'
+  );
+}
+
 export async function POST(req: NextRequest) {
   // The UTS bot mint (`POST /internal/bot-tokens`) replaces this route. Once the flag is on,
   // every caller is refused before a credential, a database read or a signer is touched, so a
   // caller that has not moved fails loudly instead of silently keeping the shared secret.
-  if (process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER === 'uts') {
+  if (retiresMint()) {
     return NextResponse.json(
       { error: 'use_uts_bot_token', path: '/internal/bot-tokens' },
       { status: 410 }

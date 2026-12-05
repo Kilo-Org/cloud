@@ -261,7 +261,7 @@ describe('installStsSecretRead', () => {
 
   it('reads the delivered value from production STS with the exchanged Vercel identity', async () => {
     setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
-    installStsSecretRead();
+    installStsSecretRead(['INTERNAL_API_SECRET']);
     answer(okBundle({ INTERNAL_API_SECRET: DELIVERED }), 200);
 
     await expect(readInternalApiSecret()).resolves.toBe(DELIVERED);
@@ -278,7 +278,7 @@ describe('installStsSecretRead', () => {
 
   it('shares one complete bundle across named reads', async () => {
     setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
-    installStsSecretRead(['MISTRAL_API_KEY', 'STRIPE_SECRET_KEY'], {
+    installStsSecretRead(['INTERNAL_API_SECRET', 'MISTRAL_API_KEY', 'STRIPE_SECRET_KEY'], {
       requireCompleteBundle: true,
     });
     answer(
@@ -309,12 +309,13 @@ describe('installStsSecretRead', () => {
       200
     );
 
-    await expect(readInternalApiSecret()).resolves.toBe('delivered-INTERNAL_API_SECRET');
+    await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
     await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).resolves.toBe(
       'delivered-MISTRAL_API_KEY'
     );
-    // G5-2F step 1 removed the usage, o11y and BYOK KMS enrollments: each keeps its environment
-    // value, and none is part of the bundle this deployment must receive in full.
+    // G5-2F step 1 removed the usage, o11y and BYOK KMS enrollments; this change removes
+    // INTERNAL_API_SECRET from the Gateway's list. Each keeps its environment value, and none is
+    // part of the bundle this deployment must receive in full.
     await expect(readServerSecret('USAGE_INGEST_PUBLISH_SECRET', 'env-usage')).resolves.toBe(
       'env-usage'
     );
@@ -338,14 +339,18 @@ describe('installStsSecretRead', () => {
     );
     answer(okBundle(delivered, ['MISTRAL_API_KEY']), 200);
 
-    await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'missing' });
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).rejects.toMatchObject({
+      reason: 'missing',
+    });
   });
 
   it.each(['missing', 'not_granted'] as const)(
     'refuses even an available name on the first request when another required name is %s',
     async reason => {
       setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
-      installStsSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
+      installStsSecretRead(['INTERNAL_API_SECRET', 'MISTRAL_API_KEY'], {
+        requireCompleteBundle: true,
+      });
       answer(
         okBundle(
           { INTERNAL_API_SECRET: DELIVERED },
@@ -368,7 +373,9 @@ describe('installStsSecretRead', () => {
 
   it('rejects a bundle with an empty enrolled replica URL rather than using env', async () => {
     setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
-    installStsSecretRead(['POSTGRES_REPLICA_US_URL'], { requireCompleteBundle: true });
+    installStsSecretRead(['INTERNAL_API_SECRET', 'POSTGRES_REPLICA_US_URL'], {
+      requireCompleteBundle: true,
+    });
     answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, POSTGRES_REPLICA_US_URL: '' }), 200);
 
     await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'missing' });
@@ -395,7 +402,7 @@ describe('installStsSecretRead', () => {
     'rejects on %s and never falls back to the environment value',
     async (_case, result, status, reason) => {
       setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
-      installStsSecretRead();
+      installStsSecretRead(['INTERNAL_API_SECRET']);
       answer(result, status);
       const read = readInternalApiSecret();
       await expect(read).rejects.toBeInstanceOf(SecretUnavailableError);

@@ -46,6 +46,8 @@ jobs:
       session_sync: ${{ steps.filter_session_sync.outputs.session_sync || steps.filter_session_sync_retry.outputs.session_sync }}
       # The UTS identity-store Postgres suite, also its own pair.
       uts: ${{ steps.filter_uts.outputs.uts || steps.filter_uts_retry.outputs.uts }}
+      # The identity-store schema inputs the staging migration run applies, also that pair.
+      uts_db: ${{ steps.filter_uts.outputs.uts_db || steps.filter_uts_retry.outputs.uts_db }}
       # Every input the ci-wiring job reads, also its own pair.
       wiring: ${{ steps.filter_wiring.outputs.wiring || steps.filter_wiring_retry.outputs.wiring }}
       # The two input sets of the test-scripts job, each its own pair. The
@@ -376,6 +378,14 @@ jobs:
               - 'packages/sts-contracts/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
+            uts_db:
+              - 'services/uts/migrations/**'
+              - 'services/uts/drizzle/**'
+              - 'services/uts/src/db/**'
+              - 'services/uts/scripts/migrator.ts'
+              - 'services/uts/scripts/migrate.sh'
+              - 'services/uts/scripts/ci-migrate.sh'
+              - 'services/uts/scripts/ca-bundle.pem'
       - name: Detect UTS identity-store changes (retry)
         id: filter_uts_retry
         if: steps.filter_uts.outcome == 'failure'
@@ -387,6 +397,14 @@ jobs:
               - 'packages/sts-contracts/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
+            uts_db:
+              - 'services/uts/migrations/**'
+              - 'services/uts/drizzle/**'
+              - 'services/uts/src/db/**'
+              - 'services/uts/scripts/migrator.ts'
+              - 'services/uts/scripts/migrate.sh'
+              - 'services/uts/scripts/ci-migrate.sh'
+              - 'services/uts/scripts/ca-bundle.pem'
       # The ci-wiring job reads more than one workflow: two of its suites scan
       # .github/workflows/ as a directory, so every workflow there is an input.
       # The paths below are the inputs those suites read, each one taken from
@@ -1879,6 +1897,23 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/uts-production-migrations.yml
+
+  # Applies every pending UTS identity-store migration to the staging database when a main push
+  # changes the identity store's schema, before CI can report that commit green: the staging deploy
+  # starts only from a successful main CI run, so the uts-staging Worker it deploys cannot go live
+  # before the migrations of its commit. The called workflow binds the staging environment and
+  # issues a short-lived login from STS staging; this job only grants its permission ceiling.
+  # Dispatch `UTS staging migrations` on main to read the ledger or to apply by hand.
+  uts-migrations-staging:
+    needs: changes
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.uts_db == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/uts-staging-migrations.yml
 
   # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
   # row of workspace-tests runs only the suites that need none. The image is

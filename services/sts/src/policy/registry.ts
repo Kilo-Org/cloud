@@ -91,6 +91,7 @@ export const POLICY_FILES = [
   'ci-kilo-app-changelog-pr.yaml',
   'ci-meta-janitor-approve.yaml',
   'ci-uts-migrate.yaml',
+  'ci-uts-migrate-staging.yaml',
   'ci-db-migrate-app.yaml',
   'ci-db-migrate-app-staging.yaml',
 ] as const;

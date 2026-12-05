@@ -803,6 +803,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
+| `ci-uts-migrate-staging` | staging | `staging` | `uts-staging-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -1851,6 +1852,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
     `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
     secret)
+  - `ci-uts-migrate-staging` (staging STS -> `uts-staging-migrations.yml`, env `staging`, events
+    `[push, workflow_dispatch]`, target `uts`; reads no secret)
 
 ### Database roles and UTS `CREATE ROLE` coverage
 
@@ -1963,7 +1966,7 @@ on argv.
        psql -v ON_ERROR_STOP=1 -v migration_role=kilocode_app \
          -f services/sts/sql/setup-lease-issuer-app.sql
      ```
-   - UTS DB (production `ngggrkxdmuyzmfcuopql`, PG 17):
+   - UTS DB (production `ngggrkxdmuyzmfcuopql` and staging `oqjbuiwoyfjesqqvumif`, PG 17):
      ```sh
      pgpass=$(mktemp); chmod 0600 "$pgpass"
      trap 'rm -f "$pgpass"' EXIT
@@ -1977,8 +1980,13 @@ on argv.
        PGPASSFILE="$pgpass" \
        psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
      ```
+     Run the same file against `db.oqjbuiwoyfjesqqvumif.supabase.co` with the staging identity
+     store's `postgres` password, keeping that run's `KILO_LEASE_ISSUER_PASSWORD`: the staging STS
+     config needs it, and Cloudflare validates the Hyperdrive origin credentials when the config is
+     created.
 2. **Store the issuer passwords in Infisical `/ci/minting` (readable only by `sts-minting-<env>`):**
-   - Staging Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`
+   - Staging Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`,
+     `DB_MIGRATION_ISSUER_UTS_PASSWORD`
    - Production Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`,
      `DB_MIGRATION_ISSUER_UTS_PASSWORD`
    - Never place either secret in `/shared` or `/workloads/*` (enforced by `MINTING_SECRET_NAMES`).
@@ -2033,10 +2041,11 @@ on argv.
     create_hyperdrive sts-db-mig-lease-app-staging "db.<staging-ref>.supabase.co" "kilo_lease_issuer"
     create_hyperdrive sts-db-mig-lease-app-prod    "db.<prod-ref>.supabase.co"    "kilo_lease_issuer"
     create_hyperdrive sts-db-mig-lease-uts-prod    "db.<uts-ref>.supabase.co"     "kilo_lease_issuer"
+    create_hyperdrive sts-db-mig-lease-uts-staging "db.oqjbuiwoyfjesqqvumif.supabase.co" "kilo_lease_issuer"
     ```
   - Verify each config with `npx wrangler hyperdrive get <config-id>` (confirm caching disabled,
     `origin_connection_limit: 5`, and `sslmode: verify-full` with `SUPABASE_CA_ID`).
-  - Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
+  - Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (staging + prod) in
     `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS` (off-loopback targets
     require `sslMode: "verify-full"`; omit `poolerProjectRef` and point `clientHost` directly at
     the database host, never a Supavisor pooler that keeps pooled backends):
@@ -2061,15 +2070,18 @@ on argv.
     }
     ```
 4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The deploy
-   workflows and `uts-production-migrations.yml` read only the lease, so they need no variable.
+   workflows and the `uts-production-migrations.yml` and `uts-staging-migrations.yml` runs read
+   only the lease, so they need no variable.
 5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
    `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
    revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
-   Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
+   Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`. Then dispatch
+   `uts-staging-migrations.yml` on `main` with `mode=status` and confirm the staging identity
+   store's ledger reads and the lease is revoked the same way.
 6. **Production proof (after staging is proven):** dispatch `uts-production-migrations.yml` on
    `main` with `mode=status` first -> confirm a green ledger read, revoke and audit events; then
    dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
-7. **Post-cutover secret removal:** the three workflows read only the lease, so nothing reads
+7. **Post-cutover secret removal:** the four workflows read only the lease, so nothing reads
    `POSTGRES_URL`, a UTS database password or `DB_MIGRATION_CREDENTIAL_SOURCE` any more:
    - Delete `POSTGRES_URL` from the GitHub `staging` and `production` environments.
    - Delete the `/ci/ci-uts-migrate` secret in production Infisical.

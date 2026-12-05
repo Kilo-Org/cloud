@@ -1,0 +1,23 @@
+# The UTS staging migration run: the migrate job of uts-staging-migrations.yml, which ci.yml calls
+# on every push to main that changes the identity store's schema (and which is dispatchable by hand
+# on main), in GitHub environment staging, which admits main only (services/uts/README.md, "Staging
+# migrations from CI"). It reads no secret: the run issues a short-lived migration login through
+# the db-migration-lease grant below.
+workload: ci-uts-migrate-staging
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: staging
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/uts-staging-migrations.yml@refs/heads/main]
+  events: [push, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: uts
+    ttlSeconds: 900
+    maxPerRun: 2
+    maxPerHour: 60

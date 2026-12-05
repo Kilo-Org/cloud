@@ -235,10 +235,11 @@ async function postJson<T>(
 }
 
 describe('db-migration-lease policy validation', () => {
-  it('loads the shipped app, app-staging, and uts migration lease policies', () => {
+  it('loads the shipped app, app-staging, uts and uts-staging migration lease policies', () => {
     const prodApp = policyIndex.get('production', 'ci-db-migrate-app');
     const stagingApp = policyIndex.get('staging', 'ci-db-migrate-app-staging');
     const prodUts = policyIndex.get('production', 'ci-uts-migrate');
+    const stagingUts = policyIndex.get('staging', 'ci-uts-migrate-staging');
     expect(prodApp?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
@@ -246,6 +247,9 @@ describe('db-migration-lease policy validation', () => {
       { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
     expect(prodUts?.dynamic).toEqual([
+      { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
+    ]);
+    expect(stagingUts?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
   });

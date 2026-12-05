@@ -2161,6 +2161,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
 | `scripts/migrate.sh` | Production migration launcher |
 | `scripts/ci-migrate.sh`, `production-migration-target.json` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
+| `staging-migration-target.json` | The pinned staging target of the `UTS staging migrations` workflow |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2780,6 +2781,32 @@ ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+
+#### Staging migrations from CI
+
+The workflow `UTS staging migrations` (`.github/workflows/uts-staging-migrations.yml`) applies the
+pending staging migrations on `main` before a staging deploy can use the commit. `ci.yml`'s
+`uts-migrations-staging` job calls it only when the push changes the identity store's schema
+(`services/uts/migrations/**`, `services/uts/drizzle/**`, `services/uts/src/db/**`, or the
+migrator's scripts and CA bundle), with the pushed commit checked out, so a commit's migrations are
+applied before CI reports success. The staging deploy (`deploy-staging.yml`) starts only from a
+successful `main` CI run and deploys the same commit, so the `uts-staging` Worker cannot go live
+before the migrations of its commit; a failed apply fails CI, and with it the Worker deploy.
+
+The run uses the same launcher and modes as the production workflow below against
+`staging-migration-target.json` (the staging identity store's project reference and the same
+Supabase Root 2021 CA digest) in the GitHub environment `staging`, which admits deployments from
+`main` only. It issues its short-lived migration login from staging STS through
+`.github/actions/sts-db-lease` (workload `ci-uts-migrate-staging`,
+`services/sts/policy/ci-uts-migrate-staging.yaml`) and revokes it at job end, so CI holds no
+stored database password. Dispatch `UTS staging migrations` on `main` with `mode: status` to read
+the ledger, or `mode: apply` to apply everything pending.
+
+The staging STS configuration must carry the `uts` lease target first: `DB_MIGRATION_LEASE_UTS`
+in the `staging` block of `services/sts/wrangler.jsonc`, bound to the
+`sts-db-mig-lease-uts-staging` Hyperdrive config (`services/sts/README.md`, "Database migration
+leases"). Provision it before the first push that changes the schema; until the target exists, the
+lease call is refused and the run fails.
 
 #### Production migrations from CI
 

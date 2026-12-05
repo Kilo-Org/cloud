@@ -292,6 +292,9 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // The UTS migration launcher runs these trees with the identity store's admin
   // login, so no shared cache another workflow can write feeds them.
   'uts-production-migrations.yml:build',
+  // The staging UTS migration launcher runs these trees with the staging identity store's
+  // migration login, so no shared cache another workflow can write feeds them.
+  'uts-staging-migrations.yml:build',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

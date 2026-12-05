@@ -1110,6 +1110,7 @@ it.each([
   );
   await seedAccounts(ids);
   for (const id of ids) await enqueueUtsAccountImport(id);
+  await makeDueInOrder(ids);
   const delays = new Map([
     [ids[0], firstMs],
     [ids[1], secondMs],

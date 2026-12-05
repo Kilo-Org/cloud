@@ -6,7 +6,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
@@ -89,6 +89,10 @@ async function isBlockedOnAdvisoryLock(reader: PoolClient) {
 }
 
 describe('linkWorkos', () => {
+  // Each case starts from an empty authority queue, so an earlier case's unsettled events cannot
+  // change what this one discovers.
+  beforeEach(cleanupDbForTest);
+
   beforeEach(() => {
     mockGetOrganization.mockClear();
     mockUpdateOrganization.mockClear();

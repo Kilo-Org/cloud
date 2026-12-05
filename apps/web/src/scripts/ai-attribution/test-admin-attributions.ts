@@ -27,17 +27,23 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
 };
 
 function resolveServiceUrl(): URL {
-  const raw = getEnvVariable('AI_ATTRIBUTION_SERVICE_URL') || DEFAULT_SERVICE_URL;
+  let url: URL;
   try {
-    const url = new URL(raw);
-    const loopback = Object.hasOwn(LOOPBACK_HOSTS, url.hostname);
-    if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url;
-    console.error(
-      'Error: AI_ATTRIBUTION_SERVICE_URL must be https, or http on localhost, 127.0.0.1 or [::1]'
-    );
+    url = new URL(getEnvVariable('AI_ATTRIBUTION_SERVICE_URL') || DEFAULT_SERVICE_URL);
   } catch {
-    console.error(`Error: AI_ATTRIBUTION_SERVICE_URL is not a valid URL: ${raw}`);
+    // Never echo the raw value: an invalid URL may contain credentials.
+    console.error('Error: AI_ATTRIBUTION_SERVICE_URL is not a valid URL');
+    process.exit(1);
   }
+  if (url.username !== '' || url.password !== '') {
+    console.error('Error: AI_ATTRIBUTION_SERVICE_URL must not contain credentials');
+    process.exit(1);
+  }
+  const loopback = Object.hasOwn(LOOPBACK_HOSTS, url.hostname);
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url;
+  console.error(
+    'Error: AI_ATTRIBUTION_SERVICE_URL must be https, or http on localhost, 127.0.0.1 or [::1]'
+  );
   process.exit(1);
 }
 

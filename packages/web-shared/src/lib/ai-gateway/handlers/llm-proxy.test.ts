@@ -4078,10 +4078,19 @@ describe('POST /api/v1/chat/completions request handling', () => {
       jest
         .mocked(utsEnvironmentTransport)
         .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
-      const response = await handleLlmProxyRequest(
-        makeDiscoveryRequest(makeBody(), 'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?')
-      );
-      // `URL.search` is empty for an explicit `?` too, but the client's URL is not the resource.
+      // `NextRequest` normalizes the empty delimiter away, so this raw request carries the URL the
+      // handler must refuse: `URL.search` is empty for an explicit `?`, but it is not the resource.
+      const request = new Request('https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': '127.0.0.1',
+          host: 'staging-ai-gateway.kilo.ai',
+          'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+        },
+        body: JSON.stringify(makeBody()),
+      });
+      const response = await handleLlmProxyRequest(request as never);
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBeNull();
     } finally {

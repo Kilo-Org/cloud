@@ -48,19 +48,36 @@ export function handleGatewayProtectedResourceMetadata(request: Request): Respon
   });
 }
 
+/**
+ * The RFC 9728 metadata URL for a refusal on `request`, or null when the request is not the
+ * canonical resource itself.
+ *
+ * RFC 9728 section 3.3: the client may use the document only when its `resource` is identical to
+ * the URL the client used. So the challenge is only advertised for the exact registered endpoint
+ * on the configured origin, with no query (UTS names no query-bearing resource either), and never
+ * for a request relayed from another host: a rewrite keeps the client's host in `x-forwarded-host`
+ * (or `host`), and a conflicting signal means the client's URL was not this resource. The URL
+ * itself is built from the configured origin and the registered path, never from a header.
+ */
+function gatewayOAuthMetadataUrl(request: Request): string | null {
+  const discovery = gatewayOAuthResource();
+  if (discovery === null) return null;
+  const url = new URL(request.url);
+  if (url.search !== '' || url.origin !== discovery.resource) return null;
+  if (gatewayEndpointResource(discovery.transport.environment, url.pathname) === null) return null;
+  const canonicalHost = new URL(discovery.resource).host.toLowerCase();
+  for (const name of ['x-forwarded-host', 'host']) {
+    const host = request.headers.get(name);
+    if (host !== null && host.toLowerCase() !== canonicalHost) return null;
+  }
+  return `${discovery.resource}${UTS_PROTECTED_RESOURCE_METADATA_PATH}${url.pathname}`;
+}
+
 export function withGatewayOAuthChallenge<T extends Response>(request: Request, refusal: T): T {
   if (refusal.status !== 401 || request.headers.has('authorization')) return refusal;
-  const discovery = gatewayOAuthResource();
-  if (discovery === null) return refusal;
-  const { pathname } = new URL(request.url);
-  // RFC 9728 sections 3.1 and 3.3: the metadata URL appends this endpoint's path, and the document
-  // it serves names exactly this URL. Only a registered endpoint has such a document; anything
-  // else keeps its refusal untouched.
-  if (gatewayEndpointResource(discovery.transport.environment, pathname) === null) return refusal;
-  refusal.headers.set(
-    'www-authenticate',
-    `Bearer resource_metadata="${discovery.resource}${UTS_PROTECTED_RESOURCE_METADATA_PATH}${pathname}"`
-  );
+  const metadataUrl = gatewayOAuthMetadataUrl(request);
+  if (metadataUrl === null) return refusal;
+  refusal.headers.set('www-authenticate', `Bearer resource_metadata="${metadataUrl}"`);
   refusal.headers.set('cache-control', 'no-store');
   return refusal;
 }

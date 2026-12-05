@@ -326,14 +326,14 @@ describe('gateway models audience authentication', () => {
       // Isolate the route so its cached verifier uses this test's issuer and feed.
       await jest.isolateModulesAsync(async () => {
         const { POST } = await import('./fim/completions/route');
-        const request = (token?: string) => {
+        const request = (token?: string, host = 'ai-gateway.kilo.ai') => {
           currentHeaders = new Headers({
-            host: 'untrusted.example.test',
-            'x-forwarded-host': 'untrusted.example.test',
+            host,
+            'x-forwarded-host': host,
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           });
-          // The URL is the canonical endpoint, while both host headers name another host: the
-          // challenge must advertise the URL the client used, never the headers.
+          // The URL and both host signals name the canonical endpoint, as a request that arrived
+          // on the deployed gateway does.
           return new NextRequest('https://ai-gateway.kilo.ai/api/v1/fim/completions', {
             method: 'POST',
             headers: currentHeaders,
@@ -364,6 +364,12 @@ describe('gateway models audience authentication', () => {
         const noVerifier = await POST(request());
         expect(noVerifier.status).toBe(401);
         expect(noVerifier.headers.get('www-authenticate')).toBeNull();
+
+        // A request relayed from the web app names its alias in the host signals, and its 401
+        // keeps no discovery pointer: the client's URL was not this resource.
+        const relayed = await POST(request(undefined, 'app.kilo.ai'));
+        expect(relayed.status).toBe(401);
+        expect(relayed.headers.get('www-authenticate')).toBeNull();
 
         const challenged = await POST(request());
         expect(challenged.status).toBe(401);

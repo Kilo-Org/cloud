@@ -619,6 +619,28 @@ function makeBody(model = 'openai/gpt-4o') {
   };
 }
 
+/**
+ * A request to the staging gateway's canonical endpoint: the URL and both host signals name the
+ * deployed host, as a request that arrived on it does.
+ */
+function makeDiscoveryRequest(
+  body: unknown,
+  endpoint = 'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions',
+  headers: Record<string, string> = {}
+) {
+  return new NextRequest(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-forwarded-for': '127.0.0.1',
+      host: 'staging-ai-gateway.kilo.ai',
+      'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
 function setUserAuth() {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {
@@ -3982,7 +4004,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       jest
         .mocked(utsEnvironmentTransport)
         .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
-      const paid = await handleLlmProxyRequest(makeRequest(makeBody()));
+      const paid = await handleLlmProxyRequest(makeDiscoveryRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(
         'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
@@ -4007,13 +4029,71 @@ describe('POST /api/v1/chat/completions request handling', () => {
         .mocked(utsEnvironmentTransport)
         .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
       const response = await handleLlmProxyRequest(
-        makeRequest(makeBody('kilo-auto/custom/my-router'))
+        makeDiscoveryRequest(makeBody('kilo-auto/custom/my-router'))
       );
       // The refusal happens while resolving the router, before the caller is admitted.
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBe(
         'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
       );
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('does not advertise discovery for a query-bearing endpoint URL', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const response = await handleLlmProxyRequest(
+        makeDiscoveryRequest(
+          makeBody(),
+          'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?stream=true'
+        )
+      );
+      // RFC 9728 section 3.3 wants the exact URL the client used, and UTS accepts no query-bearing
+      // resource indicator: this 401 gets no discovery pointer.
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('does not advertise discovery for a request relayed from a web alias', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'))
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      // The client used an alias origin, so the canonical document is not its resource.
+      const aliasedOrigin = await handleLlmProxyRequest(
+        makeDiscoveryRequest(makeBody(), 'https://app.kilo.ai/api/v1/chat/completions', {
+          host: 'app.kilo.ai',
+          'x-forwarded-host': 'app.kilo.ai',
+        })
+      );
+      expect(aliasedOrigin.status).toBe(401);
+      expect(aliasedOrigin.headers.get('www-authenticate')).toBeNull();
+      // A rewrite to this app keeps the client's host in `x-forwarded-host`.
+      const relayed = await handleLlmProxyRequest(
+        makeDiscoveryRequest(makeBody(), undefined, { 'x-forwarded-host': 'app.kilo.ai' })
+      );
+      expect(relayed.status).toBe(401);
+      expect(relayed.headers.get('www-authenticate')).toBeNull();
     } finally {
       env.restore();
     }

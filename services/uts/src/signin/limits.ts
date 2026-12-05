@@ -12,15 +12,16 @@ import { anonymousWriter } from './network';
  * that requires SSO often share one egress address; 60 IdP-initiated SSO starts (an employee's
  * tile click at their identity provider) in a window of their own, so a whole office opening the
  * app at once never uses up the address-form SSO starts and vice versa; 60 IdP connection lookups
- * (the confirmation card's read) in a window of their own, charged only for a GET from a browser
- * that does not already hold the named connection's live session, so a shared egress address never
- * blocks a completed WorkOS return; 60 IdP confirmation POSTs (the card's own form) in a window of
- * their own, charged on every same-origin POST, a matching session included, before that read, so
- * a bogus or oversized same-origin POST cannot read PostgreSQL unthrottled or use up the GETs'
- * window; 60 SSO-domain lookups in a window of their own, so the email start's read before an SSO
- * start never uses up the start itself (one optional flow is one lookup and one start, never two
- * starts); 60 passkey sign-in challenges for the passkey button in their own window, because
- * nothing else may use them up;
+ * (the confirmation card's read) in a window of their own, charged only for a request that names a
+ * connection and is a GET from a browser that does not already hold its live session, so an
+ * ordinary authorization request never spends it and a shared egress address never blocks a
+ * completed WorkOS return; 60 IdP confirmation POSTs (a named connection's own form) in a window
+ * of their own, charged on every same-origin POST, a matching session included, before that read,
+ * and never for an ordinary request, so a bogus or oversized same-origin POST cannot read
+ * PostgreSQL unthrottled or use up the GETs' window; 60 SSO-domain lookups in a window of their
+ * own, so the email start's read before an SSO start never uses up the start itself (one optional
+ * flow is one lookup and one start, never two starts); 60 passkey sign-in challenges for the
+ * passkey button in their own window, because nothing else may use them up;
  * 30 of the page's passkey autofill challenges in a smaller window of their own, because the
  * autofill asks for one on every sign-in page view and ordinary page loads from a shared egress
  * must leave the button's 60 free; and 10 metadata fetches in their own window, so client lookups

@@ -175,13 +175,14 @@ export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispa
 
 /**
  * Whether the connection still shows exactly the organization and verified domains the
- * confirmation card named, with an active connection and an enforced policy, read under the
- * organization's shared authority lock. A connection that lost either, gained another, was
- * disabled, or whose policy was turned off is no longer the authority the employee confirmed.
+ * confirmation card named, on the organization whose lock the start holds, with an active
+ * connection and an enforced policy. A connection that lost either, gained another, was
+ * disabled, whose policy was turned off, or was reassigned to another organization is no longer
+ * the authority the employee confirmed.
  */
 async function stillConfirmed(
   tx: UtsDb,
-  connection: { id: string },
+  connection: { id: string; orgId: string },
   confirmed: { organizationId: string; domains: readonly string[] }
 ): Promise<boolean> {
   const [current] = await tx
@@ -198,6 +199,7 @@ async function stillConfirmed(
     .where(
       and(
         eq(ssoConnections.id, sql`${connection.id}`),
+        eq(ssoConnections.orgId, connection.orgId),
         eq(ssoConnections.status, 'active'),
         sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`
       )

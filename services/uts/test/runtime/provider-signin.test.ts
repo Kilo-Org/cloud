@@ -1223,6 +1223,85 @@ describe('IdP-initiated SSO', () => {
     expect(lookups).toBe(1);
   });
 
+  it('spends no IdP lookup or confirmation window on an ordinary request', async () => {
+    const ip = '203.0.113.38';
+    let lookups = 0;
+    const { handoff } = handoffWith({
+      ssoConnectionCard: async () => {
+        lookups += 1;
+        return card;
+      },
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const plain = `${ISSUER}/authorize?${new URLSearchParams({
+      client_id: 'kilo-web',
+      redirect_uri: WEB_CALLBACK,
+    }).toString()}`;
+    // Far past either window: an ordinary authorization request names no connection, so none of
+    // them may spend the IdP lookup or confirmation budget.
+    for (let request = 0; request < 70; request++) {
+      const shown = await handoff(
+        new Request(plain, { headers: { 'CF-Connecting-IP': ip } }),
+        webPending(null)
+      );
+      expect(shown).toMatchObject({ status: 'interaction' });
+    }
+    expect(lookups).toBe(0);
+    // The named GET still reads its card, and its confirmation POST still starts the flow.
+    const named = await handoff(arrival(ip), webPending());
+    if (named.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(await named.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(lookups).toBe(1);
+    const binding = await bindingFor(posted(ip), card);
+    const started = await handoff(posted(ip, binding), webPending());
+    if (started.status !== 'interaction') throw new Error('expected the continue page');
+    expect(await started.response.text()).toContain('id="continue"');
+  });
+
+  it('answers the ordinary page for a cross-site POST of a named connection, without a card read', async () => {
+    let lookups = 0;
+    const matching = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['sso'] as const,
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => {
+          lookups += 1;
+          return card;
+        },
+        startFlow: async () => {
+          throw new Error('a cross-site post starts nothing');
+        },
+      },
+      () => ({ ...matching, amr: [...matching.amr] })
+    );
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '203.0.113.39',
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+        },
+        body: new URLSearchParams({ confirmation: 'B'.repeat(43) }).toString(),
+      }),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    expect(html).toContain('Sign in');
+    // Neither the card nor the matching session is used: no read, no approval, no hint kept.
+    expect(html).not.toContain('connection_id');
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
   it('re-renders the card for a stale POST when another tab signed into the connection', async () => {
     // The card was opened while signed out; another tab then signed into the same connection and
     // its exact organization. The old POST must not approve that newer session unconfirmed.

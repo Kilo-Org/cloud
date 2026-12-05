@@ -239,26 +239,37 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       namedConnection !== undefined &&
       session.amr.includes('sso') &&
       session.ssoConnectionId === namedConnection;
-    // A card's same-origin POST is its confirmation: it always carries its own anonymous lookup
-    // window, charged before the card's read even for a matching session, so a bogus or oversized
-    // POST cannot read PostgreSQL unthrottled and never uses up the GETs, which keep their window.
+    // A card's same-origin POST is its confirmation. A named connection's POST from another site
+    // is never one: it falls back to the ordinary selector-free page before any card read, and its
+    // session never approves the request.
     const cardPost = isSameOriginPost(request);
-    const address = requestNetwork(request).clientIp;
-    const lookupCharged = cardPost
-      ? anonymousWriteRetryAfter(address, 'sso_connection_confirm') === null
-      : matchingSession || anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null;
+    const namedPostRejected =
+      namedConnection !== undefined && request.method === 'POST' && !cardPost;
+    // Only a named connection this issuer serves reads its card, and only that read spends a
+    // window: an ordinary request never uses up the IdP lookup or confirmation budget. A matching
+    // session exempts only its own GET return; every POST pays the confirmation window.
+    const cardLookupCharged = () => {
+      const address = requestNetwork(request).clientIp;
+      if (cardPost) return anonymousWriteRetryAfter(address, 'sso_connection_confirm') === null;
+      return (
+        (request.method === 'GET' && matchingSession) ||
+        anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null
+      );
+    };
     const choice =
-      namedConnection !== undefined && ssoOn !== null && lookupCharged
+      namedConnection !== undefined && ssoOn !== null && !namedPostRejected && cardLookupCharged()
         ? await idpChoice(request, deps, namedConnection, session)
         : null;
     // The named connection is authoritative: a session is reused only when it signed in through
     // that exact connection and WorkOS organization. A card's POST is never approved by that
     // automatic reuse: its confirmation is verified against the state read now, so a card opened
     // before another tab signed into the same connection can never approve that newer session.
-    // A connection this issuer cannot offer, and an explicit choice, leave the ordinary
-    // selector-free page, never a silent code for whatever session the browser happens to hold.
+    // A connection this issuer cannot offer, an explicit choice, and a cross-site named POST leave
+    // the ordinary selector-free page, never a silent code for whatever session the browser holds.
     const ordinaryOnly =
-      explicitChoice || (pending.ssoConnectionId !== undefined && choice === null);
+      explicitChoice ||
+      namedPostRejected ||
+      (pending.ssoConnectionId !== undefined && choice === null);
     const reuse =
       ordinaryOnly || (cardPost && choice !== null)
         ? false

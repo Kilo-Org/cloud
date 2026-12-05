@@ -700,6 +700,86 @@ describe('WorkOS SSO', () => {
     }
   });
 
+  it('rejects a connection reassigned to another organization before the start locked it', async () => {
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const namedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const namedConnection = `conn_${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [orgA, namedConnection, workosOrganization]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [orgA, namedDomain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgA]
+    );
+    // The organization that receives the connection keeps the same policy and the same verified
+    // domain set, so only the organization the start locked can tell the two apart.
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgB]
+    );
+    const {
+      rows: [{ pid: startPid }],
+    } = await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    const writer = await db.connectAsOwner();
+    const {
+      rows: [{ pid: writerPid }],
+    } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    let start: Promise<StartAttempt> | undefined;
+    try {
+      await writer.query('BEGIN');
+      // The sync of the old organization holds its lock while it moves the connection and the
+      // domain to another organization; the start's lookup already read the old row. The owner
+      // guard refuses moving an active connection, so the sync deactivates before it moves.
+      await writer.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.organization:' || $1::uuid::text, 0))`,
+        [orgA]
+      );
+      await writer.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+        orgA,
+      ]);
+      await writer.query('UPDATE uts.sso_connections SET org_id = $2 WHERE org_id = $1', [
+        orgA,
+        orgB,
+      ]);
+      await writer.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
+        orgB,
+      ]);
+      await writer.query('UPDATE uts.sso_domains SET org_id = $2 WHERE org_id = $1', [orgA, orgB]);
+      start = startFlow('workos', {
+        ssoConnectionId: namedConnection,
+        ssoConfirmed: { organizationId: workosOrganization, domains: [namedDomain] },
+      });
+      void start.catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          const { rows } = await owner.query<{ blockers: number[] }>(
+            'SELECT pg_blocking_pids($1) AS blockers',
+            [startPid]
+          );
+          expect(rows[0]?.blockers ?? []).toContain(writerPid);
+        },
+        { timeout: 2000, interval: 20 }
+      );
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK').catch(() => undefined);
+      await writer.end();
+    }
+    if (start === undefined) throw new Error('the confirmed start did not run');
+    // The row now shows the other organization's exact policy and domain set: only the pinned
+    // organization id refuses it.
+    expect((await start).result).toEqual({ outcome: 'sso_changed' });
+  });
+
   it('tells the address dispatch how each domain takes SSO', async () => {
     // A required org starts SSO for its addresses; an optional org offers the choice instead; an
     // org whose enforcement is off keeps its connection and domain but signs in with the email.

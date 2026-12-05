@@ -27,7 +27,7 @@ export default async function SignUpPage({
   const headersList = await headers();
   const entry = await utsSignInEntry(headersList.get('cookie'), params.uts === '1');
   if (entry.surface === 'nextauth') {
-    return <NextAuthSignInPage searchParams={Promise.resolve({ ...params, signup: 'true' })} />;
+    return NextAuthSignInPage({ searchParams: Promise.resolve({ ...params, signup: 'true' }) });
   }
 
   if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {

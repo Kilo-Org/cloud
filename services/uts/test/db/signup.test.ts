@@ -28,7 +28,7 @@ beforeAll(async () => {
 });
 afterAll(() => db.drop());
 
-const environment = 'development';
+const environment = 'development' as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const address = () => `signup-${randomUUID()}@example.test`;
 const network: NetworkContext = {

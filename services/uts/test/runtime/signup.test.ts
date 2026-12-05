@@ -93,7 +93,11 @@ function methodsWith(
     finishResolvedEmail: unexpected,
     readEmailLink: unexpected,
     beginSignUp: record('beginSignUp', implementation.beginSignUp),
-    readSignUp: record('readSignUp', implementation.readSignUp),
+    readSignUp: async (id, cookieHash) => {
+      calls.push({ method: 'readSignUp', input: { id, cookieHash } });
+      if (implementation.readSignUp === undefined) throw new Error('unexpected readSignUp call');
+      return await implementation.readSignUp(id, cookieHash);
+    },
     completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };
   const methods: SignInMethods = {

@@ -1,4 +1,6 @@
+import { UtsOAuthProviderSchema } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
@@ -9,10 +11,22 @@ import type {
   CompleteSignUpResult,
   PendingSignUp,
   SignUpMethod,
+  SignUpProvider,
 } from '../providers/store';
 
 const now = sql<string>`now()`;
 const p = signInPendingSignups;
+
+/** The providers the table's enum admits for a pending sign-up. */
+const SignUpProviderSchema = z.union([
+  UtsOAuthProviderSchema,
+  z.literal('workos'),
+  z.literal('email'),
+]);
+
+function signUpProvider(value: string): SignUpProvider {
+  return SignUpProviderSchema.parse(value);
+}
 
 /** The three session methods a pending sign-up records; the table's check admits no other. */
 function signUpMethod(value: string): SignUpMethod {
@@ -85,7 +99,9 @@ export async function readSignUp(
         gt(p.expiresAt, now)
       )
     );
-  return row === undefined ? null : { ...row, method: signUpMethod(row.method) };
+  return row === undefined
+    ? null
+    : { ...row, provider: signUpProvider(row.provider), method: signUpMethod(row.method) };
 }
 
 /**
@@ -138,7 +154,7 @@ export async function completeSignUp(
     outcome: 'signed_in',
     signedIn: settled.signedIn,
     returnTo: row.returnTo,
-    provider: row.provider,
+    provider: signUpProvider(row.provider),
     method,
   };
 }

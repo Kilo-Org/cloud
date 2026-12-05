@@ -346,7 +346,7 @@ async function settle(
   const sessionToken = randomCredential();
   let completed;
   try {
-    completed = await methods.store(store =>
+    completed = await methods.store(async store =>
       store.completeSignUp({
         environment: methods.config.environment,
         id: pending.id,

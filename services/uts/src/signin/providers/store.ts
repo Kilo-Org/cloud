@@ -215,10 +215,13 @@ export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: s
 /** The session method a new account's first sign-in records. */
 export type SignUpMethod = 'oauth' | 'email_code' | 'email_link';
 
+/** The provider a pending sign-up came from: a provider, WorkOS, or the proven mailbox. */
+export type SignUpProvider = FlowProvider | 'email';
+
 /** A proven identity waiting for one click on the create card (src/signin/signup/store.ts). */
 export type BeginSignUpInput = {
   environment: UtsEnvironment;
-  provider: FlowProvider;
+  provider: SignUpProvider;
   subject: string;
   email: string;
   emailProven: boolean;
@@ -236,7 +239,7 @@ export type BeginSignUpInput = {
 export type PendingSignUp = {
   id: string;
   admissionId: string;
-  provider: FlowProvider;
+  provider: SignUpProvider;
   subject: string;
   email: string;
   emailProven: boolean;
@@ -264,7 +267,7 @@ export type CompleteSignUpResult =
       outcome: 'signed_in';
       signedIn: SignedIn;
       returnTo: string;
-      provider: FlowProvider;
+      provider: SignUpProvider;
       method: SignUpMethod;
     }
   | { outcome: AccountRefusal | 'expired' };

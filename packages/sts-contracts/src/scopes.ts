@@ -69,7 +69,8 @@ export const STS_O11Y_ALERTING_WRITE = { audience: 'o11y', scope: 'o11y:alerting
 /**
  * The web app's AI attribution debug page reads one file's attribution events and debug data
  * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
- * (`apps/web/src/lib/ai-attribution-service.ts`). Only the `web` workload may send it.
+ * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
+ * `GET /admin/attributions` take the same scope. Only the `web` workload may send it.
  */
 export const STS_AI_ATTRIBUTION_ADMIN_READ = {
   audience: 'ai-attribution',

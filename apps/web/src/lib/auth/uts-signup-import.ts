@@ -1,5 +1,7 @@
+import type * as z from 'zod';
 import {
   googleEmailIsAuthoritative,
+  ImportedIdentitySchema,
   providerSubjectKeys,
   type UtsEnvironment,
   type UtsOAuthProvider,
@@ -8,22 +10,9 @@ import {
   utsAuthMethodProofSchema,
   type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
-import {
-  CLAUDE_OIDC_ISSUER,
-  CLAUDE_SIGN_IN_CLIENT_ID,
-} from '@kilocode/web-shared/lib/auth/claude/config';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import {
-  APPLE_CLIENT_ID,
-  APPLE_TEAM_ID,
-  ANACONDA_CLIENT_ID,
-  DISCORD_OAUTH_CLIENT_ID,
-  GITHUB_CLIENT_ID,
-  GITLAB_CLIENT_ID,
-  GOOGLE_CLIENT_ID,
-  LINKEDIN_CLIENT_ID,
-  OPENAI_CLIENT_ID,
-} from '@kilocode/web-shared/lib/config.server';
+import { APPLE_TEAM_ID } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   createUtsImportContinuityReader,
@@ -41,10 +30,12 @@ import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 /** The identity a settled snapshot must carry for this signup. */
 export type SignupIdentity = { provider: UtsOAuthProvider | 'email'; subject: string };
 
+type ImportedIdentity = z.output<typeof ImportedIdentitySchema>;
+
 export type SignupImportPlan =
   | {
       importable: true;
-      /** The proof stored on the new method row; absent for the email branch. */
+      /** The proof stored on the new method row; absent for the email branch and Anaconda. */
       proof: UtsAuthMethodProof | null;
       hostedDomain: string;
       providerAccountId: string;
@@ -62,18 +53,6 @@ const PROVIDER_ISSUER: Readonly<Record<UtsOAuthProvider, string>> = {
   anthropic: CLAUDE_OIDC_ISSUER,
   anaconda: 'https://auth.anaconda.com/api/auth',
   linkedin: 'https://www.linkedin.com/oauth',
-};
-
-const PROVIDER_CLIENT_ID: Readonly<Record<UtsOAuthProvider, string | undefined>> = {
-  google: GOOGLE_CLIENT_ID,
-  github: GITHUB_CLIENT_ID,
-  discord: DISCORD_OAUTH_CLIENT_ID,
-  gitlab: GITLAB_CLIENT_ID,
-  apple: APPLE_CLIENT_ID,
-  openai: OPENAI_CLIENT_ID,
-  anthropic: CLAUDE_SIGN_IN_CLIENT_ID,
-  anaconda: ANACONDA_CLIENT_ID,
-  linkedin: LINKEDIN_CLIENT_ID,
 };
 
 const PROVIDER_HOSTED_DOMAIN: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -113,29 +92,60 @@ function hostedDomainOf(provider: UtsOAuthProvider, hostedDomain: string | undef
   return PROVIDER_HOSTED_DOMAIN[provider];
 }
 
+/** The identity the mirror would emit for an ordinary (non-continuity) method row. */
+function mirrorIdentity(
+  provider: UtsOAuthProvider,
+  providerSubject: string,
+  storedSubject: string,
+  email: string
+): ImportedIdentity {
+  return {
+    provider,
+    provider_subject: providerSubject,
+    ...(providerSubject === storedSubject ? {} : { legacy_provider_subject: storedSubject }),
+    verified_email: email,
+    workos_connection_id: null,
+    linked_at: new Date().toISOString(),
+  };
+}
+
+function validIdentity(identity: ImportedIdentity): ImportedIdentity | null {
+  return ImportedIdentitySchema.safeParse(identity).success ? identity : null;
+}
+
 /**
  * Decides whether the account this signup would create can be mirrored to UTS as an active
  * account whose primary address some identity proved. Runs before Bouncer, Stripe or any row
- * write, against the same continuity rules the mirror applies, so an unimportable provider is
- * refused without creating an account the copy would reject.
+ * write, against the same continuity and identity-contract rules the mirror applies, so an
+ * unimportable provider is refused without creating an account the copy would reject.
  */
 export async function planSignupImport(input: {
   provider: UtsOAuthProvider | 'email';
   subject: string;
   email: string;
   emailVerified: boolean;
+  clientId?: string;
   hostedDomain?: string;
   environment: UtsEnvironment;
 }): Promise<SignupImportPlan> {
   const { provider, email } = input;
   if (provider === 'email') {
-    return {
-      importable: true,
-      proof: null,
-      hostedDomain: getLowerDomainFromEmail(email) ?? hosted_domain_specials.email,
-      providerAccountId: email,
-      identity: signupIdentity('email', email, email),
+    const identity: ImportedIdentity = {
+      provider: 'email',
+      provider_subject: email,
+      verified_email: email,
+      workos_connection_id: null,
+      linked_at: new Date().toISOString(),
     };
+    return validIdentity(identity) === null
+      ? { importable: false, reason: 'identity_contract_invalid' }
+      : {
+          importable: true,
+          proof: null,
+          hostedDomain: getLowerDomainFromEmail(email) ?? hosted_domain_specials.email,
+          providerAccountId: email,
+          identity: signupIdentity('email', email, email),
+        };
   }
   const webProvider: Exclude<ContinuityProvider | UtsOAuthProvider, 'workos'> =
     provider === 'anthropic' ? 'claude' : provider;
@@ -151,12 +161,14 @@ export async function planSignupImport(input: {
     : undefined;
   const appleTeamId =
     webProvider === 'apple' ? (registration?.teamId ?? APPLE_TEAM_ID ?? undefined) : undefined;
+  // The UTS callback's own client, never Web's registration value: a UTS observation proves what
+  // UTS configured, and Anaconda's UTS and Web clients differ.
   const proof = utsAuthMethodProofSchema.safeParse({
     provider: webProvider,
     providerAccountId,
     subject: bare,
     issuer: registration?.issuer ?? PROVIDER_ISSUER[provider],
-    clientId: registration?.clientId || PROVIDER_CLIENT_ID[provider] || `uts-signup-${webProvider}`,
+    clientId: input.clientId ?? '',
     verifiedEmail: input.emailVerified ? email : null,
     ...(webProvider === 'google' ? { googleHostedDomain: input.hostedDomain ?? null } : {}),
     ...(appleTeamId === undefined ? {} : { appleTeamId }),
@@ -166,26 +178,36 @@ export async function planSignupImport(input: {
   if (!proof.success) return { importable: false, reason: 'proof_unavailable' };
   const hostedDomain = hostedDomainOf(provider, input.hostedDomain);
 
-  if (isContinuityProvider(webProvider)) {
-    const continuityProof: ContinuityProof = {
-      provider: webProvider,
-      providerAccountId: proof.data.providerAccountId,
-      subject: proof.data.subject,
-      issuer: proof.data.issuer,
-      clientId: proof.data.clientId,
-      appleTeamId: proof.data.appleTeamId ?? null,
-      verifiedEmail: proof.data.verifiedEmail,
-      workosConnectionId: null,
-      workosOrganizationId: null,
-      sourceEnvironment: proof.data.sourceEnvironment,
-      observedAt: proof.data.observedAt,
-    };
+  // GitLab keeps its ordinary path until continuity is approved for it, as the mirror does.
+  if (
+    isContinuityProvider(webProvider) &&
+    (webProvider !== 'gitlab' || continuity.approvedProviders.has('gitlab'))
+  ) {
+    // Anaconda's OIDC subject is portable across clients, so its continuity is the UTS
+    // registration attestation and never a UTS-observed Web registration proof.
+    const storedProof = webProvider === 'anaconda' ? null : proof.data;
+    const continuityProof: ContinuityProof | null =
+      storedProof === null
+        ? null
+        : {
+            provider: webProvider,
+            providerAccountId: storedProof.providerAccountId,
+            subject: storedProof.subject,
+            issuer: storedProof.issuer,
+            clientId: storedProof.clientId,
+            appleTeamId: storedProof.appleTeamId ?? null,
+            verifiedEmail: storedProof.verifiedEmail,
+            workosConnectionId: null,
+            workosOrganizationId: null,
+            sourceEnvironment: storedProof.sourceEnvironment,
+            observedAt: storedProof.observedAt,
+          };
     const row = {
       provider: webProvider,
       providerAccountId,
       email,
       createdAt: new Date().toISOString(),
-      observed: true,
+      observed: continuityProof !== null,
     };
     let context: ContinuityContext = continuity;
     let decision = resolveContinuityIdentity(row, continuityProof, context);
@@ -205,21 +227,26 @@ export async function planSignupImport(input: {
       context = { ...continuity, uts: read.registrations };
       decision = resolveContinuityIdentity(row, continuityProof, context);
     }
-    if (decision.status === 'refused') return { importable: false, reason: decision.reason };
+    if (decision.status === 'refused')
+      return decision.reason === 'uts_registration_unavailable'
+        ? { importable: false, reason: decision.reason, retry: true }
+        : { importable: false, reason: decision.reason };
     if (decision.status !== 'importable')
       return { importable: false, reason: 'continuity_unqualified' };
     if (decision.identity.verified_email !== email)
       return { importable: false, reason: 'unverified_primary_email' };
+    if (validIdentity(decision.identity) === null)
+      return { importable: false, reason: 'identity_contract_invalid' };
     return {
       importable: true,
-      proof: proof.data,
+      proof: storedProof,
       hostedDomain,
       providerAccountId,
       identity,
     };
   }
 
-  // The non-continuity branch carries a mailbox only from the proof it stores.
+  // The ordinary branch carries a mailbox only from the proof it stores.
   if (proof.data.verifiedEmail !== email)
     return { importable: false, reason: 'unverified_primary_email' };
   if (
@@ -231,6 +258,8 @@ export async function planSignupImport(input: {
     )
   )
     return { importable: false, reason: 'unverified_primary_email' };
+  if (validIdentity(mirrorIdentity(provider, bare, providerAccountId, email)) === null)
+    return { importable: false, reason: 'identity_contract_invalid' };
   return {
     importable: true,
     proof: proof.data,

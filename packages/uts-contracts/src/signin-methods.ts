@@ -138,6 +138,8 @@ export const UtsSignInCreateRequestSchema = z.union([
     email: z.email().max(320),
     emailVerified: z.boolean(),
     admissionId: z.uuid(),
+    /** The OAuth client the provider authenticated this signup under, as UTS observed it. */
+    clientId: z.string().min(1).max(512),
     name: z.string().max(256).optional(),
     imageUrl: z.string().max(2048).optional(),
     hostedDomain: z.string().min(1).max(253).optional(),

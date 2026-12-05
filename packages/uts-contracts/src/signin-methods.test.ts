@@ -12,6 +12,7 @@ const oauth = {
   email: 'person@example.com',
   emailVerified: true,
   admissionId: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
+  clientId: 'google-client-id',
   clientIp: '203.0.113.9',
 };
 
@@ -62,6 +63,7 @@ describe('the sign-up contract', () => {
     ['an unknown field', { ...oauth, extra: true }],
     ['a missing admission id', { ...oauth, admissionId: undefined }],
     ['a non-UUID admission id', { ...oauth, admissionId: 'admission' }],
+    ['a missing OAuth client id', { ...oauth, clientId: undefined }],
   ])('refuses %s', (_label, body) => {
     expect(UtsSignInCreateRequestSchema.safeParse(body).success).toBe(false);
   });

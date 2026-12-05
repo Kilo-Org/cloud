@@ -7,18 +7,29 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
+import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { signupDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { verifyServiceToken } from '@/lib/internal-api-auth';
+import {
+  continuityContextFromEnv,
+  createUtsImportContinuityReader,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
+import type {
+  ContinuityContext,
+  ContinuityProvider,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-provider-continuity';
+import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: () => ({ environment: 'development', origin: 'http://localhost:3000' }),
+  webStsDeployment: jest.fn(),
   verifyServiceToken: jest.fn(),
 }));
 const mockDeleteStripeCustomer = jest.fn();
@@ -37,6 +48,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   return {
     ...actual,
     resolveSsoAuthorityForDomain: jest.fn(actual.resolveSsoAuthorityForDomain),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration', () => {
+  const actual = jest.requireActual(
+    '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration'
+  );
+  return {
+    ...actual,
+    continuityContextFromEnv: jest.fn(actual.continuityContextFromEnv),
+    createUtsImportContinuityReader: jest.fn(actual.createUtsImportContinuityReader),
   };
 });
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
@@ -61,6 +82,12 @@ const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const initialEmailSignups = process.env.EMAIL_SIGNUPS_ENABLED;
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.create' };
+const staging = {
+  environment: 'staging',
+  issuer: 'http://localhost:3000',
+  origin: 'http://localhost:3000',
+} as const;
+const production = { ...staging, environment: 'production' } as const;
 const call = (body: object) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/sign-in/create', {
@@ -77,6 +104,7 @@ function oauthCreate(email: string, overrides: object = {}) {
     email,
     emailVerified: true,
     admissionId: randomUUID(),
+    clientId: `uts-${randomUUID()}`,
     clientIp: '203.0.113.41',
     ...overrides,
   };
@@ -97,11 +125,15 @@ function uniqueEmail(domain = 'example.com') {
 }
 
 const ssoPolicy = jest.mocked(resolveSsoAuthorityForDomain);
+const continuityContext = jest.mocked(continuityContextFromEnv);
+const continuityReader = jest.mocked(createUtsImportContinuityReader);
+const deployment = jest.mocked(webStsDeployment);
 
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   process.env.EMAIL_SIGNUPS_ENABLED = 'true';
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  deployment.mockReset().mockResolvedValue(staging);
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
@@ -119,6 +151,11 @@ beforeEach(() => {
       jest.requireActual('@kilocode/web-shared/lib/organizations/organization-sso-policy')
         .resolveSsoAuthorityForDomain
     );
+  const registration = jest.requireActual(
+    '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration'
+  );
+  continuityContext.mockReset().mockImplementation(registration.continuityContextFromEnv);
+  continuityReader.mockReset().mockImplementation(registration.createUtsImportContinuityReader);
   jest.mocked(signupDecide).mockReset().mockResolvedValue({ enforced: false, flags: [] });
 });
 
@@ -151,6 +188,58 @@ async function seedUser(provider: 'google' | 'linkedin', subject: string) {
   return { id, email };
 }
 
+const CONTINUITY_VERSION = `sha256:${'a'.repeat(64)}`;
+
+/** A production continuity context where every provider is approved, registered and attested. */
+function productionContext(): ContinuityContext {
+  const web = {
+    apple: { issuer: 'https://appleid.apple.com', clientId: 'apple-web', teamId: 'TEAM1' },
+    openai: { issuer: OPENAI_ISSUER, clientId: 'openai-web', teamId: null },
+    claude: { issuer: CLAUDE_OIDC_ISSUER, clientId: 'claude-web', teamId: null },
+    anaconda: {
+      issuer: 'https://auth.anaconda.com/api/auth',
+      clientId: 'anaconda-web',
+      teamId: null,
+    },
+    linkedin: {
+      issuer: 'https://www.linkedin.com/oauth',
+      clientId: 'linkedin-web',
+      teamId: null,
+    },
+  } as const;
+  const pair = (provider: keyof typeof web) => {
+    const legacy = web[provider];
+    const uts = provider === 'anaconda' ? { ...legacy, clientId: 'anaconda-uts' } : legacy;
+    return {
+      sourceEnvironment: 'production' as const,
+      basis:
+        provider === 'anaconda' ? ('public_oidc_subject' as const) : ('same_registration' as const),
+      legacy,
+      uts,
+      utsRegistrationVersion: CONTINUITY_VERSION,
+      evidence: 'evidence-1',
+    };
+  };
+  return {
+    approvedProviders: new Set<ContinuityProvider>([
+      'apple',
+      'openai',
+      'claude',
+      'anaconda',
+      'linkedin',
+    ]),
+    registrations: web,
+    uts: {
+      apple: { status: 'attested', pair: pair('apple') },
+      openai: { status: 'attested', pair: pair('openai') },
+      anthropic: { status: 'attested', pair: pair('claude') },
+      anaconda: { status: 'attested', pair: pair('anaconda') },
+      linkedin: { status: 'attested', pair: pair('linkedin') },
+    },
+    sourceEnvironment: 'production',
+  };
+}
+
 it('creates a Google account, stores its proof, and mirrors the verified identity', async () => {
   const input = oauthCreate(uniqueEmail('gmail.com'));
   const response = await callJson(input);
@@ -181,9 +270,10 @@ it('creates a Google account, stores its proof, and mirrors the verified identit
       provider: 'google',
       providerAccountId: input.subject,
       subject: input.subject,
+      clientId: input.clientId,
       verifiedEmail: input.email,
       googleHostedDomain: null,
-      sourceEnvironment: 'development',
+      sourceEnvironment: 'staging',
     },
   });
 });
@@ -193,7 +283,6 @@ it('creates an email account with its verified mailbox identity, and mirrors it'
   const response = await callJson(emailCreate(email));
   expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
   users.push(response.accountId);
-  expect(response.accountId).toBeDefined();
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
       app_user_id: response.accountId,
@@ -224,7 +313,7 @@ it('uses the admission id as the new account id', async () => {
 it.each([
   ['github', 'ready'],
   ['discord', 'ready'],
-  ['gitlab', 'refused'],
+  ['gitlab', 'ready'],
   ['apple', 'refused'],
   ['openai', 'refused'],
   ['anthropic', 'refused'],
@@ -258,6 +347,134 @@ it.each([
     }
   }
 );
+
+it('enters GitLab continuity only when GitLab is approved', async () => {
+  continuityContext.mockReturnValue({
+    ...productionContext(),
+    approvedProviders: new Set<ContinuityProvider>([
+      'apple',
+      'openai',
+      'claude',
+      'anaconda',
+      'linkedin',
+      'gitlab',
+    ]),
+    registrations: {
+      ...productionContext().registrations,
+      gitlab: { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null },
+    },
+  });
+  deployment.mockResolvedValue(production);
+  expect(
+    await callJson(
+      oauthCreate(uniqueEmail('gmail.com'), {
+        provider: 'gitlab',
+        clientId: 'gitlab-web',
+      })
+    )
+  ).toEqual({ outcome: 'refused' });
+});
+
+it.each([
+  ['apple', 'apple-web', 'apple'],
+  ['openai', 'openai-web', 'openai'],
+  ['anthropic', 'claude-web', 'anthropic'],
+  ['anaconda', 'anaconda-uts', 'anaconda'],
+  ['linkedin', 'linkedin-web', 'linkedin'],
+] as const)(
+  'imports an approved production %s signup through the real planner and mirror',
+  async (provider, clientId, snapshotProvider) => {
+    continuityContext.mockReturnValue(productionContext());
+    deployment.mockResolvedValue(production);
+    const email = uniqueEmail('gmail.com');
+    const response = await callJson(oauthCreate(email, { provider, clientId }));
+    expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+    users.push(response.accountId);
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verified_identities: [
+          expect.objectContaining({
+            provider: snapshotProvider,
+            verified_email: email,
+          }),
+        ],
+      })
+    );
+    const stored = await db.query.user_auth_provider.findFirst({
+      where: eq(user_auth_provider.kilo_user_id, response.accountId),
+      columns: { uts_import_proof: true },
+    });
+    if (provider === 'anaconda') {
+      expect(stored?.uts_import_proof).toBeNull();
+    } else {
+      expect(stored?.uts_import_proof).toMatchObject({
+        provider: provider === 'anthropic' ? 'claude' : provider,
+        clientId,
+      });
+    }
+  }
+);
+
+it('refuses an approved continuity signup whose UTS client is not the Web registration', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  deployment.mockResolvedValue(production);
+  const email = uniqueEmail('gmail.com');
+  expect(
+    await callJson(oauthCreate(email, { provider: 'openai', clientId: 'different-client' }))
+  ).toEqual({ outcome: 'refused' });
+  expect(
+    await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
+  ).toBeUndefined();
+  expect(mockDeleteStripeCustomer).not.toHaveBeenCalled();
+});
+
+it('retries a provider-specific UTS registration outage', async () => {
+  const context = productionContext();
+  continuityContext.mockReturnValue({
+    ...context,
+    uts: {
+      ...context.uts,
+      anaconda: { status: 'unavailable' },
+    },
+  });
+  deployment.mockResolvedValue(production);
+  expect(await callJson(oauthCreate(uniqueEmail('gmail.com'), { provider: 'anaconda' }))).toEqual({
+    outcome: 'retry',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('retries when the continuity registration read is unavailable', async () => {
+  const context = { ...productionContext(), uts: undefined };
+  continuityContext.mockReturnValue(context);
+  continuityReader.mockReturnValue(async () => ({ status: 'unavailable', retryAfterMs: 5 }));
+  deployment.mockResolvedValue(production);
+  expect(
+    await callJson(
+      oauthCreate(uniqueEmail('gmail.com'), { provider: 'openai', clientId: 'openai-web' })
+    )
+  ).toEqual({ outcome: 'retry' });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('refuses a signup whose mirror identity would exceed the contract bounds before writing', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  deployment.mockResolvedValue(production);
+  const email = uniqueEmail('gmail.com');
+  expect(
+    await callJson(
+      oauthCreate(email, {
+        provider: 'openai',
+        clientId: 'openai-web',
+        subject: 's'.repeat(500),
+      })
+    )
+  ).toEqual({ outcome: 'refused' });
+  expect(
+    await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
+  ).toBeUndefined();
+  expect(mockDeleteStripeCustomer).not.toHaveBeenCalled();
+});
 
 it('refuses a non-Gmail Google signup without a hosted domain before any write', async () => {
   const email = uniqueEmail('example.com');
@@ -326,12 +543,61 @@ it('retries the same admission id after a mirror failure and then answers ready'
   });
 });
 
+it('resumes a concurrent admission that commits after the first lookup', async () => {
+  const input = emailCreate(uniqueEmail());
+  // The admission commits during the SSO precheck, after the route's first admission lookup.
+  ssoPolicy.mockImplementationOnce(async () => {
+    users.push(input.admissionId);
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: input.admissionId, google_user_email: input.email }));
+    await db.insert(user_auth_provider).values({
+      provider: 'email',
+      provider_account_id: input.email,
+      kilo_user_id: input.admissionId,
+      email: input.email,
+      avatar_url: '',
+    });
+    return { status: 'not_required', domain: 'example.com' };
+  });
+  expect(await callJson(input)).toEqual({ outcome: 'ready', accountId: input.admissionId });
+});
+
 it('refuses a reused admission id for a different identity', async () => {
   const admissionId = randomUUID();
   const first = oauthCreate(uniqueEmail('gmail.com'), { admissionId });
   expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
   users.push(admissionId);
   expect(await callJson(oauthCreate(uniqueEmail('gmail.com'), { admissionId }))).toEqual({
+    outcome: 'refused',
+  });
+});
+
+it('refuses an OAuth admission retry for the same subject but a different mailbox', async () => {
+  const admissionId = randomUUID();
+  const subject = randomUUID();
+  const first = oauthCreate(uniqueEmail('gmail.com'), { admissionId, subject });
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+  expect(await callJson(oauthCreate(uniqueEmail('gmail.com'), { admissionId, subject }))).toEqual({
+    outcome: 'refused',
+  });
+});
+
+it('refuses an OAuth admission retry for a method linked later without a UTS proof', async () => {
+  const admissionId = randomUUID();
+  const first = oauthCreate(uniqueEmail('gmail.com'), { admissionId });
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+  const later = randomUUID();
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: later,
+    kilo_user_id: admissionId,
+    email: first.email,
+    avatar_url: '',
+  });
+  expect(await callJson(oauthCreate(first.email, { admissionId, subject: later }))).toEqual({
     outcome: 'refused',
   });
 });
@@ -470,24 +736,43 @@ it('retries and leaves the created account for its admission retry when the mirr
   users.push(admissionId);
 });
 
-it('never writes the email or account id into signup logs', async () => {
+it('keeps the email and account id out of every log on the transactional collision path', async () => {
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const error = jest.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    const input = oauthCreate(uniqueEmail('gmail.com'));
-    const response = await callJson(input);
-    expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
-    users.push(response.accountId);
-    const collision = await seedUser('google', randomUUID());
-    expect(await callJson(oauthCreate(collision.email))).toEqual({ outcome: 'email_in_use' });
-    const logged = [...info.mock.calls, ...warn.mock.calls].flat().map(String).join(' ');
-    expect(logged).not.toContain(input.email);
-    expect(logged).not.toContain(response.accountId);
-    expect(logged).not.toContain(collision.email);
-    expect(logged).not.toContain(collision.id);
+    const email = `race.${randomUUID()}@gmail.com`;
+    const normalized = normalizeEmail(email);
+    let racingId: string | undefined;
+    // Bouncer runs inside createOrUpdateUser, after the route's collision pre-check: the
+    // competing primary commits where only the transaction's dedup can see it.
+    jest.mocked(signupDecide).mockImplementationOnce(async () => {
+      racingId = randomUUID();
+      users.push(racingId);
+      await db.insert(kilocode_users).values(
+        defineTestUserInsert({
+          id: racingId,
+          google_user_email: normalized,
+          normalized_email: normalized,
+        })
+      );
+      return { enforced: false, flags: [] };
+    });
+    expect(await callJson(emailCreate(email))).toEqual({ outcome: 'email_in_use' });
+    expect(racingId).toBeDefined();
+    const serialized = JSON.stringify([
+      ...info.mock.calls,
+      ...warn.mock.calls,
+      ...error.mock.calls,
+    ]);
+    expect(warn).toHaveBeenCalled();
+    expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain(normalized);
+    expect(serialized).not.toContain(racingId);
   } finally {
     info.mockRestore();
     warn.mockRestore();
+    error.mockRestore();
   }
 });
 

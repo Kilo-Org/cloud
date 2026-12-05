@@ -2,13 +2,19 @@ import type { UUID } from 'node:crypto';
 import * as z from 'zod';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { SsoRequiredDomainError, createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
-import { exactProviderKey, webAuthProviderId } from '@/lib/auth/uts-signin-identity';
+import {
+  exactProviderKey,
+  webAuthProviderId,
+  webProviderAccountId,
+} from '@/lib/auth/uts-signin-identity';
 import { deliverSnapshot, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
 import {
   planSignupImport,
   signupIdentity,
+  signupIdentitySubject,
   type SignupIdentity,
 } from '@/lib/auth/uts-signup-import';
+import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { kilocode_users as users, user_auth_provider as methods } from '@kilocode/db/schema';
@@ -53,8 +59,8 @@ async function admittedAccount(
     columns: { id: true, google_user_email: true },
   });
   if (!admitted) return null;
+  if (getDeliveredEmailAddress(admitted.google_user_email) !== email) return 'reused';
   if (provider === 'email') {
-    if (getDeliveredEmailAddress(admitted.google_user_email) !== email) return 'reused';
     const method = await db.query.user_auth_provider.findFirst({
       where: and(
         eq(methods.kilo_user_id, admitted.id),
@@ -67,9 +73,34 @@ async function admittedAccount(
   }
   const method = await db.query.user_auth_provider.findFirst({
     where: and(eq(methods.kilo_user_id, admitted.id), exactProviderKey(provider, subject)),
-    columns: { kilo_user_id: true },
+    columns: { email: true, uts_import_proof: true },
   });
-  return method ? admitted.id : 'reused';
+  if (!method?.email || getDeliveredEmailAddress(method.email) !== email) return 'reused';
+  // The admitted UTS signup stored this exact provider observation; a method linked later, or
+  // one whose mailbox differs, is not this admission.
+  const stored = utsAuthMethodProofSchema.safeParse(method.uts_import_proof).data;
+  if (stored === undefined)
+    return webAuthProviderId(provider) === 'anaconda' ? admitted.id : 'reused';
+  const expectedClient = webProviderAccountId(provider, subject);
+  return stored.provider === webAuthProviderId(provider) &&
+    stored.providerAccountId === expectedClient &&
+    stored.subject === signupIdentitySubject(provider, subject, email) &&
+    stored.verifiedEmail === email
+    ? admitted.id
+    : 'reused';
+}
+
+/** Resumes the durable admission a concurrent request with this id committed, if any. */
+async function resumeAdmission(
+  admissionId: string,
+  provider: UtsSignInCreateRequest['provider'],
+  subject: string,
+  email: string,
+  identity: SignupIdentity
+): Promise<UtsSignInCreateResponse | null> {
+  const admitted = await admittedAccount(admissionId, provider, subject, email);
+  if (admitted === 'reused') return refused(provider, 'admission_reused');
+  return admitted === null ? null : settleExisting(provider, admitted, identity);
 }
 
 /**
@@ -122,15 +153,23 @@ async function create(
 
   // A committed signup whose mirror delivery failed retries with its own admission id: settle the
   // account it already created instead of treating the address as taken.
-  const admitted = await admittedAccount(admissionId, provider, identity.subject, email);
-  if (admitted === 'reused') return refused(provider, 'admission_reused');
-  if (admitted !== null) return settleExisting(provider, admitted, identity);
+  const resumed = await resumeAdmission(admissionId, provider, identity.subject, email, identity);
+  if (resumed) return resumed;
 
   const exact = await db.query.user_auth_provider.findFirst({
     where: exactProviderKey(provider, identity.subject),
     columns: { kilo_user_id: true },
   });
   if (exact) {
+    // A concurrent request with the same admission id can commit after the lookup above.
+    const racedAdmission = await resumeAdmission(
+      admissionId,
+      provider,
+      identity.subject,
+      email,
+      identity
+    );
+    if (racedAdmission) return racedAdmission;
     // An email that already owns an account belongs to sign-in, not sign-up.
     if (provider === 'email') return { outcome: 'email_in_use' };
     return settleExisting(provider, exact.kilo_user_id, identity);
@@ -150,8 +189,18 @@ async function create(
   if (sso.status === 'required') return { outcome: 'sso_required' };
   if (sso.status === 'misconfigured') return refused(provider, 'sso_policy_misconfigured');
 
-  // A signup never links onto an existing account, however it was created.
-  if (await findUserByNormalizedEmail(email)) return { outcome: 'email_in_use' };
+  // A signup never links onto an existing account, however it was created. A concurrent request
+  // with our admission id may be the account that just appeared.
+  if (await findUserByNormalizedEmail(email)) {
+    const racedAdmission = await resumeAdmission(
+      admissionId,
+      provider,
+      identity.subject,
+      email,
+      identity
+    );
+    return racedAdmission ?? { outcome: 'email_in_use' };
+  }
 
   if (provider === 'email' && isEmailSignupDisabled()) return { outcome: 'email_signup_disabled' };
 
@@ -166,7 +215,9 @@ async function create(
     subject: input.provider === 'email' ? email : input.subject,
     email,
     emailVerified: input.provider === 'email' ? true : input.emailVerified,
-    ...(input.provider === 'email' ? {} : { hostedDomain: input.hostedDomain }),
+    ...(input.provider === 'email'
+      ? {}
+      : { clientId: input.clientId, hostedDomain: input.hostedDomain }),
     environment,
   });
   if (!plan.importable) return plan.retry ? { outcome: 'retry' } : refused(provider, plan.reason);
@@ -207,6 +258,14 @@ async function create(
   }
   if (result.success) return settleExisting(provider, result.user.id, identity);
   if (result.error === 'EMAIL-ALREADY-USED' || result.error === 'DIFFERENT-OAUTH') {
+    const racedAdmission = await resumeAdmission(
+      admissionId,
+      provider,
+      identity.subject,
+      email,
+      identity
+    );
+    if (racedAdmission) return racedAdmission;
     const raced = await db.query.user_auth_provider.findFirst({
       where: exactProviderKey(provider, identity.subject),
       columns: { kilo_user_id: true },

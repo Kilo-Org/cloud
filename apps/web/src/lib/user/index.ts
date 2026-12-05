@@ -30,6 +30,7 @@ import {
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import type {
   UtsAuthMethodObservation,
   UtsAuthMethodProof,
@@ -1079,6 +1080,8 @@ export async function createOrUpdateUser(
       if (options.forbidSsoRequiredDomain) {
         const domain = getLowerDomainFromEmail(args.google_user_email);
         if (!domain) return failureResult('SYSTEM_ERROR');
+        // The exact advisory lock every SSO domain writer takes, held through the insert.
+        await lockSsoDomainAuthorities(tx, [domain]);
         let authority;
         try {
           authority = await resolveSsoAuthorityForDomain(domain, tx);

@@ -96,7 +96,7 @@
       "SIGNIN_LINKEDIN_CLIENT_SECRET",
       "UTS_RUNTIME_DELEGATION_PEPPER"
     ],
-    "scopes": ["web:uts-sign-in.resolve"]
+    "scopes": ["web:uts-sign-in.resolve", "web:uts-sign-in.create"]
   },
   "web": {
     "secrets": ["UTS_KILO_WEB_CLIENT_KEY"],

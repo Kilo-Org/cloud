@@ -934,6 +934,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'web:cloud-agent-automation.authorize',
       'web:bot-link.validate',
       'web:uts-sign-in.resolve',
+      'web:uts-sign-in.create',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,

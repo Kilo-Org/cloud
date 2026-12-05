@@ -29,6 +29,7 @@ import {
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
   invalidPathResponse,
+  extractFraudAndProjectHeaders,
   extractReasoningSetting,
   paidModelAuthRequiredResponse,
   unknownModelResponse,
@@ -299,6 +300,10 @@ export async function handleLlmProxyRequest(
   // assignment, so `microdollar_usage.id` is known before the call and a replay cannot
   // double-charge. Every other request keeps a fresh server-side id.
   const usageId = benchmark ? benchmark.assignment.usageId : createUsageId();
+  // The project the usage context records, which only the signed assignment sets for a benchmark.
+  const projectId = benchmark
+    ? benchmark.assignment.projectId
+    : extractFraudAndProjectHeaders(request).projectId;
 
   const enkryptAdmission = await Promise.all([callerPromise, balanceAndSettingsPromise]).then(
     ([caller, account]) =>
@@ -320,6 +325,8 @@ export async function handleLlmProxyRequest(
           ...inputGuardrail,
           sessionId: headers.sessionId,
           microdollarUsageId: usageId,
+          requestedModel: requestedModelLowerCased,
+          projectId,
           // From the verified assignment only: no header can claim benchmark provenance.
           benchmarkCase: Boolean(benchmark),
           apiKind: requestBodyParsed.kind,
@@ -715,6 +722,8 @@ export async function handleLlmProxyRequest(
             {
               sessionId: usageContext.session_id,
               microdollarUsageId: usageId,
+              requestedModel: requestedModelLowerCased,
+              projectId: usageContext.project_id,
               benchmarkCase: Boolean(benchmark),
               organizationId,
               kiloUserId: user.id,

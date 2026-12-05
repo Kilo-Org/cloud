@@ -120,6 +120,9 @@ function required<T>(value: T | undefined): T {
 
 const scan: EnkryptGuardrailRequest = {
   sessionId: 'ses_guardrail',
+  microdollarUsageId: '00000000-0000-4000-8000-000000000004',
+  requestedModel: 'anthropic/claude-sonnet-4.5',
+  projectId: 'https://github.com/Kilo-Org/cloud.git',
   organizationId: '00000000-0000-4000-8000-000000000002',
   kiloUserId: 'oauth/google:123',
   apiKind: 'messages',
@@ -276,11 +279,12 @@ function call(overrides: Partial<EnkryptGuardrailCall> = {}): EnkryptGuardrailCa
     organizationId: scan.organizationId,
     kiloUserId: scan.kiloUserId,
     sessionId: scan.sessionId,
-    apiKind: scan.apiKind,
+    microdollarUsageId: scan.microdollarUsageId,
+    requestedModel: scan.requestedModel,
+    projectId: scan.projectId,
     decision: 'allowed',
     creditsCost: 3,
     scannedCharacters: 2_400,
-    totalCharacters: 10_000,
     addedLatencyMs: 120,
     ...overrides,
   };
@@ -1924,7 +1928,7 @@ describe('recordEnkryptUsageRecords', () => {
     organization_id: scan.organizationId,
     kilo_user_id: scan.kiloUserId,
     session_id: scan.sessionId,
-    api_kind: scan.apiKind,
+    microdollar_usage_id: scan.microdollarUsageId,
     decision: 'allowed',
     credits_cost: 3,
     charged_microdollars: enkryptCreditsToMicrodollars(3),

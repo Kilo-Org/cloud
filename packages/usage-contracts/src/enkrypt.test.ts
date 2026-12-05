@@ -16,7 +16,8 @@ function validWrite(): Record<string, unknown> {
     kiloUserId: 'oauth/github:12345',
     sessionId: 'ses_guardrail',
     microdollarUsageId: '6c1f0a2b-3d4e-4f5a-8b6c-7d8e9f0a1b2c',
-    apiKind: 'messages',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'github.com/kilo-org/cloud',
     decision: 'blocked',
     creditsCost: 7,
     addedLatencyMs: 212,
@@ -54,10 +55,55 @@ describe('EnkryptUsageWriteSchema', () => {
     );
   });
 
-  test('accepts a write without an inference usage id or credits', () => {
+  test('accepts a write without credits, latency or a session', () => {
     const write = writeWith({ creditsCost: null, addedLatencyMs: null, sessionId: null });
-    delete write.microdollarUsageId;
     expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test('requires the microdollar usage id, also for a request blocked before inference', () => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWithout('microdollarUsageId')).success).toBe(
+      false
+    );
+    expect(
+      EnkryptUsageWriteSchema.safeParse(
+        writeWith({ decision: 'blocked', microdollarUsageId: null })
+      ).success
+    ).toBe(false);
+  });
+
+  test('accepts the requested model and project', () => {
+    const write = writeWith({ requestedModel: 'kilo-auto/balanced', projectId: 'team/repo' });
+    expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test('accepts a null project', () => {
+    const write = writeWith({ projectId: null });
+    expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test('accepts a write from a gateway that predates the requested model and project', () => {
+    const write = writeWithout('requestedModel');
+    delete write.projectId;
+    const parsed = EnkryptUsageWriteSchema.parse(write);
+    expect(parsed).toStrictEqual(write);
+    expect(parsed).not.toHaveProperty('requestedModel');
+    expect(parsed).not.toHaveProperty('projectId');
+  });
+
+  test.each(['requestedModel', 'projectId'])('rejects an empty %s', field => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ [field]: '' })).success).toBe(false);
+  });
+
+  test.each([
+    ['null', null],
+    ['a number', 7],
+    ['a value longer than the model dictionary holds', 'm'.repeat(257)],
+  ])('rejects %s as requestedModel', (_label, requestedModel) => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ requestedModel })).success).toBe(false);
+  });
+
+  test('rejects a number as projectId', () => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ projectId: 7 })).success).toBe(false);
   });
 
   test.each([
@@ -92,7 +138,7 @@ describe('EnkryptUsageWriteSchema', () => {
     'organizationId',
     'kiloUserId',
     'sessionId',
-    'apiKind',
+    'microdollarUsageId',
     'decision',
     'creditsCost',
     'addedLatencyMs',
@@ -146,9 +192,17 @@ describe('EnkryptUsageWriteSchema', () => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ kiloUserId: '' })).success).toBe(false);
   });
 
-  test.each(['chat_completions', 'messages', 'responses'])('accepts the api kind %s', apiKind => {
-    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ apiKind })).success).toBe(true);
+  test('accepts a write without the obsolete api kind', () => {
+    expect(EnkryptUsageWriteSchema.parse(validWrite())).not.toHaveProperty('apiKind');
   });
+
+  test.each(['chat_completions', 'messages', 'responses'])(
+    'still accepts the obsolete api kind %s from an older gateway',
+    apiKind => {
+      const write = writeWith({ apiKind });
+      expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+    }
+  );
 
   test.each(['embeddings', 'fim_completions', ''])('rejects the api kind %j', apiKind => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ apiKind })).success).toBe(false);
@@ -180,7 +234,7 @@ describe('EnkryptUsageWriteSchema', () => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ detectorsFired })).success).toBe(false);
   });
 
-  test('accepts the scanned and total characters', () => {
+  test('accepts the scanned characters and the obsolete total characters', () => {
     const write = writeWith({ scannedCharacters: 2_400, totalCharacters: 10_000 });
     expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
   });

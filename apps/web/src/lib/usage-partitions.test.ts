@@ -165,13 +165,13 @@ describe('Enkrypt usage partitions', () => {
     };
 
     const result = await provisionEnkryptUsagePartitions(fakeDb as never, now);
-    const names = months.slice(0, 3).map(month => `enkrypt_usage_${month.replace('-', '_')}`);
+    const names = months.slice(0, 3).map(month => `enkrypt_usage_v2_${month.replace('-', '_')}`);
 
     expect(result).toEqual({ created: names, errors: [] });
     expect(statements).toEqual(
       names.map(
         (name, index) =>
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."enkrypt_usage" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."enkrypt_usage_v2" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
       )
     );
   });
@@ -182,7 +182,11 @@ describe('Enkrypt usage partitions', () => {
 
     try {
       await expect(provisionEnkryptUsagePartitions(fakeDb as never)).resolves.toEqual({
-        created: ['enkrypt_usage_2026_06', 'enkrypt_usage_2026_07', 'enkrypt_usage_2026_08'],
+        created: [
+          'enkrypt_usage_v2_2026_06',
+          'enkrypt_usage_v2_2026_07',
+          'enkrypt_usage_v2_2026_08',
+        ],
         errors: [],
       });
     } finally {
@@ -226,13 +230,17 @@ describe('Enkrypt usage partitions', () => {
       const now = new Date(2026, 10, 15, 12);
 
       await expect(provisionEnkryptUsagePartitions(fakeDb as never, now)).resolves.toEqual({
-        created: ['enkrypt_usage_2026_11', 'enkrypt_usage_2027_01'],
-        errors: [{ name: 'enkrypt_usage_2026_12', error }],
+        created: ['enkrypt_usage_v2_2026_11', 'enkrypt_usage_v2_2027_01'],
+        errors: [{ name: 'enkrypt_usage_v2_2026_12', error }],
       });
       expect(fakeDb.execute).toHaveBeenCalledTimes(3);
 
       await expect(provisionEnkryptUsagePartitions(fakeDb as never, now)).resolves.toEqual({
-        created: ['enkrypt_usage_2026_11', 'enkrypt_usage_2026_12', 'enkrypt_usage_2027_01'],
+        created: [
+          'enkrypt_usage_v2_2026_11',
+          'enkrypt_usage_v2_2026_12',
+          'enkrypt_usage_v2_2027_01',
+        ],
         errors: [],
       });
     }

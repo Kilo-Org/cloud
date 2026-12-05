@@ -118,6 +118,53 @@ describe('account import delivery', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('treats a body read the caller deadline cancelled as budget exhaustion', async () => {
+    const controller = new AbortController();
+    class AbortedBody extends Response {
+      override json(): Promise<unknown> {
+        controller.abort();
+        return Promise.reject(new Error('aborted'));
+      }
+    }
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new AbortedBody('{"outcome":"imported"}', { status: 200 }));
+    const mint = vi.fn().mockResolvedValue('synthetic-token');
+    const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
+    expect(await account.deliverAccountImport(snapshot, controller.signal)).toEqual({
+      result: { outcome: 'budget_exhausted' },
+      status: null,
+      retryAfterMs: 0,
+    });
+  });
+
+  it('keeps a malformed reply unavailable when the caller did not cancel', async () => {
+    const account = operator(() => new Response('not json', { status: 200 }));
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: 200,
+      retryAfterMs: 0,
+    });
+  });
+
+  it('releases the unread body of a 429 reply', async () => {
+    const cancelled = vi.fn();
+    const body = new ReadableStream({ cancel: cancelled });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(
+        async () => new Response(body, { status: 429, headers: { 'Retry-After': '7' } })
+      );
+    const mint = vi.fn().mockResolvedValue('synthetic-token');
+    const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: 429,
+      retryAfterMs: 7000,
+    });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a genuine network failure as unavailable', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
     const mint = vi.fn().mockResolvedValue('synthetic-token');
@@ -139,6 +186,20 @@ it('separates a temporary registration outage from invalid evidence and authenti
   expect(await valid.readImportContinuity()).toEqual({
     status: 'read',
     registrations: { openai: { status: 'mismatch' } },
+  });
+});
+
+it('keeps an observed continuity error answer even if the deadline aborts', async () => {
+  const controller = new AbortController();
+  const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => {
+    controller.abort();
+    return new Response(null, { status: 503, headers: { 'Retry-After': '2' } });
+  });
+  const mint = vi.fn().mockResolvedValue('synthetic-token');
+  const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
+  expect(await account.readImportContinuity(controller.signal)).toEqual({
+    status: 'unavailable',
+    retryAfterMs: 2000,
   });
 });
 

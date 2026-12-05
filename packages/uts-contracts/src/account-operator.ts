@@ -130,10 +130,20 @@ export function createUtsAccountOperator({
     }
     const retry = retryAfterMs(response.headers.get('Retry-After'));
     // A 429 or 5xx reply is the receiver's answer. Reading its body could be cancelled by the same
-    // deadline, so the status and Retry-After are kept without a body read.
-    if (response.status === 429 || response.status >= 500)
+    // deadline, so the status and Retry-After are kept without a body read, and the unread stream
+    // is released instead of holding the connection.
+    if (response.status === 429 || response.status >= 500) {
+      void response.body?.cancel().catch(() => {});
       return { kind: 'response', status: response.status, body: null, retryAfterMs: retry };
-    const body: unknown = await response.json().catch(() => null);
+    }
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      void response.body?.cancel().catch(() => {});
+      // A body the caller's deadline cancelled is a budget cancellation, not a malformed reply.
+      if (deadline?.aborted) return { kind: 'cancelled' };
+    }
     return { kind: 'response', status: response.status, body, retryAfterMs: retry };
   }
 
@@ -220,15 +230,19 @@ export function createUtsAccountOperator({
         {},
         signal
       );
-      // The ticket's deadline ended the readback; the receiver never answered.
-      if (deadline?.aborted) return { status: 'budget_exhausted' };
-      if (response.kind === 'failed' || response.kind === 'cancelled')
-        return { status: 'unavailable', retryAfterMs: 0 };
-      if (response.status === 429 || response.status >= 500)
-        return { status: 'unavailable', retryAfterMs: response.retryAfterMs };
-      if (response.status !== 200) return { status: 'invalid' };
-      const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
-      return registrations ? { status: 'read', registrations } : { status: 'invalid' };
+      // An observed HTTP answer wins over the caller's deadline: the receiver already replied.
+      if (response.kind === 'response') {
+        if (response.status === 429 || response.status >= 500)
+          return { status: 'unavailable', retryAfterMs: response.retryAfterMs };
+        if (response.status !== 200) return { status: 'invalid' };
+        const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
+        return registrations ? { status: 'read', registrations } : { status: 'invalid' };
+      }
+      // The transport saw no answer. A caller deadline that cancelled it is budget exhaustion;
+      // anything else is a temporary outage.
+      if (response.kind === 'cancelled' && deadline?.aborted)
+        return { status: 'budget_exhausted' };
+      return { status: 'unavailable', retryAfterMs: 0 };
     },
     async importAccount(
       snapshot: AccountImportRequest,

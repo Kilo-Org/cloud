@@ -121,6 +121,8 @@ function deniedModels(authorization?: string, body = '{}'): Promise<Response> {
 beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
   delete process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
@@ -279,11 +281,46 @@ describe('denied-models service-token admission', () => {
     }
   );
 
-  it('retains legacy rollback in dual mode and suppresses it in strict mode', async () => {
+  it.each([undefined, 'legacy', 'legacy-only', 'legacy-and-sts', 'disabled', 'invalid'])(
+    'pins production to the signed workload whatever %s says',
+    async configured => {
+      if (configured === undefined) {
+        delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
+      } else {
+        process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = configured;
+      }
+      jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
+
+      // The shared secret is refused without being read: the pin wins over the configured mode.
+      const refused = await deniedModels(`Bearer ${DELIVERED}`, JSON.stringify(request));
+      expect(refused.status).toBe(401);
+      expect(installedRead).not.toHaveBeenCalled();
+
+      // The metadata advertises the STS arm, and the scoped token is admitted.
+      expect(handleAutoRoutingDeniedModelsMetadata().status).toBe(200);
+      const admitted = await deniedModels(await bearer(), JSON.stringify(request));
+      expect(admitted.status).toBe(200);
+      await expect(admitted.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+      expect(installedRead).not.toHaveBeenCalled();
+    }
+  );
+
+  it('honors the configured mode outside production', async () => {
+    process.env.VERCEL_ENV = 'preview';
+
+    // Dual admission still reads and accepts the shared secret.
+    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'legacy-and-sts';
     expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).toHaveBeenCalledTimes(1);
+
+    // Strict admission never reads it, and the STS arm stays unavailable off production.
     process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'sts-only';
-    expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(401);
+    expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(500);
+    expect(installedRead).toHaveBeenCalledTimes(1);
+
+    // `disabled` refuses everything, unlike the production pin.
+    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'disabled';
+    expect((await deniedModels(await bearer())).status).toBe(401);
     expect(installedRead).toHaveBeenCalledTimes(1);
   });
 

@@ -4067,6 +4067,28 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
   });
 
+  it('does not advertise discovery for an endpoint URL with an empty query delimiter', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const response = await handleLlmProxyRequest(
+        makeDiscoveryRequest(makeBody(), 'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?')
+      );
+      // `URL.search` is empty for an explicit `?` too, but the client's URL is not the resource.
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
   it('does not advertise discovery for a request relayed from a web alias', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,

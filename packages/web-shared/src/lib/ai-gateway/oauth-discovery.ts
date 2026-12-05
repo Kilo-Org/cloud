@@ -63,7 +63,10 @@ function gatewayOAuthMetadataUrl(request: Request): string | null {
   const discovery = gatewayOAuthResource();
   if (discovery === null) return null;
   const url = new URL(request.url);
-  if (url.search !== '' || url.origin !== discovery.resource) return null;
+  // `URL.search` is empty for an explicit trailing `?` too, and the client's URL must be exactly
+  // the resource: comparing the whole URL rejects a query, an empty query delimiter and a
+  // fragment alike, and pins the origin as well.
+  if (url.href !== `${discovery.resource}${url.pathname}`) return null;
   if (gatewayEndpointResource(discovery.transport.environment, url.pathname) === null) return null;
   const canonicalHost = new URL(discovery.resource).host.toLowerCase();
   for (const name of ['x-forwarded-host', 'host']) {

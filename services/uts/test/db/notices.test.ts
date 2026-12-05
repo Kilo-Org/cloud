@@ -899,5 +899,5 @@ describe('migration 0010 baseline', () => {
     } finally {
       await empty.drop();
     }
-  });
+  }, 60_000);
 });

@@ -43,7 +43,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
-import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import {
+  utsAuthMethodProofSchema,
+  WORKOS_PROOF_ISSUER,
+} from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   advanceUserAuthorityVersion,
@@ -204,7 +207,7 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
     provider: 'workos',
     providerAccountId: input.subject,
     subject: input.subject,
-    issuer: 'https://api.workos.com/',
+    issuer: WORKOS_PROOF_ISSUER,
     clientId: input.clientId,
     verifiedEmail: null,
     workosConnectionId: input.connection,
@@ -304,19 +307,20 @@ async function resolve(
     );
     return outcome;
   };
+  const source = await loadWebAccountMirror(subject);
+  if (source.outcome === 'temporarily_unavailable') return retry;
+  if (source.outcome === 'snapshot' && source.snapshot.status !== 'active')
+    return refuse(`account_${source.snapshot.status}`);
   // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
-  // SSO goes to SSO. This runs before the copy, which refuses such an account until its WorkOS
-  // method is proven.
+  // SSO goes to SSO. It runs after the blocked or deleted answer above, so that status wins, and
+  // before the copy, which refuses such an account until its WorkOS method is proven.
   if (
     input.provider !== 'workos' &&
     input.provider !== 'passkey' &&
     (await ssoRequiredFor(subject))
   )
     return refuse('sso_required', ssoRequired);
-  const source = await loadWebAccountMirror(subject);
-  if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome !== 'snapshot') return refuse(source.reason);
-  if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   const snapshot = source.snapshot;
   if (input.provider === 'passkey') {
     const key = snapshot.passkeys.find(row => row.credential_id === input.subject);

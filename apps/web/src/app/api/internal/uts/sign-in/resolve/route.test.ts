@@ -14,6 +14,8 @@ import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/ut
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
@@ -358,6 +360,8 @@ it('copies an SSO member with no recorded WorkOS proof from the identity UTS aut
   expect(await workosProofOf(id)).toMatchObject({
     provider: 'workos',
     subject: input.subject,
+    // The proof records the one issuer constant every WorkOS writer shares.
+    issuer: WORKOS_PROOF_ISSUER,
     clientId: input.clientId,
     workosConnectionId: input.connection,
     workosOrganizationId: input.organization,
@@ -382,6 +386,36 @@ it('holds an account while support can still carry out its deletion request', as
   expect(await workosProofOf(id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['blocked', { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' }, 'account_blocked'],
+  ['deleted', { blocked_reason: createSoftDeletedBlockedReason() }, 'account_deleted'],
+] satisfies [string, Partial<typeof kilocode_users.$inferInsert>, string][])(
+  'answers the %s status before sending an SSO member to SSO',
+  async (_label, status, reason) => {
+    const { id, input } = await seedWorkosMember();
+    await db.update(kilocode_users).set(status).where(eq(kilocode_users.id, id));
+    const google = randomUUID();
+    await db.insert(user_auth_provider).values({
+      provider: 'google',
+      provider_account_id: google,
+      kilo_user_id: id,
+      email: input.email,
+      avatar_url: '',
+    });
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
+        outcome: 'refused',
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"reason":"${reason}"`));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
 
 it.each([false, true])(
   'sends an exact Google method of an SSO member to SSO (WorkOS proven before: %s), and copies nothing',

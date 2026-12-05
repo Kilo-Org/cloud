@@ -89,7 +89,8 @@ export async function scanUtsAccounts(
       admissionIds.push(row.id);
     } else {
       refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
-      // Leave eligibility to the next fresh snapshot once the challenge has expired.
+      // Admit refusals a later snapshot resolves on its own: a deletion hold that expires, or a
+      // mailbox proof a Web sign-in records.
       if (
         source.reason === 'account_deletion_requested' ||
         source.reason === 'mailbox_proof_pending' ||

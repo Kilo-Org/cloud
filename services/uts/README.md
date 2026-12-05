@@ -2802,11 +2802,12 @@ Supabase Root 2021 CA digest) in the GitHub environment `staging`, which admits 
 stored database password. Dispatch `UTS staging migrations` on `main` with `mode: status` to read
 the ledger, or `mode: apply` to apply everything pending.
 
-The staging STS configuration must carry the `uts` lease target first: `DB_MIGRATION_LEASE_UTS`
-in the `staging` block of `services/sts/wrangler.jsonc`, bound to the
-`sts-db-mig-lease-uts-staging` Hyperdrive config (`services/sts/README.md`, "Database migration
-leases"). Provision it before the first push that changes the schema; until the target exists, the
-lease call is refused and the run fails.
+The staging STS configuration carries that target: `DB_MIGRATION_LEASE_UTS` in the `staging`
+block of `services/sts/wrangler.jsonc`, bound to the `sts-db-mig-lease-uts-staging` Hyperdrive
+config (services/sts/README.md, "Database migration leases"), and the policy above. STS creates
+the staging lease login through `kilo_lease_issuer` and the `kilo_mig_lease` functions installed
+on the staging identity store, so staging needs the same `services/sts/sql/setup-lease-issuer-uts.sql`
+run its production database has.
 
 #### Production migrations from CI
 

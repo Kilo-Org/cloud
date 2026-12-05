@@ -84,13 +84,16 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
 };
 
 /**
- * Names a reader still maps while its shipped policy grants no such secret. `session-ingest` keeps
- * `INTERNAL_API_SECRET` for local `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against
- * the loopback broker): production admits only the `CLOUD_AGENT_NEXT` Worker binding (#13983), so
- * the policy grants it nothing.
+ * Names a reader still maps while its shipped policy grants no such secret. All three keep
+ * `INTERNAL_API_SECRET` for a non-production shared-key arm: `session-ingest` for local `pnpm dev`
+ * (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing` for its
+ * sender switches and `kilo-code-review-worker` for its `legacy` caller arm. Production pins every
+ * one of those to STS, so the policy grants nothing.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'session-ingest': ['INTERNAL_API_SECRET'],
+  'auto-routing': ['INTERNAL_API_SECRET'],
+  'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
 };
 
 /** Names a shipped policy keeps for a deployment the current reader does not serve (rollback). */

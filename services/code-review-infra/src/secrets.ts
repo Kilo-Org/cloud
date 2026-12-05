@@ -5,7 +5,14 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
-/** Canonical shared bundle names mapped to the original Worker bindings for rollback. */
+/**
+ * Canonical shared bundle names mapped to the original Worker bindings. Production reads the
+ * bundle; the bindings serve the `secrets-store` selector outside it. `INTERNAL_API_SECRET` has no
+ * production read: `ENVIRONMENT=production` pins the Cloud Agent Next caller to `sts`, so no
+ * request reads it, and the policy grants nothing. A rollback that re-admits the shared key in
+ * production must restore that grant first, because production reads every secret over STS and
+ * the retained plain binding does not serve it there.
+ */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',

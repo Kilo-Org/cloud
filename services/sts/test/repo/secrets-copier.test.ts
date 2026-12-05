@@ -75,13 +75,11 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
-  'kilo-code-review-worker|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kilo-code-review-worker|CODE_REVIEW_CALLBACK_TOKEN_SECRET':
     '/shared/CODE_REVIEW_CALLBACK_TOKEN_SECRET',
   'kilo-code-review-worker|CODE_REVIEW_WORKER_AUTH_TOKEN': '/shared/CODE_REVIEW_WORKER_AUTH_TOKEN',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': '/shared/AI_ATTRIBUTION_ADMIN_SECRET',
-  'auto-routing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
@@ -253,11 +251,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',
         configPath: 'services/code-review-infra/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-          'CODE_REVIEW_WORKER_AUTH_TOKEN',
-        ],
+        names: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_WORKER_AUTH_TOKEN'],
         plainBindings: {
           CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
           CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
@@ -275,12 +269,14 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'auto-routing',
         configPath: 'services/auto-routing/wrangler.jsonc',
         names: [
-          'INTERNAL_API_SECRET',
           'OPENROUTER_API_KEY',
           'O11Y_CF_AE_API_TOKEN',
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
         ],
+        // Production pins every sender edge to STS, so it reads no shared internal secret; the
+        // store entry stays until the deletion pass and serves no read.
+        retired: ['INTERNAL_API_SECRET_PROD'],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
         read: async (env, name) => {
@@ -322,7 +318,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 3 + 2 + 5 + 3 + 2 + 1);
+    expect(rows).toHaveLength(2 + 4 + 2 + 2 + 4 + 3 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -339,7 +335,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'NEXTAUTH_SECRET',
       'R2_ACCESS_KEY_ID',
       'R2_SECRET_ACCESS_KEY',
-      'INTERNAL_API_SECRET',
       'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
       'CODE_REVIEW_WORKER_AUTH_TOKEN',
       'INTERNAL_API_SECRET',

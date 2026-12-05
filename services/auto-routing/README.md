@@ -95,7 +95,7 @@ pick returns `model: null`, which the client displays as unavailable.
 
 `/admin/*`, `POST /decide`, and `POST /preview` are internal routes. They take an STS service
 token with the `auto-routing` audience in `Authorization: Bearer` (`src/auth.ts`). `/health`
-keeps the shared secret.
+stays public.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `wrangler.jsonc` sets it, so production verifies STS tokens
@@ -129,6 +129,11 @@ The Worker reads its secrets from STS. If the reader needs to roll back, restore
 Store reader from before this cutover and redeploy against the bindings listed in `src/secrets.ts`.
 The old reader selector no longer takes effect. Keep the scoped STS route authentication in
 `src/auth.ts`; rolling back the secret source does not roll back who can call these routes.
+Re-admitting the shared key on a sender edge (`WEB_INTERNAL_AUTH`,
+`BENCHMARK_ROUTING_TABLES_SENDER_AUTH`, `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` or
+`AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH` set to `legacy`) needs the `INTERNAL_API_SECRET` grant
+restored in `services/sts/policy/auto-routing.yaml` and deployed first: the reader reads every
+secret over STS, and the retained Secrets Store binding does not serve those arms.
 
 ## Custom-router user authentication
 

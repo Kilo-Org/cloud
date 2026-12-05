@@ -1324,13 +1324,17 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   // Neither pipeline's Workers read anything the Vercel deploys produce, so both
   // start with the gate and the matrix lookup rather than with those deploys.
   // record-deployment below still requires the Vercel legs and the Worker deploy.
-  for (const [name, deployment] of [
-    ['production', production],
-    ['staging', staging],
+  for (const [name, deployment, expectedNeeds] of [
+    [
+      'production',
+      production,
+      ['check-changes', 'db-gate', 'deploy-github-relay', 'detect-workers'],
+    ],
+    ['staging', staging, ['check-changes', 'db-gate', 'detect-workers']],
   ]) {
     assert.deepEqual(
       [...deployment.jobs['deploy-workers'].needs].sort(),
-      ['check-changes', 'db-gate', 'detect-workers'],
+      expectedNeeds,
       `${name} Worker deploy waits only for its own inputs`
     );
     assert.doesNotMatch(
@@ -1752,6 +1756,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
       'stage-ai-gateway': 'skipped',
       'promote-ai-gateway': 'skipped',
     },
+    { 'deploy-github-relay': 'skipped' },
   ]) {
     assert.equal(
       run(productionRecord, skipped),
@@ -1765,6 +1770,7 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     { 'stage-ai-gateway': 'failure' },
     { 'promote-ai-gateway': 'failure' },
     { 'deploy-workers': 'failure' },
+    { 'deploy-github-relay': 'failure' },
     { 'db-gate': 'failure' },
     { should_deploy: 'false' },
   ]) {
@@ -2270,6 +2276,11 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
       `a skipped ${dependency} must block the Worker deploy`
     );
   }
+  assert.equal(
+    deployRuns({ 'deploy-github-relay': 'skipped' }),
+    true,
+    'an unchanged GitHub relay must not block the Worker deploy'
+  );
   // A failed lookup skips detection, and a skipped detection skips the deploy.
   assert.equal(deployRuns({ 'check-changes': 'failure', 'detect-workers': 'skipped' }), false);
   assert.equal(deployRuns({ should_deploy: 'false' }), false);
@@ -2486,6 +2497,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       base_sha: deployedSha,
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
+      github_relay_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
@@ -3437,7 +3449,12 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
               ['detect-workers', 'write'],
             ]
           : []),
-        ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
+        ...(name === 'production'
+          ? [
+              ['deploy-github-relay', 'write'],
+              ['kilo-mcp-release', 'write'],
+            ]
+          : []),
       ].sort(),
       `${name} jobs with id-token`
     );
@@ -4829,4 +4846,287 @@ test('Cloud Agent deploy requires every selected prerequisite to succeed', () =>
   const upload = workers.jobs['upload-cloud-agent-sentry'];
   assert.ok(upload.needs.includes('deploy-cloud-agent-after-dependencies-sts'));
   assert.match(upload.if, /inputs\.deploy_cloud_agent_after_session_sync == 'true'/);
+});
+
+test('deploy-github-relay deploys only on relay changes, keyless via WIF, before STS', () => {
+  assert.equal(
+    gate.on.workflow_call.outputs.github_relay_changed.value,
+    '${{ jobs.check.outputs.github_relay_changed }}'
+  );
+  assert.equal(
+    gate.jobs.check.outputs.github_relay_changed,
+    '${{ steps.changes.outputs.github_relay_changed }}'
+  );
+
+  const relayJob = production.jobs['deploy-github-relay'];
+  assert.ok(relayJob, 'production workflow defines deploy-github-relay');
+  assert.equal(relayJob.needs, 'check-changes');
+  assert.equal(relayJob.environment, 'production-github-relay');
+  assert.deepEqual(relayJob.permissions, {
+    contents: 'read',
+    'id-token': 'write',
+  });
+  assert.match(relayJob.if, /github\.repository == 'Kilo-Org\/cloud'/);
+  assert.match(relayJob.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.should_deploy == 'true'/);
+  assert.match(relayJob.if, /needs\.check-changes\.outputs\.github_relay_changed == 'true'/);
+
+  const authStep = relayJob.steps.find(step =>
+    step.uses?.startsWith('google-github-actions/auth@')
+  );
+  assert.ok(authStep, 'deploy-github-relay uses google-github-actions/auth');
+  assert.match(authStep.uses, /^google-github-actions\/auth@[0-9a-f]{40}$/);
+  assert.equal(
+    authStep.with.workload_identity_provider,
+    '${{ vars.GCP_GITHUB_RELAY_WORKLOAD_IDENTITY_PROVIDER }}'
+  );
+  assert.equal(
+    authStep.with.service_account,
+    '${{ vars.GCP_GITHUB_RELAY_DEPLOY_SERVICE_ACCOUNT }}'
+  );
+  assert.equal(authStep.with.credentials_json, undefined, 'no JSON keys');
+
+  const gcloudStep = relayJob.steps.find(step =>
+    step.uses?.startsWith('google-github-actions/setup-gcloud@')
+  );
+  assert.ok(gcloudStep, 'deploy-github-relay uses google-github-actions/setup-gcloud');
+  assert.match(gcloudStep.uses, /^google-github-actions\/setup-gcloud@[0-9a-f]{40}$/);
+
+  const installStep = relayJob.steps.find(step => step.name === 'Install relay dependencies');
+  assert.ok(installStep);
+  assert.match(installStep.run, /--ignore-scripts/);
+
+  const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub relay');
+  assert.ok(deployStep);
+  assert.equal(deployStep.run, 'bash services/github-relay/deploy/deploy.sh');
+
+  assert.ok(
+    production.jobs['deploy-workers'].needs.includes('deploy-github-relay'),
+    'deploy-workers (including STS) waits for deploy-github-relay'
+  );
+  assert.ok(
+    production.jobs['record-deployment'].needs.includes('deploy-github-relay'),
+    'record-deployment waits for deploy-github-relay'
+  );
+});
+
+test('check-deployment-changes sets github_relay_changed only for relay sources, deploy files, or its workspace deps', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'relay-gate-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runGate = baseSha => {
+    const outputPath = join(directory, '.git', 'test-output');
+    const summaryPath = join(directory, '.git', 'test-summary');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    const head = git('rev-parse', 'HEAD');
+    const ciRuns = JSON.stringify({
+      workflow_runs: [
+        {
+          head_sha: head,
+          head_branch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          created_at: '2026-12-05T00:00:00Z',
+        },
+      ],
+    });
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `gh() {
+          if [[ "$2" == *workflows/ci.yml/runs* ]]; then
+            printf '%s\\n' "$CI_RUNS"
+          elif [[ "$2" == */statuses* ]]; then
+            echo success
+          else
+            printf '123\\t%s\\n' "$BASE_SHA"
+          fi
+        }\n${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GITHUB_REPOSITORY: 'example/repo',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          BASE_SHA: baseSha,
+          CI_RUNS: ciRuns,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => line.split('='))
+    );
+  };
+
+  try {
+    git('init', '-q');
+    for (const dir of [
+      'apps/web',
+      'services/github-relay/src',
+      'services/github-relay/deploy',
+      'services/github-relay/test',
+      'packages/sts-contracts/src',
+      'packages/verify/src',
+    ]) {
+      mkdirSync(join(directory, dir), { recursive: true });
+    }
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 1;\n');
+    writeFileSync(join(directory, 'services/github-relay/src/main.ts'), 'export const b = 1;\n');
+    writeFileSync(join(directory, 'services/github-relay/deploy/deploy.sh'), 'echo hi\n');
+    writeFileSync(join(directory, 'services/github-relay/README.md'), '# Relay\n');
+    writeFileSync(join(directory, 'services/github-relay/test/relay.test.ts'), 'test\n');
+    writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 1;\n');
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 1;\n');
+    const base = commit('initial');
+
+    writeFileSync(join(directory, 'apps/web/index.ts'), 'export const a = 2;\n');
+    const webOnly = commit('web change');
+    assert.equal(runGate(base).should_deploy, 'true');
+    assert.equal(runGate(base).github_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-relay/README.md'), '# Relay v2\n');
+    const docsOnly = commit('relay docs');
+    assert.equal(runGate(webOnly).github_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-relay/test/relay.test.ts'), 'test v2\n');
+    const testOnly = commit('relay test');
+    assert.equal(runGate(docsOnly).github_relay_changed, 'false');
+
+    writeFileSync(join(directory, 'services/github-relay/src/main.ts'), 'export const b = 2;\n');
+    const relaySrc = commit('relay src');
+    assert.equal(runGate(testOnly).should_deploy, 'true');
+    assert.equal(runGate(testOnly).github_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'services/github-relay/deploy/deploy.sh'), 'echo hi2\n');
+    const relayDeploy = commit('relay deploy');
+    assert.equal(runGate(relaySrc).should_deploy, 'true');
+    assert.equal(runGate(relaySrc).github_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/sts-contracts/src/scopes.ts'), 'export const c = 2;\n');
+    const contracts = commit('sts-contracts');
+    assert.equal(runGate(relayDeploy).github_relay_changed, 'true');
+
+    writeFileSync(join(directory, 'packages/verify/src/index.ts'), 'export const d = 2;\n');
+    commit('verify');
+    assert.equal(runGate(contracts).github_relay_changed, 'true');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('services/github-relay/deploy/deploy.sh verifies artifacts, checks health, and rolls back on external failure', () => {
+  const scriptPath = fileURLToPath(
+    new URL('../services/github-relay/deploy/deploy.sh', import.meta.url)
+  );
+  const syntax = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+
+  const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
+  try {
+    const relayDir = join(fixture, 'services', 'github-relay');
+    mkdirSync(join(relayDir, 'dist'), { recursive: true });
+    mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
+    writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-relay.kiloapps.io {}\n');
+    writeFileSync(join(relayDir, 'deploy', 'github-relay.service'), '[Unit]\nDescription=relay\n');
+    const copiedScript = join(relayDir, 'deploy', 'deploy.sh');
+    writeFileSync(copiedScript, readFileSync(scriptPath, 'utf8'), { mode: 0o755 });
+
+    const bin = join(fixture, 'bin');
+    mkdirSync(bin);
+    const logFile = join(fixture, 'calls.log');
+    writeFileSync(
+      join(bin, 'gcloud'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf 'gcloud %s\\n' "$*" >> "$CALLS_LOG"
+if [[ "$2" == "ssh" ]]; then
+  if [[ "$*" == *"server.mjs.rollback"* && "$*" != *"sha256sum --check"* ]]; then
+    printf 'ROLLBACK_EXECUTED\\n' >> "$CALLS_LOG"
+  fi
+  cat > /dev/null
+fi
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"/healthz"* ]]; then
+  printf '%s' "$FAKE_HEALTH"
+else
+  printf '%s' "$FAKE_REFUSAL"
+fi
+`,
+      { mode: 0o755 }
+    );
+    const fakeKey = join(fixture, 'fake-key');
+    writeFileSync(fakeKey, 'fake', { mode: 0o600 });
+
+    const runDeploy = (health, refusal) => {
+      writeFileSync(logFile, '');
+      const result = spawnSync('bash', [copiedScript], {
+        cwd: fixture,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CALLS_LOG: logFile,
+          FAKE_HEALTH: health,
+          FAKE_REFUSAL: refusal,
+          GCLOUD_BIN: join(bin, 'gcloud'),
+          CURL_BIN: join(bin, 'curl'),
+          RELAY_SKIP_BUILD: 'true',
+          RELAY_SSH_KEY_FILE: fakeKey,
+          RELAY_HEALTH_ATTEMPTS: '2',
+          RELAY_HEALTH_SLEEP_SECONDS: '0',
+        },
+      });
+      return { result, log: readFileSync(logFile, 'utf8') };
+    };
+
+    const ok = runDeploy('ok', '403');
+    assert.equal(ok.result.status, 0, ok.result.stderr);
+    assert.match(ok.result.stdout, /GitHub relay deployed and verified/);
+    assert.match(ok.log, /gcloud compute scp .*--tunnel-through-iap/);
+    assert.doesNotMatch(ok.log, /ROLLBACK_EXECUTED/);
+
+    const badHealth = runDeploy('502', '403');
+    assert.equal(badHealth.result.status, 1);
+    assert.match(badHealth.log, /ROLLBACK_EXECUTED/);
+
+    const badRefusal = runDeploy('ok', '500');
+    assert.equal(badRefusal.result.status, 1);
+    assert.match(badRefusal.log, /ROLLBACK_EXECUTED/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });

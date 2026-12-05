@@ -187,32 +187,20 @@ root. `<relay-ip>` is the reserved address `migration-proxy-github-relay`; read 
 
    The startup script installs Caddy (Debian) and Node (nodejs.org, pinned version and SHA-256)
    on every boot if missing, and starts the relay once its files are in place.
-5. **The relay.** Build and record the SHA-256 of the three files; copy them into a fresh
-   directory only the deployer can write; check the sums there before anything is installed:
+5. **The relay.** Production merges deploy automatically via the `deploy-github-relay` job in
+   `.github/workflows/deploy-production.yml` whenever `services/github-relay`,
+   `packages/sts-contracts`, or `packages/verify` changes, before `deploy-workers` (so the relay is
+   live before STS rolls out). CI authenticates keyless via GCP Workload Identity Federation
+   (environment `production-github-relay`, main-only branch policy, `can_admins_bypass=false`) to
+   `github-relay-deploy@kilocode.iam.gserviceaccount.com`, whose IAM grants IAP SSH (port 22) and
+   OS Admin Login only on the `github-relay` instance.
+
+   To run the same idempotent deploy by hand (build, SHA-256 check on the VM, Caddyfile validation,
+   `.previous` backup, atomic swap, systemd restart, Caddy reload, loopback and HTTPS `/healthz` +
+   `403` verification, automatic rollback on failure):
 
    ```sh
-   pnpm --filter github-relay build
-   SUMS=$(cd services/github-relay && shasum -a 256 dist/server.mjs deploy/Caddyfile \
-     deploy/github-relay.service | sed 's#  .*/#  #')
-   printf '%s\n' "$SUMS"   # keep with the deploy record
-   gcloud compute ssh github-relay --project=kilocode --zone=us-central1-a --tunnel-through-iap \
-     --command='rm -rf ~/github-relay-deploy && mkdir -m 0700 ~/github-relay-deploy'
-   gcloud compute scp --project=kilocode --zone=us-central1-a --tunnel-through-iap \
-     services/github-relay/dist/server.mjs services/github-relay/deploy/Caddyfile \
-     services/github-relay/deploy/github-relay.service github-relay:github-relay-deploy/
-   gcloud compute ssh github-relay --project=kilocode --zone=us-central1-a --tunnel-through-iap \
-     --command="set -e
-       cd ~/github-relay-deploy
-       printf '%s\n' '$SUMS' | sha256sum --check --strict
-       sudo install -m 0644 Caddyfile /etc/caddy/Caddyfile
-       sudo install -m 0644 github-relay.service /etc/systemd/system/github-relay.service
-       if [ -f /opt/github-relay/server.mjs ]; then sudo cp /opt/github-relay/server.mjs /opt/github-relay/server.mjs.previous; fi
-       sudo install -m 0644 server.mjs /opt/github-relay/server.mjs
-       sudo systemctl daemon-reload
-       sudo systemctl enable github-relay
-       sudo systemctl restart github-relay
-       sudo systemctl reload caddy
-       rm -rf ~/github-relay-deploy"
+   bash services/github-relay/deploy/deploy.sh
    ```
 
 6. **Check.** TLS and the process, then the refusals, from any machine:

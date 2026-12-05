@@ -133,7 +133,8 @@ const BODY_READ_TIMEOUT_MS = 500;
 
 // Authentication, authorization and rate-limit refusals carry a provider error
 // payload. Every other failure status keeps only the response headers.
-const EVIDENCE_BODY_STATUSES: ReadonlySet<number> = new Set([401, 403, 429]);
+const RATE_LIMIT_STATUS = 429;
+const EVIDENCE_BODY_STATUSES: ReadonlySet<number> = new Set([401, 403, RATE_LIMIT_STATUS]);
 
 // A provider error code is one machine token: no spaces, quotes, punctuation or
 // long free text. Anything else is dropped instead of logged.
@@ -229,30 +230,55 @@ function providerErrorCode(record: Record<string, unknown>): string | undefined 
   return ERROR_CODE_SHAPE.test(code) ? code : undefined;
 }
 
+function jsonRecord(body: string, contentType: string | null): Record<string, unknown> | undefined {
+  if (!contentType?.includes('json')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A rate-limit excerpt comes only from a structured provider error message.
+ * A flat `message`, a bare string `error`, raw text or HTML can echo request
+ * input, so it is omitted.
+ */
+function rateLimitErrorMessage(record: Record<string, unknown>): string | undefined {
+  if (typeof record.error !== 'object' || record.error === null) return undefined;
+  const message = (record.error as Record<string, unknown>).message;
+  return typeof message === 'string' ? message : undefined;
+}
+
+/**
+ * Extends the shared redactor with Basic credentials and email addresses, which
+ * a rate-limit message can echo from the refused request.
+ */
+function redactRateLimitMessage(value: string): string {
+  return redactCredentials(
+    value
+      .replace(/\bbasic\s+\S+/gi, 'Basic [redacted]')
+      .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[redacted]')
+  );
+}
+
 type ErrorBodyEvidence = Pick<
   UpstreamFailureEvidence,
   'upstreamErrorCode' | 'upstreamErrorExcerpt'
 >;
 
 function errorBodyEvidence(body: string, contentType: string | null): ErrorBodyEvidence {
-  let code: string | undefined;
-  if (contentType?.includes('json')) {
-    try {
-      const parsed: unknown = JSON.parse(body);
-      if (typeof parsed === 'object' && parsed !== null) {
-        const record = parsed as Record<string, unknown>;
-        code = providerErrorCode(record);
-        const message = jsonErrorMessage(record);
-        if (message) {
-          return {
-            upstreamErrorCode: code,
-            upstreamErrorExcerpt: boundedText(redactCredentials(message), MAX_EXCERPT_LENGTH),
-          };
-        }
-      }
-    } catch {
-      // A truncated or invalid JSON body falls back to the text excerpt.
-    }
+  const record = jsonRecord(body, contentType);
+  const code = record ? providerErrorCode(record) : undefined;
+  const message = record ? jsonErrorMessage(record) : undefined;
+  if (message) {
+    return {
+      upstreamErrorCode: code,
+      upstreamErrorExcerpt: boundedText(redactCredentials(message), MAX_EXCERPT_LENGTH),
+    };
   }
   return {
     upstreamErrorCode: code,
@@ -260,11 +286,25 @@ function errorBodyEvidence(body: string, contentType: string | null): ErrorBodyE
   };
 }
 
+function rateLimitBodyEvidence(body: string, contentType: string | null): ErrorBodyEvidence {
+  const record = jsonRecord(body, contentType);
+  if (!record) return {};
+  const code = providerErrorCode(record);
+  const message = rateLimitErrorMessage(record);
+  if (!message) return code ? { upstreamErrorCode: code } : {};
+  return {
+    upstreamErrorCode: code,
+    upstreamErrorExcerpt: boundedText(redactRateLimitMessage(message), MAX_EXCERPT_LENGTH),
+  };
+}
+
 /**
- * Reads bounded evidence from a failed upstream response. Authentication,
- * authorization and rate-limit statuses also contribute a bounded provider
- * error code and a redacted message excerpt. The body is read from a clone, so
- * the caller can still return the original response unchanged.
+ * Reads bounded evidence from a failed upstream response. Authentication and
+ * authorization statuses contribute a redacted text or JSON excerpt. A
+ * rate-limit status contributes the provider error code and an excerpt only
+ * from a structured JSON error, with Basic credentials and email addresses
+ * redacted; a text or HTML rate-limit body is never excerpted. The body is read
+ * from a clone, so the caller can still return the original response unchanged.
  */
 export async function readUpstreamFailureEvidence(
   response: Response
@@ -283,7 +323,11 @@ export async function readUpstreamFailureEvidence(
       body = null;
     }
     if (body) {
-      const bodyEvidence = errorBodyEvidence(body, response.headers.get('content-type'));
+      const contentType = response.headers.get('content-type');
+      const bodyEvidence =
+        response.status === RATE_LIMIT_STATUS
+          ? rateLimitBodyEvidence(body, contentType)
+          : errorBodyEvidence(body, contentType);
       if (bodyEvidence.upstreamErrorCode) {
         evidence.upstreamErrorCode = bodyEvidence.upstreamErrorCode;
       }

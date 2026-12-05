@@ -30,7 +30,7 @@ Useful Worker-log landmarks include:
 - `Wrapper ingest WebSocket accepted`
 - `Client stream WebSocket accepted for setup`
 - `Session message terminalized`
-- `Runtime credential proxy request failed` (`logTag: runtime_proxy_request_failed`): one record per failed Kilo credential-proxy request. `rejectionStage: route` with `pathShape` means the facade has no allowlist entry for that path and answered 404 without an upstream call. When Kilo v2 then cannot load its model catalog, the run fails with `failure_reason = model_catalog_unavailable` (platform) and the user sees "The Kilo model catalog could not be loaded". For a 401, 403 or 429 upstream status, `upstreamErrorCode` and `upstreamErrorExcerpt` name the provider's error code and a redacted message prefix.
+- `Runtime credential proxy request failed` (`logTag: runtime_proxy_request_failed`): one record per failed Kilo credential-proxy request. `rejectionStage: route` with `pathShape` means the facade has no allowlist entry for that path and answered 404 without an upstream call. When Kilo v2 then cannot load its model catalog, the run fails with `failure_reason = model_catalog_unavailable` (platform) and the user sees "The Kilo model catalog could not be loaded". For a 401 or 403 upstream status, `upstreamErrorCode` and `upstreamErrorExcerpt` name the provider's error code and a redacted message prefix. For a 429, the excerpt comes only from a structured JSON error body, with Basic credentials and email addresses redacted; text and HTML bodies are not excerpted.
 
 ## Worker Logs
 

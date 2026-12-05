@@ -239,6 +239,40 @@ describe('readUpstreamFailureEvidence', () => {
     });
   });
 
+  it('omits a 429 excerpt from raw text, HTML or a flat message', async () => {
+    const raw = new Response('limit for user-1@example.com Basic dXNlci0xOnNlY3JldA==', {
+      status: 429,
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    await expect(readUpstreamFailureEvidence(raw)).resolves.toEqual({
+      upstreamContentType: 'text/plain',
+    });
+
+    const html = new Response(
+      '<html><head><title>Too Many Requests</title></head><body>user-1@example.com</body></html>',
+      { status: 429, headers: { 'Content-Type': 'text/html' } }
+    );
+    await expect(readUpstreamFailureEvidence(html)).resolves.toEqual({
+      upstreamContentType: 'text/html',
+    });
+
+    const flat = new Response(JSON.stringify({ message: 'limit for user-1@example.com' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    await expect(readUpstreamFailureEvidence(flat)).resolves.toEqual({
+      upstreamContentType: 'application/json',
+    });
+
+    const stringError = new Response(JSON.stringify({ error: 'limit for user-1@example.com' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    await expect(readUpstreamFailureEvidence(stringError)).resolves.toEqual({
+      upstreamContentType: 'application/json',
+    });
+  });
+
   it('stops waiting for a body that does not finish', async () => {
     const stalled = new ReadableStream<Uint8Array>({ start() {} });
     const response = new Response(stalled, { status: 403 });
@@ -284,6 +318,41 @@ describe('logRuntimeProxyRequestFailed', () => {
         upstreamStatus: 429,
         upstreamErrorCode: '1302',
         upstreamErrorExcerpt: 'Rate limit reached for requests',
+      }),
+    ]);
+  });
+
+  it('redacts an email address and a Basic credential from a 429 message', async () => {
+    const fields: Record<string, unknown>[] = [];
+    vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      fields.push(value as Record<string, unknown>);
+      return logger;
+    });
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+    logRuntimeProxyRequestFailed({
+      upstreamAttempted: true,
+      upstreamStatus: 429,
+      evidence: await readUpstreamFailureEvidence(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: '1302',
+              message: 'refused user-1@example.com with Basic dXNlci0xOnNlY3JldA==',
+            },
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } }
+        )
+      ),
+    });
+
+    const logged = JSON.stringify(fields);
+    expect(logged).not.toContain('user-1@example.com');
+    expect(logged).not.toContain('dXNlci0xOnNlY3JldA');
+    expect(fields).toEqual([
+      expect.objectContaining({
+        upstreamErrorCode: '1302',
+        upstreamErrorExcerpt: 'refused [redacted] with Basic [redacted]',
       }),
     ]);
   });

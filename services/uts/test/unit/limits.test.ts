@@ -162,7 +162,9 @@ describe('anonymous sign-in write limit', () => {
     const office = '198.51.11.11';
     // The page's passkey autofill asks for one challenge on every sign-in page view.
     for (let view = 0; view < 60; view++) {
-      expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + view)).toBeNull();
+      expect(
+        anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + view)
+      ).toBeNull();
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
     for (let write = 0; write < 10; write++) {

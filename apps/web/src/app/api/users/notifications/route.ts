@@ -3,6 +3,7 @@ import { generateUserNotifications, reauthenticateNotification } from '@/lib/not
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { isLegacyKiloExtensionNotificationsUserAgent } from '@kilocode/web-shared/lib/userAgent';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { type NextRequest, NextResponse } from 'next/server';
 
 export async function GET(
@@ -41,7 +42,10 @@ export async function GET(
     request.headers.get('user-agent')
   );
 
-  const notifications = await generateUserNotifications(user, { isLegacyExtension });
+  const notifications = await generateUserNotifications(user, {
+    isLegacyExtension,
+    organizationId: request.headers.get(ORGANIZATION_ID_HEADER),
+  });
 
   return NextResponse.json({ notifications });
 }

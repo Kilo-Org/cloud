@@ -1084,7 +1084,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 });
 
 it.each(
-  [
+  ([
     {
       actor: 'security-auto-analysis',
       scope: 'cloud-agent-next:security-analysis.control',

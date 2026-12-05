@@ -950,7 +950,7 @@ describe('credential removal authority', () => {
       const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
         .rows[0].pid;
       await owner.query('BEGIN');
-      let pending: Promise<pg.QueryResult<{ outcome: string }>> | undefined;
+      let pending: Promise<{ rows: { outcome: string }[] }> | undefined;
       try {
         const holderPid = (await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
           .rows[0].pid;

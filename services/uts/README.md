@@ -2506,6 +2506,26 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   connection the system error code (`ECONNREFUSED`, `ETIMEDOUT`, ...). The server's error detail can
   quote the refused row, so it never leaves `src/db/client.ts`.
 
+### Retained SQL
+
+`0037_slice12_cleanup.sql` removes the legacy plpgsql surface that no caller reaches: 61
+cross-table guard triggers and 257 uncalled functions. It applies only after the Drizzle writers
+hold full rollout, and it is one-way, because those routines were the old Worker's fallback.
+
+190 routines in the `uts` schema stay, behind 37 `EXECUTE` grants:
+
+- the routines the TypeScript stores and the DDL still call, with their helpers;
+- the row-local single-invariant triggers, and the structural CHECK and generated-column functions
+  they and the constraints pin;
+- 23 authority-hold and subject-import/mirror routines held for slice 12B, until the bulk import
+  completes;
+- `uts.exchange_ci_token`, which keeps its grant until its TypeScript caller is removed.
+
+The cross-table guard triggers are removed by plan decision: a trigger that refuses one table's
+write because of another table's rows cannot be seen by the Drizzle store that writes them, so
+Drizzle and TypeScript now enforce those invariants inside the store transaction. The migration
+gate fails when a dropped routine still has a dependency, so the list cannot overreach.
+
 ### Audit outbox
 
 `uts.audit_events` is partitioned by UTC day. Each row records its transaction id (`xid8`) and its

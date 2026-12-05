@@ -938,6 +938,44 @@ describe('member removal', () => {
   });
 });
 
+/**
+ * A browser session of the web BFF that signed in `minutesAgo` minutes ago with `amr`, by `kind`:
+ * `signed_in` holds a UTS sign-in cookie and a BFF handle, as the code exchange leaves it;
+ * `bridged` holds only a handle, with `amr` `legacy_session`, as the legacy bridge creates it;
+ * `no_handle` holds only the cookie (the BFF never exchanged a code in it). A `kilo-web` token names
+ * the session in `sid`, so the caller passes it as `grantId`.
+ */
+async function webSession(
+  options: {
+    minutesAgo?: number;
+    amr?: string[];
+    accountId?: string;
+    kind?: 'signed_in' | 'bridged' | 'no_handle';
+  } = {}
+) {
+  const accountId = options.accountId ?? (await insertAccount(owner));
+  const kind = options.kind ?? 'signed_in';
+  const result = await owner.query<{ id: string }>(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
+     VALUES ($1, $2, now() - make_interval(mins => $3::integer), $4::uts.auth_method[],
+       now() + interval '14 days', now() + interval '30 days', $5, CASE WHEN $6::boolean THEN now() END,
+       CASE WHEN $6::boolean THEN now() - make_interval(mins => $3::integer) END,
+       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END)
+     RETURNING id`,
+    [
+      accountId,
+      kind === 'bridged' ? null : randomBytes(32),
+      options.minutesAgo ?? 1,
+      options.amr ?? (kind === 'bridged' ? ['legacy_session'] : ['oauth']),
+      kind === 'no_handle' ? null : randomBytes(32),
+      kind !== 'no_handle',
+    ]
+  );
+  const sessionId = result.rows[0].id;
+  return { accountId, grantId: sessionId, browserSessionId: sessionId };
+}
+
 describe('the web BFF’s browser session on the account statements', () => {
   it('creates, lists and revokes a PAT, with the pass on the browser session', async () => {
     const web = await webSession();

@@ -6,12 +6,13 @@ set +x
 #   ci-migrate.sh status   prints `applied <name>` or `pending <name>` per migration
 #   ci-migrate.sh apply    applies every pending migration in order, then prints the ledger
 #
-# UTS_MIGRATION_TARGET is a JSON file holding exactly `projectRef`, `caSha256` and `poolerHost`,
-# UTS_MIGRATION_CA the CA file whose digest it pins, UTS_MIGRATION_DB_PASSWORD the admin login's
-# password, and UTS_MIGRATION_MAIN_URL the repository whose `main` must carry these migration
-# files. The script installs the target as this OS account's operator policy and builds the
-# session-pooler URL (`postgres.<projectRef>` on `poolerHost`, port 5432) from it; it never prints
-# the password or the URL.
+# UTS_MIGRATION_TARGET is a JSON file holding `projectRef` and `caSha256` (plus optional
+# `poolerHost`), UTS_MIGRATION_CA the CA file whose digest it pins, UTS_MIGRATION_DB_PASSWORD the
+# admin login's password (legacy fallback), UTS_MIGRATION_LEASE_URL the short-lived STS lease URL,
+# and UTS_MIGRATION_MAIN_URL the repository whose `main` must carry these migration files. The
+# script installs the target as this OS account's operator policy and builds the direct database URL
+# (`postgres` on `db.<projectRef>.supabase.co`, port 5432) or, if `poolerHost` is set, the
+# session-pooler URL; it never prints the password or the URL.
 #
 # The launcher rechecks the pending list and main's migration files under the migration lock.
 # A refusal is retried once. The run succeeds only when the final status verifies all applied
@@ -37,7 +38,7 @@ scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 launcher=$scripts/migrate.sh
 
 ref=$(jq -er '.projectRef' "$UTS_MIGRATION_TARGET")
-pooler=$(jq -er '.poolerHost' "$UTS_MIGRATION_TARGET")
+pooler=$(jq -r '.poolerHost // empty' "$UTS_MIGRATION_TARGET")
 ca=$(realpath "$UTS_MIGRATION_CA")
 # The launcher reads the policy from the account's passwd home, which must not be writable by
 # others up to the file.
@@ -59,8 +60,15 @@ else
   password=$(jq -rn 'env.UTS_MIGRATION_DB_PASSWORD | @uri')
   # The runner decodes %25, %0D and %0A in a workflow command; the encoded password has no CR or LF.
   if [[ ${GITHUB_ACTIONS-} == true ]]; then printf '::add-mask::%s\n' "${password//%/%25}"; fi
+  if [[ -n $pooler ]]; then
+    db_user="postgres.$ref"
+    db_host="$pooler"
+  else
+    db_user="postgres"
+    db_host="db.$ref.supabase.co"
+  fi
   # jq reads the password from the environment, never from its arguments.
-  UTS_MIGRATION_DATABASE_URL=$(jq -rn --arg user "postgres.$ref" --arg host "$pooler" --arg ca "$ca" \
+  UTS_MIGRATION_DATABASE_URL=$(jq -rn --arg user "$db_user" --arg host "$db_host" --arg ca "$ca" \
     '"postgresql://" + $user + ":" + (env.UTS_MIGRATION_DB_PASSWORD | @uri) + "@" + $host
       + ":5432/postgres?sslmode=verify-full&sslrootcert=" + ($ca | @uri)')
 fi

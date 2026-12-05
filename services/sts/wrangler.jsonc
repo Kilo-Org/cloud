@@ -71,7 +71,7 @@
     // empty sweeps none. Production grants no `replica-read` until this names its replica.
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
     // JSON map of CI DB migration lease targets (README "Database migration leases"); empty turns leases off.
-    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"aws-0-eu-central-1.pooler.supabase.com\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"poolerProjectRef\":\"ngggrkxdmuyzmfcuopql\",\"sslMode\":\"verify-full\"}}",
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit" }],

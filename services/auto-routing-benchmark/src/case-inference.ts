@@ -51,7 +51,11 @@ import * as z from 'zod';
 import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
-import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import {
+  readAutoRoutingBenchmarkSecret,
+  readOptionalAutoRoutingBenchmarkSecret,
+  requestContext,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
@@ -233,8 +237,12 @@ export type CaseInferencePayerResolver = (input: {
 }) => Promise<CaseInferencePayer | CaseInferencePayerRefusal | null>;
 
 export type CaseInferenceDeps = {
-  /** The HMAC secret the case capability is derived from (shared with its issuer). */
-  capabilitySecret: string | undefined;
+  /**
+   * Candidate HMAC secrets the case capability may be signed with, in try order: the split
+   * `BENCHMARK_CASE_CAPABILITY_SECRET` first, the shared `INTERNAL_API_SECRET` as its fallback
+   * while issuance moves. Empty means case inference is not configured, so the route fails closed.
+   */
+  capabilitySecrets: readonly string[];
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
   /** Present only on the STS sender lane. A null result must not fall back to legacy. */
@@ -537,14 +545,14 @@ export async function handleCaseInference(
   // None of the route's own pre-admission refusals is model output, so each carries a stop:
   // an unmarked reply is graded as a zero, which would blame a model for a case that never
   // ran. Only an `admitted` reply is a measurement.
-  if (!deps.capabilitySecret)
+  if (deps.capabilitySecrets.length === 0)
     return stopResponse(
       'infra_unavailable',
       failure('not_configured', 'Case inference is not configured.'),
       503
     );
   const invocation = await verifyCaseInferenceCapability(
-    deps.capabilitySecret,
+    deps.capabilitySecrets,
     input.request.headers,
     deps.now?.() ?? Date.now()
   );
@@ -981,7 +989,19 @@ export async function createCaseInferenceDeps(
   fetchImpl?: typeof fetch,
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
+  // The shared secret is required: a Worker without it cannot sign the legacy gateway assignment
+  // nor verify the capability its own runner still mints from it. The split secret is read
+  // separately so a Worker deployed before STS serves it starts on the fallback rather than
+  // failing every case, which is what makes a parallel STS/Worker rollout safe.
   const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
+  const splitCapabilitySecret = await readOptionalAutoRoutingBenchmarkSecret(
+    env,
+    'BENCHMARK_CASE_CAPABILITY_SECRET',
+    ctx
+  );
+  const capabilitySecrets = [splitCapabilitySecret, secret].filter(
+    (candidate): candidate is string => candidate !== undefined && candidate.length > 0
+  );
   const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
   const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
   const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
@@ -1158,7 +1178,7 @@ export async function createCaseInferenceDeps(
   };
 
   return {
-    capabilitySecret: secret,
+    capabilitySecrets,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
     ...(gatewayMode === 'legacy'
       ? {}

@@ -96,7 +96,7 @@ function admissionHeaders(value: 'admitted' | 'refused'): Record<string, string>
 
 function deps(overrides: Partial<CaseInferenceDeps> = {}): CaseInferenceDeps {
   return {
-    capabilitySecret: SECRET,
+    capabilitySecrets: [SECRET],
     gatewayBaseUrl: GATEWAY,
     resolvePayer: async () => PAYER,
     refusePayer: async () => true,
@@ -264,6 +264,17 @@ describe('case inference handler', () => {
       db,
     });
     expect(response.status).toBe(401);
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('fails closed when no capability secret is configured', async () => {
+    const response = await handleCaseInference(deps({ capabilitySecrets: [] }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
     expect(upstream).toHaveLength(0);
   });
 

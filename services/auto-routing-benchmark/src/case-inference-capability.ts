@@ -28,8 +28,13 @@ export async function issueCaseInferenceCapability(
   };
 }
 
+/**
+ * Accepts any configured candidate secret. The split capability secret is tried first and the
+ * shared `INTERNAL_API_SECRET` stays as its fallback, so a Worker deployed before STS serves the
+ * new name still verifies tokens this Worker's own issuer signs during the cutover.
+ */
 export async function verifyCaseInferenceCapability(
-  secret: string,
+  secrets: readonly string[],
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseInvocation | null> {
@@ -57,12 +62,20 @@ export async function verifyCaseInferenceCapability(
   )
     return null;
 
-  const authenticated = await verifyCallbackToken({
-    secret,
-    token: authorization.slice('Bearer '.length),
-    scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
-    resourceParts: benchmarkCaseCapabilityParts(invocation.data),
-    observation: { receiver: 'auto-routing-benchmark', caller: headers.get('x-kilo-caller') },
-  });
-  return authenticated ? invocation.data : null;
+  const token = authorization.slice('Bearer '.length);
+  for (const secret of secrets) {
+    // An empty candidate is an unconfigured secret, never a key: it must not verify anything.
+    if (secret.length === 0) continue;
+    if (
+      await verifyCallbackToken({
+        secret,
+        token,
+        scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
+        resourceParts: benchmarkCaseCapabilityParts(invocation.data),
+        observation: { receiver: 'auto-routing-benchmark', caller: headers.get('x-kilo-caller') },
+      })
+    )
+      return invocation.data;
+  }
+  return null;
 }

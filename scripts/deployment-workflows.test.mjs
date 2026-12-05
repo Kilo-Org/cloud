@@ -1052,6 +1052,18 @@ test('successful main CI selects the tested deployment SHA', () => {
     gate.on.workflow_call.outputs.target_sha.value,
     '${{ jobs.check.outputs.target_sha }}'
   );
+  // The staging migration gate reads this from the called workflow, so both
+  // layers must publish it: a step output that never reaches `workflow_call`
+  // leaves `needs.check-changes.outputs.uts_db_changed` empty, and the gate
+  // then skips every release.
+  assert.equal(
+    gate.on.workflow_call.outputs.uts_db_changed.value,
+    '${{ jobs.check.outputs.uts_db_changed }}'
+  );
+  assert.equal(
+    gate.jobs.check.outputs.uts_db_changed,
+    '${{ steps.changes.outputs.uts_db_changed }}'
+  );
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 
   assert.equal(production.jobs['db-gate'].needs, 'check-changes');
@@ -2499,11 +2511,23 @@ test('deployment gate only deploys changes since the last complete run', () => {
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
       github_app_relay_changed: 'false',
+      uts_db_changed: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),
       /Deploying candidate/
     );
+
+    // The identity store's schema inputs gate the staging migration run over
+    // the same window, so a failed migration is retried by the next release.
+    mkdirSync(join(directory, 'services/uts/drizzle'), { recursive: true });
+    writeFileSync(join(directory, 'services/uts/drizzle/0001_probe.sql'), 'select 1;\n');
+    commit('identity store schema');
+    assert.equal(runGate(deployedSha).uts_db_changed, 'true');
+    writeFileSync(join(directory, 'services/uts/drizzle/0002_probe.sql'), 'select 2;\n');
+    commit('identity store schema follow-up');
+    assert.equal(runGate(git('rev-parse', 'HEAD~2')).uts_db_changed, 'true');
+    assert.equal(runGate(git('rev-parse', 'HEAD')).uts_db_changed, 'false');
 
     writeFileSync(join(directory, 'services/kiloclaw/file'), 'worker');
     commit('worker');

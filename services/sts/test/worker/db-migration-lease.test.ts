@@ -32,6 +32,7 @@ import { config, env } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
+const MAIN = 'refs/heads/main';
 const PROD_APP_WF = `${WORKFLOWS}/deploy-production.yml@refs/heads/main`;
 const STAGING_APP_WF = `${WORKFLOWS}/deploy-staging.yml@refs/heads/main`;
 const UTS_WF = `${WORKFLOWS}/uts-production-migrations.yml@refs/heads/main`;
@@ -235,10 +236,11 @@ async function postJson<T>(
 }
 
 describe('db-migration-lease policy validation', () => {
-  it('loads the shipped app, app-staging, and uts migration lease policies', () => {
+  it('loads the shipped app, app-staging, uts and uts-staging migration lease policies', () => {
     const prodApp = policyIndex.get('production', 'ci-db-migrate-app');
     const stagingApp = policyIndex.get('staging', 'ci-db-migrate-app-staging');
     const prodUts = policyIndex.get('production', 'ci-uts-migrate');
+    const stagingUts = policyIndex.get('staging', 'ci-uts-migrate-staging');
     expect(prodApp?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
@@ -248,6 +250,20 @@ describe('db-migration-lease policy validation', () => {
     expect(prodUts?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
+    expect(stagingUts?.dynamic).toEqual([
+      { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
+    ]);
+    // The staging deployment calls this workflow on its own triggers, so the grant rides the
+    // pinned Q71 carve-out (loadPolicies refuses workflow_run otherwise).
+    expect(stagingUts).toMatchObject({
+      environments: ['staging'],
+      identity: {
+        environment: 'staging',
+        refs: [MAIN],
+        jobWorkflowRefs: [`${WORKFLOWS}/uts-staging-migrations.yml@${MAIN}`],
+        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+      },
+    });
   });
 
   it('refuses invalid db-migration-lease policies (non-main ref, unpinned workflow_run, missing env, minting secret)', () => {

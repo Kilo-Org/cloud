@@ -492,19 +492,19 @@ export async function beginFlow(
 }
 
 /**
- * The IdP-initiated SSO start: an employee clicked the app's tile at their identity provider, and
- * the app's sign-in endpoint forwarded the `connection_id` WorkOS appends. The flow records that
- * exact active connection and the answer redirects straight to WorkOS with `connection=<id>`, so
- * the employee's existing identity-provider session signs them in without a Kilo page. Null when
- * the connection is not one an SSO sign-in may use, the start is rate-limited, or the store could
- * not start the flow: the caller shows the ordinary sign-in page and reveals nothing.
+ * The IdP-initiated SSO start, after the user confirmed the named connection on the issuer's
+ * card: the flow records that exact active connection and the answer leads to WorkOS with
+ * `connection=<id>`, so the employee's existing identity-provider session signs them in. Null
+ * when the connection is not one an SSO sign-in may use, the start is rate-limited, or the store
+ * could not start the flow: the caller shows the ordinary sign-in page and reveals nothing.
  */
 export async function beginConnectionFlow(
   request: Request,
   methods: SignInMethods,
   sso: Extract<SsoConfig, { status: 'on' }>,
   connectionId: string,
-  returnTo: string
+  returnTo: string,
+  answer: 'redirect' | 'page' = 'redirect'
 ): Promise<Response | null> {
   const start = await startStoredFlow(request, methods, 'workos', {
     returnTo,
@@ -527,9 +527,15 @@ export async function beginConnectionFlow(
   if (start.workosConnectionId === null) return null;
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   const url = workosAuthorizationUrl(sso, redirectUri, start.flow.state, start.workosConnectionId);
-  return redirectWithCookies(url.toString(), [
-    flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder),
-  ]);
+  const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
+  // A form post's answer navigates on through a page: a submit redirect would put WorkOS's own
+  // redirect to the identity provider under the page's `form-action`.
+  if (answer === 'page') {
+    const response = continuePage("Continuing to your organization's sign-in.", url.toString());
+    response.headers.append('Set-Cookie', cookie);
+    return response;
+  }
+  return redirectWithCookies(url.toString(), [cookie]);
 }
 
 type FlowStart =

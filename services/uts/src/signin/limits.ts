@@ -11,8 +11,9 @@ import { anonymousWriter } from './network';
  * the provider and email starts; 60 SSO starts in their own window, because the staff of an org
  * that requires SSO often share one egress address; 60 IdP-initiated SSO starts (an employee's
  * tile click at their identity provider) in a window of their own, so a whole office opening the
- * app at once never uses up the address-form SSO starts and vice versa; 60 SSO-domain lookups in a
- * window of their own, so the email start's read before an SSO start never uses up the start
+ * app at once never uses up the address-form SSO starts and vice versa; 60 IdP connection lookups
+ * (the confirmation card's read) in a window of their own; 60 SSO-domain lookups in a window of
+ * their own, so the email start's read before an SSO start never uses up the start
  * itself (one optional flow is one lookup and one start, never two starts); 60 passkey sign-in
  * challenges for the passkey button in their own window, because nothing else may use them up;
  * 30 of the page's passkey autofill challenges in a smaller window of their own, because the
@@ -29,6 +30,7 @@ const ALLOWANCES = {
   sso: 60,
   sso_idp: 60,
   sso_lookup: 60,
+  sso_connection_lookup: 60,
   passkey: 60,
   passkey_autofill: 30,
   client_metadata: 10,
@@ -48,6 +50,7 @@ export type AnonymousWrite =
   | 'sso_sign_in_start'
   | 'sso_idp_start'
   | 'sso_domain_lookup'
+  | 'sso_connection_lookup'
   | 'email_sign_in_start'
   | 'client_metadata_fetch';
 
@@ -59,6 +62,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   sso_sign_in_start: 'sso',
   sso_idp_start: 'sso_idp',
   sso_domain_lookup: 'sso_lookup',
+  sso_connection_lookup: 'sso_connection_lookup',
   email_sign_in_start: 'shared',
   client_metadata_fetch: 'client_metadata',
 };

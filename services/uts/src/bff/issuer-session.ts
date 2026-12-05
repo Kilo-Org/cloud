@@ -49,6 +49,8 @@ export async function readIssuerBrowserSession(
       accountId: browserSessions.accountId,
       authTime: browserSessions.authTime,
       amr: browserSessions.amr,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
       refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`,
     })
     .from(browserSessions)
@@ -81,5 +83,12 @@ export async function readIssuerBrowserSession(
     ))
   )
     return null;
-  return { sessionId: live.sessionId, accountId: live.accountId, authTime, amr: live.amr };
+  return {
+    sessionId: live.sessionId,
+    accountId: live.accountId,
+    authTime,
+    amr: live.amr,
+    ssoConnectionId: live.ssoConnectionId,
+    ssoOrganizationId: live.ssoOrganizationId,
+  };
 }

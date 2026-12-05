@@ -10,7 +10,14 @@ import {
   verifyEmailCode,
 } from '../email/store';
 import type { NetworkContext } from '../store';
-import { completeFlow, readFlow, ssoDispatchOf, startFlow } from './flow-store';
+import {
+  type SsoConnectionCard,
+  completeFlow,
+  readFlow,
+  ssoConnectionCard,
+  ssoDispatchOf,
+  startFlow,
+} from './flow-store';
 
 /** Persistence for provider callbacks and email sign-in. */
 
@@ -194,6 +201,8 @@ export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
   /** How `domain` takes SSO on the sign-in page's one address form. Reads only. */
   ssoDispatchOf(domain: string): Promise<SsoDispatch>;
+  /** The confirmation card of an IdP-initiated sign-in's connection, when this issuer serves it. */
+  ssoConnectionCard(connectionId: string): Promise<SsoConnectionCard | undefined>;
   readFlow(
     stateHash: Uint8Array,
     binderHash: Uint8Array,
@@ -233,6 +242,7 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
   return {
     startFlow: input => store.transaction(tx => startFlow(tx, input)),
     ssoDispatchOf: domain => store.drizzle(db => ssoDispatchOf(db, domain)),
+    ssoConnectionCard: connectionId => store.drizzle(db => ssoConnectionCard(db, connectionId)),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),

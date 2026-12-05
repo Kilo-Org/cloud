@@ -1185,7 +1185,8 @@ describe('authorization endpoint', () => {
         },
       })
     );
-    // A public client cannot name a connection: the hint never reaches its hand-off.
+    // The public client's request reached the hand-off, just without the connection hint.
+    expect(publicPending).toBeDefined();
     expect(publicPending?.ssoConnectionId).toBeUndefined();
 
     let webPending: PendingAuthorization | undefined;

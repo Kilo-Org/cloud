@@ -547,6 +547,22 @@ describe('WorkOS SSO', () => {
     });
   });
 
+  it('shows only the cards of connections the start would serve', async () => {
+    expect(await store.ssoConnectionCard(connection)).toEqual({
+      connectionId: connection,
+      organizationId: null,
+      domains: [domain],
+    });
+    expect(await store.ssoConnectionCard(optionalConnection)).toEqual({
+      connectionId: optionalConnection,
+      organizationId: null,
+      domains: [optionalDomain],
+    });
+    for (const named of [offConnection, `conn_${randomUUID()}`, 'conn_not_a_connection']) {
+      expect(await store.ssoConnectionCard(named)).toBeUndefined();
+    }
+  });
+
   it('tells the address dispatch how each domain takes SSO', async () => {
     // A required org starts SSO for its addresses; an optional org offers the choice instead; an
     // org whose enforcement is off keeps its connection and domain but signs in with the email.

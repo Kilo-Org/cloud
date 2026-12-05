@@ -419,12 +419,14 @@ export function startBrowserSignIn(
 export async function startBrowserRecovery(
   setup: BrowserSessionSetup,
   returnTo: string | null,
-  hint?: SignInRoutingHint
+  hint?: SignInRoutingHint,
+  connectionId?: string | null
 ) {
   const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
     setup,
     returnTo,
-    hint
+    hint,
+    connectionId
   );
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,

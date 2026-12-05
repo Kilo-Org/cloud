@@ -697,6 +697,35 @@ ${confirmationField(selected?.binding)}
 }
 
 /**
+ * The IdP-initiated confirmation card (a WorkOS Initiate Login URI arrival): the organization the
+ * named connection belongs to, and one same-origin form that posts the confirmation binding back
+ * to the same authorization URL. Nothing starts from a cross-site GET, so no third-party page can
+ * plant a session; the alternative link returns to the same request without the connection hint,
+ * which shows the ordinary sign-in page.
+ */
+export function idpSsoPage(input: {
+  domains: readonly string[];
+  binding: string;
+  alternative: string;
+  signedIn: boolean;
+}): Response {
+  const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
+  const lead = input.signedIn
+    ? '<p>You are already signed in to Kilo. Continue with your organization\'s single sign-on?</p>'
+    : `<p>Your organization signs in with <strong>${label}</strong>.</p>`;
+  return page(
+    'Continue to Kilo',
+    'idp-confirm',
+    `${lead}
+<form method="post" id="idp-confirm-form">
+${confirmationField(input.binding)}
+<button type="submit" id="idp-confirm">Continue with ${label} SSO</button>
+</form>
+<p><a href="${escapeHtml(input.alternative)}" class="back-link">Use another sign-in method</a></p>`
+  );
+}
+
+/**
  * A page whose store call failed: 503 with `Retry-After` when a retry can succeed, else 500. `back`
  * is where the user tries again: the page that started the step, when the route knows it.
  */

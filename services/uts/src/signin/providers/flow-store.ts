@@ -92,6 +92,47 @@ export async function ssoConnectionById(db: UtsDb, connectionId: string) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** The connection an IdP-initiated sign-in names, as its confirmation card shows it. */
+export type SsoConnectionCard = {
+  connectionId: string;
+  organizationId: string | null;
+  /** The org's verified domains, ascending; never empty for a served connection. */
+  domains: string[];
+};
+
+/**
+ * The card of an IdP-initiated sign-in's connection: the same validity the start enforces (active,
+ * policy `required`/`optional`, at least one verified domain), with what the card shows. Undefined
+ * for a connection this issuer must not offer.
+ */
+export async function ssoConnectionCard(
+  db: UtsDb,
+  connectionId: string
+): Promise<SsoConnectionCard | undefined> {
+  const [card] = await db
+    .select({
+      connectionId: ssoConnections.workosConnectionId,
+      organizationId: ssoConnections.workosOrganizationId,
+      domains: sql<string[]>`array_agg(${ssoDomains.domain} order by ${ssoDomains.domain})`,
+    })
+    .from(ssoConnections)
+    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
+    .innerJoin(
+      ssoDomains,
+      and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
+    )
+    .where(
+      and(
+        eq(ssoConnections.workosConnectionId, connectionId),
+        eq(ssoConnections.status, 'active'),
+        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`
+      )
+    )
+    .groupBy(ssoConnections.workosConnectionId, ssoConnections.workosOrganizationId)
+    .limit(1);
+  return card;
+}
+
 /**
  * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): the same
  * single active connection, with the org's enforcement. Only an org that requires SSO starts it at

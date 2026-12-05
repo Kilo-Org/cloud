@@ -306,7 +306,11 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     });
     expect(inferenceProxy.invocationHeader).toBe(BENCHMARK_CASE_HEADER);
     await expect(
-      verifyCaseInferenceCapability(['case-inference-secret'], headers, NOW)
+      verifyCaseInferenceCapability(
+        [{ secret: 'case-inference-secret', legacy: true }],
+        headers,
+        NOW
+      )
     ).resolves.toEqual({
       engineIdentity: computeEngineIdentity('decider', 'efficient'),
       runId: RUN_ID,

@@ -50,12 +50,12 @@ import type { Context, Hono } from 'hono';
 import * as z from 'zod';
 import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
-import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import {
-  readAutoRoutingBenchmarkSecret,
-  readOptionalAutoRoutingBenchmarkSecret,
-  requestContext,
-} from './secrets';
+  BENCHMARK_CASE_HEADER,
+  type CaseCapabilityCandidate,
+  verifyCaseInferenceCapability,
+} from './case-inference-capability';
+import { readOptionalAutoRoutingBenchmarkSecret, requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
@@ -242,7 +242,7 @@ export type CaseInferenceDeps = {
    * `BENCHMARK_CASE_CAPABILITY_SECRET` first, the shared `INTERNAL_API_SECRET` as its fallback
    * while issuance moves. Empty means case inference is not configured, so the route fails closed.
    */
-  capabilitySecrets: readonly string[];
+  capabilitySecrets: readonly CaseCapabilityCandidate[];
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
   /** Present only on the STS sender lane. A null result must not fall back to legacy. */
@@ -989,21 +989,31 @@ export async function createCaseInferenceDeps(
   fetchImpl?: typeof fetch,
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
-  // The shared secret is required: a Worker without it cannot sign the legacy gateway assignment
-  // nor verify the capability its own runner still mints from it. The split secret is read
-  // separately so a Worker deployed before STS serves it starts on the fallback rather than
-  // failing every case, which is what makes a parallel STS/Worker rollout safe.
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
+  // Neither secret is required to build the route: a genuinely unconfigured capability must
+  // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
+  // secret is optional during rollout, and the shared fallback is only hard-required by the
+  // legacy gateway arm that signs its assignment with it.
+  const internalApiSecret = await readOptionalAutoRoutingBenchmarkSecret(
+    env,
+    'INTERNAL_API_SECRET',
+    ctx
+  );
   const splitCapabilitySecret = await readOptionalAutoRoutingBenchmarkSecret(
     env,
     'BENCHMARK_CASE_CAPABILITY_SECRET',
     ctx
   );
-  const capabilitySecrets = [splitCapabilitySecret, secret].filter(
-    (candidate): candidate is string => candidate !== undefined && candidate.length > 0
-  );
   const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
-  const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
+  const legacySecret = gatewayMode === 'legacy' ? internalApiSecret : undefined;
+  if (gatewayMode === 'legacy' && legacySecret === undefined)
+    throw new Error('the legacy gateway assignment secret is unavailable');
+  // A blank value is an unconfigured key, never a signing key; the original bytes stay intact.
+  const capabilitySecrets: CaseCapabilityCandidate[] = [
+    ...(splitCapabilitySecret === undefined
+      ? []
+      : [{ secret: splitCapabilitySecret, legacy: false }]),
+    ...(internalApiSecret === undefined ? [] : [{ secret: internalApiSecret, legacy: true }]),
+  ].filter(candidate => candidate.secret.trim().length > 0);
   const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
     const key = caseKeyFromInvocation(invocation);
     const run = await readPaidCaseRun(env.BENCH_DB, key);

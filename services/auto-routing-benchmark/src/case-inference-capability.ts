@@ -28,13 +28,24 @@ export async function issueCaseInferenceCapability(
   };
 }
 
+/** One candidate secret the case capability may be signed with. */
+export type CaseCapabilityCandidate = {
+  secret: string;
+  /**
+   * True only for the shared `INTERNAL_API_SECRET`. Its acceptance is a legacy shared-secret
+   * acceptance and is reported as such; the dedicated split secret must never be counted that way.
+   */
+  legacy: boolean;
+};
+
 /**
  * Accepts any configured candidate secret. The split capability secret is tried first and the
  * shared `INTERNAL_API_SECRET` stays as its fallback, so a Worker deployed before STS serves the
- * new name still verifies tokens this Worker's own issuer signs during the cutover.
+ * new name still verifies tokens this Worker's own issuer signs during the cutover. Only the
+ * legacy fallback reports an internal-auth acceptance.
  */
 export async function verifyCaseInferenceCapability(
-  secrets: readonly string[],
+  secrets: readonly CaseCapabilityCandidate[],
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseInvocation | null> {
@@ -63,16 +74,19 @@ export async function verifyCaseInferenceCapability(
     return null;
 
   const token = authorization.slice('Bearer '.length);
-  for (const secret of secrets) {
-    // An empty candidate is an unconfigured secret, never a key: it must not verify anything.
-    if (secret.length === 0) continue;
+  const caller = headers.get('x-kilo-caller');
+  for (const candidate of secrets) {
+    // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
+    if (candidate.secret.trim().length === 0) continue;
     if (
       await verifyCallbackToken({
-        secret,
+        secret: candidate.secret,
         token,
         scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
         resourceParts: benchmarkCaseCapabilityParts(invocation.data),
-        observation: { receiver: 'auto-routing-benchmark', caller: headers.get('x-kilo-caller') },
+        ...(candidate.legacy
+          ? { observation: { receiver: 'auto-routing-benchmark', caller } }
+          : {}),
       })
     )
       return invocation.data;

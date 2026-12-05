@@ -13,6 +13,7 @@ import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
 import {
+  BENCHMARK_CASE_STOP_HEADER,
   createCaseInferenceDeps,
   handleCaseInference,
   registerCaseInferenceRoutes,
@@ -1508,4 +1509,40 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(response.headers.get('x-kilo-benchmark-stop')).toBe('not_live');
     expect(forwarded).toHaveLength(forwardsBefore);
   }, 30_000);
+});
+
+describe('case inference capability configuration', () => {
+  it('answers the marked not-configured stop when every candidate secret is blank', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      STS: stsBinding({
+        INTERNAL_API_SECRET: '   ',
+        BENCHMARK_CASE_CAPABILITY_SECRET: '',
+      }),
+    });
+    expect(resolved.capabilitySecrets).toEqual([]);
+
+    const response = await handleCaseInference(resolved, {
+      api: 'chat/completions',
+      request: await caseRequest(crypto.randomUUID()),
+      db,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(await response.json()).toMatchObject({ error: { code: 'not_configured' } });
+  });
+
+  it('tries the dedicated split secret first and marks only the shared fallback legacy', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      STS: stsBinding({
+        INTERNAL_API_SECRET: SECRET,
+        BENCHMARK_CASE_CAPABILITY_SECRET: 'split-secret',
+      }),
+    });
+    expect(resolved.capabilitySecrets).toEqual([
+      { secret: 'split-secret', legacy: false },
+      { secret: SECRET, legacy: true },
+    ]);
+  });
 });

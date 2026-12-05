@@ -27,12 +27,15 @@ beforeEach(() => {
 });
 
 it('serves the Event credential minted from the authenticated browser request', async () => {
+  const deviceSessionId = crypto.randomUUID();
+  mockAuth.mockResolvedValue({ user, deviceSessionId });
   mockMint.mockResolvedValue({ kind: 'issued', response });
   const result = await POST();
   expect(result.status).toBe(200);
   expect(await result.json()).toEqual(response);
   expect(mockMint).toHaveBeenCalledWith({
     user,
+    deviceSessionId,
     cookieHeader: 'kilo-web-session=synthetic',
   });
 });

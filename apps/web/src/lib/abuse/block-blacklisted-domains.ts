@@ -1,7 +1,17 @@
+import {
+  BULK_DEVICE_CLOSE_BUDGET_MS,
+  accumulateUnconfirmedDeviceClosures,
+  emptyUnconfirmedDeviceClosures,
+  type UnconfirmedDeviceClosures,
+} from '@/lib/auth/device-session-realtime';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
 import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
-import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers, unblockedUserCondition } from '@/lib/user/block';
+import {
+  ACCOUNT_BLOCK_BATCH_SIZE,
+  blockUsersAndCloseSockets,
+  unblockedUserCondition,
+} from '@/lib/user/block';
 
 /** A distinct email domain whose users match the blacklist, with its count. */
 export type BlacklistedEmailDomain = {
@@ -72,27 +82,33 @@ export function blockableUserCondition(): SQL {
 export type BlockBlacklistedDomainsBackfillResponse = {
   processed: number;
   remaining: boolean;
+  unconfirmedClosures: UnconfirmedDeviceClosures;
 };
 
 const BATCHES_PER_REQUEST = 50;
+const BACKFILL_WORK_BUDGET_MS = 120_000;
+const DB_AND_AUDIT_RESERVE_MS = 30_000;
 const BLOCKED_REASON = 'domainblocked';
 
 export async function backfillBlockBlacklistedDomainsBatch(params: {
   /** Null records a scheduled system block. */
   actorId: string | null;
   domains: string[];
+  deadlineAt?: number;
   /** Receives the ids each committed batch blocked. */
   onBlocked?: (userIds: string[]) => Promise<void>;
 }): Promise<BlockBlacklistedDomainsBackfillResponse> {
+  const unconfirmedClosures = emptyUnconfirmedDeviceClosures();
+  const deadlineAt = Math.min(params.deadlineAt ?? Infinity, Date.now() + BACKFILL_WORK_BUDGET_MS);
   if (params.domains.length === 0) {
-    return { processed: 0, remaining: false };
+    return { processed: 0, remaining: false, unconfirmedClosures };
   }
 
   const matchingDomains = (await findBlacklistedEmailDomains(params.domains)).map(
     row => row.email_domain
   );
   if (matchingDomains.length === 0) {
-    return { processed: 0, remaining: false };
+    return { processed: 0, remaining: false, unconfirmedClosures };
   }
   // Bind the whole list as one array parameter: a blocklist that matches most
   // stored domains would otherwise approach PostgreSQL's bind-parameter limit.
@@ -105,6 +121,7 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
   let reachedEnd = false;
 
   for (let i = 0; i < BATCHES_PER_REQUEST; i++) {
+    if (Date.now() + DB_AND_AUDIT_RESERVE_MS + BULK_DEVICE_CLOSE_BUDGET_MS > deadlineAt) break;
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
@@ -116,11 +133,17 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
       break;
     }
 
-    const updatedIds = await blockUsers({
-      where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
-      reason: BLOCKED_REASON,
-      blockedByKiloUserId: params.actorId,
-    });
+    if (Date.now() + DB_AND_AUDIT_RESERVE_MS + BULK_DEVICE_CLOSE_BUDGET_MS > deadlineAt) break;
+    const batch = await blockUsersAndCloseSockets(
+      {
+        where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
+        reason: BLOCKED_REASON,
+        blockedByKiloUserId: params.actorId,
+      },
+      deadlineAt
+    );
+    const updatedIds = batch.blockedIds;
+    accumulateUnconfirmedDeviceClosures(unconfirmedClosures, batch.unconfirmedClosures);
 
     totalProcessed += updatedIds.length;
     await params.onBlocked?.(updatedIds);
@@ -131,5 +154,5 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
     }
   }
 
-  return { processed: totalProcessed, remaining: !reachedEnd };
+  return { processed: totalProcessed, remaining: !reachedEnd, unconfirmedClosures };
 }

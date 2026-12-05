@@ -188,6 +188,7 @@ async function mintWebTicket(
   userId: string,
   lane: {
     browser?: SessionIngestBrowserContext;
+    deviceSessionId?: string;
     subscriptionOnly?: boolean;
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
   } = {}
@@ -215,6 +216,7 @@ async function mintWebTicket(
             ? Math.min(60 * 60, Math.max(1, relayGrant.expiresAt - Math.floor(Date.now() / 1000)))
             : 60 * 60,
           ...(relayGrant && { relayGrant }),
+          ...(!relayGrant && lane.deviceSessionId ? { deviceSessionId: lane.deviceSessionId } : {}),
         })
       : scoped.token;
   const url = `${workerUrl}/api/user/${subscriptionOnly ? 'web-subscription-ticket' : 'web-ticket'}`;
@@ -450,6 +452,7 @@ async function mintSessionIngestBrowserToken(
 function mintRelayTicket(
   ctx: SessionIngestBrowserContext & {
     interactiveUtsBrowser?: boolean;
+    deviceSessionId?: string;
     userBearerFamily?: 'uts';
     utsVerifiedScope?: string;
     utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
@@ -466,7 +469,10 @@ function mintRelayTicket(
     return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant });
   }
   const selected = process.env.LIVE_RELAY_TICKET_ISSUER === 'uts' && ctx.interactiveUtsBrowser;
-  return mintWebTicket(ctx.user.id, selected ? { browser: ctx } : { relayGrant });
+  return mintWebTicket(
+    ctx.user.id,
+    selected ? { browser: ctx } : { relayGrant, deviceSessionId: ctx.deviceSessionId }
+  );
 }
 
 const scopedRosterSessionSchema = z.object({

@@ -163,6 +163,24 @@ describe('ConnectionTicketDO', () => {
     }
   );
 
+  it('consumes a device-bound ticket once and keeps device context', async () => {
+    const { instance } = makeDO();
+    const deviceSessionId = crypto.randomUUID();
+    await instance.mint({
+      tenant: 'account',
+      userId: 'user-1',
+      deviceSessionId,
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
+    await expect(instance.consume(SECRET)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'user-1',
+      deviceSessionId,
+    });
+    await expect(instance.consume(SECRET)).resolves.toBeNull();
+  });
+
   it('consumes a fresh ticket once and returns the userId', async () => {
     const { instance } = makeDO();
     await instance.mint({

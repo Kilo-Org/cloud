@@ -16,6 +16,8 @@ import {
 import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
+export const maxDuration = 120;
+
 const schema = z.object({
   kilo_user_emails_or_ids: z
     .array(z.string().min(1))

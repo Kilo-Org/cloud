@@ -1,0 +1,381 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const template = JSON.parse(readFileSync(new URL('template.egress.json', import.meta.url), 'utf8'));
+const resources = template.Resources;
+const ofType = type => Object.entries(resources).filter(([, resource]) => resource.Type === type);
+const zone = index => ({ 'Fn::Select': [index, { 'Fn::GetAZs': '' }] });
+const ref = name => ({ Ref: name });
+const getAtt = (name, attribute) => ({ 'Fn::GetAtt': [name, attribute] });
+
+test('the stack is fixed to us-east-1 and spreads two zones over public and private subnets', () => {
+  assert.deepEqual(template.Rules.Region.Assertions[0].Assert, {
+    'Fn::Equals': [ref('AWS::Region'), 'us-east-1'],
+  });
+
+  const vpc = resources.Vpc.Properties;
+  assert.equal(vpc.CidrBlock, '10.60.0.0/16');
+  // The VM resolves GitHub and the STS JWKS host through the VPC resolver; no public name.
+  assert.equal(vpc.EnableDnsSupport, true);
+  assert.equal(vpc.EnableDnsHostnames, false);
+
+  const publicSubnets = [
+    ['PublicSubnetA', '10.60.0.0/24', 0],
+    ['PublicSubnetB', '10.60.1.0/24', 1],
+  ];
+  const privateSubnets = [
+    ['PrivateSubnetA', '10.60.10.0/24', 0],
+    ['PrivateSubnetB', '10.60.11.0/24', 1],
+  ];
+  for (const [name, cidr, index] of [...publicSubnets, ...privateSubnets]) {
+    const subnet = resources[name].Properties;
+    assert.equal(subnet.VpcId.Ref, 'Vpc', name);
+    assert.equal(subnet.CidrBlock, cidr, name);
+    assert.deepEqual(subnet.AvailabilityZone, zone(index), name);
+    assert.equal(
+      subnet.MapPublicIpOnLaunch,
+      publicSubnets.some(([publicName]) => publicName === name),
+      name
+    );
+  }
+  assert.deepEqual(resources.GatewayAttachment.Properties, {
+    VpcId: ref('Vpc'),
+    InternetGatewayId: ref('InternetGateway'),
+  });
+});
+
+test('each Availability Zone keeps its own NAT gateway and its own Elastic IP', () => {
+  const eips = ofType('AWS::EC2::EIP');
+  assert.deepEqual(
+    eips.map(([name]) => name),
+    ['EipA', 'EipB']
+  );
+  for (const [name] of eips) assert.equal(resources[name].Properties.Domain, 'vpc', name);
+
+  const nats = ofType('AWS::EC2::NatGateway');
+  assert.equal(nats.length, 2);
+  assert.deepEqual(
+    nats.map(([, { Properties }]) => Properties.AllocationId),
+    [getAtt('EipA', 'AllocationId'), getAtt('EipB', 'AllocationId')]
+  );
+  assert.deepEqual(
+    nats.map(([, { Properties }]) => Properties.SubnetId),
+    [ref('PublicSubnetA'), ref('PublicSubnetB')]
+  );
+  // Two distinct addresses, one per zone: a zone failure leaves the other allow-listed address.
+  assert.notDeepEqual(nats[0][1].Properties.AllocationId, nats[1][1].Properties.AllocationId);
+
+  assert.deepEqual(resources.PublicRoute.Properties, {
+    RouteTableId: ref('PublicRouteTable'),
+    DestinationCidrBlock: '0.0.0.0/0',
+    GatewayId: ref('InternetGateway'),
+  });
+  assert.equal(resources.PublicRoute.DependsOn, 'GatewayAttachment');
+  assert.deepEqual(
+    [resources.PublicSubnetARouteAssociation, resources.PublicSubnetBRouteAssociation].map(
+      ({ Properties }) => Properties.SubnetId
+    ),
+    [ref('PublicSubnetA'), ref('PublicSubnetB')]
+  );
+
+  const privateRoutes = {
+    PrivateRouteA: ['PrivateRouteTableA', 'NatGatewayA'],
+    PrivateRouteB: ['PrivateRouteTableB', 'NatGatewayB'],
+  };
+  for (const [name, [table, nat]] of Object.entries(privateRoutes)) {
+    assert.deepEqual(resources[name].Properties, {
+      RouteTableId: ref(table),
+      DestinationCidrBlock: '0.0.0.0/0',
+      NatGatewayId: ref(nat),
+    });
+  }
+  assert.deepEqual(
+    [resources.PrivateSubnetARouteAssociation, resources.PrivateSubnetBRouteAssociation].map(
+      ({ Properties }) => Properties.RouteTableId
+    ),
+    [ref('PrivateRouteTableA'), ref('PrivateRouteTableB')]
+  );
+});
+
+test('one Auto Scaling group runs in each private subnet and both roll on an AMI update', () => {
+  const groups = ofType('AWS::AutoScaling::AutoScalingGroup');
+  assert.deepEqual(
+    groups.map(([name]) => name),
+    ['EgressGroupA', 'EgressGroupB']
+  );
+  const subnets = [];
+  for (const [name, { Properties, UpdatePolicy }] of groups) {
+    assert.equal(Properties.MinSize, '1', name);
+    assert.equal(Properties.MaxSize, '2', name);
+    assert.equal(Properties.DesiredCapacity, '1', name);
+    assert.equal(Properties.HealthCheckType, 'ELB', name);
+    assert.equal(Properties.HealthCheckGracePeriod, 60, name);
+    assert.deepEqual(Properties.TargetGroupARNs, [ref('TargetGroup')], name);
+    assert.deepEqual(Properties.LaunchTemplate, {
+      LaunchTemplateId: ref('LaunchTemplate'),
+      Version: getAtt('LaunchTemplate', 'LatestVersionNumber'),
+    });
+    assert.equal(Properties.VPCZoneIdentifier.length, 1, name);
+    subnets.push(Properties.VPCZoneIdentifier[0]);
+    // An AmiId change must replace the running instance, not only the template.
+    assert.deepEqual(UpdatePolicy, {
+      AutoScalingRollingUpdate: {
+        MinInstancesInService: 1,
+        MaxBatchSize: 1,
+        PauseTime: 'PT5M',
+      },
+    });
+  }
+  assert.deepEqual(subnets, [ref('PrivateSubnetA'), ref('PrivateSubnetB')]);
+  assert.deepEqual(
+    subnets.map(subnet => resources[subnet.Ref].Properties.AvailabilityZone),
+    [zone(0), zone(1)]
+  );
+});
+
+test('the launch template takes the approved AMI, has no public address and requires IMDSv2', () => {
+  assert.equal(template.Parameters.AmiId.Type, 'AWS::EC2::Image::Id');
+  const data = resources.LaunchTemplate.Properties.LaunchTemplateData;
+  assert.deepEqual(data.ImageId, ref('AmiId'));
+  assert.equal(data.InstanceType, 't4g.small');
+  // No key pair and no SSH: the only way in is the load balancer.
+  assert.equal(data.KeyName, undefined);
+  assert.deepEqual(data.MetadataOptions, {
+    HttpEndpoint: 'enabled',
+    HttpTokens: 'required',
+    HttpPutResponseHopLimit: 1,
+  });
+  assert.deepEqual(data.IamInstanceProfile, { Arn: getAtt('InstanceProfile', 'Arn') });
+  assert.deepEqual(data.NetworkInterfaces, [
+    {
+      DeviceIndex: 0,
+      AssociatePublicIpAddress: false,
+      DeleteOnTermination: true,
+      Groups: [ref('InstanceSecurityGroup')],
+    },
+  ]);
+  // The Auto Scaling group supplies the private subnet, so the template names none.
+  assert.equal(data.NetworkInterfaces[0].SubnetId, undefined);
+  assert.deepEqual(data.BlockDeviceMappings, [
+    {
+      DeviceName: '/dev/xvda',
+      Ebs: {
+        Encrypted: true,
+        DeleteOnTermination: true,
+        VolumeType: 'gp3',
+        VolumeSize: 20,
+      },
+    },
+  ]);
+
+  // The image already holds the service; the instance fetches nothing at boot.
+  const userData = data.UserData['Fn::Base64']['Fn::Sub'];
+  assert.match(userData, /^#!\/bin\/sh\n/);
+  assert.match(userData, /GITHUB_EGRESS_PUBLIC_URL=\$\{PublicUrl\}/);
+  assert.match(userData, /GITHUB_EGRESS_PORT=8080/);
+  assert.match(userData, /systemctl enable --now github-egress\.service/);
+  assert.doesNotMatch(userData, /s3:\/\/|aws s3|ssm:/);
+});
+
+test('no SSH, and the load balancer is the only ingress source for the instances', () => {
+  const inlineIngress = name => resources[name].Properties.SecurityGroupIngress ?? [];
+  assert.deepEqual(ofType('AWS::EC2::SecurityGroupIngress'), []);
+  assert.deepEqual(ofType('AWS::EC2::KeyPair'), []);
+
+  const allIngress = [
+    ...Object.entries(resources).flatMap(([name, resource]) =>
+      resource.Type === 'AWS::EC2::SecurityGroup'
+        ? inlineIngress(name).map(rule => ({ name, rule }))
+        : []
+    ),
+  ];
+  assert.ok(allIngress.length > 0);
+  for (const { name, rule } of allIngress) {
+    assert.notEqual(rule.FromPort, 22, name);
+    assert.notEqual(rule.ToPort, 22, name);
+  }
+
+  const albIngress = inlineIngress('AlbSecurityGroup');
+  assert.deepEqual(albIngress, [
+    {
+      Description: 'Public HTTPS only.',
+      IpProtocol: 'tcp',
+      FromPort: 443,
+      ToPort: 443,
+      CidrIp: '0.0.0.0/0',
+    },
+  ]);
+
+  const instanceIngress = inlineIngress('InstanceSecurityGroup');
+  assert.deepEqual(instanceIngress, [
+    {
+      Description: 'The load balancer is the only ingress source.',
+      IpProtocol: 'tcp',
+      FromPort: 8080,
+      ToPort: 8080,
+      SourceSecurityGroupId: ref('AlbSecurityGroup'),
+    },
+  ]);
+  for (const rule of instanceIngress) assert.equal(rule.CidrIp, undefined);
+
+  // The service port is the only thing the load balancer may reach, and the only ingress
+  // path; the default allow-all egress is removed.
+  assert.deepEqual(resources.AlbSecurityGroup.Properties.SecurityGroupEgress, []);
+  assert.deepEqual(resources.AlbToInstanceEgress.Properties, {
+    Description: 'The service port on the private instances only.',
+    GroupId: ref('AlbSecurityGroup'),
+    IpProtocol: 'tcp',
+    FromPort: 8080,
+    ToPort: 8080,
+    DestinationSecurityGroupId: ref('InstanceSecurityGroup'),
+  });
+
+  const instanceEgress = resources.InstanceSecurityGroup.Properties.SecurityGroupEgress;
+  assert.deepEqual(
+    instanceEgress.map(rule => [rule.IpProtocol, rule.FromPort, rule.ToPort, rule.CidrIp]),
+    [
+      ['tcp', 443, 443, '0.0.0.0/0'],
+      ['udp', 53, 53, '10.60.0.2/32'],
+      ['tcp', 53, 53, '10.60.0.2/32'],
+    ]
+  );
+});
+
+test('the internet-facing load balancer terminates TLS on 443 and probes the health path', () => {
+  const alb = resources.LoadBalancer.Properties;
+  assert.equal(alb.Type, 'application');
+  assert.equal(alb.Scheme, 'internet-facing');
+  assert.deepEqual(alb.Subnets, [ref('PublicSubnetA'), ref('PublicSubnetB')]);
+  assert.deepEqual(alb.SecurityGroups, [ref('AlbSecurityGroup')]);
+
+  const listeners = ofType('AWS::ElasticLoadBalancingV2::Listener');
+  assert.equal(listeners.length, 1);
+  const listener = listeners[0][1].Properties;
+  assert.equal(listener.Protocol, 'HTTPS');
+  assert.equal(listener.Port, 443);
+  assert.deepEqual(listener.Certificates, [{ CertificateArn: ref('CertificateArn') }]);
+  assert.match(listener.SslPolicy, /^ELBSecurityPolicy-TLS13-1-2-/);
+  assert.deepEqual(listener.DefaultActions, [
+    { Type: 'forward', TargetGroupArn: ref('TargetGroup') },
+  ]);
+  assert.match(template.Parameters.CertificateArn.AllowedPattern, /^arn:aws:acm:us-east-1:/);
+
+  const target = resources.TargetGroup.Properties;
+  assert.equal(target.TargetType, 'instance');
+  assert.equal(target.Protocol, 'HTTP');
+  assert.equal(target.Port, 8080);
+  assert.equal(target.VpcId.Ref, 'Vpc');
+  assert.equal(target.HealthCheckPath, '/healthz');
+  assert.equal(target.HealthCheckIntervalSeconds, 10);
+  assert.equal(target.UnhealthyThresholdCount, 3);
+  assert.deepEqual(target.Matcher, { HttpCode: '200' });
+});
+
+test('the instance role writes only the egress log group and has no S3 access', () => {
+  const role = resources.InstanceRole.Properties;
+  assert.deepEqual(role.AssumeRolePolicyDocument.Statement, [
+    { Effect: 'Allow', Principal: { Service: 'ec2.amazonaws.com' }, Action: 'sts:AssumeRole' },
+  ]);
+  assert.equal(role.ManagedPolicyArns, undefined);
+  assert.equal(role.Policies.length, 1);
+
+  const statements = role.Policies.flatMap(policy => policy.PolicyDocument.Statement);
+  assert.equal(statements.length, 1);
+  const [statement] = statements;
+  assert.deepEqual(statement.Action, ['logs:CreateLogStream', 'logs:PutLogEvents']);
+  assert.deepEqual(statement.Resource, { 'Fn::Sub': '${EgressLogGroup.Arn}:*' });
+  for (const action of [statement.Action].flat()) {
+    assert.match(action, /^logs:/);
+    assert.doesNotMatch(action, /^s3:/);
+  }
+  // The service log group is created here, so the agent needs no CreateLogGroup.
+  assert.equal(resources.EgressLogGroup.Properties.LogGroupName, '/kilo/github-egress');
+  assert.equal(resources.EgressLogGroup.Properties.RetentionInDays, 30);
+});
+
+test('a denial metric filter and its alarm count refused requests', () => {
+  const filter = resources.DenialMetricFilter.Properties;
+  assert.deepEqual(filter.LogGroupName, ref('EgressLogGroup'));
+  assert.match(filter.FilterPattern, /github_egress_denied/);
+  assert.deepEqual(filter.MetricTransformations, [
+    {
+      MetricNamespace: 'Kilo/GitHubEgress',
+      MetricName: 'DeniedRequests',
+      MetricValue: '1',
+      DefaultValue: 0,
+    },
+  ]);
+
+  const alarm = resources.DenialAlarm.Properties;
+  assert.equal(alarm.Namespace, 'Kilo/GitHubEgress');
+  assert.equal(alarm.MetricName, 'DeniedRequests');
+  assert.equal(alarm.Statistic, 'Sum');
+  assert.equal(alarm.ComparisonOperator, 'GreaterThanOrEqualToThreshold');
+  assert.equal(alarm.Threshold, 1);
+  assert.equal(alarm.Period, 300);
+  assert.equal(alarm.TreatMissingData, 'notBreaching');
+  // A notification target is optional; without one the alarm still records the state.
+  assert.deepEqual(alarm.AlarmActions['Fn::If'], [
+    'HasAlarmTopic',
+    [ref('AlarmTopicArn')],
+    { Ref: 'AWS::NoValue' },
+  ]);
+  assert.equal(template.Parameters.AlarmTopicArn.Default, '');
+});
+
+test('VPC flow logs publish to their own log group', () => {
+  const flow = resources.VpcFlowLog.Properties;
+  assert.deepEqual(flow.ResourceId, ref('Vpc'));
+  assert.equal(flow.ResourceType, 'VPC');
+  assert.equal(flow.TrafficType, 'ALL');
+  assert.equal(flow.LogDestinationType, 'cloud-watch-logs');
+  assert.deepEqual(flow.LogDestination, getAtt('FlowLogGroup', 'Arn'));
+  assert.deepEqual(flow.DeliverLogsPermissionArn, getAtt('FlowLogRole', 'Arn'));
+  assert.equal(resources.FlowLogGroup.Properties.LogGroupName, '/kilo/github-egress-flow-logs');
+  assert.equal(resources.FlowLogGroup.Properties.RetentionInDays, 14);
+  assert.deepEqual(resources.FlowLogRole.Properties.AssumeRolePolicyDocument.Statement, [
+    {
+      Effect: 'Allow',
+      Principal: { Service: 'vpc-flow-logs.amazonaws.com' },
+      Action: 'sts:AssumeRole',
+    },
+  ]);
+});
+
+test('CloudTrail and GuardDuty stay off unless the account does not already cover them', () => {
+  for (const [name, condition, resourcesOfCondition] of [
+    ['EnableCloudTrail', 'CreateTrail', ['TrailBucket', 'TrailBucketPolicy', 'Trail']],
+    ['EnableGuardDuty', 'CreateDetector', ['GuardDutyDetector']],
+  ]) {
+    assert.equal(template.Parameters[name].Default, 'false');
+    assert.deepEqual(template.Parameters[name].AllowedValues, ['true', 'false']);
+    assert.deepEqual(template.Conditions[condition], {
+      'Fn::Equals': [ref(name), 'true'],
+    });
+    for (const resource of resourcesOfCondition) {
+      assert.equal(resources[resource].Condition, condition, resource);
+    }
+  }
+
+  const bucket = resources.TrailBucket.Properties;
+  assert.deepEqual(bucket.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true,
+    BlockPublicPolicy: true,
+    IgnorePublicAcls: true,
+    RestrictPublicBuckets: true,
+  });
+  assert.equal(resources.TrailBucket.DeletionPolicy, 'Retain');
+
+  const trail = resources.Trail.Properties;
+  assert.equal(trail.IsLogging, true);
+  assert.equal(trail.EnableLogFileValidation, true);
+  assert.equal(trail.IsMultiRegionTrail, false);
+  assert.deepEqual(trail.S3BucketName, ref('TrailBucket'));
+});
+
+test('the outputs expose the two fixed egress addresses and the load balancer name', () => {
+  assert.deepEqual(template.Outputs.EgressAddressA.Value, ref('EipA'));
+  assert.deepEqual(template.Outputs.EgressAddressB.Value, ref('EipB'));
+  assert.deepEqual(template.Outputs.LoadBalancerDnsName.Value, getAtt('LoadBalancer', 'DNSName'));
+});

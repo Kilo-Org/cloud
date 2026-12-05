@@ -43,7 +43,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   return { ...actual, publishBrowserAuthority: jest.fn(actual.publishBrowserAuthority) };
 });
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -69,7 +69,6 @@ import {
   publishBrowserAuthority,
   readBrowserAuthority,
   reserveBrowserAuthority,
-  storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
@@ -195,22 +194,6 @@ async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies
     binding: issuedBinding,
     cookie: `${issuedBinding}; ${authority}`,
   };
-}
-
-/** A bare NextAuth session cookie, under both the HTTP and the HTTPS cookie names. */
-async function bareNextAuthCookie(
-  user: { id: string },
-  options: { webSessionId?: string | null } = {}
-): Promise<string> {
-  const webSessionId = options.webSessionId === undefined ? randomUUID() : options.webSessionId;
-  const token = {
-    sub: user.id,
-    kiloUserId: user.id,
-    webSessionPepper: await readWebSessionPepper(user.id),
-    ...(webSessionId === null ? {} : { webSessionId }),
-  };
-  const encoded = await encode({ token, secret: getEnvVariable('NEXTAUTH_SECRET') });
-  return `next-auth.session-token=${encoded}; __Secure-next-auth.session-token=${encoded}`;
 }
 
 function pairName(pair: string): string {
@@ -564,99 +547,6 @@ describe('UTS browser session routes', () => {
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a fresh start releases an abandoned conversion reservation', async () => {
-    const owner = await insertTestUser();
-    const webSessionId = randomUUID();
-    const bare = await bareNextAuthCookie(owner, { webSessionId });
-    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile`;
-    browserSends(bare);
-    const bootstrap = await start(navigation(url, { cookie: bare }));
-    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
-    const initial = await readBrowserAuthority(binding, false);
-    if (initial.kind !== 'initial') throw new Error('Expected an initial authority');
-    const operation = `conversion-${randomUUID()}`;
-    expect(
-      await reserveBrowserAuthority(
-        initial.authority.binding_hash,
-        initial.authority.generation,
-        operation,
-        'issue'
-      )
-    ).toBe(true);
-    const reserved = await readBrowserAuthority(binding, false);
-    if (
-      (reserved.kind !== 'initial' && reserved.kind !== 'current') ||
-      reserved.authority.reservation_hash === null
-    ) {
-      throw new Error('Expected the reserved authority');
-    }
-    const reservedAuthority = reserved.authority;
-    await storeBrowserContinuation(`proof-${randomUUID()}`, reservedAuthority, {
-      kind: 'conversion',
-      user_id: owner.id,
-      facts: {
-        claim_hash: reservedAuthority.reservation_hash,
-        nextauth_web_session_id: webSessionId,
-      },
-    });
-    await revokeWebSessions(owner.id);
-    const cookie = `${binding}; ${bare}`;
-    browserSends(cookie);
-    const restarted = await start(navigation(url, { cookie }));
-    expect(restarted.status).toBe(303);
-    expect(new URL(restarted.headers.get('location') ?? '').origin).toBe(uts.issuer);
-    const settled = await readBrowserAuthority(cookie, false);
-    expect(
-      (settled.kind === 'initial' || settled.kind === 'current') &&
-        settled.authority.reservation_hash === null
-    ).toBe(true);
-  });
-
-  test('a fresh start keeps an unrelated ordinary reservation', async () => {
-    const owner = await insertTestUser();
-    const bare = await bareNextAuthCookie(owner);
-    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile`;
-    browserSends(bare);
-    const bootstrap = await start(navigation(url, { cookie: bare }));
-    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
-    const initial = await readBrowserAuthority(binding, false);
-    if (initial.kind !== 'initial') throw new Error('Expected an initial authority');
-    const operation = `ordinary-${randomUUID()}`;
-    expect(
-      await reserveBrowserAuthority(
-        initial.authority.binding_hash,
-        initial.authority.generation,
-        operation,
-        'issue'
-      )
-    ).toBe(true);
-    const reserved = await readBrowserAuthority(binding, false);
-    if (
-      (reserved.kind !== 'initial' && reserved.kind !== 'current') ||
-      reserved.authority.reservation_hash === null
-    ) {
-      throw new Error('Expected the reserved authority');
-    }
-    const reservedAuthority = reserved.authority;
-    await storeBrowserContinuation(`proof-${randomUUID()}`, reservedAuthority, {
-      kind: 'conversion',
-      user_id: owner.id,
-      facts: {
-        claim_hash: 'another-claim',
-        nextauth_web_session_id: randomUUID(),
-      },
-    });
-    const cookie = `${binding}; ${bare}`;
-    browserSends(cookie);
-    const blocked = await start(navigation(url, { cookie }));
-    expect(blocked.status).toBe(503);
-    const still = await readBrowserAuthority(cookie, false);
-    expect(
-      (still.kind === 'initial' || still.kind === 'current') &&
-        still.authority.reservation_hash === reservedAuthority.reservation_hash
-    ).toBe(true);
-  });
-
   test('a failed recovery publication answers 503 and the user can sign in again', async () => {
     const user = await insertTestUser();
     const { cookie, binding } = await signIn(user.id);
@@ -883,7 +773,7 @@ describe('UTS browser session routes', () => {
     expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
   });
 
-  test('a cancelled recovery can restart after rollback, on the same UTS binding', async () => {
+  test('a cancelled recovery can restart on the same UTS binding', async () => {
     const owner = await insertTestUser();
     const recovered = await signIn(owner.id);
     const before = await readBrowserAuthority(recovered.cookie, false);
@@ -915,6 +805,52 @@ describe('UTS browser session routes', () => {
     const restartUrl = new URL(restarted.headers.get('location') ?? '');
     expect(restartUrl.origin).toBe(uts.issuer);
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
+  });
+
+  test('a UTS_BROWSER_SESSIONS rollback stops UTS issuance and keeps the NextAuth fallback', async () => {
+    const owner = await insertTestUser();
+    const signed = await signIn(owner.id);
+    const before = await readBrowserAuthority(signed.cookie, false);
+    if (before.kind !== 'current') throw new Error('Expected the signed-in authority');
+    const mutatingCalls = () =>
+      uts.calls.filter(
+        call =>
+          call.path === '/token' ||
+          call.path.startsWith('/account/') ||
+          call.path.startsWith('/internal/')
+      ).length;
+    const mutatingBefore = mutatingCalls();
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    try {
+      browserSends(signed.binding);
+      const startOff = await start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+          cookie: signed.binding,
+        })
+      );
+      expect(startOff.status).toBe(404);
+      expect(startOff.headers.getSetCookie()).toEqual([]);
+      const callbackOff = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({ state: 'unknown', iss: uts.issuer })}`,
+          { headers: { cookie: signed.cookie, 'sec-fetch-site': 'cross-site' } }
+        )
+      );
+      expect(callbackOff.status).toBe(404);
+      expect(callbackOff.headers.getSetCookie()).toEqual([]);
+      const after = await readBrowserAuthority(signed.cookie, false);
+      expect(after).toMatchObject({
+        kind: 'current',
+        authority: {
+          generation: before.authority.generation,
+          credential_hash: before.authority.credential_hash,
+          state: 'live',
+        },
+      });
+      expect(mutatingCalls()).toBe(mutatingBefore);
+    } finally {
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+    }
   });
 
   test('a start with an orphan authority cookie expires it and binds the browser', async () => {

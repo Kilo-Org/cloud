@@ -10,10 +10,7 @@ import {
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import {
-  getBrowserSessionState,
-  getUserFromSessionForCredentialIssuance,
-} from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
@@ -21,13 +18,10 @@ import {
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
-  browserReservation,
   browserReservationIsLive,
   createBrowserBinding,
   isBrowserStartRecovery,
   readBrowserAuthority,
-  readBrowserContinuationForAuthority,
-  releaseBrowserReservation,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
@@ -118,17 +112,6 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
       });
 }
 
-function legacyEntry(setup: BrowserSessionSetup, params: URLSearchParams): Response | null {
-  if (single(params, 'entry') !== 'legacy') return null;
-  const query = new URLSearchParams({ entry: 'legacy' });
-  const path = safeReturnPath(single(params, 'callbackPath') ?? '');
-  if (path !== null) query.set('callbackPath', path);
-  return browserSessionResponse({
-    status: 303,
-    location: `${setup.appOrigin}/users/sign_in?${query}`,
-  });
-}
-
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
  * 303 to the environment's UTS authorization endpoint. Only a navigation the app started (or a typed URL)
@@ -146,8 +129,6 @@ export async function GET(request: NextRequest): Promise<Response> {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
   if (isSpeculative(request)) return browserSessionResponse({ status: 204 });
-  const legacy = legacyEntry(setup, request.nextUrl.searchParams);
-  if (legacy !== null) return legacy;
   if (!isSameOriginNavigation(request)) {
     // A reauth or recovery credential is never echoed through a cross-site page: fail closed.
     if (reauth.length > 0) {
@@ -166,8 +147,6 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!isAppOriginSubmission(setup, request)) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
-  const legacy = legacyEntry(setup, request.nextUrl.searchParams);
-  if (legacy !== null) return legacy;
   return startSignIn(request, setup);
 }
 
@@ -241,50 +220,11 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     }
     const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
     const missingCredential = selected.kind === 'missing_credential';
-    // An abandoned conversion can leave its reservation live until the issue lease ends. When
-    // that flow's NextAuth session is definitively gone, release it so this start can proceed;
-    // an auth backend that cannot answer leaves the reservation for the old callback to retry.
-    let staleConversionReservation = false;
-    if (authority !== undefined && browserReservationIsLive(authority)) {
-      const reservation = browserReservation(authority);
-      // Release only the conversion whose own claim this reservation is, selected in SQL so a
-      // newer unclaimed proof cannot hide it; anything else is left to its callback.
-      if (reservation.kind === 'issue' && authority.reservation_hash !== null) {
-        const claimedConversion = await readBrowserContinuationForAuthority(
-          authority,
-          'conversion',
-          authority.reservation_hash
-        );
-        if (claimedConversion !== undefined) {
-          const facts = claimedConversion.facts;
-          const fact = (name: string): string | null => {
-            if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
-            const value = (facts as Record<string, unknown>)[name];
-            return typeof value === 'string' ? value : null;
-          };
-          const webSessionId = fact('nextauth_web_session_id');
-          const auth = await getUserFromSessionForCredentialIssuance();
-          const unavailable = auth.authFailedResponse?.status === 503;
-          const stillValid =
-            webSessionId !== null &&
-            auth.user !== null &&
-            auth.user.id === claimedConversion.user_id &&
-            auth.webSessionId === webSessionId;
-          if (!unavailable && !stillValid) {
-            await releaseBrowserReservation(authority);
-            staleConversionReservation = true;
-          }
-        }
-      }
-    }
     if (
       authority !== undefined &&
       (recover
         ? isAppOriginSubmission(setup, request)
-        : missingCredential ||
-          endedSession ||
-          staleConversionReservation ||
-          !browserReservationIsLive(authority))
+        : missingCredential || endedSession || !browserReservationIsLive(authority))
     ) {
       const returnTo = params.getAll('callbackPath');
       const pending =

@@ -15,7 +15,7 @@ import { SignInForm } from '@/components/auth/SignInForm';
 import { Button } from '@/components/ui/button';
 import React from 'react';
 
-/** The NextAuth sign-in form, wherever the ramp keeps this browser on it. */
+/** The NextAuth sign-in form, used where the deployment does not serve UTS browser sessions. */
 async function NextAuthSignInPage({
   searchParams,
 }: {
@@ -72,7 +72,7 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
-  if (params.signup === 'true' || params.entry === 'legacy') {
+  if (params.signup === 'true') {
     return NextAuthSignInPage({ searchParams });
   }
   const headersList = await headers();

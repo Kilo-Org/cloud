@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -637,31 +637,6 @@ export async function readBrowserContinuation(
         gt(web_browser_continuations.expires_at, sql`now()`)
       )
     )
-    .limit(1);
-  return row;
-}
-
-/** The live continuation of one kind stored for this browser authority, if any. */
-export async function readBrowserContinuationForAuthority(
-  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  kind: BrowserContinuation['kind'],
-  claimHash?: string
-): Promise<BrowserContinuation | undefined> {
-  const [row] = await db
-    .select()
-    .from(web_browser_continuations)
-    .where(
-      and(
-        eq(web_browser_continuations.binding_hash, authority.binding_hash),
-        eq(web_browser_continuations.generation, authority.generation),
-        eq(web_browser_continuations.kind, kind),
-        gt(web_browser_continuations.expires_at, sql`now()`),
-        ...(claimHash === undefined
-          ? []
-          : [sql`${web_browser_continuations.facts}->>'claim_hash' = ${claimHash}`])
-      )
-    )
-    .orderBy(desc(web_browser_continuations.expires_at))
     .limit(1);
   return row;
 }

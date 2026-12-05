@@ -551,7 +551,6 @@ export async function completeBrowserSignIn(
         priorCookieHeader: string | null;
         scoped?: boolean;
         reauthSubject?: string;
-        expectedSubject?: string;
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
@@ -622,33 +621,7 @@ export async function completeBrowserSignIn(
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
-  const { expectedSubject } = reservation ?? {};
-  let subject = reauthSubject;
-  if (subject === undefined && expectedSubject !== undefined) {
-    const inspected = await setup.client.inspectCode({
-      code,
-      codeVerifier: transaction.verifier,
-      redirectUri: setup.redirectUri,
-    });
-    if (inspected.kind === 'retryable') return retry(inspected.reason, inspected.retryAfterSeconds);
-    if (inspected.kind !== 'ok') {
-      return {
-        kind: 'failed',
-        reason: 'exchange_failed',
-        code: failureCode(inspected),
-        setCookies: [clearTransaction],
-      };
-    }
-    subject = inspected.value.subject;
-  }
-  if (expectedSubject !== undefined && subject !== expectedSubject) {
-    return {
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'conversion_subject_mismatch',
-      setCookies: [clearTransaction],
-    };
-  }
+  const subject = reauthSubject;
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,

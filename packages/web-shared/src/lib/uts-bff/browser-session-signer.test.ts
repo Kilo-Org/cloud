@@ -5,7 +5,11 @@ import {
   resetReportWindowsForTest,
 } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { markStsTransportLoadFailure } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import {
+  markStsTransportLoadFailure,
+  stsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import type * as StsSecretReadFailure from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -164,5 +168,24 @@ describe('browser-session signer reasons through readNextAuthSecret', () => {
     } finally {
       restorePlain();
     }
+  });
+});
+
+describe('browser-session signer failure marks', () => {
+  test('are shared with another module instance of the reader', async () => {
+    let other: typeof StsSecretReadFailure | undefined;
+    // Next.js loads the instrumentation and a route as separate module instances.
+    await jest.isolateModulesAsync(async () => {
+      other = await import('@kilocode/web-shared/lib/sts-secret-read-failure');
+    });
+    if (other === undefined) throw new Error('Expected an isolated module instance');
+
+    const loaded = new Error('The STS secret transport did not load in time');
+    markStsTransportLoadFailure(loaded);
+    expect(other.stsSecretReadFailureReason(loaded)).toBe('load');
+
+    const replaced = new Error('The Web token signer is not configured');
+    other.markStsSecretReadFailure(replaced, 'config');
+    expect(stsSecretReadFailureReason(replaced)).toBe('config');
   });
 });

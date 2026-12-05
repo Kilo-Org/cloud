@@ -29,18 +29,29 @@ export class StsSecretReadConfigError extends Error {
   }
 }
 
-const loadFailures = new WeakSet<object>();
+/** The marks one process shares across every module instance of this file. */
+type StsSecretReadFailureMarks = {
+  loadFailures: WeakSet<object>;
+  carriedReasons: WeakMap<object, StsSecretReadFailureReason>;
+};
 
-/**
- * The sanitized reason of a failed read, remembered on the error a wrapper threw in its place:
- * `readNextAuthSecret` replaces the error with one that carries its own message, and a caller
- * that turns that failure into an answer must still see what the read failed with.
- */
-const carriedReasons = new WeakMap<object, StsSecretReadFailureReason>();
+declare global {
+  // Next.js loads the instrumentation and a route as separate module instances, so a mark a
+  // failure carries must live on the process, exactly as the installed read does.
+  var __kilocodeStsSecretReadFailureMarks: StsSecretReadFailureMarks | undefined;
+}
+
+function failureMarks(): StsSecretReadFailureMarks {
+  globalThis.__kilocodeStsSecretReadFailureMarks ??= {
+    loadFailures: new WeakSet<object>(),
+    carriedReasons: new WeakMap<object, StsSecretReadFailureReason>(),
+  };
+  return globalThis.__kilocodeStsSecretReadFailureMarks;
+}
 
 /** Marks an error as a failed transport load; the error itself is rethrown unchanged. */
 export function markStsTransportLoadFailure(error: unknown): void {
-  if (typeof error === 'object' && error !== null) loadFailures.add(error);
+  if (typeof error === 'object' && error !== null) failureMarks().loadFailures.add(error);
 }
 
 /**
@@ -48,7 +59,7 @@ export function markStsTransportLoadFailure(error: unknown): void {
  * replacement error keeps its own message and this classification only.
  */
 export function markStsSecretReadFailure(error: unknown, reason: StsSecretReadFailureReason): void {
-  if (typeof error === 'object' && error !== null) carriedReasons.set(error, reason);
+  if (typeof error === 'object' && error !== null) failureMarks().carriedReasons.set(error, reason);
 }
 
 /**
@@ -59,9 +70,10 @@ export function markStsSecretReadFailure(error: unknown, reason: StsSecretReadFa
  */
 export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailureReason {
   if (typeof error === 'object' && error !== null) {
-    const carried = carriedReasons.get(error);
+    const marks = failureMarks();
+    const carried = marks.carriedReasons.get(error);
     if (carried !== undefined) return carried;
-    if (loadFailures.has(error)) return 'load';
+    if (marks.loadFailures.has(error)) return 'load';
   }
   if (error instanceof StsSecretReadConfigError) return 'config';
   if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {

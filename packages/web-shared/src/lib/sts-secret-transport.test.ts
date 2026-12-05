@@ -313,13 +313,16 @@ describe('installStsSecretRead', () => {
     await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).resolves.toBe(
       'delivered-MISTRAL_API_KEY'
     );
-    // G5-2F step 1 removed both enrollments: each keeps its environment value, and neither is
-    // part of the bundle this deployment must receive in full.
+    // G5-2F step 1 removed the usage, o11y and BYOK KMS enrollments: each keeps its environment
+    // value, and none is part of the bundle this deployment must receive in full.
     await expect(readServerSecret('USAGE_INGEST_PUBLISH_SECRET', 'env-usage')).resolves.toBe(
       'env-usage'
     );
     await expect(readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', 'env-o11y')).resolves.toBe(
       'env-o11y'
+    );
+    await expect(readServerSecret('BYOK_KMS_SERVICE_TOKEN', 'env-byok-kms')).resolves.toBe(
+      'env-byok-kms'
     );
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });

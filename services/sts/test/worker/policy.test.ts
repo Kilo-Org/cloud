@@ -1558,9 +1558,21 @@ describe('dual-accept grants of the shipped policies', () => {
     }
   );
 
-  it('grants exactly the production Web secrets the reader enrolls', () => {
+  it('grants every production Web secret and only pending revocations beyond them', () => {
+    // G5-2F step 1 removed the enrollment first, so the policy may keep granting
+    // `BYOK_KMS_SERVICE_TOKEN` until the follow-up PR revokes it: this parity assertion passes
+    // with or without that grant. The shipped-policy snapshots (`WEB_PRODUCTION_SECRETS` above)
+    // follow deliberate YAML changes, so that PR updates them instead.
+    const PENDING_REVOCATIONS: readonly string[] = ['BYOK_KMS_SERVICE_TOKEN'];
     const granted = policyFor('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
+    expect(
+      granted.filter(
+        name =>
+          !PENDING_REVOCATIONS.includes(name) &&
+          !WEB_PRODUCTION_SECRET_NAMES.some(enrolled => enrolled === name)
+      )
+    ).toEqual([]);
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

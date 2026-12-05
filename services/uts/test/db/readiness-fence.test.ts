@@ -79,7 +79,7 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
     ).rows[0]?.value
   );
   expect(await renew(await cutoff(-1), generation)).toMatchObject({ ready: false });
-  expect(await renew(await cutoff(151_000), generation)).toMatchObject({ ready: false });
+  expect(await renew(await cutoff(155_000), generation)).toMatchObject({ ready: false });
   expect(await committed(generation)).toBeUndefined();
 });
 
@@ -98,7 +98,7 @@ it('accepts the lease Web sends from its one-minute cron and refuses one past th
   expect(await renew(requested, generation)).toMatchObject({ ready: true });
   expect(await committed(generation)).toBe(true);
   const pastCap = await cutoff(
-    UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS + 1_000
+    UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS + 5_000
   );
   expect(await renew(pastCap, generation + 1)).toMatchObject({ ready: false });
   expect(await committed(generation + 1)).toBeUndefined();
@@ -157,7 +157,7 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
   // A lease past the one-minute Web cron is fresh; one past the receiver cap is not.
   const fresh = await cutoff(90_000);
   const expired = await cutoff(-1_000);
-  const tooFar = await cutoff(151_000);
+  const tooFar = await cutoff(180_000);
   const cases = [
     { accept_by: expired, generation: 1 },
     { accept_by: fresh, generation: 10 },

@@ -806,7 +806,6 @@ describe('first-party refresh', () => {
       webClient: async () => null,
       exchange: null,
       homeWidgetGrant: null,
-      ci: { status: 'off' },
       attestation: async () => ({ kind: 'unavailable' }),
     };
     const response = await handleToken(

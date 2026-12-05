@@ -36,7 +36,6 @@ import {
 } from './worker-configs';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
-import { ciPolicies } from '../../src/ci/policy';
 import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
@@ -929,35 +928,6 @@ describe('the UTS configs themselves', () => {
       for (const kid of keys.keys.keys()) kids.add(kid);
     }
     expect(kids.size).toBe(2);
-  });
-
-  it('keep the CI token exchange off in production, and every configured CI trust policy list valid', () => {
-    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
-    const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.CI_TOKEN_POLICIES;
-    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(policiesOf(mint)).toBeUndefined();
-    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
-    const blocks: [unknown, UtsEnvironment][] = [
-      [staging, 'staging'],
-      [
-        experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
-        'development',
-      ],
-      [
-        experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
-        'development',
-      ],
-    ];
-    for (const [block, environment] of blocks) {
-      const value = policiesOf(block);
-      if (value === undefined) continue;
-      const loaded = ciPolicies(
-        { CI_TOKEN_POLICIES: z.string().parse(value) },
-        environment,
-        utsScopeEntry
-      );
-      expect(loaded.status).not.toBe('misconfigured');
-    }
   });
 
   it('accepts only valid bot-token policies', () => {

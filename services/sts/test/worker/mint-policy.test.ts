@@ -37,14 +37,10 @@ import { config, env } from './test-env';
 import {
   SENDERS,
   SHARDS,
-  audiences,
-  authority,
   flushedDenials,
   issuedRows,
-  mint,
   mintAsShipped,
   refusalReason,
-  scopes,
   waitUntil,
 } from './mint-support';
 

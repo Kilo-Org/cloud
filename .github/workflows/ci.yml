@@ -2093,9 +2093,10 @@ jobs:
         run: pnpm --filter cloudflare-sts run test:workers "test/worker/$SUITE.test.ts"
 
       # The rest of the Worker suite shards by file. The repo and runtime suites need no Postgres
-      # and run in one row, so the second shard carries the Worker files alone.
+      # and run in one row, so the second shard carries the Worker files alone. Only the two rest
+      # rows run this: a mint row's own file is its whole suite.
       - name: Run remaining STS tests
-        if: matrix.workspace.name == 'cloudflare-sts'
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')
         env:
           SHARD: ${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}
         run: |

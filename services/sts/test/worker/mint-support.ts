@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  AuditEventSchema,
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
@@ -60,6 +61,7 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
+  type AuditEvent,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -198,9 +200,7 @@ async function issuedRows(): Promise<Array<{ data: { attributes: Record<string, 
 }
 
 /** Writes the open denial windows as audit events and returns them. */
-export async function flushedDenials(): Promise<
-  Array<{ type: string; data: { attributes: Record<string, unknown> } }>
-> {
+export async function flushedDenials(): Promise<AuditEvent[]> {
   await Promise.all(pending);
   const stub = getDenialStub(env, config);
   await runInDurableObject(stub, (_instance, state) => {
@@ -211,7 +211,7 @@ export async function flushedDenials(): Promise<
     state.storage.sql
       .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
       .toArray()
-      .map(row => JSON.parse(row.event))
+      .map(row => AuditEventSchema.parse(JSON.parse(row.event) as unknown))
   );
 }
 

@@ -29,7 +29,6 @@ import {
   mintAsShipped,
   pending,
   refusalReason,
-  scopes,
   waitUntil,
 } from './mint-support';
 

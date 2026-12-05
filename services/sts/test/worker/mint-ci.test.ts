@@ -19,7 +19,7 @@ import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { defaultMintAuthority } from '../../src/tokens/mint';
 import { env } from './test-env';
-import { audiences, entries, flushedDenials, mint, mintAsShipped, scopes } from './mint-support';
+import { flushedDenials, mintAsShipped } from './mint-support';
 
 describe('phase 4 service scopes and CI scopes under the shipped policies', () => {
   // A mint holds one token per audience, so each scope is asked for in a request of its own.

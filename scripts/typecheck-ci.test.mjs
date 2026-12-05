@@ -2215,7 +2215,10 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(mint?.run, `${workerTest} "test/worker/$SUITE.test.ts"`);
 
   const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
-  assert.equal(rest?.if, "matrix.workspace.name == 'cloudflare-sts'");
+  assert.equal(
+    rest?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')"
+  );
   assert.equal(rest?.env.SHARD, "${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}");
   assert.equal(
     rest?.run.trim(),

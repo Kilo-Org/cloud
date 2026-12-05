@@ -2353,9 +2353,7 @@ test('the staging identity-store gate migrates the candidate before its Worker d
   // `!cancelled()` replaces the implicit success() of a job condition, so a skipped gate must not
   // fold into false: the helper mirrors the runner's rule rather than prefixing success().
   const condition = job => {
-    const body = job.if
-      .replace(/^\$\{\{|\}\}$/g, '')
-      .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+    const body = job.if.replace(/^\$\{\{|\}\}$/g, '').replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
     return /\b(always|cancelled|failure|success)\(/.test(body) ? body : `success() && (${body})`;
   };
   const runs = (job, results) => {

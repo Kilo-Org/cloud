@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { NetworkContext } from '../../src/signin/store';
 import {
+  type CompleteSignUpInput,
   type ProviderSignInStore,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
@@ -89,7 +90,11 @@ async function accountWithMethod(
   return accountId;
 }
 
-function completion(id: string, cookieHash: Uint8Array, accountId: string) {
+function completion(
+  id: string,
+  cookieHash: Uint8Array,
+  accountId: string
+): CompleteSignUpInput {
   return {
     environment,
     id,

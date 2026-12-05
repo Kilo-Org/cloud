@@ -1778,15 +1778,40 @@ sender and precommit holds are qualified. A request outside the canary is eligib
 authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
 Web browser sign-in are all on. The `web` workload must separately
 receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
-from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
+from the healthy Web hold sender records readiness for 15,250 ms, not 150 seconds: Web sends
+`accept_by` 14,500 ms ahead (the 15,000 ms window less 250 ms of clock skew on each side) and
+fences its own writers one second past it, and UTS accepts a cutoff only while its own clock is
+before it and no more than 15,250 ms ahead of it (migrations 0064 and 0013; the retired boolean
+writer's 150 seconds was invalidated with the former). The same scope protects
 `POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
-The import statement checks expiration again, and refuses unsupported providers, unproved
-primary mailboxes and generic imports into a required SSO domain. The pinned account read and
-manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
-only add an approved UTS provider after confirming registration, method and authority continuity.
+`UTS_ORGANIZATION_AUTHORITY_HOLD_MODE=on` also keeps these two readiness routes open while the
+bulk receiver is off, so the organization hold renews the same row. The import statement checks
+expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
+imports into a required SSO domain. The pinned account read and manual import are independent.
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is optional: unset or empty it means `[]`, leaving only
+the statement's baseline providers; add an approved UTS provider only after confirming
+registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is
+missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_import_not_ready`.
 
-Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
-switches. Stopping the receiver does not reverse already committed imports.
+**Web account mirror.** With `UTS_WEB_ACCOUNT_COPY=on` (or Web browser sign-in configured on the
+Worker) and the legacy authority outbox off, UTS holds a live copy of each Web account instead of
+a migrated one. The legacy sender counts as off unless `UTS_WEB_AUTHORITY_SCRUB=on` and
+`UTS_WEB_AUTHORITY_OUTBOX=on` both are. In that mode Web's on-demand sign-in copy
+(`POST /api/internal/uts/sign-in/resolve`) and the bulk scan and drain
+(`apps/web/src/lib/uts-account-import-cron.ts`) read the Web primary and send
+`mode: "web_mirror"` snapshots whose `source_version` is the Web `updated_at` in epoch
+milliseconds. The drain dispatches without a readiness check when the mirror is enabled and the
+legacy sender is off, and the on-demand copy never checks one. With
+`UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import route writes those snapshots through
+`importSubjects` (`src/subjects/routes.ts`), which carries no
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row: the write is versioned
+and idempotent, not gated on a heartbeat.
+Turning `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in
+copy included, to the bulk writer, which requires the provider list to parse and a fresh
+readiness row before and after the statement. Unsetting the receiver alone therefore does not
+pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, then turn the
+receiver off. Stopping the receiver does not reverse already committed imports, and pausing the
+scan or drain does not fence an in-flight send.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another

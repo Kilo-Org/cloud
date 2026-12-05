@@ -4,6 +4,7 @@ import {
   accounts,
   browserSessions,
   gatePasses,
+  orgSsoPolicies,
   signInFlows,
   signInMethods,
   ssoConnections,
@@ -23,6 +24,7 @@ import { writeSignInAudit } from '../store-effects';
 import type {
   CompleteFlowInput,
   CompleteFlowResult,
+  SsoDispatch,
   StartFlowInput,
   StartFlowResult,
 } from './store';
@@ -43,20 +45,51 @@ function linkPass(id: string, accountId: string, sessionId: string) {
   );
 }
 
+/**
+ * The one active connection of the org that verified `domain`, or undefined when there is none or
+ * more than one. The SSO start and the sign-in page's address dispatch both read it.
+ */
+export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
+  const matches = await db
+    .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+    .from(ssoDomains)
+    .innerJoin(
+      ssoConnections,
+      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+    )
+    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
+    .limit(2);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
+ * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): the same
+ * single active connection, with the org's enforcement. Only an org that requires SSO starts it at
+ * once; an org that enforces SSO optionally offers the choice, and an `off` policy (the sync keeps
+ * the connection and domain when enforcement is turned off) leaves the email sign-in as the only
+ * way in.
+ */
+export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispatch> {
+  const matches = await db
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(ssoDomains)
+    .innerJoin(
+      ssoConnections,
+      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
+    )
+    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
+    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
+    .limit(2);
+  if (matches.length !== 1) return 'none';
+  if (matches[0].enforcement === 'required') return 'sso';
+  return matches[0].enforcement === 'optional' ? 'optional' : 'none';
+}
+
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
-    const matches = await tx
-      .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
-      .from(ssoDomains)
-      .innerJoin(
-        ssoConnections,
-        and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
-      )
-      .where(and(eq(ssoDomains.domain, sql`${input.ssoDomain}`), eq(ssoDomains.status, 'verified')))
-      .limit(2);
-    if (matches.length !== 1) return { outcome: 'no_sso_connection' };
-    connection = matches[0];
+    connection = await ssoConnectionOf(tx, input.ssoDomain);
+    if (connection === undefined) return { outcome: 'no_sso_connection' };
   }
   let sessionId: string | null = null;
   let gatePassId: string | null = null;

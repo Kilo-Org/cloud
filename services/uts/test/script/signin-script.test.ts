@@ -7,7 +7,9 @@ import {
   consentPage,
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailCheckPage,
   emailLinkLandingPage,
+  emailRecoveryPage,
   messagePage,
   passkeysPage,
   signInPage,
@@ -51,7 +53,18 @@ type FakeElement = {
   submitListeners: Listener[];
   invalidListeners: Listener[];
   buttons: FakeElement[];
+  /** Listeners of every other event type (`input`, `focus`), by type. */
+  otherListeners: Map<string, Listener[]>;
+  /** What `getBoundingClientRect()` gives as the width. */
+  width: number;
+  getBoundingClientRect: () => { width: number };
+  /** A form's elements, in page order. */
+  children: FakeElement[];
+  /** The form this element belongs to, for the width a widget's container has. */
+  parentElement: FakeElement | null;
   submits: number;
+  /** The form's `requestSubmit` calls. */
+  requestedSubmits: number;
   rejectSubmit: boolean;
   focus: () => void;
   addEventListener: (type: string, listener: Listener) => void;
@@ -157,15 +170,23 @@ function parse(
       submitListeners: [],
       invalidListeners: [],
       buttons: [],
+      otherListeners: new Map(),
+      width: 400,
+      getBoundingClientRect: () => ({ width: element.width }),
+      children: [],
+      parentElement: null,
       submits: 0,
+      requestedSubmits: 0,
       rejectSubmit: false,
       focus: () => {
         if (body !== null && element.id !== null) body.dataset.focus = element.id;
       },
       addEventListener: (type, listener) => {
         if (type === 'click') element.listeners.push(listener);
-        if (type === 'submit') element.submitListeners.push(listener);
-        if (type === 'invalid') element.invalidListeners.push(listener);
+        else if (type === 'submit') element.submitListeners.push(listener);
+        else if (type === 'invalid') element.invalidListeners.push(listener);
+        else
+          element.otherListeners.set(type, [...(element.otherListeners.get(type) ?? []), listener]);
       },
       removeEventListener: (type, listener) => {
         const list =
@@ -183,6 +204,7 @@ function parse(
         element.submits += 1;
       },
       requestSubmit: submitter => {
+        element.requestedSubmits += 1;
         if (element.rejectSubmit) {
           for (const listener of element.invalidListeners) void listener(submitEvent(null));
           return;
@@ -201,8 +223,26 @@ function parse(
         attributes.delete(name);
       },
       querySelectorAll: selector => (selector === 'button' ? element.buttons : []),
-      querySelector: selector => (selector === 'button' ? (element.buttons[0] ?? null) : null),
+      // The selectors the script asks a form: its buttons, and Turnstile's widget and token field.
+      querySelector: selector => {
+        if (selector === 'button') return element.buttons[0] ?? null;
+        if (selector === '.cf-turnstile') {
+          return (
+            element.children.find(child =>
+              (child.attributes.get('class') ?? '').split(' ').includes('cf-turnstile')
+            ) ?? null
+          );
+        }
+        if (selector === 'input[name="cf-turnstile-response"]') {
+          return element.children.find(child => child.name === 'cf-turnstile-response') ?? null;
+        }
+        return null;
+      },
     };
+    if (currentForm !== null) {
+      currentForm.children.push(element);
+      element.parentElement = currentForm;
+    }
     if (tag[2] === 'form') {
       currentForm = element;
       forms.push(element);
@@ -228,9 +268,18 @@ type Browser = {
   /** The tab's `sessionStorage`: pages loaded with the same map share a tab; `refused` throws. */
   storage?: Map<string, string> | 'refused';
   capabilities: Capabilities;
-  get?: () => Promise<unknown>;
+  /** What `PublicKeyCredential.isConditionalMediationAvailable()` answers; absent: no method. */
+  conditional?: boolean | Promise<boolean>;
+  get?: (options: { mediation?: string; signal?: AbortSignal }) => Promise<unknown>;
+  /** The width every element's `getBoundingClientRect()` gives; 400 when absent. */
+  width?: number;
   create?: () => Promise<unknown>;
-  replies?: Record<string, Reply[]>;
+  replies?: Record<string, (Reply | Promise<Reply>)[]>;
+  /** What Turnstile's API does: records each render and answers a widget id. */
+  turnstile?: {
+    render: (selector: string, params: Record<string, string>) => string;
+    remove: (id: string) => void;
+  };
 };
 
 const bytes = () => new Uint8Array([1, 2, 3]).buffer;
@@ -282,9 +331,23 @@ type LoadedPage = {
 async function load(response: Response, browser: Browser) {
   const appended: Created[] = [];
   const { body, elements, forms: pageForms } = parse(await response.text(), appended);
+  for (const item of elements) item.width = browser.width ?? 400;
+  // The script's clock: it starts at the test's time, and moves only when a test calls `advance`.
+  let clock = Date.now();
+  class FakeDate extends Date {
+    static now() {
+      return clock;
+    }
+  }
+  let visibility = 'visible';
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
   const requests: { path: string; body: unknown }[] = [];
+  const gets: { mediation?: string; signal?: AbortSignal }[] = [];
+  const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
+  // The script's intervals run only when a test calls `tick`, so no test waits on the clock.
+  const intervals = new Map<number, () => void>();
+  let nextInterval = 1;
   const queues = new Map(Object.entries(browser.replies ?? {}));
   let reloads = 0;
   const replacements: string[] = [];
@@ -330,11 +393,21 @@ async function load(response: Response, browser: Browser) {
       };
     },
   });
+  if (browser.turnstile !== undefined) window.turnstile = browser.turnstile;
+  const resizeCallbacks: (() => void)[] = [];
   const context: Record<string, unknown> = {
     document: {
       body,
+      get visibilityState() {
+        return visibility;
+      },
       getElementById: (id: string) => byId.get(id) ?? null,
       querySelectorAll: (selector: string) => {
+        if (selector === '.cf-turnstile') {
+          return elements.filter(element =>
+            (element.attributes.get('class') ?? '').split(' ').includes('cf-turnstile')
+          );
+        }
         if (selector === '[data-passkey]') return elements.filter(element => element.passkey);
         if (selector === 'form') return pageForms;
         if (selector === 'button') return elements.filter(element => element.tag === 'button');
@@ -350,23 +423,49 @@ async function load(response: Response, browser: Browser) {
         ? {}
         : {
             credentials: {
-              get: browser.get ?? assertionCredential,
+              get: (options: { mediation?: string; signal?: AbortSignal }) => {
+                gets.push(options);
+                return get(options);
+              },
               create: browser.create ?? securityError,
             },
           },
     fetch: async (path: string, init: { body: string }) => {
       requests.push({ path, body: JSON.parse(init.body) });
-      const reply = queues.get(path)?.shift() ?? { status: 200, data: {} };
+      const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
     },
     atob,
     btoa,
     URLSearchParams,
+    AbortController,
+    ResizeObserver: class {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+    },
+    Date: FakeDate,
+    setInterval: (callback: () => void) => {
+      const id = nextInterval;
+      nextInterval += 1;
+      intervals.set(id, callback);
+      return id;
+    },
+    clearInterval: (id: number | null) => {
+      if (id !== null) intervals.delete(id);
+    },
   };
   const { capabilities } = browser;
   if (capabilities !== 'no webauthn') {
+    const conditional =
+      browser.conditional === undefined
+        ? {}
+        : { isConditionalMediationAvailable: async () => browser.conditional };
     context.PublicKeyCredential =
-      capabilities === 'no method' ? {} : { getClientCapabilities: async () => capabilities };
+      capabilities === 'no method'
+        ? conditional
+        : { getClientCapabilities: async () => capabilities, ...conditional };
   }
   const script = signInScript(new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`));
   runInNewContext(await script.text(), context);
@@ -399,6 +498,28 @@ async function load(response: Response, browser: Browser) {
     for (const listener of pageshowListeners) await listener({ persisted });
     await settle();
   };
+  /** What Turnstile's widget does once its check passes: a token field in `id`'s form. */
+  const passTurnstile = (id: string, token = 'turnstile-token') => {
+    const [field] = parse(
+      `<body><input type="hidden" name="cf-turnstile-response" value="${token}"></body>`,
+      []
+    ).elements.filter(item => item.tag === 'input');
+    element(id).children.push(field);
+  };
+  /** One round of every running interval of the script. */
+  const tick = async () => {
+    for (const callback of [...intervals.values()]) callback();
+    await settle();
+  };
+  /** An `input`, `focus` or other event at `id`. */
+  const fire = async (id: string, type: string) => {
+    for (const listener of element(id).otherListeners.get(type) ?? []) await listener();
+    await settle();
+  };
+  /** Moves the script's clock on by `ms`. */
+  const advance = (ms: number) => {
+    clock += ms;
+  };
   /** The forms the script built and appended to the body, with their fields. */
   const forms = () =>
     appended.map(form => ({
@@ -418,6 +539,26 @@ async function load(response: Response, browser: Browser) {
     focused: () => body.dataset.focus ?? null,
     forms,
     requests,
+    gets,
+    passTurnstile,
+    tick,
+    fire,
+    advance,
+    /** Runs the callback Cloudflare's API calls once it is ready, as its `onload` does. */
+    turnstileReady: () => {
+      const ready = window.utsTurnstileReady;
+      if (typeof ready !== 'function') throw new Error('the script defined no Turnstile callback');
+      ready();
+    },
+    /** The card's width changed: every ResizeObserver callback the script registered runs. */
+    resize: async () => {
+      for (const callback of resizeCallbacks) callback();
+      await settle();
+    },
+    hide: (hidden: boolean) => {
+      visibility = hidden ? 'hidden' : 'visible';
+    },
+    intervals: () => intervals.size,
     passkeyElements: elements.filter(item => item.passkey),
     reloads: () => reloads,
     replacements,
@@ -435,9 +576,11 @@ const signIn = () =>
     clientOrigin: null,
     rpId: RP_ID,
     providers: [],
+    otherProviders: [],
     email: { turnstileSiteKey: null },
     sso: false,
     device: null,
+    lastUsed: null,
   });
 
 const device: PendingDevice = {
@@ -533,9 +676,11 @@ describe('passkey sign-in on the issuer host', () => {
         clientOrigin: null,
         rpId: 'localhost',
         providers: [],
+        otherProviders: [],
         email: { turnstileSiteKey: null },
         sso: false,
         device: null,
+        lastUsed: null,
       }),
       { host: 'localhost', capabilities: { relatedOrigins: false }, get: securityError }
     );
@@ -766,21 +911,24 @@ const consent = (state: 'ask' | 'gate'): Response =>
   });
 
 describe('one decision per form', () => {
-  const bothMethods = () =>
+  const addressPage = (email: { turnstileSiteKey: null } | null) =>
     signInPage({
       returnTo: '/signin/done',
       clientOrigin: null,
       rpId: RP_ID,
       providers: [],
-      email: { turnstileSiteKey: null },
+      otherProviders: [],
+      email,
       sso: true,
       device: null,
+      lastUsed: null,
     });
+  const bothMethods = () => addressPage({ turnstileSiteKey: null });
 
   it('locks every button of a page form while it posts, and refuses a second submit', async () => {
     const pages: [string, Response][] = [
       ['email-form', bothMethods()],
-      ['sso-form', bothMethods()],
+      ['sso-form', addressPage(null)],
       ['device-code-form', deviceCodeEntryPage(null, null)],
       ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
@@ -1001,9 +1149,11 @@ describe('device code kept per tab', () => {
       clientOrigin: null,
       rpId: RP_ID,
       providers: [],
+      otherProviders: [],
       email: { turnstileSiteKey: null },
       sso: false,
       device: { handoff },
+      lastUsed: null,
     });
   const inTab = (
     response: Response,
@@ -1042,6 +1192,19 @@ describe('device code kept per tab', () => {
     const entry = await inTab(deviceCodeEntryPage(null, null), tab);
     expect(entry.element('user-code').value).toBe('BCDF-GHJK');
     expect(entry.element('linked-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('gives the recovery form the tab code too, so its emailed link lands on a filled page', async () => {
+    const tab = new Map<string, string>();
+    const signIn = await inTab(deviceSignIn(), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(signIn.element('email-device-code').value).toBe('BCDF-GHJK');
+    // The callback's `email_in_use` recovery form runs in the same tab, with the same field.
+    const recovery = await load(emailRecoveryPage('You already have an account.', '/device'), {
+      capabilities: { relatedOrigins: true },
+      pathname: '/signin/oauth/google/callback',
+      storage: tab,
+    });
+    expect(recovery.element('email-device-code').value).toBe('BCDF-GHJK');
   });
 
   it("keeps a continuation's code in the tab and drops its id from the address bar", async () => {
@@ -1154,5 +1317,366 @@ describe('device code kept per tab', () => {
     });
     expect(page.element('user-code').value).toBe('');
     expect(page.replacements).toEqual([DEVICE, DEVICE]);
+  });
+});
+
+describe('address form with Turnstile', () => {
+  const withTurnstile = () =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [],
+      otherProviders: [],
+      email: { turnstileSiteKey: '1x00000000000000000000AA' },
+      sso: false,
+      device: null,
+      lastUsed: null,
+    });
+
+  it('holds a submit until the token is there, then posts the form once', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(true);
+    expect(page.element('status').textContent).toBe('Checking your browser…');
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    // A second press while it checks starts nothing new.
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(true);
+    expect(page.intervals()).toBe(1);
+    await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    page.passTurnstile('email-form');
+    await page.tick();
+    expect(form.requestedSubmits).toBe(1);
+    expect(page.intervals()).toBe(0);
+    expect(page.element('status').textContent).toBe('');
+    // The requested submit went through the lock: the form is posting.
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+  });
+
+  it('posts at once when the token is already there', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    page.passTurnstile('email-form');
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(false);
+    expect(page.element('status').textContent).toBe('');
+    expect(page.intervals()).toBe(0);
+  });
+
+  it('stops waiting on a page restored from the history cache', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    await page.pageShow();
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.intervals()).toBe(0);
+    page.passTurnstile('email-form');
+    await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+  });
+
+  it('does not wait on a form without the widget', async () => {
+    const page = await load(signIn(), { capabilities: { relatedOrigins: true } });
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(false);
+    expect(page.intervals()).toBe(0);
+  });
+
+  it('posts without the token after 12 rounds, so the server routes the address', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    for (let round = 0; round < 11; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    await page.tick();
+    expect(form.requestedSubmits).toBe(1);
+    expect(page.intervals()).toBe(0);
+    expect(page.element('status').textContent).toBe('');
+    // The untokened submit passed the hold once and is posting.
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    // A later submit of the same form waits for the token again.
+    await page.pageShow();
+    expect((await page.submitForm('email-form')).defaultPrevented).toBe(true);
+    expect(page.intervals()).toBe(1);
+  });
+
+  it('stops waiting, and says nothing, when the form is edited', async () => {
+    const page = await load(withTurnstile(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-form');
+    await page.submitForm('email-form');
+    await page.fire('email-form', 'input');
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').textContent).toBe('');
+    expect(page.intervals()).toBe(0);
+    for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+  });
+
+  it('never posts the check step without the token, and says the check did not finish', async () => {
+    const check = () =>
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      });
+    const page = await load(check(), { capabilities: { relatedOrigins: true } });
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(0);
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Try again, or go back and sign in another way.'
+    );
+    // Once the widget passed, the next press posts with the token.
+    page.passTurnstile('email-check-form');
+    expect((await page.submitForm('email-check-form')).defaultPrevented).toBe(false);
+  });
+
+  it('renders the widget at the width of its card, compact under 300px', async () => {
+    for (const [width, size] of [
+      [280, 'compact'],
+      [300, 'flexible'],
+    ] as const) {
+      const sizes: string[] = [];
+      const page = await load(withTurnstile(), {
+        capabilities: { relatedOrigins: true },
+        width,
+        turnstile: {
+          render: (_selector, params) => {
+            sizes.push(params.size);
+            return 'w1';
+          },
+          remove: () => undefined,
+        },
+      });
+      page.turnstileReady();
+      const widget = page.element('email-form').querySelector('.cf-turnstile');
+      expect(sizes).toEqual([size]);
+      expect(widget?.getAttribute('data-size')).toBe(size);
+    }
+  });
+
+  it('re-renders the widget when a live card crosses 300px, so it never overflows', async () => {
+    const sizes: string[] = [];
+    const removed: string[] = [];
+    const page = await load(withTurnstile(), {
+      capabilities: { relatedOrigins: true },
+      width: 390,
+      turnstile: {
+        render: (_selector, params) => {
+          sizes.push(params.size);
+          return `w${sizes.length}`;
+        },
+        remove: id => removed.push(id),
+      },
+    });
+    page.turnstileReady();
+    const form = page.element('email-form');
+    const widget = form.querySelector('.cf-turnstile');
+    if (widget === null) throw new Error('no widget');
+    expect(widget.id).toBe('uts-turnstile-1');
+    expect(sizes).toEqual(['flexible']);
+    form.width = 254;
+    await page.resize();
+    expect(removed).toEqual(['w1']);
+    expect(sizes).toEqual(['flexible', 'compact']);
+    expect(widget.getAttribute('data-size')).toBe('compact');
+    form.width = 340;
+    await page.resize();
+    expect(removed).toEqual(['w1', 'w2']);
+    expect(sizes).toEqual(['flexible', 'compact', 'flexible']);
+    expect(widget.getAttribute('data-size')).toBe('flexible');
+    // A width that stays on the same side renders nothing more.
+    form.width = 320;
+    await page.resize();
+    expect(sizes).toHaveLength(3);
+  });
+});
+
+describe('passkey autofill', () => {
+  /** A conditional request that stays pending until its signal aborts it. */
+  const pendingUntilAborted = (signal: AbortSignal | undefined) => {
+    const { promise, reject } = Promise.withResolvers<never>();
+    signal?.addEventListener('abort', () =>
+      reject(new DOMException('The operation was aborted.', 'AbortError'))
+    );
+    return promise;
+  };
+
+  it('asks for a conditional request at load, and signs in with the passkey picked', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    expect(page.gets).toHaveLength(1);
+    expect(page.gets[0].mediation).toBe('conditional');
+    expect(page.gets[0].signal?.aborted).toBe(false);
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // The page load's conditional request says so, and counts in the autofill window.
+    expect(page.requests[0].body).toEqual({ ceremony: 'sign_in', autofill: true });
+    expect(page.reloads()).toBe(1);
+  });
+
+  it('asks nothing where the browser has no conditional UI or cannot use the passkeys here', async () => {
+    for (const browser of [
+      { capabilities: { relatedOrigins: true }, conditional: false },
+      { capabilities: { relatedOrigins: true } },
+      { capabilities: { relatedOrigins: false }, conditional: true },
+    ]) {
+      const page = await load(signIn(), browser);
+      expect(page.gets).toEqual([]);
+      expect(page.requests).toEqual([]);
+    }
+  });
+
+  it('aborts the pending request when the passkey tile is pressed, and stays quiet about it', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options =>
+        options.mediation === 'conditional'
+          ? await pendingUntilAborted(options.signal)
+          : await assertionCredential(),
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY] },
+    });
+    expect(page.gets.map(get => get.mediation)).toEqual(['conditional']);
+    await page.click('passkey-sign-in');
+    expect(page.gets[0].signal?.aborted).toBe(true);
+    expect(page.gets.map(get => get.mediation)).toEqual(['conditional', undefined]);
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // The tile asks without the autofill flag: it keeps the button's own challenge window.
+    expect(page.requests[1].body).toEqual({ ceremony: 'sign_in' });
+    expect(page.element('status').textContent).toBe('Signed in.');
+    expect(page.reloads()).toBe(1);
+  });
+
+  it('says why when the server refuses the passkey picked from the autofill', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 400, data: { error: 'unknown_passkey' } }],
+      },
+    });
+    expect(page.element('status').textContent).toBe('That did not work: unknown_passkey');
+    expect(page.reloads()).toBe(0);
+  });
+
+  it('says nothing when the browser cannot serve the request or the challenge is refused', async () => {
+    for (const browser of [
+      {
+        capabilities: { relatedOrigins: true },
+        conditional: true,
+        get: async () => {
+          throw new DOMException(
+            "Resident credentials or empty 'allowCredentials' lists are not supported at this time.",
+            'NotSupportedError'
+          );
+        },
+        replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      },
+      {
+        capabilities: { relatedOrigins: true },
+        conditional: true,
+        replies: { '/signin/passkey/options': [{ status: 429, data: { error: 'rate_limited' } }] },
+      },
+    ]) {
+      const page = await load(signIn(), browser);
+      expect(page.element('status').textContent).toBe('');
+      expect(page.element('passkey-sign-in').hidden).toBe(false);
+      expect(page.reloads()).toBe(0);
+    }
+  });
+
+  it('claims the request before its first wait: a tile press during it starts no conditional get', async () => {
+    const offered = Promise.withResolvers<boolean>();
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: offered.promise,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY] },
+    });
+    expect(page.gets).toEqual([]);
+    await page.click('passkey-sign-in');
+    offered.resolve(true);
+    await page.tick();
+    expect(page.gets.map(get => get.mediation)).toEqual([undefined]);
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+  });
+
+  it('keeps the passkey tile out while a picked autofill passkey verifies', async () => {
+    const verifying = Promise.withResolvers<Reply>();
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY],
+        '/signin/passkey/verify': [verifying.promise],
+      },
+    });
+    // The autofill picked a passkey and its verification is in flight: the tile is out.
+    expect(page.element('passkey-sign-in').disabled).toBe(true);
+    await page.click('passkey-sign-in');
+    expect(page.gets).toHaveLength(1);
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // A failure settles the claim and hands the tile back.
+    verifying.resolve({ status: 400, data: { error: 'passkey_refused' } });
+    await page.tick();
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.element('status').textContent).toBe('That did not work: passkey_refused');
+    await page.click('passkey-sign-in');
+    expect(page.gets.map(get => get.mediation)).toEqual(['conditional', undefined]);
+    expect(page.reloads()).toBe(1);
+  });
+
+  it('replaces a request older than four minutes while the page is visible, and on focus', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY, OPTIONS_REPLY] },
+    });
+    expect(page.gets).toHaveLength(1);
+    expect(page.intervals()).toBe(1);
+    page.advance(3 * 60 * 1000);
+    await page.tick();
+    expect(page.gets).toHaveLength(1);
+    page.advance(61 * 1000);
+    page.hide(true);
+    await page.tick();
+    expect(page.gets).toHaveLength(1);
+    page.hide(false);
+    await page.tick();
+    expect(page.gets).toHaveLength(2);
+    expect(page.gets[0].signal?.aborted).toBe(true);
+    expect(page.gets[1].signal?.aborted).toBe(false);
+    page.advance(4 * 60 * 1000);
+    await page.fire('email-address', 'focus');
+    expect(page.gets).toHaveLength(3);
+    expect(page.gets.map(get => get.mediation)).toEqual([
+      'conditional',
+      'conditional',
+      'conditional',
+    ]);
+    expect(page.intervals()).toBe(1);
+    expect(page.element('status').textContent).toBe('');
   });
 });

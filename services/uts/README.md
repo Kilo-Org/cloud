@@ -1147,10 +1147,39 @@ so an older mint Worker rejects it before exchange rather than issuing a browser
 ## Sign-in providers, SSO and email
 
 The sign-in page of an authorization request (and of `/device`, `/signin/passkeys` and
-`/signin/done`) offers the passkey, every configured provider, SSO and the email sign-in. Each
-provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and
-returns to the page that offered it, so an authorization request then issues its code
-(`src/signin/handoff.ts`).
+`/signin/done`) offers every configured provider, one address field for SSO and the email
+sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Google, GitHub,
+ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
+options", a `<details>` disclosure that needs no script. With the email sign-in, the address
+field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
+active SSO connection and sends the email otherwise; without it, the field is the SSO form. An
+address of an org whose SSO is optional goes to SSO too: the field has one answer per address,
+and with no separate SSO form, routing only required domains would leave that org's staff no
+way to start SSO; they keep the provider tiles and the passkey, and an SSO sign-in refused because
+the account already exists under the address (`email_in_use`) shows an email form that posts with
+`route=email`, which skips the lookup and keeps every check of the email sign-in. Each provider, SSO or email
+sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and returns to the page
+that offered it, so an authorization request then issues its code (`src/signin/handoff.ts`).
+
+The page also:
+
+- shows a "Last used" badge on the method this browser last signed in with. Every finished
+  sign-in sets `__Host-uts_last_method` (the method name only, no account data; `HttpOnly`,
+  `SameSite=Lax`, one year), and the page renders the badge server-side. The "Other sign-in
+  options" disclosure opens when the badged provider sits in it.
+- offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
+  browser supports conditional mediation and can use the relying party's passkeys on this host,
+  the script keeps one conditional WebAuthn request pending from page load. That request asks
+  `POST /signin/passkey/options` once per page load, an anonymous write in the passkey window, so
+  page views never use up an email or provider start. The passkey tile aborts it and stays for
+  other browsers.
+- holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
+  then posts it. Without JavaScript the form posts at once.
+- ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and
+  `https://kilo.ai/privacy`.
+
+A page that needs JavaScript for a step says which one in its `<noscript>` notice. The
+"not available" page (503) links back to the page that started the step when the route knows it.
 
 `UTS_BROWSER_SESSIONS=on` serves the `kilo-web` authorization. Web remains responsible for account
 creation and method enrollment during account copy. A provider subject not yet present in UTS can
@@ -1178,7 +1207,7 @@ for the related-origin check.
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
 | `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
+| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in its own lookup window): an address whose domain has one active SSO connection whose org requires SSO starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); an org that enforces SSO only optionally gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); an `off` policy (the sync keeps the connection and domain) gets the email; a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
@@ -1319,8 +1348,11 @@ is not a plain addr-spec (in any letter case), logs only how many it dropped
 (`src/signin/email/delivery.ts`):
 
 - Mailgun, where `SIGNIN_EMAIL_HASH_KEY` and every mail setting are set (Configuration below). The
-  sign-in page then carries Cloudflare Turnstile's widget in the email form (its CSP adds
-  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the start, in this
+  sign-in page then carries Cloudflare Turnstile's widget in the address form, dark, and as wide
+  as its card: the page script renders it explicitly (`?render=explicit`), so a card narrower than
+  300px gets the `compact` widget and a live resize across that width re-renders it
+  and shown only when Cloudflare needs the visitor to interact (`interaction-only`; its CSP adds
+  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the email start, in this
   order: takes one anonymous-write slot; checks the form's `cf-turnstile-response` once with
   siteverify (`src/signin/email/turnstile.ts`: the token must pass for action `email-sign-in` on
   the issuer's host; a refused token answers 400, a siteverify that fails or does not answer within
@@ -1336,9 +1368,11 @@ is not a plain addr-spec (in any letter case), logs only how many it dropped
 With neither, the routes answer 404 and the page does not offer email; with a partial or invalid
 mail setting they answer 500 and log `uts.signin.misconfigured` with the names.
 
-Cost per email start with Mailgun: one siteverify call and, once it passed, one
+Cost per email start with Mailgun: while the environment offers SSO, one SSO-domain lookup
+statement (none with `route=email`); then one siteverify call and, once it passed, one
 `uts.start_email_sign_in` statement and one Mailgun `POST /v3/<domain>/messages`; no audit row and
-no queue message (an unauthenticated write names no account). A refusal by the recipient rule
+no queue message (an unauthenticated write names no account). An SSO domain costs the lookup and
+then the SSO start. A form without a token costs only the lookup. A refusal by the recipient rule
 costs the siteverify call only; a refused address form or the anonymous-write limit makes no
 network call and no statement. A code entry is still one `uts.verify_email_code` statement; the
 network count adds one primary-key probe, and one upsert on a wrong code. Neither route is on a
@@ -1347,9 +1381,17 @@ section 3 hot path.
 Open items before deploy:
 
 - The provider, SSO and email sign-in starts are anonymous sign-in writes (`src/signin/limits.ts`):
-  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with passkey challenges and device
-  authorizations, and SSO starts 60 a minute in their own window, because an org's staff often
-  share one egress address. A refused start answers the sign-in page's message page with 429 and
+  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with device authorizations; SSO
+  starts 60 a minute in their own window, because an org's staff often share one egress address;
+  and SSO-domain lookups 60 a minute in a window of their own, so the lookup before an SSO start
+  never uses up the start itself;
+  and passkey sign-in challenges 60 a minute in their own window, because nothing else may use
+  them up. The page's passkey autofill asks for a challenge on every sign-in page view, so its
+  conditional requests count in a smaller window of their own (30 a minute): ordinary page loads
+  from a shared egress never take the passkey button's 60. The email start counts one lookup-window
+  write before its SSO-domain lookup, hit or miss, and the SSO start it may lead to counts its own,
+  so one optional flow is one lookup and one start; the email path then counts its shared write
+  before Turnstile. A refused start answers the sign-in page's message page with 429 and
   `Retry-After`.
 - Past the code cap every sign-in email carries only the link, and at most 5 such link-only emails
   go to an address in its hour (migration 0020); the Turnstile check and the anonymous-write limit

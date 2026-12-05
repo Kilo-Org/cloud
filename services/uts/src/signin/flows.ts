@@ -19,11 +19,18 @@ import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import { type SignInChoices, continuePage, messagePage, unavailablePage } from './pages';
+import {
+  type SignInChoices,
+  continuePage,
+  emailRecoveryPage,
+  messagePage,
+  unavailablePage,
+} from './pages';
 import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
 import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
+import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
 import { sessionCookie, sessionCookieValue } from './session';
 
 /**
@@ -38,33 +45,45 @@ export type SignInMethods = {
   resolve?: SignInResolver;
 };
 
-const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
-  google: 'Google',
-  openai: 'ChatGPT',
-  anthropic: 'Claude',
-  anaconda: 'Anaconda',
-  apple: 'Apple',
-  github: 'GitHub',
-  gitlab: 'GitLab',
-  discord: 'Discord',
-  linkedin: 'LinkedIn',
+/**
+ * Each provider's tile name and its place on the sign-in page: the first `MAIN_TILES` places sit
+ * on the page in this order, the rest under "Other sign-in options". A record, so a new provider
+ * cannot be left without a place.
+ */
+const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
+  anaconda: { name: 'Anaconda', place: 0 },
+  google: { name: 'Google', place: 1 },
+  github: { name: 'GitHub', place: 2 },
+  openai: { name: 'ChatGPT', place: 3 },
+  anthropic: { name: 'Claude', place: 4 },
+  apple: { name: 'Apple', place: 5 },
+  gitlab: { name: 'GitLab', place: 6 },
+  discord: { name: 'Discord', place: 7 },
+  linkedin: { name: 'LinkedIn', place: 8 },
 };
+const MAIN_TILES = 5;
 
-/** What the sign-in page offers: every configured method, returning to `returnTo`. */
+/**
+ * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
+ * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
+ */
 export function signInChoices(
   methods: SignInMethods,
+  request: Request,
   returnTo: string,
   hint?: { domain: string | null }
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
+  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => settings.providers[provider].status === 'on')
+    .sort((left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place)
+    .map(provider => ({ provider, name: PROVIDER_TILES[provider].name }));
   return {
     returnTo,
     clientOrigin: clientReturnOrigin(returnTo, config.environment),
     rpId: config.relyingParty.rpId,
-    providers: UTS_OAUTH_PROVIDERS.filter(
-      provider => settings.providers[provider].status === 'on'
-    ).map(provider => ({ provider, name: PROVIDER_NAMES[provider] })),
+    providers: tiles.filter(({ provider }) => PROVIDER_TILES[provider].place < MAIN_TILES),
+    otherProviders: tiles.filter(({ provider }) => PROVIDER_TILES[provider].place >= MAIN_TILES),
     email:
       methods.email.status !== 'on'
         ? null
@@ -75,6 +94,7 @@ export function signInChoices(
     sso: ssoOn,
     ...(hint !== undefined && ssoOn ? { ssoHint: { domain: hint.domain } } : {}),
     device: null,
+    lastUsed: lastMethodOf(request),
   };
 }
 
@@ -219,7 +239,6 @@ export type SignInRefusal =
   | 'code_locked'
   | 'codes_stopped'
   | 'network_limited'
-  | 'check_failed'
   | 'recipient_not_allowed'
   | 'send_limited';
 
@@ -248,7 +267,8 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   },
   sso_required: {
     status: 403,
-    message: 'Your organization requires single sign-on. Choose "Sign in with SSO".',
+    message:
+      'Your organization requires single sign-on. Go back and continue with your work email address.',
   },
   sso_refused: {
     status: 403,
@@ -283,10 +303,6 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
     message:
       'Too many wrong codes from your network. Use the link in the email, or try again in an hour.',
   },
-  check_failed: {
-    status: 400,
-    message: 'The check that you are a person did not pass. Go back and try again.',
-  },
   recipient_not_allowed: {
     status: 403,
     message: 'This test environment sends sign-in email only to test addresses.',
@@ -298,24 +314,28 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   },
 };
 
+/**
+ * The answer to a sign-in the lazy import refused. `emailRecovery` (the email sign-in is on and
+ * this was not an email sign-in) puts an email form on the `email_in_use` page.
+ */
 export function lazyImportRefusal(
   config: UtsConfig,
   outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
   returnTo: string,
-  email?: string | null
+  email?: string | null,
+  emailRecovery = false
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
-  if (outcome === 'retry') return unavailablePage(true);
+  if (outcome === 'retry') return unavailablePage(true, back);
   if (outcome === 'sso_required') return refusalPage('sso_required', back);
   if (outcome === 'email_in_use') {
-    return messagePage(
-      'Sign in to Kilo',
+    const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
-        (address ? ` to ${maskedAddress(address)}.` : '.'),
-      409,
-      back
-    );
+      (address ? ` to ${maskedAddress(address)}.` : '.');
+    return emailRecovery
+      ? emailRecoveryPage(message, back)
+      : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);
   const origin =
@@ -356,14 +376,19 @@ export function upstreamFailurePage(retryable: boolean, returnTo: string | null)
   return response;
 }
 
-/** A finished sign-in: the session cookie, and back to where the sign-in started. */
+/**
+ * A finished sign-in: the session cookie, the cookie that names `method` for the page's "Last
+ * used" badge, and back to where the sign-in started.
+ */
 export function signedInRedirect(
   sessionToken: string,
   returnTo: string,
+  method: LastMethod,
   extraCookies: readonly string[] = []
 ): Response {
   const headers = new Headers({ Location: returnTo, 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', sessionCookie(sessionToken));
+  headers.append('Set-Cookie', lastMethodCookie(method));
   for (const cookie of extraCookies) headers.append('Set-Cookie', cookie);
   return new Response(null, { status: 303, headers });
 }
@@ -449,7 +474,7 @@ export async function beginFlow(
       })
     );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signin_start') === 'retryable');
+    return unavailablePage(classifyFailure(error, 'signin_start') === 'retryable', params.returnTo);
   }
   if (started.outcome !== 'started') {
     logSignInOutcome('flow_start', provider, started.outcome);
@@ -532,7 +557,9 @@ export async function finishFlow(
         reason: identity.failure.reason,
       })
     );
-    return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
+    return withCleared(
+      upstreamFailurePage(identity.failure.kind === 'retryable', plainReturnPath(flow.returnTo))
+    );
   }
   let expectedAccount: string | undefined;
   const proved = identity.identity;
@@ -575,12 +602,23 @@ export async function finishFlow(
         }
         if (result.outcome !== 'ready')
           return withCleared(
-            lazyImportRefusal(methods.config, result.outcome, flow.returnTo, email)
+            lazyImportRefusal(
+              methods.config,
+              result.outcome,
+              flow.returnTo,
+              email,
+              methods.email.status === 'on'
+            )
           );
         expectedAccount = result.accountId;
       }
     } catch (error) {
-      return withCleared(unavailablePage(classifyFailure(error, 'signin_resolve') === 'retryable'));
+      return withCleared(
+        unavailablePage(
+          classifyFailure(error, 'signin_resolve') === 'retryable',
+          plainReturnPath(flow.returnTo)
+        )
+      );
     }
   }
   const sessionToken = randomCredential();
@@ -599,13 +637,18 @@ export async function finishFlow(
       })
     );
   } catch (error) {
-    return withCleared(unavailablePage(classifyFailure(error, 'signin_callback') === 'retryable'));
+    return withCleared(
+      unavailablePage(
+        classifyFailure(error, 'signin_callback') === 'retryable',
+        plainReturnPath(flow.returnTo)
+      )
+    );
   }
   // A return path to the device page leaves with no code in it (src/signin/device/continuation.ts).
   switch (result.outcome) {
     case 'signed_in': {
       const back = continuedReturnPath(result.returnTo);
-      return signedInRedirect(sessionToken, back.returnTo, [cleared, ...back.cookies]);
+      return signedInRedirect(sessionToken, back.returnTo, provider, [cleared, ...back.cookies]);
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);

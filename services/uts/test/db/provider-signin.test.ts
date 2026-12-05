@@ -443,11 +443,15 @@ describe('WorkOS SSO', () => {
   const optionalOrg = randomUUID();
   const optionalDomain = `${randomBytes(4).toString('hex')}.example.org`;
   const optionalConnection = `conn_${randomBytes(6).toString('hex')}`;
+  const offOrg = randomUUID();
+  const offDomain = `${randomBytes(4).toString('hex')}.example.org`;
+  const offConnection = `conn_${randomBytes(6).toString('hex')}`;
 
   beforeAll(async () => {
     for (const [org, orgDomain, orgConnection, enforcement] of [
       [orgId, domain, connection, 'required'],
       [optionalOrg, optionalDomain, optionalConnection, 'optional'],
+      [offOrg, offDomain, offConnection, 'off'],
     ]) {
       await owner.query(
         `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
@@ -476,6 +480,26 @@ describe('WorkOS SSO', () => {
       outcome: 'no_sso_connection',
     });
     await ssoFlow();
+  });
+
+  it('tells the address dispatch how each domain takes SSO', async () => {
+    // A required org starts SSO for its addresses; an optional org offers the choice instead; an
+    // org whose enforcement is off keeps its connection and domain but signs in with the email.
+    expect(await store.ssoDispatchOf(domain)).toBe('sso');
+    expect(await store.ssoDispatchOf(optionalDomain)).toBe('optional');
+    expect(await store.ssoDispatchOf(offDomain)).toBe('none');
+    expect(await store.ssoDispatchOf('unverified.example.org')).toBe('none');
+    const pendingOrg = randomUUID();
+    const pendingDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
+      [pendingOrg, `conn_${randomBytes(6).toString('hex')}`]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash) VALUES ($1, $2, 'pending', $3)`,
+      [pendingOrg, pendingDomain, randomBytes(32)]
+    );
+    expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
   it('does not enroll a WorkOS method when its organization is held after flow start', async () => {

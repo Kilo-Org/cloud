@@ -1,3 +1,4 @@
+Finished in 3ms on 1 files using 8 threads.
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';

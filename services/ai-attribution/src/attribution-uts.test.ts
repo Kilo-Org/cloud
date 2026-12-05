@@ -103,7 +103,6 @@ function bindings(overrides: EnvOverrides = {}): HonoContext['Bindings'] {
     ATTRIBUTION_TRACK_USER_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ...(overrides.sts === true
       ? {
-          AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
           STS_ENVIRONMENT: 'production',
           STS_RESOURCE_ORIGIN: ORIGIN,
         }

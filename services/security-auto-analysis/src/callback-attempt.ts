@@ -26,7 +26,7 @@ export async function analysisAttemptState(
   findingId: string,
   proof: string
 ): Promise<CallbackAttemptState> {
-  // Deterministic manual-restart claims are not capabilities; their targets stay on legacy HMAC.
+  // Only a random attempt proof can name a callback capability.
   if (!RandomAttemptProofSchema.safeParse(proof).success) return 'inactive';
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const [row] = await db

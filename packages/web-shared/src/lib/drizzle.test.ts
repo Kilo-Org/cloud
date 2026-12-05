@@ -10,6 +10,7 @@ import {
   selectReplicaUrls,
   shouldExitOnPoolError,
   sql,
+  type CleanupVacuumAttempt,
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
@@ -557,6 +558,19 @@ describe('drizzle', () => {
       return rows;
     }
 
+    /** Physical pages of a partitioned table's leaves, which hold every row it stores. */
+    async function leafPages(root: string) {
+      const { rows } = await db.execute<{ bytes: string }>(sql`
+        SELECT coalesce(sum(pg_relation_size(c.oid)), 0)::bigint AS bytes
+        FROM pg_class parent
+        JOIN pg_namespace n ON n.oid = parent.relnamespace
+        JOIN pg_inherits inherited ON inherited.inhparent = parent.oid
+        JOIN pg_class c ON c.oid = inherited.inhrelid
+        WHERE n.nspname = 'public' AND parent.relname = ${root}
+      `);
+      return Number(rows[0].bytes);
+    }
+
     beforeEach(cleanupDbForTest);
 
     it('empties every table and partition, including FK-dependent rows', async () => {
@@ -674,6 +688,7 @@ describe('drizzle', () => {
 
     it('retries VACUUM until a concurrent reader releases its snapshot', async () => {
       const reader = await pool.connect();
+      let committed = false;
       try {
         // A snapshot older than the DELETE keeps every deleted page until it ends, so the first
         // VACUUM cannot truncate. The horizon is database-wide: reading any table takes one.
@@ -682,20 +697,36 @@ describe('drizzle', () => {
 
         const owner = await insertTestUser();
         await createTestOrganization('Cleanup reader pin', owner.id, 0);
+        // A partitioned table stores its rows only in its leaves, so the page check must follow
+        // pg_inherits instead of trusting the root's own size.
+        await db.insert(exa_usage_log).values({
+          kilo_user_id: owner.id,
+          path: '/search',
+          cost_microdollars: 1,
+        });
+        expect(await leafPages('exa_usage_log')).toBeGreaterThan(0);
 
-        const { promise: released, resolve } = Promise.withResolvers<void>();
-        // The pending commit belongs to a second Postgres session, so fake timers cannot drive
-        // it; release it inside the cleanup's retry window, after its first VACUUM.
-        const timer = setTimeout(() => {
-          void reader.query('COMMIT').then(() => resolve());
-        }, 300);
+        const attempts: CleanupVacuumAttempt[] = [];
         try {
-          await cleanupDbForTest();
-          await released;
+          await cleanupDbForTest({
+            async onVacuumAttempt(attempt) {
+              attempts.push(attempt);
+              // Release the snapshot after the first pass finished without truncating, so the
+              // retry can truncate. Without the retry this test never reaches zero pages.
+              if (!committed) {
+                await reader.query('COMMIT');
+                committed = true;
+              }
+            },
+          });
         } finally {
-          clearTimeout(timer);
+          // End the pinned transaction even when the cleanup throws before its first pass.
+          if (!committed) await reader.query('ROLLBACK').catch(() => {});
+          committed = true;
         }
 
+        expect(attempts.length).toBeGreaterThan(1);
+        expect(attempts[0].untruncated).toContain('public.exa_usage_log');
         expect(await zeroPageHeaps()).toEqual([]);
       } finally {
         reader.release();

@@ -89,8 +89,10 @@ export async function scanUtsAccounts(
       admissionIds.push(row.id);
     } else {
       refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
-      // Admit refusals a later snapshot resolves on its own: a deletion hold that expires, or a
-      // mailbox proof a Web sign-in records.
+      // Admit refusals a later pass clears on its own: a deletion hold that expires, a mailbox
+      // proof a Web sign-in records, and a primary proof a newer observation replaces. A correction
+      // obligation is durable instead of time-based: it clears only when the correction commits or
+      // its originating method is removed, and the scan observes it again.
       if (
         source.reason === 'account_deletion_requested' ||
         source.reason === 'mailbox_proof_pending' ||

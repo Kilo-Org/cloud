@@ -19,6 +19,7 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-re
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -28,6 +29,13 @@ jest.mock('@/lib/internal-api-auth', () => ({
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
 jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
+// The route reads the copy snapshot through this one call; the outage cases need it to answer
+// without a live provider-registration lookup.
+const mockMirror = jest.fn<Promise<unknown>, [string]>();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-snapshot', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-snapshot'),
+  loadWebAccountMirror: (subject: string) => mockMirror(subject),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
   webMirrorAccountOperator: () => ({
@@ -61,6 +69,10 @@ const call = (body: object) =>
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  const actual = jest.requireActual<typeof AccountSnapshotModule>(
+    '@kilocode/web-shared/lib/uts-bff/account-snapshot'
+  );
+  mockMirror.mockReset().mockImplementation(subject => actual.loadWebAccountMirror(subject));
   mockEmailReserved.mockReset().mockResolvedValue(false);
   jest.mocked(lookupSso).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
@@ -395,14 +407,11 @@ it.each([
   ],
   ['deleted', { blocked_reason: createSoftDeletedBlockedReason() }, 'account_deleted'],
 ] satisfies [string, Partial<typeof kilocode_users.$inferInsert>, string][])(
-  'answers the %s status before sending an SSO member to SSO',
+  'answers the %s status of a member with no WorkOS proof before sending it to SSO',
   async (_label, status, reason) => {
     const { id, input } = await seedWorkosMember();
-    // The member's WorkOS method needs the proof a WorkOS sign-in records; the copy path then
-    // reaches the snapshot whose status the resolver answers first.
-    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-    mockSend.mockClear();
-    await db.update(kilocode_users).set(status).where(eq(kilocode_users.id, id));
+    // No WorkOS sign-in ran for this member, so the copy refuses it for an unsynced authority;
+    // the owner's own row still answers the status first.
     const google = randomUUID();
     await db.insert(user_auth_provider).values({
       provider: 'google',
@@ -411,6 +420,7 @@ it.each([
       email: input.email,
       avatar_url: '',
     });
+    await db.update(kilocode_users).set(status).where(eq(kilocode_users.id, id));
 
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -424,6 +434,39 @@ it.each([
     expect(mockSend).not.toHaveBeenCalled();
   }
 );
+
+it('sends an active SSO member to SSO while the copy registration lookup is unavailable', async () => {
+  const { id, input } = await seedWorkosMember();
+  const google = randomUUID();
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: google,
+    kilo_user_id: id,
+    email: input.email,
+    avatar_url: '',
+  });
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'temporarily_unavailable',
+    reason: 'uts_registration_unavailable',
+    retryAfterMs: 0,
+  });
+  expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
+    outcome: 'sso_required',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('retries an active account outside an SSO domain while the copy lookup is unavailable', async () => {
+  const fixture = await seed('google');
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'temporarily_unavailable',
+    reason: 'uts_registration_unavailable',
+    retryAfterMs: 0,
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'retry',
+  });
+});
 
 it.each([false, true])(
   'sends an exact Google method of an SSO member to SSO (WorkOS proven before: %s), and copies nothing',

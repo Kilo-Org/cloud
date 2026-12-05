@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
-import { organizations, uts_web_authority_outbox } from '@kilocode/db/schema';
+import { organizations, uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -67,10 +67,7 @@ describe('linkWorkos', () => {
 
   it('moves the WorkOS organization and syncs the SSO tie of both organizations', async () => {
     const target = await seedOrganization(`Link target ${crypto.randomUUID()}`, 'target.test');
-    const previous = await seedOrganization(
-      `Link previous ${crypto.randomUUID()}`,
-      'previous.test'
-    );
+    const previous = await seedOrganization(`Link previous ${crypto.randomUUID()}`);
     mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: previous.id });
 
     await expect(linkWorkos(target.id, 'org_workos')).resolves.toEqual({
@@ -95,6 +92,107 @@ describe('linkWorkos', () => {
         actor: 'system:link-workos',
         domain: 'target.test',
         released: false,
+        workosOrganizationId: 'org_workos',
+      },
+    ]);
+  });
+
+  it('refuses to move away from a previous organization that still requires SSO', async () => {
+    const target = await seedOrganization(`Link target ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(
+      `Link previous ${crypto.randomUUID()}`,
+      'previous.test'
+    );
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: previous.id });
+
+    await expect(linkWorkos(target.id, 'org_workos')).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'previous_org_requires_sso',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+    expect(await ssoEvents(target.id)).toEqual([]);
+    expect(await ssoEvents(previous.id)).toEqual([]);
+  });
+
+  it('refuses while an organization holds a UTS authority hold', async () => {
+    const target = await seedOrganization(`Link target ${crypto.randomUUID()}`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: target.id,
+      source_version: 1,
+      hold_required: true,
+    });
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: null });
+
+    await expect(linkWorkos(target.id, 'org_workos')).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'authority_hold',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('refuses to move a tracked organization while the authority outbox is off', async () => {
+    const target = await seedOrganization(`Link target ${crypto.randomUUID()}`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: target.id,
+      source_version: 1,
+    });
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: null });
+    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    try {
+      await expect(linkWorkos(target.id, 'org_workos')).rejects.toMatchObject({
+        name: 'LinkWorkosRefused',
+        reason: 'authority_outbox_disabled',
+      });
+      expect(mockUpdateOrganization).not.toHaveBeenCalled();
+    } finally {
+      process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    }
+  });
+
+  it('moves the canonical organization id when the caller passes an uppercase id', async () => {
+    const target = await seedOrganization(`Link canonical ${crypto.randomUUID()}`, 'target.test');
+    const previous = await seedOrganization(`Link canonical ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({
+      id: 'org_workos',
+      externalId: previous.id.toUpperCase(),
+    });
+
+    await expect(linkWorkos(target.id.toUpperCase(), 'org_workos')).resolves.toEqual({
+      id: 'org_workos',
+      previousExternalId: previous.id,
+    });
+    expect(mockUpdateOrganization).toHaveBeenCalledWith({
+      organization: 'org_workos',
+      externalId: target.id,
+    });
+    expect((await ssoEvents(previous.id)).map(row => row.body)).toEqual([
+      {
+        actor: 'system:link-workos',
+        domain: null,
+        released: true,
+        workosOrganizationId: 'org_workos',
+      },
+    ]);
+  });
+
+  it('still releases the previous organization when WorkOS already points at the target', async () => {
+    const target = await seedOrganization(`Link resumed ${crypto.randomUUID()}`, 'target.test');
+    const previous = await seedOrganization(`Link resumed ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos', externalId: target.id });
+
+    await expect(linkWorkos(target.id, 'org_workos', previous.id)).resolves.toEqual({
+      id: 'org_workos',
+      previousExternalId: previous.id,
+    });
+    expect((await ssoEvents(previous.id)).map(row => row.body)).toEqual([
+      {
+        actor: 'system:link-workos',
+        domain: null,
+        released: true,
         workosOrganizationId: 'org_workos',
       },
     ]);

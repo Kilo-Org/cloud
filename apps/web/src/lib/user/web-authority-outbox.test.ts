@@ -156,7 +156,7 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it.each(['mismatched', 'generic', 'connection'] as const)(
-    'does not mark a %s SSO 409 receipt safe to supersede',
+    'marks only a matching no-write SSO 409 receipt safe to supersede (%s)',
     async shape => {
       const operation_id = randomUUID();
       const response =
@@ -190,6 +190,10 @@ describe('Web lifecycle authority outbox', () => {
           },
         });
         expect(result.state).toBe('retry');
+        // Both conflicts write nothing, and only a matching receipt proves that.
+        if (shape === 'connection')
+          expect(result).toMatchObject({ confirmedSsoConnectionConflict: true });
+        else expect(result).not.toHaveProperty('confirmedSsoConnectionConflict');
         expect(result).not.toHaveProperty('confirmedSsoDomainConflict');
         expect(fetch).toHaveBeenCalledTimes(1);
       } finally {
@@ -540,5 +544,33 @@ describe('Web lifecycle authority outbox', () => {
         body: expect.objectContaining({ released: true, organizationDeleted: true }),
       }),
     ]);
+  });
+
+  it('replaces a frozen connection-conflict SSO operation with a newer event', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Synthetic org', user.id, 0);
+    fixtureIds.push(org.id);
+    const domain = 'connection.example.invalid';
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+    );
+    // A confirmed connection conflict freezes the operation with its no-write proof.
+    await db
+      .update(uts_web_authority_outbox)
+      .set({
+        attempts: 1,
+        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_connection_conflict":true}'::jsonb`,
+      })
+      .where(eq(uts_web_authority_outbox.subject, org.id));
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+    );
+    const rows = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, org.id));
+    expect(rows).toEqual([expect.objectContaining({ subject: org.id, attempts: 0 })]);
+    expect(rows[0].body).not.toHaveProperty('prewrite_connection_conflict');
   });
 });

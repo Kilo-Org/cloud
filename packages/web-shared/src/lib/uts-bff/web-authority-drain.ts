@@ -47,6 +47,7 @@ type Delivery =
       state: 'retry';
       retryAfter?: number;
       confirmedSsoDomainConflict?: true;
+      confirmedSsoConnectionConflict?: true;
       confirmedMailboxConflict?: true;
     };
 type WebAuthoritySender = (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery>;
@@ -145,10 +146,13 @@ export function createWebAuthoritySender({
       if (response.status === 409 && answer?.outcome === 'retry_later') {
         if (
           kind === 'sso-organization' &&
-          answer.error === 'domain_conflict' &&
+          (answer.error === 'domain_conflict' || answer.error === 'connection_conflict') &&
           answer.operation_id === operation_id
         ) {
-          return { state: 'retry', retryAfter, confirmedSsoDomainConflict: true };
+          // Both conflicts write nothing, so a newer event may replace the frozen operation.
+          return answer.error === 'domain_conflict'
+            ? { state: 'retry', retryAfter, confirmedSsoDomainConflict: true }
+            : { state: 'retry', retryAfter, confirmedSsoConnectionConflict: true };
         }
         if (
           unconfirmedMove &&
@@ -248,7 +252,13 @@ async function materializeSso(
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
 }
 
-async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
+/** Records the receiver's no-write conflict proof so a newer event can replace this operation. */
+async function settleSsoConflict(
+  row: ClaimedRow,
+  leaseId: string,
+  retryDelay: number,
+  proof: 'prewrite_domain_conflict' | 'prewrite_connection_conflict'
+) {
   return db.transaction(async tx => {
     // Use the same version → outbox lock order as source enqueue and SSO materialization.
     const [version] = await tx
@@ -274,7 +284,7 @@ async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDe
     const updated = await tx
       .update(uts_web_authority_outbox)
       .set({
-        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_domain_conflict":true}'::jsonb`,
+        body: sql`${uts_web_authority_outbox.body} || jsonb_build_object(${proof}, true)`,
         due_at: sql`now() + ${retryDelay} * interval '1 second'`,
         lease_id: null,
       })
@@ -400,7 +410,8 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
       UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
         due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
-        body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict'
+        body = CASE WHEN q.stream = 'organization'
+          THEN q.body - 'prewrite_domain_conflict' - 'prewrite_connection_conflict'
           WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
             (q.body - 'prewrite_mailbox_conflict') || CASE
               WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
@@ -475,8 +486,20 @@ async function deliverAuthorityBatch(
               Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
             )
           : 0;
-      if (result.state === 'retry' && result.confirmedSsoDomainConflict) {
-        counts[await settleSsoDomainConflict(row, leaseId, retryDelay)]++;
+      if (
+        result.state === 'retry' &&
+        (result.confirmedSsoDomainConflict || result.confirmedSsoConnectionConflict)
+      ) {
+        counts[
+          await settleSsoConflict(
+            row,
+            leaseId,
+            retryDelay,
+            result.confirmedSsoDomainConflict
+              ? 'prewrite_domain_conflict'
+              : 'prewrite_connection_conflict'
+          )
+        ]++;
         return;
       }
       if (result.state === 'retry' && result.confirmedMailboxConflict) {

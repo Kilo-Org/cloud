@@ -37,6 +37,7 @@ import {
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import {
   getWebCopyRpId,
   webAccountCopyEnabled,
@@ -307,17 +308,30 @@ async function resolve(
     );
     return outcome;
   };
+  // The owner's own row answers a blocked or deleted status before anything downstream: the copy
+  // may refuse such an account for another reason and the SSO redirect may still be configured,
+  // but neither may hide that the account is gone.
+  const owner = await db.query.kilocode_users.findFirst({
+    where: eq(users.id, subject),
+    columns: { blocked_at: true, blocked_reason: true },
+  });
+  if (owner) {
+    if (isGoneOrDeletingBlockedReason(owner.blocked_reason)) return refuse('account_deleted');
+    if (isBlockedAccount(owner)) return refuse('account_blocked');
+  }
+  // The SSO requirement is decided before the copy-only snapshot, so an active SSO-required
+  // account still goes to SSO while the copy's provider-registration lookup is unavailable.
   const goesToSso =
     input.provider !== 'workos' && input.provider !== 'passkey' && (await ssoRequiredFor(subject));
   const source = await loadWebAccountMirror(subject);
-  if (source.outcome === 'temporarily_unavailable') return retry;
+  if (source.outcome === 'temporarily_unavailable')
+    return goesToSso ? refuse('sso_required', ssoRequired) : retry;
   if (source.outcome !== 'snapshot') {
     // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
     // SSO goes to SSO, even while the copy cannot run.
     if (goesToSso) return refuse('sso_required', ssoRequired);
     return refuse(source.reason);
   }
-  // The blocked or deleted answer comes before the SSO redirect, so that status wins over it.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   if (goesToSso) return refuse('sso_required', ssoRequired);
   const snapshot = source.snapshot;

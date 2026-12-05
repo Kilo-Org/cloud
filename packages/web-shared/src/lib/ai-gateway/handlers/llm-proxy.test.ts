@@ -3873,11 +3873,35 @@ describe('POST /api/v1/chat/completions request handling', () => {
       const paid = await handleLlmProxyRequest(makeRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(
-        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource"'
+        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
       );
       const free = await handleLlmProxyRequest(makeRequest(makeBody('test/free-model:free')));
       expect(free.status).toBe(200);
       expect(free.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('advertises the endpoint document when a custom router refuses an anonymous caller', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('kilo-auto/custom/my-router'))
+      );
+      // The refusal happens while resolving the router, before the caller is admitted.
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(
+        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+      );
     } finally {
       env.restore();
     }

@@ -310,7 +310,9 @@ describe('gateway models audience authentication', () => {
             'x-forwarded-host': 'untrusted.example.test',
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           });
-          return new NextRequest('https://untrusted.example.test/api/v1/fim/completions', {
+          // The URL is the canonical endpoint, while both host headers name another host: the
+          // challenge must advertise the URL the client used, never the headers.
+          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/fim/completions', {
             method: 'POST',
             headers: currentHeaders,
             body: JSON.stringify({ model: 'unsupported', prompt: 'test' }),
@@ -343,11 +345,30 @@ describe('gateway models audience authentication', () => {
 
         const challenged = await POST(request());
         expect(challenged.status).toBe(401);
-        expect(challenged.headers.get('www-authenticate')).toBe(
-          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource"'
+        const challenge = challenged.headers.get('www-authenticate');
+        expect(challenge).toBe(
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
         );
         await expect(challenged.json()).resolves.toEqual(await legacyAnonymous.json());
         expect(await responses()).toEqual(existingTokenResponses);
+
+        // RFC 9728 section 3.3: the challenged endpoint URL is the document's resource, exactly.
+        const metadataHref = /resource_metadata="([^"]+)"/.exec(challenge ?? '')?.[1];
+        if (metadataHref === undefined) throw new Error('missing resource_metadata');
+        const metadataUrl = new URL(metadataHref);
+        const { GET: metadata } =
+          await import('../../.well-known/oauth-protected-resource/[...resource]/route');
+        const document = await metadata(new Request(metadataUrl)).json();
+        const challengedEndpoint = `${metadataUrl.origin}${metadataUrl.pathname.slice(
+          '/.well-known/oauth-protected-resource'.length
+        )}`;
+        expect(document).toEqual({
+          resource: challengedEndpoint,
+          authorization_servers: ['https://uts.test'],
+          scopes_supported: ['kilo-gateway:inference'],
+          bearer_methods_supported: ['header'],
+        });
+        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/fim/completions');
       });
     } finally {
       env.restore();

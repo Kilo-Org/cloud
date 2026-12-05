@@ -13,7 +13,6 @@ import {
   providerOptionsNotSupportedResponse,
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
-import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   dataCollectionPolicyRejection,
@@ -158,7 +157,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
     await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
     { allowAnonymous: false, passThroughAuthFailure: true }
   );
-  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
+  // System One is legacy-only: it authenticates with `getUserFromAuth` and never verifies a UTS
+  // token, so its 401 must not advertise UTS discovery: a token a client obtained from that
+  // challenge would be refused here.
+  if (caller.kind === 'rejected') return caller.response;
   const { user, organizationId } = caller;
 
   let body: unknown;

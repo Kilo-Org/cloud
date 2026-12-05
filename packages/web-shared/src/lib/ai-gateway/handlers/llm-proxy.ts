@@ -382,7 +382,12 @@ export async function handleLlmProxyRequest(
   // An unavailable router yields to the caller's auth failure and still owes classifier cost, so
   // it is answered after admission.
   if (modelResolution.kind === 'rejected' && modelResolution.failure.kind !== 'unavailable') {
-    return autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased);
+    // A custom router or a signed decision refuses an anonymous caller here, before the caller is
+    // admitted: the challenge belongs on this 401 exactly as on the ones below.
+    return withGatewayOAuthChallenge(
+      request,
+      autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased)
+    );
   }
 
   const effectiveModelIdLowerCased = requestBodyParsed.body.model.toLowerCase();
@@ -488,7 +493,10 @@ export async function handleLlmProxyRequest(
     });
   }
   if (modelResolution.kind === 'rejected') {
-    return autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased);
+    return withGatewayOAuthChallenge(
+      request,
+      autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased)
+    );
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
 

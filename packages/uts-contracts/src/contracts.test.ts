@@ -88,7 +88,12 @@ import {
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
   UTS_REFRESH_TOKEN_TYPE_URN,
 } from './home-widget';
-import { audienceOfResource, resourceOriginOf } from './oauth';
+import {
+  audienceOfResource,
+  gatewayEndpointResource,
+  KILO_GATEWAY_ENDPOINT_PATHS,
+  resourceOriginOf,
+} from './oauth';
 import { isKiloWebLoopbackRedirect } from './clients';
 import {
   KILO_API_AUDIENCE,
@@ -199,6 +204,44 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+
+  it.each([
+    ['production', 'https://ai-gateway.kilo.ai'],
+    ['staging', 'https://staging-ai-gateway.kilo.ai'],
+    ['development', 'http://localhost:3010'],
+  ] as const)(
+    'names each public inference endpoint of %s as its own exact resource',
+    (environment, origin) => {
+      for (const path of KILO_GATEWAY_ENDPOINT_PATHS) {
+        expect(gatewayEndpointResource(environment, path)).toBe(`${origin}${path}`);
+        expect(audienceOfResource(`${origin}${path}`, environment)).toBe('kilo-gateway');
+      }
+      for (const near of [
+        `${origin}/`,
+        `${origin}/api/v1`,
+        `${origin}/api/v1/chat`,
+        `${origin}/api/v1/chat/completions/`,
+        `${origin}/api/v1/chat/completions?stream=true`,
+        `${origin}/api/v1/systemone`,
+        `${origin}/api/v1/internal/benchmark/case-inference`,
+        `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}`.toUpperCase(),
+      ]) {
+        expect(audienceOfResource(near, environment)).toBeNull();
+      }
+      expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBeNull();
+      expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
+    }
+  );
+
+  it('accepts an endpoint resource only in the environment that serves its origin', () => {
+    const path = KILO_GATEWAY_ENDPOINT_PATHS[0];
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'staging')).toBeNull();
+    expect(
+      audienceOfResource(`https://staging-ai-gateway.kilo.ai${path}`, 'production')
+    ).toBeNull();
+    expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
+    expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
   });
 });
 

@@ -251,11 +251,13 @@ async function openClient(
   connection: DbMigrationIssuerConnection,
   deadlineMs?: number
 ): Promise<pg.Client> {
-  // Past the deadline nothing may be sent: no connection attempt is made.
-  const connectTimeout = stepBudget(deadlineMs);
+  // Past the deadline nothing may be sent, and the import itself is skipped.
+  stepBudget(deadlineMs);
   // Dynamic import keeps `pg` off cold-start isolate paths that do not issue DB migration leases
   // (same pattern as src/leases/replica-sweep.ts).
   const { default: pgModule } = await import('pg');
+  // A cold import can spend part of the budget: the connect timeout is what is left after it.
+  const connectTimeout = stepBudget(deadlineMs);
   let notScram = false;
   let client: pg.Client;
   if (connection.mode === 'hyperdrive') {

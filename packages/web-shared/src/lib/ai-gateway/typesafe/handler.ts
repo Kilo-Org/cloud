@@ -1,7 +1,6 @@
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -153,13 +152,12 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const ipAddress = rawClientIp(request);
   const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
   if (accountRateLimited) return accountRateLimited;
-  const caller = resolveGatewayCaller(
-    await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
-    { allowAnonymous: false, passThroughAuthFailure: true }
-  );
-  // System One is legacy-only: it authenticates with `getUserFromAuth` and never verifies a UTS
-  // token, so its 401 must not advertise UTS discovery: a token a client obtained from that
-  // challenge would be refused here.
+  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
+  const caller = resolveGatewayCaller(auth, {
+    allowAnonymous: false,
+    passThroughAuthFailure: true,
+  });
   if (caller.kind === 'rejected') return caller.response;
   const { user, organizationId } = caller;
 

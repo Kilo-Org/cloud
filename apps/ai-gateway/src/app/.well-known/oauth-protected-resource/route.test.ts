@@ -5,8 +5,6 @@ import {
 } from '@kilocode/uts-contracts';
 
 const discovery = {
-  KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-  KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
 };
 
 const environments = [

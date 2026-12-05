@@ -10,7 +10,6 @@ import {
   checkKiloTokenAuthorityClaims,
   verifyKiloTokenSignature,
 } from './kilo-token-verification';
-import { observeSharedVerifierAdmission } from './kilo-token-admission-observation';
 
 export { KILO_TOKEN_VERSION };
 
@@ -177,7 +176,6 @@ export async function verifyKiloToken(
 
   const verified = kiloTokenPayload.parse(payload);
   if (options?.audience !== undefined) {
-    observeSharedVerifierAdmission('exact_audience', options.audience, payload);
   }
   return verified;
 }

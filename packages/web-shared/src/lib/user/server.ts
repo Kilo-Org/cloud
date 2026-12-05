@@ -126,9 +126,7 @@ import {
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
 import {
-  KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_RESOURCE_METADATA_PATH,
-  kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
   type KiloApiUtsRoute,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -797,7 +795,6 @@ export type RequiredPermissions = {
    */
   allowRefusedAccountSelfCleanup?: boolean;
   expectedAudience?: string;
-  singleLegacyAudience?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
   /** Narrow legacy bearer admission to the credential used for account policy reads. */
@@ -1405,7 +1402,7 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 
 export async function getUserFromAccountBearer(
   requestHeaders: Headers,
-  options?: { organizationHeader?: string | null; singleLegacyAudience: boolean }
+  options?: { organizationHeader?: string | null }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
   if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
@@ -1425,10 +1422,6 @@ export async function getUserFromAccountBearer(
   ) {
     return authError(401, 'Unauthorized', userId);
   }
-  if (options?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
-    return legacyMultipleAudiencesRefused();
-  }
-
   const user = await findUserById(userId, db);
   if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
     return authError(401, 'Unauthorized', userId);
@@ -1482,7 +1475,7 @@ export async function getUserFromAccountBearerOrUts(
     organizationMembership
   );
   if (typeof resolved !== 'string') return resolved;
-  return getUserFromAccountBearer(headers, { singleLegacyAudience: resolved === 'legacy-and-uts' });
+  return getUserFromAccountBearer(headers);
 }
 
 /** A route that admits only a Cloud Agent runtime's UTS token: no legacy bearer, no cookie. */
@@ -1548,16 +1541,6 @@ function bearerChallenge(params: string, resource: string | null): string {
     : `Bearer ${params}, ${resourceMetadataParameter(resource)}`;
 }
 
-/** A bearer of a family the mode refuses: 401 `invalid_token`, whatever the request's scopes. */
-function familyRefused(resource: string | null): GetAuthResponse {
-  return bearerGateRefusal(
-    401,
-    'family_not_accepted',
-    { error: 'invalid_token' },
-    { 'www-authenticate': bearerChallenge('error="invalid_token"', resource) }
-  );
-}
-
 /** 403 `insufficient_scope`, naming the required scope when there is one. */
 function utsInsufficientScope(
   reason: string,
@@ -1574,19 +1557,10 @@ function utsInsufficientScope(
 }
 
 /**
- * Which legacy path an opted-in route's bearer runs. Both `legacy-only` and additive mode use
- * the same path as a route that did not opt in. Strict `legacy-and-uts` also enforces the
- * one-audience rule of design 9.1 (Q40). All other checks stay those of the legacy path.
- */
-type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
-
-/**
- * The bearer of a route that opted in to UTS. Answers a `LegacyBearerPath` when the legacy path
- * must run, which is whenever the mode admits the legacy family and the request carries no UTS
- * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
- * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
- * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use. Only the delegated Kilo MCP scopes admit an actor, and only
+ * The bearer of a route that opted in to UTS. Answers `'legacy'` when the legacy path must run,
+ * which is whenever the request carries no UTS bearer. Only a UTS bearer reaches the UTS verifier,
+ * loaded on first use; the two families never fall back into each other. Only the delegated Kilo
+ * MCP scopes admit an actor, and only
  * Kilo MCP through the broker exchange. A UTS request's only organization is the one the route
  * names, except that a Kilo MCP read carries its signed organization, whose membership is
  * rechecked on the primary: a personal route refuses a token bound to another organization and
@@ -1599,34 +1573,22 @@ async function resolveKiloApiBearer(
   headersList: Headers,
   authorization: string | null,
   organizationMembership: 'replica' | 'route' = 'replica'
-): Promise<GetAuthResponse | LegacyBearerPath> {
+): Promise<GetAuthResponse | 'legacy'> {
   if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
   if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
     throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
   }
-  const acceptance = kiloApiBearerAcceptance();
   const benchmarkBotOnly = 'benchmarkBotOnly' in uts && uts.benchmarkBotOnly === true;
-  if (benchmarkBotOnly && acceptance?.uts !== true) return 'legacy-only';
-  if (acceptance === null) {
-    console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);
-    return bearerGateRefusal(500, 'acceptance_misconfigured', { error: 'server_error' }, {});
-  }
-  if (acceptance.legacy && !acceptance.uts) return 'legacy-only';
-
-  // `disabled`: no family is accepted, and no metadata is served.
-  if (!acceptance.uts) return familyRefused(null);
+  // A legacy (or absent) bearer runs the legacy path; only a UTS-shaped one reaches the verifier.
+  if (authorization === null) return 'legacy';
   const token = extractBearerToken(authorization);
+  if (token === null || benchmarkBotOnly || kiloApiBearerFamily(token) === 'legacy') {
+    return 'legacy';
+  }
 
   // Loaded here, not statically: the verifier, key-set, feed and STS client code stay out of
-  // every route that imports this module until a mode admits UTS, so the default mode pays none.
+  // every route that imports this module until a request presents a UTS bearer.
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-  if (authorization === null || token === null || kiloApiBearerFamily(token) === 'legacy') {
-    if (benchmarkBotOnly) return 'legacy-only';
-    if (acceptance.legacy)
-      return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
-    const state = transport.kiloApiUserVerifier();
-    return familyRefused(state.status === 'ready' ? state.resource : null);
-  }
 
   const verifierState = transport.kiloApiUserVerifier();
   if (verifierState.status === 'unconfigured') {
@@ -1835,7 +1797,6 @@ async function withUtsDiscoveryChallenge(
   unauthorized: Extract<GetAuthResponse, { user: null }>,
   cookieHeader: string | null
 ): Promise<GetAuthResponse> {
-  if (kiloApiBearerAcceptance()?.uts !== true) return unauthorized;
   if (mayCarryBrowserSessionCookie(cookieHeader)) return unauthorized;
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   const state = transport.kiloApiUserVerifier();
@@ -1894,15 +1855,6 @@ function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   });
 }
 
-function legacyMultipleAudiencesRefused(): GetAuthResponse {
-  return bearerGateRefusal(
-    401,
-    'legacy_multiple_audiences',
-    { error: 'invalid_token' },
-    { 'www-authenticate': bearerChallenge('error="invalid_token"', null) }
-  );
-}
-
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
   headersList: Awaited<ReturnType<typeof headers>>
@@ -1912,17 +1864,13 @@ async function resolveUserFromAuth(
   // also val.town and other blessed API users who are given their own custom JWTs use this path
   if (authViaTokenFromHeaders(headersList)) {
     const rawAuthorization = headersList.get('Authorization');
-    // True only for an opted-in route in `legacy-and-uts`; see `LegacyBearerPath`.
-    let dualMode = false;
     if (opts.uts !== undefined) {
       const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
       if (typeof resolved !== 'string') return resolved;
-      dualMode = resolved === 'legacy-and-uts';
     }
     if (opts.accountPolicyCredential) {
       return getUserFromAccountBearer(headersList, {
         organizationHeader: headersList.get(ORGANIZATION_ID_HEADER),
-        singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
       });
     }
     const bearer = extractBearerToken(rawAuthorization);
@@ -1966,17 +1914,8 @@ async function resolveUserFromAuth(
       expectedAudience: opts.expectedAudience,
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,
-      observeAdmission: true,
-      singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
     });
     if (authorizationValidationResult.error != undefined) {
-      // Only the Q40 refusal of a dual-mode route (a token the audience policy admitted, but with
-      // more than one audience) is the bearer gate's typed answer, which a route or the tRPC
-      // context sends as a rejected token. Every other refusal, a wrong audience included, keeps
-      // the legacy 401 and its re-sign-in contract.
-      if (authorizationValidationResult.multipleAudiencesRefused === true) {
-        return legacyMultipleAudiencesRefused();
-      }
       return authError(401, authorizationValidationResult.error, '?', {
         credentialsRejected: isRejectedCredentialReason(authorizationValidationResult.reason),
       });

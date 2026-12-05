@@ -731,8 +731,6 @@ describe('handleSystemOneRequest', () => {
   it('keeps its 401 free of the OAuth discovery that inference routes advertise', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       // Discovery is live for this process: a route that advertised it would get a challenge.

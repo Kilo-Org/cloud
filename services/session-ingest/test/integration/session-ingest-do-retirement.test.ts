@@ -121,11 +121,9 @@ it('stops forwarding transcript events to an existing subscription while physica
   const connection = env.USER_CONNECTION_DO.getByName(owner);
   await runInDurableObject(connection, async (relay, state) => {
     const previous = {
-      USER_BEARER_ACCEPT: relay['env'].USER_BEARER_ACCEPT,
       SESSION_INGEST_UTS_DELETE: relay['env'].SESSION_INGEST_UTS_DELETE,
     };
     Object.assign(relay['env'], {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     });
     const cli = new WebSocketPair();
@@ -221,11 +219,9 @@ async function withRelayFixture(
   const kiloUserId = `relay-${crypto.randomUUID()}`;
   await runInDurableObject(env.USER_CONNECTION_DO.getByName(kiloUserId), async (relay, state) => {
     const previous = {
-      USER_BEARER_ACCEPT: relay['env'].USER_BEARER_ACCEPT,
       SESSION_INGEST_UTS_DELETE: relay['env'].SESSION_INGEST_UTS_DELETE,
     };
     Object.assign(relay['env'], {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       SESSION_INGEST_UTS_DELETE: enabled ? 'legacy-and-uts' : undefined,
     });
     const cli = new WebSocketPair();

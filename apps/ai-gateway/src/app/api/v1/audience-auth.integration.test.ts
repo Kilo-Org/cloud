@@ -294,7 +294,6 @@ describe('gateway models audience authentication', () => {
       VERCEL: '1',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
     });
     try {
       const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });

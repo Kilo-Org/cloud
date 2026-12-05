@@ -97,8 +97,6 @@
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
     // Scoped-browser arms the reviewed Web producers select, one route family each. While a
     // line is absent the route keeps its legacy credential and the UTS metadata does not
     // advertise it; rollback is deleting the line and redeploying. Both require the deployed

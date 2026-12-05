@@ -47,7 +47,6 @@
     // Every runtime secret read goes through the `STS` binding, in production and under
     // `pnpm dev` (whose local renderer binds a local STS). The Secrets Store bindings below stay
     // bound but no longer serve a read.
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "durable_objects": {
     "bindings": [

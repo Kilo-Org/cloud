@@ -22,8 +22,6 @@ export type Env = Omit<
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_CALLER_ACCEPT?: string;
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
-  /** The scoped personal user API defaults to `legacy-only`. */
-  USER_BEARER_ACCEPT?: string;
   /**
    * Opts the personal browser session-deletion route into UTS independently:
    * `legacy-and-uts` accepts the scoped bearer alongside the existing
@@ -39,8 +37,8 @@ export type Env = Omit<
    */
   SESSION_INGEST_LIVE_ROSTER?: string;
   /**
-   * `on` admits the runtime Session Ingest token (`src/runtime-ingest.ts`) on its four routes,
-   * when `USER_BEARER_ACCEPT` also admits UTS; anything else refuses it.
+   * `on` admits the runtime Session Ingest token (`src/runtime-ingest.ts`) on its four routes;
+   * anything else refuses it.
    */
   SESSION_INGEST_RUNTIME_WRITE?: string;
 

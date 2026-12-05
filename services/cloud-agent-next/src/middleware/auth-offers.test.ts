@@ -97,7 +97,6 @@ describe('UTS allocation-offers admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true',
@@ -252,7 +251,6 @@ describe('UTS allocation-offers admission', () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const base = {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
     } as Env;

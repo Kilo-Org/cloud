@@ -106,7 +106,6 @@ const env = {
   ENVIRONMENT: 'development',
   INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
   UTS_BOT_WORK_GRANT_ACCEPT: 'true',
-  USER_BEARER_ACCEPT: 'legacy-and-uts',
   UTS_KILO_API_WRITE_ACCEPT: 'true',
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,

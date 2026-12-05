@@ -279,7 +279,6 @@ describe('UTS token exchange against the account database', () => {
     return exchange(request(token, organizationID), {
       ...env,
       STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
-      USER_BEARER_ACCEPT: mode,
       UTS_FEED: feed,
     });
   }
@@ -299,8 +298,6 @@ describe('UTS token exchange against the account database', () => {
       });
       const response = await exchange(request(token), {
         ...env,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        UTS_SESSION_SYNC_ENABLED: 'true',
         UTS_FEED: feed,
       });
       expect(response.status).toBe(200);
@@ -332,8 +329,6 @@ describe('UTS token exchange against the account database', () => {
     const { feed, mint } = await fixture;
     const directEnv = {
       ...env,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      UTS_SESSION_SYNC_ENABLED: 'true',
       UTS_FEED: feed,
     };
     const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: user.id, org });

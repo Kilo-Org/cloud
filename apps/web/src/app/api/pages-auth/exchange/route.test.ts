@@ -121,7 +121,6 @@ describe('POST /api/pages-auth/exchange', () => {
       ...process.env,
       NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
       PAGES_DEV_AUTH_SECRET: DEV_SECRET,
-      PAGES_DEV_UTS_AUTH: '',
     });
     jest.clearAllMocks();
     jest.useFakeTimers();

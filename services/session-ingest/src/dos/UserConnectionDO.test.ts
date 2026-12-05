@@ -295,7 +295,6 @@ describe('UTS CLI relay authorization', () => {
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: fixture.feed,
     });
     const db = drizzle(async () => ({ rows: [] }));
@@ -553,7 +552,6 @@ describe('UTS CLI relay authorization', () => {
     vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     });
     const cli = createMockWs(['cli', 'uts-cli'], {
@@ -979,7 +977,6 @@ describe('UserConnectionDO', () => {
     it('closes a revoked UTS viewer even without an incoming viewer frame', async () => {
       const fixture = await createUtsFixture();
       const { doInstance, mockCtx } = setup({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       });
@@ -1009,7 +1006,6 @@ describe('UserConnectionDO', () => {
     it('serves a UTS-scoped subscription socket frames but never commands, and ends it with its grant', async () => {
       const fixture = await createUtsFixture();
       const { doInstance, mockCtx } = setup({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       });
@@ -1079,7 +1075,6 @@ describe('UserConnectionDO', () => {
         const issuedAt = Math.floor(start / 1000);
         const expiresAt = issuedAt + expiresIn;
         const socket = setup({
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
           WORKER_ENV: 'production',
           UTS_FEED: fixture.feed,
         });

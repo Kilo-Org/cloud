@@ -328,7 +328,6 @@ describe('invalidation credentials', () => {
       {
         ...env,
         WORKER_ENV: 'production',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_FEED: fixture.feed,
       }
     );
@@ -360,7 +359,6 @@ describe('invalidation credentials', () => {
       {
         ...env,
         WORKER_ENV: 'production',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         SESSION_INGEST_LIVE_ROSTER: 'on',
         UTS_FEED: fixture.feed,
       }
@@ -404,7 +402,6 @@ describe('invalidation credentials', () => {
     const dualEnv = {
       ...env,
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: fixture.feed,
     };
     const metadata = await app.request(
@@ -447,7 +444,6 @@ describe('invalidation while the UTS user receiver is active', () => {
   it('refuses a UTS bearer before invalidation credentials', async () => {
     const fetches = stubFetch();
     const { env: vars, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
     });
@@ -470,7 +466,6 @@ describe('invalidation while the UTS user receiver is active', () => {
   it('still admits a valid STS bearer', async () => {
     stubFetch();
     const { env, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       STS_ENVIRONMENT: 'production',
     });
     const response = await call(env, { Authorization: `Bearer ${await token()}` });

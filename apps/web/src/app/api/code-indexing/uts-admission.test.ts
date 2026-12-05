@@ -130,14 +130,12 @@ let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 let user: User;
 let organization: { id: string };
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_INDEXING_SCOPES));
 });
 
 beforeEach(async () => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   currentHeaders = new Headers();
   mockVerifierState.mockReset();
@@ -527,7 +525,6 @@ describe('code-indexing UTS admission', () => {
 
 describe('code-indexing UTS admission is off by default', () => {
   test('legacy-only mode never verifies the indexing scopes', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
 
     const response = await enabledGet(
       enabledRequest(

@@ -860,6 +860,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'event-service:events.subscribe': firstPartyScope('event-service', [BFF, MOBILE, CLI], {
     requiresSession: true,
   }),
+  // Client latency telemetry (`apps/mobile/src/lib/telemetry/latency-ingest.ts`): each sample
+  // batch is sent with the caller's own scoped token; the ingest Worker verifies it before it
+  // writes a line, and the session claim keeps the identity a real sign-in.
+  'latency-ingest:telemetry.write': firstPartyScope(
+    'latency-ingest',
+    [MOBILE, CLI, EXTENSION, BFF],
+    { requiresSession: true }
+  ),
   // One chat credential serves the client's reads and writes.
   [KILO_CHAT_USE_SCOPE]: firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
   // Pages (design 5.9): the `pages-dev` deployment's tools, for the web app's Pages exchange only.

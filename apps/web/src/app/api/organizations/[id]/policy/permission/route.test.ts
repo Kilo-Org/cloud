@@ -204,8 +204,6 @@ describe('organization permission policy with UTS', () => {
   beforeEach(() => {
     originalMode = process.env.KILO_API_BEARER_ACCEPT;
     process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts-additive';
-    originalPolicyGate = process.env[PERMISSION_POLICY_UTS_AUTH_ENV];
-    process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = 'true';
     const list = emptyRevocationList();
     list.revoked_sids.push(revokedSession);
     mockVerifierState.mockReturnValue({
@@ -237,7 +235,6 @@ describe('organization permission policy with UTS', () => {
 
   test('keeps UTS off and the legacy bearer working until the route is enabled', async () => {
     const token = await tokenFor();
-    delete process.env[PERMISSION_POLICY_UTS_AUTH_ENV];
     expect((await request({ token })).status).toBe(401);
     expect((await request({ token: await accountToken(member) })).status).toBe(200);
     expect(mockVerifierState).not.toHaveBeenCalled();
@@ -246,7 +243,6 @@ describe('organization permission policy with UTS', () => {
     expect(anonymousWhileOff.headers.get('WWW-Authenticate')).toBeNull();
     expect((await (await getResourceMetadata()).json()).scopes_supported).not.toContain(scope);
 
-    process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = 'true';
     expect((await request({ token })).status).toBe(200);
     expect((await (await getResourceMetadata()).json()).scopes_supported).toContain(scope);
   });

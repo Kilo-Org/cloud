@@ -125,7 +125,6 @@ type TestEnv = {
     connectionString: string;
   };
   CONNECTION_TICKET_DO: TicketStore['namespace'];
-  USER_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
 };
@@ -316,7 +315,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const env = {
       ...makeEnv(null),
       STS: testSts({ NEXTAUTH_SECRET: legacySecret }),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
@@ -413,7 +411,6 @@ describe('kiloJwtAuthMiddleware', () => {
       const fixture = await (connectFixture ??= createUtsFixture('production'));
       const env = {
         ...makeEnv(TEST_JWT_SECRET),
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       };
@@ -779,7 +776,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const ticketStore = makeTicketStore();
     const env = {
       ...makeEnv(TEST_JWT_SECRET, ticketStore),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
@@ -807,7 +803,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const ticketStore = makeTicketStore();
     const env = {
       ...makeEnv(TEST_JWT_SECRET, ticketStore),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };

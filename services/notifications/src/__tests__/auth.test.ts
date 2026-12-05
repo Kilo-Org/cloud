@@ -318,7 +318,6 @@ describe('UTS bearer on the badge routes', () => {
       ...defaultEnv,
       WORKER_ENV: 'development',
       NEXTAUTH_SECRET: { get: async () => TEST_JWT_SECRET },
-      USER_BEARER_ACCEPT: mode,
       UTS_FEED: feed === undefined ? fixtureFeed : feed,
       ...overrides,
     } as unknown as Env;
@@ -426,7 +425,6 @@ describe('UTS bearer on the badge routes', () => {
       const { response, downstreamCalls } = await utsRequest(token, {
         env: {
           WORKER_ENV: 'staging',
-          USER_BEARER_ACCEPT: undefined,
           NEXTAUTH_SECRET: undefined,
           UTS_FEED: undefined,
         },

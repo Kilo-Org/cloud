@@ -158,9 +158,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     userId = grant.userId;
   } else {
     const uts =
-      audience === PAGES_DEV_AUDIENCE && process.env.PAGES_DEV_UTS_AUTH === 'true'
-        ? await verifyPagesDevUtsToken(exchange.token)
-        : null;
+      audience === PAGES_DEV_AUDIENCE ? await verifyPagesDevUtsToken(exchange.token) : null;
     if (uts?.kind === 'invalid') return refuse(400, 'invalid_token');
     if (uts?.kind === 'unavailable') {
       return NextResponse.json(

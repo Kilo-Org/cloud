@@ -147,7 +147,6 @@ type FixtureEnv = {
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
-  USER_BEARER_ACCEPT?: string;
   GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFixture['feed'];

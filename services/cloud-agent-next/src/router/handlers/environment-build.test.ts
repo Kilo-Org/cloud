@@ -137,7 +137,6 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     ...context.env,
     ENVIRONMENT: 'development',
     NEXTAUTH_SECRET: { get: async () => 'fixture-legacy-signing' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     UTS_FEED: fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
   } as TRPCContext['env'];

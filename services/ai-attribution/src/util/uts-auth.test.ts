@@ -62,7 +62,6 @@ type Overrides = { mode?: string; feed?: UtsFixture['feed'] | undefined; noLegac
 function environment(fixture: UtsFixture, overrides: Overrides = {}): HonoContext['Bindings'] {
   return {
     ENVIRONMENT: 'development',
-    USER_BEARER_ACCEPT: 'mode' in overrides ? overrides.mode : 'legacy-and-uts',
     UTS_FEED: 'feed' in overrides ? overrides.feed : fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://unused-in-these-cases' },
     NEXTAUTH_SECRET: {

@@ -364,7 +364,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     vars.E2E_ACCESS_TEAM_DOMAIN = verifiedAccess.teamDomain;
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
-  delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
   // Production service bindings are not copied, so the E2E Worker has no UTS feed and no
   // SESSION_INGEST binding to authorize on: it keeps neither credential switch.
   delete vars.USER_BEARER_ACCEPT;

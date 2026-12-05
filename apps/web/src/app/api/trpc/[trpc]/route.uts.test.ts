@@ -196,7 +196,6 @@ import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 let fixture: UtsFixture;
 let policyFixture: UtsFixture;
 let feed: UtsFixtureFeed;
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 /** The real registry entry, so its session and client policy is enforced as in production. */
 const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
@@ -222,7 +221,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   mockHeaders.mockReset();
   // The shared discovery check reads the request headers again; keep them available to it.
@@ -389,7 +387,6 @@ describe('organization pending interactions with a scoped bearer', () => {
     async (_label, claims, enabled, status) => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: enabled,
       });
       mockOrgPendingRead.mockReset().mockResolvedValue(responseData);
       try {
@@ -1021,10 +1018,8 @@ describe('/api/trpc with an MCP exchange token', () => {
   test('default mode refuses the exchange token and preserves legacy response bytes in additive mode', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-    delete process.env[KILO_API_BEARER_ACCEPT_ENV];
     expect((await query('models.preferred', await mcpToken(user))).status).toBe(401);
     const before = await Promise.all(paths.map(path => query(path, legacy)));
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts-additive';
     const after = await Promise.all(paths.map(path => query(path, legacy)));
 
     expect(before.map(response => response.status)).toEqual([200, 200]);
@@ -1351,10 +1346,8 @@ describe('/api/trpc with a Kilo MCP read token', () => {
   test('the default mode refuses the token and leaves legacy responses unchanged', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-    delete process.env[KILO_API_BEARER_ACCEPT_ENV];
     expect((await query('models.preferred', await mcpToken(user))).status).toBe(401);
     const before = await Promise.all(paths.map(path => query(path, legacy)));
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
     const after = await Promise.all(paths.map(path => query(path, legacy)));
 
     expect(before.map(response => response.status)).toEqual([200, 200]);
@@ -1455,7 +1448,6 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
   });
 
   test('uts-only refuses a legacy bearer on a model preference procedure', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(
@@ -1471,7 +1463,6 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
   });
 
   test('legacy-only refuses a UTS bearer on a model preference procedure', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
     const user = await insertTestUser();
 
     const response = await trpcBatch(
@@ -1633,7 +1624,6 @@ describe('/api/trpc without any credential', () => {
     ['the default mode', 'legacy-only', 'user.getMe'],
     ['a procedure that did not opt in', 'legacy-and-uts', 'user.getProfileLinks'],
   ])('%s keeps the 401 without a challenge', async (_label, mode, path) => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 
     const response = await trpcBatch([path], null);
 
@@ -1670,7 +1660,6 @@ describe('/api/trpc with a legacy token', () => {
   });
 
   test('uts-only refuses a batch under two scopes with a typed 401, no sign-out', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(['user.getMe', 'organizations.list'], await legacyToken(user));
@@ -1685,7 +1674,6 @@ describe('/api/trpc with a legacy token', () => {
   });
 
   test('uts-only leaves a batch of unlisted procedures on the legacy bearer', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
@@ -1736,7 +1724,6 @@ describe('GET /api/users/notifications without any credential', () => {
   });
 
   test('the default mode keeps the ordinary re-sign-in notice', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
 
     const response = await notificationsGet(anonymousRequest());
 
@@ -1859,7 +1846,6 @@ describe('Kilo API protected-resource metadata', () => {
   test.each(['legacy-only', 'disabled', 'unknown'])(
     'mode %s does not publish metadata',
     async mode => {
-      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 
       const response = await resourceMetadata();
 
@@ -2161,7 +2147,6 @@ describe('a legacy token with an audience the route does not accept', () => {
     ['legacy-and-uts', 'legacy-and-uts'],
   ])('%s', (_mode, mode) => {
     beforeEach(() => {
-      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
     });
 
     // The JSONL half of this contract is a stream-level 200 with a per-call 401, so its stock
@@ -2200,7 +2185,6 @@ describe('a legacy token with an audience the route does not accept', () => {
   });
 
   test('the default mode still admits a multi-audience token', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
     const user = await legacyUser();
 
     const response = await trpcBatch(

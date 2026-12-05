@@ -197,7 +197,6 @@ describe('GET /api/organizations/[id]/models', () => {
   test('a runtime credential cannot use the legacy catalog when the selector is off', async () => {
     const selector = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_API_RUNTIME_CATALOG_ACCEPT: 'false',
     });
     try {
       const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');

@@ -60,14 +60,12 @@ import type { User } from '@kilocode/db/schema';
 
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
 });
 
 beforeEach(() => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({

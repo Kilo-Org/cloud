@@ -115,7 +115,6 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       },
       {
         ENVIRONMENT: 'development',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT: enabled ? 'true' : undefined,
         UTS_FEED: signed.feed,
         NEXTAUTH_SECRET: { get: legacySecret },

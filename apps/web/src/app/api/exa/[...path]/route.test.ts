@@ -229,7 +229,6 @@ describe('POST /api/exa/[...path]', () => {
       ['legacy-and-uts', { singleLegacyAudience: true }],
       ['legacy-and-uts-additive', {}],
     ])('selects the legacy audience policy in %s mode', async (mode, audiencePolicy) => {
-      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
       const authFailedResponse = NextResponse.json(failureResult('Unauthorized'), { status: 401 });
       mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
 
@@ -246,7 +245,6 @@ describe('POST /api/exa/[...path]', () => {
     });
 
     it('routes a bearer to the UTS gate while the mode refuses the legacy family', async () => {
-      process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
       setUserAuth();
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
@@ -269,7 +267,6 @@ describe('POST /api/exa/[...path]', () => {
     });
 
     it('sends a malformed UTS bearer to the gate in additive mode, never the gateway audience', async () => {
-      process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts-additive';
       const authFailedResponse = NextResponse.json(failureResult('invalid_token'), {
         status: 401,
       });

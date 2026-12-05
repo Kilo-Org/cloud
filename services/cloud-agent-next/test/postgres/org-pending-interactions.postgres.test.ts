@@ -63,9 +63,7 @@ const namespace = {
 };
 const env = {
   HYPERDRIVE: { connectionString },
-  USER_BEARER_ACCEPT: 'legacy-and-uts',
   UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
-  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
   ENVIRONMENT: 'development',
   STS_ENVIRONMENT: 'production',
   UTS_FEED: fixture.feed,

@@ -142,7 +142,6 @@ function legacyToken(user: Pick<User, 'id' | 'api_token_pepper'>): string {
   return signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS });
 }
 
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 function setMode(mode: string | undefined): void {
   if (mode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];

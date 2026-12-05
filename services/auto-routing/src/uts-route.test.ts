@@ -75,7 +75,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const fixture = await createUtsFixture();
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       }),
@@ -99,7 +98,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
@@ -126,7 +124,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
@@ -141,7 +138,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),

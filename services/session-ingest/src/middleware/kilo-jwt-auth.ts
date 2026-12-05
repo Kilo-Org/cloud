@@ -18,7 +18,7 @@ import {
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
-import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
+import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
@@ -87,8 +87,6 @@ type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
  */
 export function renameArm(env: Env): 'off' | 'ready' | 'refuse' {
   if (env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return 'off';
-  const user = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  if (user === null || !user.uts) return 'refuse';
   // The receiver must verify the route's STS workload proof; a dual receiver additionally keeps
   // the shared-secret arm for senders that have not migrated, while the strict one admits only
   // STS. Both can serve the scoped arm.
@@ -114,7 +112,6 @@ export function checkCliRelayGrant(
 }
 
 export async function userBearerMetadata(env: Env): Promise<Response | null> {
-  if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
   const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
   const response = gate.metadata(userBearerEnv(env));
   if (!response.ok) return null;
@@ -144,10 +141,7 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
  */
 export function selectUtsActiveSessionsRoute() {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    const mode = c.env.USER_BEARER_ACCEPT;
-    if (mode && mode !== 'legacy-only' && c.req.raw.method === 'GET') {
-      c.set('utsRoute', 'active-sessions');
-    }
+    if (c.req.raw.method === 'GET') c.set('utsRoute', 'active-sessions');
     return next();
   });
 }
@@ -159,24 +153,16 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'renameNotify') {
       if (renameArm(c.env) !== 'ready' || c.req.raw.method !== method) return next();
-      // In a mixed receiver only a UTS-family bearer is claimed here; the grandfathered
-      // callers keep the legacy path, whose handler applies the personal cutover policy. A
-      // UTS-only receiver claims every rename so the legacy path cannot reopen.
-      const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-      if (
-        acceptance?.legacy === true &&
-        !isUtsFamily(extractBearerToken(c.req.header('Authorization')))
-      ) {
-        return next();
-      }
+      // Only a UTS-family bearer is claimed here; the grandfathered callers keep the legacy
+      // path, whose handler applies the personal cutover policy.
+      if (!isUtsFamily(extractBearerToken(c.req.header('Authorization')))) return next();
       c.set('utsRoute', route);
       return next();
     }
     if (route === 'title' && c.env.SESSION_INGEST_UTS_TITLE !== 'legacy-and-uts') return next();
 
-    const mode = c.env.USER_BEARER_ACCEPT;
     if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();
-    if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
+    if (c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });
 }
@@ -190,11 +176,7 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
 export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     // Hono matches HEAD on a GET route; only the route's own method selects the runtime route.
-    if (
-      c.req.raw.method !== method ||
-      c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on' ||
-      userBearerAcceptance(c.env.USER_BEARER_ACCEPT)?.uts !== true
-    ) {
+    if (c.req.raw.method !== method || c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on') {
       return next();
     }
     const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
@@ -211,15 +193,7 @@ export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
  */
 export function selectUtsCliRoute() {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    const mode = c.env.USER_BEARER_ACCEPT;
-    if (
-      !mode ||
-      mode === 'legacy-only' ||
-      c.req.raw.method !== 'GET' ||
-      c.req.header('Upgrade') !== 'websocket'
-    ) {
-      return next();
-    }
+    if (c.req.raw.method !== 'GET' || c.req.header('Upgrade') !== 'websocket') return next();
     const token = extractBearerToken(c.req.header('Authorization')) ?? c.req.query('token');
     const fixture =
       c.env.WORKER_ENV === 'development' &&
@@ -251,15 +225,6 @@ const RELAY_TICKET_MINT_PATHS: readonly string[] = [
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
-}
-
-function namesAccountDeletionAudience(token: string | null): boolean {
-  if (token === null || token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) return false;
-  try {
-    return decodeJwt(token).aud === SESSION_INGEST_USER_DELETION_AUDIENCE;
-  } catch {
-    return false;
-  }
 }
 
 // The CLI client (kilocode packages/opencode/src/kilo-sessions/remote-ws.ts)
@@ -296,9 +261,6 @@ function namesUtsCredential(token: string): boolean {
 }
 
 export const rejectUtsBearerOnInvalidation = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
-  const mode = c.env.USER_BEARER_ACCEPT;
-  if (!mode || mode === 'legacy-only') return next();
-
   const token = extractBearerToken(c.req.header('Authorization'));
   return token && namesUtsCredential(token) ? refuseUtsBearer() : next();
 });
@@ -308,8 +270,7 @@ function isUtsFamily(token: string | null | undefined): boolean {
 }
 
 export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
-  const mode = c.env.USER_BEARER_ACCEPT;
-  if (!mode || mode === 'legacy-only' || c.get('utsRoute') !== undefined) return next();
+  if (c.get('utsRoute') !== undefined) return next();
 
   const upgrade = c.req.header('Upgrade') === 'websocket';
   const headerToken = extractBearerToken(c.req.header('Authorization'));
@@ -345,11 +306,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
     const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, ticket);
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
-    const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
     if (
       !resolved ||
       !consumed ||
-      !acceptance?.[consumed.session ? 'uts' : 'legacy'] ||
       (consumed.session &&
         (consumed.session.sub !== consumed.userId ||
           consumed.session.expiresAt * 1000 <= Date.now()))
@@ -401,17 +360,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   if (token === null && cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
     token = c.req.query('token') ?? null;
   }
-  // This audience hint only selects the account deletion verifier. Strict
-  // mode never falls back to the legacy user credential verifier.
-  const strictAccountDeletion =
-    route === 'delete' &&
-    c.env.USER_BEARER_ACCEPT === 'uts-only' &&
-    namesAccountDeletionAudience(token);
-  if (
-    route !== undefined &&
-    !strictAccountDeletion &&
-    (route !== 'ingest' || (token && isUtsFamily(token)))
-  ) {
+  if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
@@ -529,12 +478,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   // The rename route never falls back: an opted-in arm the Worker cannot serve refuses, and a
   // UTS-only user receiver closes the legacy path even while the scoped selector is off.
   const renamePost = c.req.raw.method === 'POST' && SESSION_RENAME_NOTIFY_PATH.test(c.req.path);
-  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-  if (
-    renamePost &&
-    route === undefined &&
-    (renameArm(c.env) === 'refuse' || (acceptance !== null && !acceptance.legacy))
-  ) {
+  if (renamePost && route === undefined && renameArm(c.env) === 'refuse') {
     return refuseUtsBearer();
   }
   if (!token && websocketUpgrade) {

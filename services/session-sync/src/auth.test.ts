@@ -447,8 +447,6 @@ describe('authorize with a UTS access token', () => {
     const result = await authorize(
       dataRequest(token),
       env({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        UTS_SESSION_SYNC_ENABLED: 'true',
         UTS_FEED: feed,
         ...overrides,
       }),

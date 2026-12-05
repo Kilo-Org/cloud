@@ -308,7 +308,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
     CONNECTION_TICKET_DO: {
@@ -373,7 +372,6 @@ function upload(
     bearer,
     { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
     makeEnv({
-      USER_BEARER_ACCEPT: userBearerMode,
       SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined,
     })
   );
@@ -1314,7 +1312,6 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('admits and advertises the opted-in UTS delete in strict mode without accepting legacy user credentials', async () => {
     const env = makeEnv({
-      USER_BEARER_ACCEPT: 'uts-only',
       SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     });
     const metadata = await request('/.well-known/oauth-protected-resource', null, {}, env);

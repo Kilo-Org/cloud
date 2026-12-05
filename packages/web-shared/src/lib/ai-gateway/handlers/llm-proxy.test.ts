@@ -910,7 +910,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     async function runWithDualMode(check: () => Promise<void>, env: Record<string, string> = {}) {
       const mode = jest.replaceProperty(process, 'env', {
         ...process.env,
-        KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts',
         ...env,
       });
       jest.setSystemTime(renewAt - 1);
@@ -3884,8 +3883,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('advertises OAuth for paid inference without interrupting anonymous free inference', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();
@@ -3908,8 +3905,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('advertises the endpoint document when a custom router refuses an anonymous caller', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();
@@ -3932,8 +3927,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('does not advertise discovery for a query-bearing endpoint URL', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();
@@ -3958,8 +3951,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('does not advertise discovery for an endpoint URL with an empty query delimiter', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();
@@ -3989,8 +3980,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('does not advertise discovery for a request relayed from a web alias', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();
@@ -4021,8 +4010,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('does not advertise discovery for a URL on another origin', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-      KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();

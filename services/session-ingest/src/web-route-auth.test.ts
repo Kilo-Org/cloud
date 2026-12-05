@@ -474,7 +474,6 @@ function scopedUtsEnv(overrides: Record<string, unknown> = {}) {
   return {
     UTS_FEED: utsFixture.feed,
     WORKER_ENV: 'development',
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
     ...overrides,
   };
@@ -646,7 +645,6 @@ it('closes the legacy rename path in a UTS-only user receiver', async () => {
         mode: 'legacy-and-sts',
         bearer: userBearer,
         env: scopedUtsEnv({
-          USER_BEARER_ACCEPT: 'uts-only',
           SESSION_INGEST_UTS_RENAME_NOTIFY: undefined,
         }),
         body,

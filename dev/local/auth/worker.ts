@@ -45,7 +45,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
       AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
@@ -129,7 +128,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'session-ingest',
     feed: true,
     vars: {
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
       // Production accepts the Cloud Agent Next binding props; local has no Cloud Agent Next
       // caller, so keep the pre-cutover shared-key arm.
@@ -277,10 +275,6 @@ export function renderLocalWorker(
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
   }
-  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
-  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
-  // acceptance so local sessions can export and the Web relay can mint a ticket.
-  if (local.feed && service !== 'session-ingest') vars.USER_BEARER_ACCEPT = 'uts-only';
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;

@@ -485,7 +485,6 @@ describe('authorization server switch', () => {
     ).toBe(null);
     const response = mcpAuthorizationRoute(request, {
       ...env,
-      KILO_MCP_AUTHORIZATION_SERVER: 'uts',
     });
     expect(await response?.json()).toMatchObject({
       scopes_supported: [
@@ -596,7 +595,6 @@ describe('UTS /mcp handler wiring', () => {
     return {
       WORKER_ENV: 'development',
       WEB_BASE_URL: webBaseUrl,
-      KILO_MCP_AUTHORIZATION_SERVER: 'uts',
       ...overrides,
     } as unknown as Env;
   }

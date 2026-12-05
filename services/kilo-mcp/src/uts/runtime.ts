@@ -26,21 +26,16 @@ import type { DelegationRefusal } from './delegation';
 
 export type McpUtsEnv = {
   WEB_BASE_URL: string;
-  KILO_MCP_AUTHORIZATION_SERVER?: string;
   KILO_MCP_ORG_PENDING_INTERACTIONS?: string;
   WORKER_ENV?: string;
   UTS_FEED?: FeedReaderBinding;
   STS?: MintBinding;
 };
 
-export function usesUts(env: Pick<McpUtsEnv, 'KILO_MCP_AUTHORIZATION_SERVER'>): boolean {
-  return env.KILO_MCP_AUTHORIZATION_SERVER === 'uts';
-}
-
 export function usesOrgPendingInteractions(
-  env: Pick<McpUtsEnv, 'KILO_MCP_AUTHORIZATION_SERVER' | 'KILO_MCP_ORG_PENDING_INTERACTIONS'>
+  env: Pick<McpUtsEnv, 'KILO_MCP_ORG_PENDING_INTERACTIONS'>
 ): boolean {
-  return usesUts(env) && env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
+  return env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
 }
 
 function configuration(env: McpUtsEnv) {
@@ -129,7 +124,6 @@ export async function readUtsRequest(
 ): Promise<UtsForwardedAuth | Response | null> {
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!bearer || !isUtsBearer(bearer)) return null;
-  if (!usesUts(env)) return new Response(null, { status: 401 });
   const result = await reader.read(bearer, request, env, promise => ctx.waitUntil(promise));
   if (result.kind === 'refused') return result.response;
   return (
@@ -176,9 +170,6 @@ export function delegationRefusalResponse(
 }
 
 export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
-  const mode = env.KILO_MCP_AUTHORIZATION_SERVER;
-  if (mode === undefined || mode === 'legacy') return null;
-  if (mode !== 'uts') return Response.json({ error: 'server_error' }, { status: 503 });
   const { pathname } = new URL(request.url);
   if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
     return utsMetadata(request, env);

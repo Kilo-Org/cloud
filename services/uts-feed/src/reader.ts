@@ -41,6 +41,7 @@ const PRODUCTION_READERS: Record<string, true> = {
   'event-service': true,
   'git-token-service': true,
   'kilo-chat': true,
+  'latency-ingest': true,
   'kilo-mcp': true,
   notifications: true,
   'session-ingest': true,

@@ -64,7 +64,6 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { POST } from './route';
 
 const SID = 'synthetic-live-sid';
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 const mockGetExaMonthlyUsage = jest.mocked(getExaMonthlyUsage);
 const mockGetExaFreeAllowanceMicrodollars = jest.mocked(getExaFreeAllowanceMicrodollars);
@@ -91,7 +90,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts-additive';
   feed = { list: emptyRevocationList(), available: true };
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({

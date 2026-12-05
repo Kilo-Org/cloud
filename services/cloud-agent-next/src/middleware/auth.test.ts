@@ -263,7 +263,6 @@ describe('UTS session-reader admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -287,7 +286,6 @@ describe('UTS session-reader admission', () => {
     const env = {
       NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       SESSION_INGEST: {
@@ -715,7 +713,6 @@ describe('UTS session-reader admission', () => {
     const app = new Hono<HonoContext>();
     app.get('/metadata', sessionReaderResourceMetadata);
     const response = await app.request('/metadata', {}, {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -947,7 +944,6 @@ describe('UTS resource metadata', () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const response = await app.request('/.well-known/oauth-protected-resource', undefined, {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -1031,7 +1027,6 @@ describe('UTS environment build-read admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true',
@@ -1073,7 +1068,6 @@ describe('UTS environment build-read admission', () => {
     const { response, read } = await request(await mint(), {
       path: '/trpc/getEnvironmentBuildLogs',
       overrides: {
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined,
       },
     });
@@ -1086,7 +1080,6 @@ describe('UTS environment build-read admission', () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const env = {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
@@ -1274,7 +1267,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_PREPARATION_READ_ACCEPT: 'true',
         UTS_KILO_API_WRITE_ACCEPT: 'true',
         UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
@@ -1342,7 +1334,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         {
           NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
           HYPERDRIVE: { connectionString: 'postgres://fixture' },
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
           UTS_KILO_API_WRITE_ACCEPT: 'true',
           ENVIRONMENT: 'development',
           UTS_FEED: (await fixture).feed,
@@ -1450,7 +1441,6 @@ describe('hosted event stream', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        USER_BEARER_ACCEPT: 'uts-only',
         ENVIRONMENT: 'development',
         UTS_FEED: fixture.feed,
       } as Env
@@ -1546,7 +1536,6 @@ describe('scoped preview options over the real Worker HTTP route', () => {
 
   async function env(overrides: Partial<Env> = {}) {
     return {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true',
@@ -1692,7 +1681,6 @@ describe('UTS worktree-chat browser admission', () => {
     const env = {
       NEXTAUTH_SECRET: 'synthetic-legacy-secret',
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       UTS_WORKTREE_CHAT_ACCEPT: 'true',

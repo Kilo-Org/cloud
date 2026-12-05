@@ -70,7 +70,6 @@ vi.mock('../session/answer-admission.js', () => ({ answerWithAdmission: answer }
 const fixture = await createUtsFixture();
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
-  USER_BEARER_ACCEPT: 'legacy-and-uts',
   UTS_KILO_API_WRITE_ACCEPT: 'true',
   ENVIRONMENT: 'development',
   UTS_FEED: fixture.feed,

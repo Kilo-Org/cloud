@@ -30,7 +30,6 @@ describe('protected-resource metadata', () => {
       {
         ...testEnv,
         ENVIRONMENT: 'development',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_FEED: feed,
       }
     );
@@ -48,7 +47,6 @@ describe('protected-resource metadata', () => {
     const bothOn = {
       ...testEnv,
       ENVIRONMENT: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
@@ -78,7 +76,6 @@ describe('protected-resource metadata', () => {
     const stsOnly = {
       ...testEnv,
       ENVIRONMENT: 'development',
-      USER_BEARER_ACCEPT: undefined,
       UTS_FEED: feed,
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
@@ -97,7 +94,6 @@ describe('protected-resource metadata', () => {
       {
         ...testEnv,
         ENVIRONMENT: 'development',
-        USER_BEARER_ACCEPT: undefined,
         STS_ENVIRONMENT: 'production',
         STS_RESOURCE_ORIGIN: 'https://session-sync.kiloapps.io',
       }

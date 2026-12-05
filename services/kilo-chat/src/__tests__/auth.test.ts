@@ -313,7 +313,6 @@ describe('UTS bearer on the chat routes', () => {
       ...workerEnv,
       STS: defaultEnv.STS,
       WORKER_ENV: options.workerEnv ?? 'development',
-      USER_BEARER_ACCEPT: options.mode,
       UTS_FEED: feed ?? undefined,
     };
     const response = await app.request(
@@ -520,7 +519,6 @@ describe('UTS bearer on the chat routes', () => {
     const worker = new KiloChatService(ctx, {
       ...workerEnv,
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: (await fixture).feed,
       EVENT_SERVICE: { ...workerEnv.EVENT_SERVICE, pushEvent },
       NOTIFICATIONS: { ...workerEnv.NOTIFICATIONS, clearBadgeBucketForUser },
@@ -563,7 +561,6 @@ describe('UTS bearer on the chat routes', () => {
       ...workerEnv,
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET, GATEWAY_TOKEN_SECRET: TEST_JWT_SECRET }),
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
     });
     const token = await mint();

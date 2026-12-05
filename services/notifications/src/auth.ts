@@ -12,7 +12,6 @@ import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
   readWidgetGrantRevocations,
-  userBearerAcceptance,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
@@ -70,20 +69,16 @@ function logUtsRefused(route: GuardRoute, reason: string): void {
 }
 
 /**
- * The bindings the user routes read for UTS. `USER_BEARER_ACCEPT` unset is `legacy-only`. The feed
- * binding (entrypoint `FeedReader`, `props.caller` "notifications") joins wrangler.jsonc with the
- * activation change, once the UTS feed Worker is deployed. Declared here rather than on the global
+ * The bindings the user routes read for UTS: the feed binding (entrypoint `FeedReader`,
+ * `props.caller` "notifications"). Declared here rather than on the global
  * `Env`, so a program that compiles this module against its own `Env` (session-ingest's tests)
  * needs no copy of them.
  */
-export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & {
-  USER_BEARER_ACCEPT?: string;
-  UTS_FEED?: UtsFeedBinding;
-};
+export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & { UTS_FEED?: UtsFeedBinding };
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
 /**
@@ -95,11 +90,10 @@ export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: reado
 }
 
 /**
- * Public HTTP auth for the notifications worker — humans only. Which bearer families it takes is
- * `USER_BEARER_ACCEPT` (default `legacy-only`, which runs only the legacy path below): a legacy
- * Kilo JWT verified with NEXTAUTH_SECRET from the source `WORKER_ENV` fixes, or a UTS access
- * token for the route's own scope from this environment's issuer, whose account must still exist
- * and be unblocked. A `/v1` request with no registered UTS route takes only the legacy path.
+ * Public HTTP auth for the notifications worker — humans only. It accepts both bearer families: a
+ * legacy Kilo JWT verified with NEXTAUTH_SECRET from the source `WORKER_ENV` fixes, or a UTS
+ * access token for the route's own scope from this environment's issuer, whose account must still
+ * exist and be unblocked. A `/v1` request with no registered UTS route takes only the legacy path.
  * Every legacy 401 logs one line of fixed labels: route, secret name, source and reason.
  *
  * The worker also exposes RPC methods to other workers (e.g. kilo-chat). RPC
@@ -113,15 +107,8 @@ export function createAuthMiddleware(
     const token = extractBearerToken(c.req.header('authorization'));
     const utsRoute = utsRouteOf(c.req.method, c.req.path);
     const bearerEnv = userBearerEnv(c.env);
-    if (utsRoute === null) {
-      if (userBearerAcceptance(bearerEnv.mode)?.legacy !== true) {
-        logUtsRefused(route, 'no_uts_route');
-        return c.json({ error: 'Unauthorized' }, 401);
-      }
-      return legacyAuth(c, next, route, token);
-    }
-    // A missing bearer reaches no verifier, feed or database: the modes that accept legacy answer
-    // `legacy` from configuration alone, `uts-only` answers `no_bearer` (500 while unconfigured).
+    if (utsRoute === null) return legacyAuth(c, next, route, token);
+    // A missing bearer reaches no verifier, feed or database: it answers `legacy`.
     const decision = await gate.decide(token, bearerEnv, utsRoute, promise =>
       c.executionCtx.waitUntil(promise)
     );

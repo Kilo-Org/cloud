@@ -14,7 +14,6 @@ describe('event-service wrangler.jsonc', () => {
     expect(production.definedEnvironments).toEqual([]);
     expect(production.vars).toEqual({
       WORKER_ENV: 'production',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(production.services).toEqual([
       {

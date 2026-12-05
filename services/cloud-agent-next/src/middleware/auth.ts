@@ -15,7 +15,6 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
-  userBearerAcceptance,
   userBearerFamily,
   type UserBearerEnv,
   type UtsUserRoute,
@@ -115,18 +114,20 @@ const kiloApiOperationGate = createUtsUserGate({
   routes: kiloApiOperationRoutes,
 });
 
+const orgPendingInteractionsRoutes = {
+  mobile: {
+    ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+    authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+  },
+  mcp: {
+    ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+    authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+  },
+} as const satisfies Record<string, UtsUserRoute>;
+
 const orgPendingInteractionsGate = createUtsUserGate({
   audience: 'kilo-api',
-  routes: {
-    mobile: {
-      ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
-      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
-    },
-    mcp: {
-      ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
-      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
-    },
-  },
+  routes: orgPendingInteractionsRoutes,
 });
 
 const routingClaims = z.object({
@@ -211,12 +212,9 @@ function personalDeleteRouteEnabled(
   env: HonoContext['Bindings'],
   route: keyof typeof personalDeleteRoutes
 ) {
-  return (
-    env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
-    (route === 'deleteSession'
-      ? env.UTS_SESSION_DELETE_ACCEPT === 'true'
-      : env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true')
-  );
+  return route === 'deleteSession'
+    ? env.UTS_SESSION_DELETE_ACCEPT === 'true'
+    : env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true';
 }
 
 const personalEnvironmentBuildRead = {
@@ -314,9 +312,7 @@ const worktreeChatCreateGate = createUtsUserGate({
 });
 
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
-  return (
-    env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
-  );
+  return env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true';
 }
 
 /** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
@@ -363,7 +359,7 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
 }
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
@@ -500,21 +496,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.set('hostedTenant', hosted.tenant);
         return next();
       }
-      const mode = c.env.USER_BEARER_ACCEPT;
-      const acceptance = userBearerAcceptance(mode);
-      const utsEnabled = acceptance !== null && acceptance.uts;
-      if (utsEnabled && authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
+      if (authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }
       const token = extractBearerToken(authHeader ?? null);
-      // A deployment that does not accept UTS keeps the legacy path untouched: it never classifies
-      // the bearer family nor validates the organization header.
-      const family = utsEnabled && token !== null ? userBearerFamily(token) : null;
+      const family = token !== null ? userBearerFamily(token) : null;
       // Only these exact, single GET paths may carry a scoped user identity into tRPC.
-      const rawRequestOrg = utsEnabled ? c.req.header(ORGANIZATION_ID_HEADER) : undefined;
+      const rawRequestOrg = c.req.header(ORGANIZATION_ID_HEADER);
       const requestOrg =
         rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
-      if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
+      if (rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
       if (
@@ -595,12 +586,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
-      if (
-        c.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT === 'true' &&
-        pathname === '/trpc/getPendingInteractions' &&
-        family === 'uts' &&
-        token !== null
-      ) {
+      if (pathname === '/trpc/getPendingInteractions' && family === 'uts' && token !== null) {
         const routing = readRoutingClaims(token);
         if (routing?.audienceHint === 'kilo-api') {
           if (c.req.method !== 'GET' || url.searchParams.has('batch')) {

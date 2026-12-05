@@ -28,7 +28,26 @@
     // lockstep with the app version. A client without the sampler never POSTs,
     // so this floor still rejects 1.0.10 and below.
     "MIN_APP_VERSION": "1.0.11",
+    "WORKER_ENV": "production",
   },
+  // The bearer is verified before any telemetry is read: a UTS access token against the
+  // revocation feed this binding reads (`latency-ingest`, admitted in
+  // services/uts-feed/src/reader.ts), a legacy Kilo JWT against the account signing secret below.
+  "services": [
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "latency-ingest" },
+    },
+  ],
+  "secrets_store_secrets": [
+    {
+      "binding": "NEXTAUTH_SECRET",
+      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
+      "secret_name": "NEXTAUTH_SECRET_PROD",
+    },
+  ],
   "ratelimits": [
     {
       "name": "LATENCY_RATE_LIMITER",

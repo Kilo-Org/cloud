@@ -517,7 +517,6 @@ export type Env = {
   CLOUD_WAKEUP_ORG_IDS?: string;
   LOCAL_CLOUD_WAKEUPS?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
-  USER_BEARER_ACCEPT?: string;
   /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
   UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
   /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
@@ -529,7 +528,6 @@ export type Env = {
   UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
   UTS_SESSION_HISTORY_HYDRATE_ACCEPT?: string;
-  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;

@@ -344,8 +344,6 @@ describe('live tickets', () => {
 it('honors signed socket grants in exchange-only uts-only mode', async () => {
   const exchangeOnly: Env = {
     ...env,
-    USER_BEARER_ACCEPT: 'uts-only',
-    UTS_SESSION_SYNC_ENABLED: undefined,
   };
   const bearer = await grant();
   const minted = await mintTicket(
@@ -368,8 +366,6 @@ describe('UTS one-use live tickets', () => {
 
   const utsEnv: Env = {
     ...env,
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
-    UTS_SESSION_SYNC_ENABLED: 'true',
   };
 
   function redeemer(status: string, redemption?: Record<string, unknown>) {

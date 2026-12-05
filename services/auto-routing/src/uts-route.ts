@@ -47,9 +47,8 @@ export const autoRoutingUserGate = createUtsUserGate({
   routes: CUSTOM_ROUTER_UTS_ROUTES,
 });
 
-/** The bindings the custom-router routes read for UTS; `USER_BEARER_ACCEPT` unset is `legacy-only`. */
+/** The bindings the custom-router routes read for UTS. */
 export type AutoRoutingUtsEnv = {
-  USER_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   /** The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
   UTS_FEED?: UtsFeedBinding;
@@ -57,7 +56,7 @@ export type AutoRoutingUtsEnv = {
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: AutoRoutingUtsEnv): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
 const MetadataSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });

@@ -36,7 +36,7 @@ import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_CREATE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -56,34 +56,39 @@ async function admittedAccount(
 ): Promise<string | 'reused' | null> {
   const admitted = await db.query.kilocode_users.findFirst({
     where: eq(users.id, admissionId),
-    columns: { id: true, google_user_email: true },
+    columns: { id: true, google_user_email: true, created_at: true },
   });
   if (!admitted) return null;
   if (getDeliveredEmailAddress(admitted.google_user_email) !== email) return 'reused';
-  if (provider === 'email') {
-    const method = await db.query.user_auth_provider.findFirst({
-      where: and(
-        eq(methods.kilo_user_id, admitted.id),
-        eq(methods.provider, 'email'),
-        eq(methods.provider_account_id, email)
-      ),
-      columns: { kilo_user_id: true },
-    });
-    return method ? admitted.id : 'reused';
-  }
-  const method = await db.query.user_auth_provider.findFirst({
-    where: and(eq(methods.kilo_user_id, admitted.id), exactProviderKey(provider, subject)),
-    columns: { email: true, uts_import_proof: true },
+  const linkedMethods = await db.query.user_auth_provider.findMany({
+    where: eq(methods.kilo_user_id, admitted.id),
+    columns: {
+      provider: true,
+      provider_account_id: true,
+      email: true,
+      created_at: true,
+      uts_import_proof: true,
+    },
   });
-  if (!method?.email || getDeliveredEmailAddress(method.email) !== email) return 'reused';
-  // The admitted UTS signup stored this exact provider observation; a method linked later, or
-  // one whose mailbox differs, is not this admission.
-  const stored = utsAuthMethodProofSchema.safeParse(method.uts_import_proof).data;
-  if (stored === undefined)
-    return webAuthProviderId(provider) === 'anaconda' ? admitted.id : 'reused';
-  const expectedClient = webProviderAccountId(provider, subject);
-  return stored.provider === webAuthProviderId(provider) &&
-    stored.providerAccountId === expectedClient &&
+  const target = linkedMethods.find(
+    row =>
+      row.provider === webAuthProviderId(provider) &&
+      row.provider_account_id ===
+        (provider === 'email' ? email : webProviderAccountId(provider, subject))
+  );
+  if (!target?.email || getDeliveredEmailAddress(target.email) !== email) return 'reused';
+  // The initial method and its owner are written in one transaction with one timestamp; a method
+  // linked later never shares it.
+  if (new Date(target.created_at).getTime() !== new Date(admitted.created_at).getTime())
+    return 'reused';
+  if (provider === 'email' || webAuthProviderId(provider) === 'anaconda') {
+    return linkedMethods.length === 1 ? admitted.id : 'reused';
+  }
+  // The signup proof records the admission it was created for; a NextAuth link never carries it.
+  const stored = utsAuthMethodProofSchema.safeParse(target.uts_import_proof).data;
+  return stored?.admissionId === admissionId &&
+    stored.provider === webAuthProviderId(provider) &&
+    stored.providerAccountId === webProviderAccountId(provider, subject) &&
     stored.subject === signupIdentitySubject(provider, subject, email) &&
     stored.verifiedEmail === email
     ? admitted.id
@@ -215,6 +220,7 @@ async function create(
     subject: input.provider === 'email' ? email : input.subject,
     email,
     emailVerified: input.provider === 'email' ? true : input.emailVerified,
+    admissionId,
     ...(input.provider === 'email'
       ? {}
       : { clientId: input.clientId, hostedDomain: input.hostedDomain }),

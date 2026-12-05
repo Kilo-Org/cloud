@@ -124,6 +124,8 @@ export async function planSignupImport(input: {
   subject: string;
   email: string;
   emailVerified: boolean;
+  /** The sign-up admission the stored proof records, so only this signup can resume it. */
+  admissionId: string;
   clientId?: string;
   hostedDomain?: string;
   environment: UtsEnvironment;
@@ -174,6 +176,7 @@ export async function planSignupImport(input: {
     ...(appleTeamId === undefined ? {} : { appleTeamId }),
     observedAt: new Date().toISOString(),
     sourceEnvironment: input.environment,
+    admissionId: input.admissionId,
   });
   if (!proof.success) return { importable: false, reason: 'proof_unavailable' };
   const hostedDomain = hostedDomainOf(provider, input.hostedDomain);
@@ -233,6 +236,10 @@ export async function planSignupImport(input: {
         : { importable: false, reason: decision.reason };
     if (decision.status !== 'importable')
       return { importable: false, reason: 'continuity_unqualified' };
+    // Anaconda's continuity is the registration pair: the callback must have used the UTS
+    // registration the pair names, not merely Web's.
+    if (webProvider === 'anaconda' && decision.identity.continuity?.uts.clientId !== input.clientId)
+      return { importable: false, reason: 'client_id_mismatch' };
     if (decision.identity.verified_email !== email)
       return { importable: false, reason: 'unverified_primary_email' };
     if (validIdentity(decision.identity) === null)

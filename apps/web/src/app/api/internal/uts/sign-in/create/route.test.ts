@@ -32,9 +32,12 @@ jest.mock('@/lib/internal-api-auth', () => ({
   webStsDeployment: jest.fn(),
   verifyServiceToken: jest.fn(),
 }));
+const mockCreateStripeCustomer = jest.fn(async (..._args: unknown[]) => ({
+  id: `cus_${randomUUID()}`,
+}));
 const mockDeleteStripeCustomer = jest.fn();
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  createStripeCustomer: async () => ({ id: `cus_${randomUUID()}` }),
+  createStripeCustomer: (...args: unknown[]) => mockCreateStripeCustomer(...args),
   deleteStripeCustomer: (...args: unknown[]) => mockDeleteStripeCustomer(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -144,6 +147,7 @@ beforeEach(() => {
     retryAfterMs: 0,
     result: { outcome: 'imported', source_version: snapshot.source_version },
   }));
+  mockCreateStripeCustomer.mockReset().mockResolvedValue({ id: `cus_${randomUUID()}` });
   mockDeleteStripeCustomer.mockReset().mockResolvedValue(undefined);
   ssoPolicy
     .mockReset()
@@ -348,9 +352,11 @@ it.each([
   }
 );
 
-it('enters GitLab continuity only when GitLab is approved', async () => {
+it('refuses an approved and attested GitLab continuity signup for its missing mailbox', async () => {
+  const context = productionContext();
+  const gitlab = { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null };
   continuityContext.mockReturnValue({
-    ...productionContext(),
+    ...context,
     approvedProviders: new Set<ContinuityProvider>([
       'apple',
       'openai',
@@ -359,20 +365,37 @@ it('enters GitLab continuity only when GitLab is approved', async () => {
       'linkedin',
       'gitlab',
     ]),
-    registrations: {
-      ...productionContext().registrations,
-      gitlab: { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null },
+    registrations: { ...context.registrations, gitlab },
+    uts: {
+      ...context.uts,
+      gitlab: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'gitlab_rest_id_equals_oidc_sub',
+          legacy: gitlab,
+          uts: gitlab,
+          utsRegistrationVersion: CONTINUITY_VERSION,
+          evidence: 'evidence-1',
+        },
+      },
     },
   });
   deployment.mockResolvedValue(production);
+  const email = uniqueEmail('gmail.com');
   expect(
     await callJson(
-      oauthCreate(uniqueEmail('gmail.com'), {
+      oauthCreate(email, {
         provider: 'gitlab',
         clientId: 'gitlab-web',
+        subject: '12345',
       })
     )
   ).toEqual({ outcome: 'refused' });
+  expect(
+    await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
+  ).toBeUndefined();
+  expect(mockCreateStripeCustomer).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -428,6 +451,20 @@ it('refuses an approved continuity signup whose UTS client is not the Web regist
   expect(mockDeleteStripeCustomer).not.toHaveBeenCalled();
 });
 
+it('refuses an Anaconda continuity signup whose callback client is not the attested UTS client', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  deployment.mockResolvedValue(production);
+  const email = uniqueEmail('gmail.com');
+  expect(
+    await callJson(oauthCreate(email, { provider: 'anaconda', clientId: 'wrong-client' }))
+  ).toEqual({ outcome: 'refused' });
+  expect(
+    await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
+  ).toBeUndefined();
+  expect(mockCreateStripeCustomer).not.toHaveBeenCalled();
+  expect(signupDecide).not.toHaveBeenCalled();
+});
+
 it('retries a provider-specific UTS registration outage', async () => {
   const context = productionContext();
   continuityContext.mockReturnValue({
@@ -474,6 +511,8 @@ it('refuses a signup whose mirror identity would exceed the contract bounds befo
     await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
   ).toBeUndefined();
   expect(mockDeleteStripeCustomer).not.toHaveBeenCalled();
+  expect(mockCreateStripeCustomer).not.toHaveBeenCalled();
+  expect(signupDecide).not.toHaveBeenCalled();
 });
 
 it('refuses a non-Gmail Google signup without a hosted domain before any write', async () => {
@@ -548,15 +587,21 @@ it('resumes a concurrent admission that commits after the first lookup', async (
   // The admission commits during the SSO precheck, after the route's first admission lookup.
   ssoPolicy.mockImplementationOnce(async () => {
     users.push(input.admissionId);
-    await db
-      .insert(kilocode_users)
-      .values(defineTestUserInsert({ id: input.admissionId, google_user_email: input.email }));
+    const createdAt = new Date().toISOString();
+    await db.insert(kilocode_users).values(
+      defineTestUserInsert({
+        id: input.admissionId,
+        google_user_email: input.email,
+        created_at: createdAt,
+      })
+    );
     await db.insert(user_auth_provider).values({
       provider: 'email',
       provider_account_id: input.email,
       kilo_user_id: input.admissionId,
       email: input.email,
       avatar_url: '',
+      created_at: createdAt,
     });
     return { status: 'not_required', domain: 'example.com' };
   });
@@ -602,6 +647,58 @@ it('refuses an OAuth admission retry for a method linked later without a UTS pro
   });
 });
 
+it('refuses an OAuth admission retry for a later link carrying a valid proof', async () => {
+  const admissionId = randomUUID();
+  const first = oauthCreate(uniqueEmail('gmail.com'), { admissionId });
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+  const later = randomUUID();
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: later,
+    kilo_user_id: admissionId,
+    email: first.email,
+    avatar_url: '',
+    uts_import_proof: {
+      provider: 'google',
+      providerAccountId: later,
+      subject: later,
+      issuer: 'https://accounts.google.com',
+      clientId: 'nextauth-web',
+      verifiedEmail: first.email,
+      googleHostedDomain: null,
+      observedAt: new Date().toISOString(),
+      sourceEnvironment: 'production',
+      admissionId: randomUUID(),
+    },
+  });
+  expect(await callJson(oauthCreate(first.email, { admissionId, subject: later }))).toEqual({
+    outcome: 'refused',
+  });
+});
+
+it('refuses an Anaconda admission retry after a later method is linked', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  deployment.mockResolvedValue(production);
+  const admissionId = randomUUID();
+  const first = oauthCreate(uniqueEmail('gmail.com'), {
+    admissionId,
+    provider: 'anaconda',
+    clientId: 'anaconda-uts',
+  });
+  expect(await callJson(first)).toEqual({ outcome: 'ready', accountId: admissionId });
+  users.push(admissionId);
+  const later = randomUUID();
+  await db.insert(user_auth_provider).values({
+    provider: 'anaconda',
+    provider_account_id: later,
+    kilo_user_id: admissionId,
+    email: first.email,
+    avatar_url: '',
+  });
+  expect(await callJson({ ...first, subject: later })).toEqual({ outcome: 'refused' });
+});
+
 it('keeps email_in_use for an existing email under a fresh admission id', async () => {
   const { email } = await seedUser('google', randomUUID());
   expect(await callJson(emailCreate(email, { admissionId: randomUUID() }))).toEqual({
@@ -634,7 +731,22 @@ it('rolls back when the domain SSO policy becomes required inside the signup tra
       domain: 'gmail.com',
       sourceOrganizationId: randomUUID(),
     });
-  expect(await callJson(oauthCreate(email))).toEqual({ outcome: 'sso_required' });
+  const deletion = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  mockDeleteStripeCustomer.mockImplementationOnce(() => {
+    started.resolve();
+    return deletion.promise;
+  });
+  let settled = false;
+  const response = callJson(oauthCreate(email)).then(result => {
+    settled = true;
+    return result;
+  });
+  await started.promise;
+  // The request must not settle before Stripe compensation finishes.
+  expect(settled).toBe(false);
+  deletion.resolve();
+  expect(await response).toEqual({ outcome: 'sso_required' });
   expect(
     await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.google_user_email, email) })
   ).toBeUndefined();

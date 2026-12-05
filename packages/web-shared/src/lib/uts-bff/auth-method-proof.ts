@@ -43,6 +43,8 @@ export const utsAuthMethodProofSchema = z
     observedAt,
     receiptOrder,
     sourceEnvironment,
+    /** The sign-up admission this UTS observation was created for; absent on every later link. */
+    admissionId: z.uuid().optional(),
   })
   .refine(
     value =>

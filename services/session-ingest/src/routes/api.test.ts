@@ -9,9 +9,9 @@ import {
   getSessionShareExpiresAt,
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
-import { api } from './api';
+import { api, SESSION_DELETE_CLEANUP_BUDGET_MS, SESSION_DELETE_EVICTION_BUDGET_MS } from './api';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -340,6 +340,11 @@ describe('api routes', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
+  });
+
+  afterEach(() => {
+    // A failed test must not leave fake timers active for the next one.
+    vi.useRealTimers();
   });
 
   it('returns 400 for invalid sessionId on ingest/delete/share/unshare', async () => {
@@ -2947,10 +2952,6 @@ describe('api routes', () => {
     [
       { route: 'legacy', stages: ['access_checks'] },
       { route: 'legacy', stages: ['access_checks', 'delete_transaction'] },
-      {
-        route: 'legacy',
-        stages: ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
-      },
       { route: 'scoped personal', stages: ['delete_transaction', 'erase_worklist'] },
       { route: 'scoped personal retry', stages: ['delete_transaction', 'retirement_lookup'] },
       {
@@ -2997,8 +2998,6 @@ describe('api routes', () => {
         vi.mocked(resolveAccessibleKiloSession).mockImplementationOnce(stall);
       } else if (stalledStage === 'delete_transaction') {
         fns.transaction.mockImplementationOnce(stall);
-      } else if (stalledStage === 'durable_object_cleanup') {
-        vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove: stall } as never);
       } else if (stalledStage === 'retirement_lookup') {
         fns.retirementResult.mockImplementationOnce(stall);
       } else if (stalledStage === 'erase_worklist') {
@@ -3028,7 +3027,6 @@ describe('api routes', () => {
         throw error;
       });
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
         const outcome = Promise.resolve(app.fetch(request, makeTestEnv())).catch(
           (error: unknown) => error
@@ -3045,14 +3043,8 @@ describe('api routes', () => {
           });
         });
         controller.abort();
-        if (stalledStage === 'durable_object_cleanup') {
-          // Cleanup is off the success path: a canceled or failing cleanup is
-          // reported, never turned into a delete failure the browser can see.
-          expect((await outcome) as Response).toMatchObject({ status: 200 });
-        } else {
-          expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
-          if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
-        }
+        expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
+        if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
         const lines = log.mock.calls.map(([line]) => String(line));
         expect(lines.join('\n')).not.toContain(suppliedId);
         expect(
@@ -3074,14 +3066,11 @@ describe('api routes', () => {
       } finally {
         worklist.resolve([]);
         log.mockRestore();
-        errorLog.mockRestore();
       }
     }
   );
 
-  it('DELETE /session/:sessionId answers success while Durable Object cleanup is stalled', async () => {
-    const sessionId = 'ses_12345678901234567890123456';
-    const suppliedId = crypto.randomUUID();
+  function prepareLegacyTreeDelete(sessionId: string) {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     // The worktree lookup finds no workspace to check.
@@ -3100,56 +3089,260 @@ describe('api routes', () => {
         cloud_agent_session_scope_id: null,
       },
     ]);
+    return { db, fns };
+  }
 
-    const stalledRemove = Promise.withResolvers<void>();
-    const sessionCache = { remove: vi.fn(() => stalledRemove.promise) };
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
-      sessionCache as unknown as ReturnType<typeof getSessionAccessCacheDO>
-    );
-    const ingestStub = { clear: vi.fn(async () => undefined) };
+  function legacyDeleteRequest(sessionId: string) {
+    return new Request(`http://local/session/${sessionId}`, {
+      method: 'DELETE',
+      headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID() },
+    });
+  }
+
+  it('DELETE /session/:sessionId answers cleanupPending when access eviction misses its budget', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const cachedSessions = new Set([sessionId]);
+    const retryEviction = Promise.withResolvers<void>();
+    let evictionAttempts = 0;
+    const sessionCache = {
+      remove: vi.fn(async (id: string) => {
+        evictionAttempts += 1;
+        if (evictionAttempts === 1) await new Promise(() => {});
+        else await retryEviction.promise;
+        cachedSessions.delete(id);
+      }),
+      has: (id: string) => cachedSessions.has(id),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ clear: vi.fn(async () => undefined) } as never);
+    const connectionStub = { clearSession: vi.fn(async () => undefined) };
+    vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const responsePromise = Promise.resolve(
+        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+          waitUntil,
+        } as unknown as ExecutionContext)
+      );
+      // Let the request reach the eviction call before advancing its budget.
+      for (let i = 0; i < 100 && sessionCache.remove.mock.calls.length === 0; i += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(sessionCache.remove).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(SESSION_DELETE_EVICTION_BUDGET_MS);
+      const res = await responsePromise;
+
+      // The answer arrives at the eviction budget, not at the wider cleanup bound.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true, cleanupPending: true });
+      // The cache entry is still there when the caller is told about the delete.
+      expect(sessionCache.has(sessionId)).toBe(true);
+
+      // The handoff retries the eviction, so a cached read is refused afterwards.
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      retryEviction.resolve();
+      await waitUntil.mock.calls[0]?.[0];
+      expect(sessionCache.has(sessionId)).toBe(false);
+      expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
+
+      const stages = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_ingest_delete_stage_entered'));
+      expect(stages).toHaveLength(3);
+      expect(warnLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_pending',
+        code: 'eviction_budget_exceeded',
+        sessionCount: 1,
+      });
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'access_cache', code: 'deadline_exceeded', count: 1 }],
+      });
+    } finally {
+      vi.useRealTimers();
+      retryEviction.resolve();
+      log.mockRestore();
+      warnLog.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId answers success only after access eviction, then hands off the rest', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const eviction = Promise.withResolvers<void>();
+    const sessionCache = { remove: vi.fn(() => eviction.promise) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestClear = Promise.withResolvers<void>();
+    const ingestStub = { clear: vi.fn(() => ingestClear.promise) };
     vi.mocked(getSessionIngestDO).mockReturnValue(
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
     );
-    const connectionStub = { clearSession: vi.fn(async () => undefined) };
+    const connectionClear = Promise.withResolvers<void>();
+    const connectionStub = { clearSession: vi.fn(() => connectionClear.promise) };
     vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
 
     const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const res = await makeApiApp().fetch(
-        new Request(`http://local/session/${sessionId}`, {
-          method: 'DELETE',
-          headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: suppliedId },
-        }),
-        makeTestEnv(),
-        { waitUntil } as unknown as ExecutionContext
+      const responsePromise = Promise.resolve(
+        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+          waitUntil,
+        } as unknown as ExecutionContext)
       );
+      let settled = false;
+      void responsePromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
 
-      // The rows are committed; a stalled Durable Object no longer holds the
-      // response open.
+      // The access eviction still holds the answer, and the rest has not started.
+      expect(settled).toBe(false);
+      expect(ingestStub.clear).not.toHaveBeenCalled();
+      expect(waitUntil).not.toHaveBeenCalled();
+
+      eviction.resolve();
+      const res = await responsePromise;
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ success: true });
       expect(waitUntil).toHaveBeenCalledTimes(1);
-      expect(sessionCache.remove).toHaveBeenCalledWith(sessionId);
-      // The three independent clears start together instead of one after the
-      // other, so a stalled object cannot delay the other two.
       expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
       expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
+      expect(
+        log.mock.calls
+          .map(([line]) => String(line))
+          .filter(line => line.includes('session_ingest_delete_stage_entered'))
+          .map(line => JSON.parse(line).stage)
+      ).toEqual(['access_checks', 'delete_transaction', 'durable_object_cleanup']);
 
-      const stages = log.mock.calls
-        .map(([line]) => String(line))
-        .filter(line => line.includes('session_ingest_delete_stage_entered'))
-        .map(line => JSON.parse(line).stage);
-      expect(stages).toEqual(['access_checks', 'delete_transaction', 'durable_object_cleanup']);
-
-      // The handed-off cleanup still finishes once the object answers.
-      stalledRemove.resolve();
+      ingestClear.resolve();
+      connectionClear.resolve();
       await waitUntil.mock.calls[0]?.[0];
       expect(errorLog).not.toHaveBeenCalled();
     } finally {
-      stalledRemove.resolve();
+      eviction.resolve();
+      ingestClear.resolve();
+      connectionClear.resolve();
       log.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId keeps the cleanup handoff running after an early clear failure', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestStub = {
+      clear: vi.fn(async () => {
+        throw new Error('ingest unavailable');
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const connectionClear = Promise.withResolvers<void>();
+    const connectionStub = { clearSession: vi.fn(() => connectionClear.promise) };
+    vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+
+      const cleanup = waitUntil.mock.calls[0]?.[0] ?? Promise.resolve();
+      let settled = false;
+      void cleanup.then(() => {
+        settled = true;
+      });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      // The failed ingest clear did not end the handoff while the connection
+      // clear still runs.
+      expect(settled).toBe(false);
+      expect(connectionStub.clearSession).toHaveBeenCalledTimes(1);
+
+      connectionClear.resolve();
+      await cleanup;
+      expect(settled).toBe(true);
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'ingest', code: 'do_error', count: 1 }],
+      });
+      // The structured line carries a fixed code, never the exception text.
+      expect(errorLog.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        'ingest unavailable'
+      );
+    } finally {
+      connectionClear.resolve();
+      warnLog.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId ends the cleanup handoff at its deadline', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestStub = { clear: vi.fn(() => new Promise<void>(() => {})) };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+
+      const cleanup = waitUntil.mock.calls[0]?.[0] ?? Promise.resolve();
+      let settled = false;
+      void cleanup.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(SESSION_DELETE_CLEANUP_BUDGET_MS);
+      await cleanup;
+
+      expect(settled).toBe(true);
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'ingest', code: 'deadline_exceeded', count: 1 }],
+      });
+    } finally {
+      vi.useRealTimers();
+      warnLog.mockRestore();
       errorLog.mockRestore();
     }
   });

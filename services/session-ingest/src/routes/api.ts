@@ -329,52 +329,169 @@ function notifyDeletedSessionRows(
   }
 }
 
-// The delete rows are committed before cleanup starts, so a slow or unavailable
-// Durable Object must not hold the response. This bounds the whole tree's
-// cleanup; each call keeps its own transient-error retry inside that bound.
-const SESSION_DELETE_CLEANUP_BUDGET_MS = 10_000;
+// The delete rows are committed before cleanup starts. The access cache must
+// stop serving the session before the caller is told the delete succeeded, so
+// its eviction stays on the response path, bounded well inside the web budget.
+// The remaining object cleanup is handed to the request's waitUntil under a
+// wider bound. Each call keeps its own transient-error retry inside its bound.
+export const SESSION_DELETE_EVICTION_BUDGET_MS = 4_000;
+export const SESSION_DELETE_CLEANUP_BUDGET_MS = 10_000;
 
+type SessionCleanupObject = 'access_cache' | 'ingest' | 'user_connection';
+type SessionCleanupFailureCode = 'deadline_exceeded' | 'do_error';
+type SessionCleanupFailure = { object: SessionCleanupObject; code: SessionCleanupFailureCode };
+
+function sessionCleanupFailure(
+  object: SessionCleanupObject,
+  error: unknown
+): SessionCleanupFailure {
+  return {
+    object,
+    code: isDurableObjectRetryDeadline(error) ? 'deadline_exceeded' : 'do_error',
+  };
+}
+
+function reportSessionCleanupFailures(
+  sessionCount: number,
+  failures: readonly SessionCleanupFailure[]
+): void {
+  if (failures.length === 0) return;
+  const grouped = new Map<string, SessionCleanupFailure & { count: number }>();
+  for (const failure of failures) {
+    const key = `${failure.object}:${failure.code}`;
+    const entry = grouped.get(key);
+    if (entry) entry.count += 1;
+    else grouped.set(key, { ...failure, count: 1 });
+  }
+  console.error(
+    JSON.stringify({
+      type: 'session_delete_cleanup_failed',
+      sessionCount,
+      failedCount: failures.length,
+      failures: [...grouped.values()],
+    })
+  );
+}
+
+/**
+ * Evicts the access-cache entry for every deleted session before the delete
+ * answers. Entries that miss the budget are retried by the waitUntil handoff.
+ */
+async function evictDeletedSessionAccess(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[]
+): Promise<boolean> {
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_EVICTION_BUDGET_MS };
+  const results = await Promise.allSettled(
+    orderedSessionIds.map(sessionId =>
+      withDORetry(
+        () => getSessionAccessCacheDO(c.env, { kiloUserId }),
+        sessionCache => sessionCache.remove(sessionId),
+        'SessionAccessCacheDO.remove',
+        { ...DEFAULT_DO_RETRY_CONFIG, scope }
+      )
+    )
+  );
+  const failures = results.flatMap(result =>
+    result.status === 'rejected' ? [sessionCleanupFailure('access_cache', result.reason)] : []
+  );
+  reportSessionCleanupFailures(orderedSessionIds.length, failures);
+  if (failures.length > 0) {
+    console.warn(
+      JSON.stringify({
+        type: 'session_delete_cleanup_pending',
+        code: failures.some(failure => failure.code === 'deadline_exceeded')
+          ? 'eviction_budget_exceeded'
+          : 'eviction_failed',
+        sessionCount: orderedSessionIds.length,
+      })
+    );
+  }
+  return failures.length === 0;
+}
+
+/**
+ * Clears ingest content and live-connection state for every deleted session,
+ * plus any access-cache eviction that missed its response-path budget.
+ *
+ * `allSettled` keeps the handed-off promise alive until every clear settles or
+ * its deadline aborts it: one early failure must not end the handoff while the
+ * other clears still run.
+ */
 async function finishSessionTreeDeletion(
   c: Context<ApiContext>,
   kiloUserId: string,
   orderedSessionIds: string[],
-  deletedRows: SessionDeletedRow[]
+  deletedRows: SessionDeletedRow[],
+  evictionIncomplete: boolean
 ) {
   notifyDeletedSessionRows(c, kiloUserId, orderedSessionIds, deletedRows);
   const scope = { deadlineAt: Date.now() + SESSION_DELETE_CLEANUP_BUDGET_MS };
-  const failures: string[] = [];
-  await Promise.all(
-    orderedSessionIds.map(async sessionId => {
-      try {
-        await clearSessionLocalState(c.env, kiloUserId, sessionId, scope);
-      } catch (error) {
-        failures.push(error instanceof Error ? error.message : String(error));
-      }
+  const config = { ...DEFAULT_DO_RETRY_CONFIG, scope };
+  const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
+  for (const sessionId of orderedSessionIds) {
+    if (evictionIncomplete) {
+      tasks.push([
+        'access_cache',
+        withDORetry(
+          () => getSessionAccessCacheDO(c.env, { kiloUserId }),
+          sessionCache => sessionCache.remove(sessionId),
+          'SessionAccessCacheDO.remove',
+          config
+        ),
+      ]);
+    }
+    tasks.push([
+      'ingest',
+      withDORetry(
+        () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
+        stub => stub.clear({ kiloUserId, sessionId }),
+        'SessionIngestDO.clear',
+        config
+      ),
+    ]);
+    tasks.push([
+      'user_connection',
+      withDORetry(
+        () => getUserConnectionDO(c.env, { kiloUserId }),
+        stub => stub.clearSession(sessionId),
+        'UserConnectionDO.clearSession',
+        config
+      ),
+    ]);
+  }
+  const results = await Promise.allSettled(tasks.map(([, run]) => run));
+  reportSessionCleanupFailures(
+    orderedSessionIds.length,
+    results.flatMap((result, index) => {
+      const task = tasks[index];
+      return result.status === 'rejected' && task
+        ? [sessionCleanupFailure(task[0], result.reason)]
+        : [];
     })
   );
-  if (failures.length > 0) {
-    console.error(
-      JSON.stringify({
-        type: 'session_delete_cleanup_failed',
-        sessionCount: orderedSessionIds.length,
-        failedCount: failures.length,
-        error: failures[0],
-      })
-    );
-  }
 }
 
 /**
- * Runs post-commit cleanup outside the delete response when the runtime offers
- * an execution context. A caller without one still gets a complete cleanup.
+ * Runs the remaining cleanup outside the delete response when the runtime
+ * offers an execution context. A caller without one still gets a complete
+ * cleanup.
  */
 async function handOffSessionTreeDeletion(
   c: Context<ApiContext>,
   kiloUserId: string,
   orderedSessionIds: string[],
-  deletedRows: SessionDeletedRow[]
+  deletedRows: SessionDeletedRow[],
+  evictionIncomplete: boolean
 ): Promise<void> {
-  const cleanup = finishSessionTreeDeletion(c, kiloUserId, orderedSessionIds, deletedRows);
+  const cleanup = finishSessionTreeDeletion(
+    c,
+    kiloUserId,
+    orderedSessionIds,
+    deletedRows,
+    evictionIncomplete
+  );
   const executionContext = getOptionalExecutionContext(c);
   if (executionContext) {
     executionContext.waitUntil(cleanup);
@@ -959,8 +1076,17 @@ api.delete('/session/:sessionId', async c => {
     );
   }
   enterStage('durable_object_cleanup');
-  await handOffSessionTreeDeletion(c, kiloUserId, deleted.orderedSessionIds, deleted.deletedRows);
-  return c.json({ success: true }, 200);
+  const evicted = await evictDeletedSessionAccess(c, kiloUserId, deleted.orderedSessionIds);
+  await handOffSessionTreeDeletion(
+    c,
+    kiloUserId,
+    deleted.orderedSessionIds,
+    deleted.deletedRows,
+    !evicted
+  );
+  return evicted
+    ? c.json({ success: true }, 200)
+    : c.json({ success: true, cleanupPending: true }, 200);
 });
 
 api.post('/session/:sessionId/ingest', async c => {

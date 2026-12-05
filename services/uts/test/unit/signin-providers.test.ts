@@ -504,7 +504,7 @@ describe('OpenID Connect identity', () => {
     });
   });
 
-  it('answers a provider outage as retryable and a refused code as final', async () => {
+  it('answers an outage as retryable, a refused code as a denial and a redirect as final', async () => {
     const spec = testSpec();
     oidcStandIn(spec, '', 503);
     expect(await providerIdentity(spec, secret, callback)).toEqual({
@@ -515,7 +515,14 @@ describe('OpenID Connect identity', () => {
     oidcStandIn(spec, '', 400);
     expect(await providerIdentity(spec, secret, callback)).toEqual({
       status: 'failed',
-      failure: { kind: 'refused', reason: 'token_400' },
+      failure: { kind: 'denied', reason: 'token_400' },
+    });
+    vi.restoreAllMocks();
+    // A redirect is never followed: the upstream breaks its contract, not the sign-in.
+    oidcStandIn(spec, '', 302);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_302' },
     });
     vi.restoreAllMocks();
     standIn({});
@@ -553,7 +560,7 @@ describe('OpenID Connect identity', () => {
       standIn({ [spec.endpoints.token]: () => answer });
       expect(await providerIdentity(spec, secret, callback)).toEqual({
         status: 'failed',
-        failure: { kind: 'refused', reason },
+        failure: { kind: 'denied', reason },
       });
       vi.restoreAllMocks();
     }
@@ -568,7 +575,7 @@ describe('OpenID Connect identity', () => {
     });
     expect(await providerIdentity(spec, secret, callback)).toEqual({
       status: 'failed',
-      failure: { kind: 'refused', reason: 'token_400_flow_error' },
+      failure: { kind: 'denied', reason: 'token_400_flow_error' },
     });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('https://anaconda.com/api/auth/oauth2/token');
@@ -689,7 +696,7 @@ describe('GitHub and Discord identity', () => {
     standIn({ 'https://gh.test/token': () => Response.json({ error: 'bad_verification_code' }) });
     expect(await providerIdentity(github, secret, callback)).toEqual({
       status: 'failed',
-      failure: { kind: 'refused', reason: 'token_200_bad_verification_code' },
+      failure: { kind: 'denied', reason: 'token_200_bad_verification_code' },
     });
   });
 

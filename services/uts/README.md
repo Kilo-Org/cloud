@@ -351,6 +351,14 @@ grant id picks signs all of them, and `issued_tokens` lists them. The claims are
 bot token only (`UtsAccessTokenClaimsSchema`). A dependency that does not answer gives 503 with
 `Retry-After`; a failure no retry fixes gives 500.
 
+A refused grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type and
+the client kind (never the code, a token or a subject), and writes one `ai.kilo.uts.token.denied`
+row at most once per kind per minute in each isolate (`src/oauth/refusals.ts`). The row names
+UTS as its actor: the refusal of a stored grant happens before an account is read, so it names
+none. `dpop_mismatch` and `reuse_detected` write no second row: the statement that refused them
+already wrote `token.denied` or `refresh_token.reuse_detected`. A refusal before the statement
+runs (a malformed code or token) is logged and not audited.
+
 The tokens are signed after the statement commits. When signing fails (or the response is lost),
 a first-party client sends the same code exchange again with a new DPoP proof. While the code's
 60-second lifetime lasts, the same client, redirect URI, PKCE verifier and DPoP key get the grant
@@ -1225,6 +1233,17 @@ own site) of the browser that started the flow. The PKCE verifier and the OpenID
 HMAC-SHA-256 values of the binder (`src/signin/flows.ts`), so no flow secret is stored. The sign-in
 forms post only from the issuer's own pages (`Origin`), so another site cannot sign a visitor into
 an account it chose.
+
+A code exchange the provider refused (`token_400`, `token_403`, an OAuth error code) answers 400
+with the `provider_refused` page: the code expired or was reused, or the provider refused the
+user's authorization, so the user starts again. A provider that did not answer, or answered 5xx,
+answers 503 with `Retry-After`; an answer that fails its checks (an ID token that does not verify,
+a body without its fields, a redirect) answers 502. Each failure logs
+`uts.signin.provider_failed` with the provider, kind and reason. The lazy import's own failures
+(`src/signin/lazy-import.ts`: no origin or binding, no STS token, a non-2xx answer, a timeout or a
+failed request, a body that is not a resolve answer, a resolve that answered `retry`) log
+`uts.signin.lazy_import_failed` with the step, the status or the error name and the elapsed time,
+and never the token or the sign-in input.
 
 **Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
 each request), so no sign-in route asks for a reusable secret in one: the email link's token

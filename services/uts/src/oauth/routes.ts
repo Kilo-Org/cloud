@@ -87,6 +87,7 @@ import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
+import { type TokenRefusals, tokenRefusalAccess } from './refusals';
 
 /**
  * The RFC 8628 device grant: its token-endpoint hook and its pages where the user-code secret is
@@ -119,6 +120,8 @@ export type SecretDeps = {
 export type OAuthDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
+  /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
+  refusals: TokenRefusals;
   sign: SignerAccess;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
@@ -169,6 +172,8 @@ const exchangeWindows = newExchangeWindows();
 /** Per isolate: GitHub's OIDC key set and the CI exchange's denied-row times (src/ci/). */
 const githubKeyState = newGithubKeyState();
 const ciDeniedAudits = new Map<string, number>();
+/** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
+const tokenRefusalWindows = new Map<string, number>();
 
 /** The CI exchange of this environment's `CI_TOKEN_POLICIES`, over the isolate's state. */
 function ciExchange(
@@ -266,6 +271,11 @@ export function oauthService(
     deps: {
       config,
       grants: grantsAccess(binding.connectionString, ctx),
+      refusals: {
+        write: tokenRefusalAccess(binding.connectionString, ctx),
+        windows: tokenRefusalWindows,
+        now: Date.now,
+      },
       sign: signer,
       scopes,
       publish,

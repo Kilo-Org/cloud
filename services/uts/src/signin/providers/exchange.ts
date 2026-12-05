@@ -91,10 +91,13 @@ export function workosAuthorizationUrl(
 
 /**
  * Why the provider side failed. `retryable`: the provider did not answer, or answered 5xx, so the
- * same sign-in can succeed later. `refused`: the provider refused the code or sent an identity that
- * failed its checks; the user starts again.
+ * same sign-in can succeed later (a 503 page). `denied`: the provider answered the exchange with
+ * a 4xx, or with an OAuth error code, so the code expired or was reused, or the provider refused
+ * the user's authorization; the user starts again (a 400 page). `refused`: the provider's answer
+ * failed its checks (an identity that does not verify, a body that does not parse), so the
+ * upstream is broken rather than the sign-in (a 502 page).
  */
-export type ProviderFailure = { kind: 'retryable' | 'refused'; reason: string };
+export type ProviderFailure = { kind: 'retryable' | 'denied' | 'refused'; reason: string };
 
 export type IdentityResult =
   | { status: 'ok'; identity: ProviderIdentity }
@@ -131,7 +134,8 @@ type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: strin
 /**
  * One outbound call; a network failure, a timeout or a 5xx is retryable. The failure reason is
  * `<step>_<status>`, followed by `_<code>` when the body carries an OAuth error code; an answer
- * with an error code is a refusal even with status 200, as GitHub answers a refused code.
+ * with an error code is a denial even with status 200, as GitHub answers a refused code, and so
+ * is a 4xx: the provider refused the sign-in itself, not an upstream failure.
  */
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
@@ -150,6 +154,9 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   const reason =
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
   if (response.status >= 500) throw new ProviderError('retryable', reason);
+  // A 4xx is the provider refusing the sign-in; a redirect, which is never followed, is a broken
+  // upstream answer, as a body without the fields a provider must send is.
+  if (response.status >= 400) throw new ProviderError('denied', reason);
   if (!response.ok || code !== null) throw new ProviderError('refused', reason);
   return body;
 }

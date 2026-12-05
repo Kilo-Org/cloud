@@ -526,6 +526,66 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it('answers a provider denial with 400, a broken answer with 502 and an outage with 503', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const callback = (failure: {
+        kind: 'retryable' | 'denied' | 'refused';
+        reason: string;
+      }) =>
+        finishFlow(
+          new Request(`${ISSUER}/signin/oauth/google/callback`, {
+            headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+          }),
+          methods,
+          'google',
+          state,
+          async () => ({ status: 'failed', failure })
+        );
+      const denied = await callback({ kind: 'denied', reason: 'token_400_invalid_grant' });
+      expect(denied.status).toBe(400);
+      expect(await denied.text()).toContain('Start the sign-in again.');
+      const broken = await callback({ kind: 'refused', reason: 'token_response' });
+      expect(broken.status).toBe(502);
+      const retryable = await callback({ kind: 'retryable', reason: 'token_503' });
+      expect(retryable.status).toBe(503);
+      expect(retryable.headers.get('Retry-After')).not.toBeNull();
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'denied',
+          reason: 'token_400_invalid_grant',
+        },
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'refused',
+          reason: 'token_response',
+        },
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'retryable',
+          reason: 'token_503',
+        },
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('links a failed email settlement of a device sign-in back to the bare device page', async () => {
     const email = 'matched-user@example.test';
     const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');

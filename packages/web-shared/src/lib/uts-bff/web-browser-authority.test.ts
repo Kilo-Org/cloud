@@ -607,7 +607,7 @@ test.each(['absent', 'present', 'probe failure'])(
     expect(globalExecute).not.toHaveBeenCalled();
     expect(transaction.execute).toHaveBeenCalledTimes(2);
     expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 3 : 0);
-    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 2 : 0);
+    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 1 : 0);
   }
 );
 

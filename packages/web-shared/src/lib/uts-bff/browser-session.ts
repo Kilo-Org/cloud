@@ -521,13 +521,6 @@ export type BrowserCallbackOutcome =
       /** The refused account, when the app has one. */
       userId?: string;
       setCookies: string[];
-    }
-  | {
-      /** The rollout refused the subject before the code could rotate its UTS session. */
-      kind: 'stage_refused';
-      returnTo: string;
-      userId?: string;
-      setCookies: string[];
     };
 
 /** Whether the app lets the UTS subject hold a web session, and the pepper it binds to. */
@@ -582,12 +575,10 @@ export async function completeBrowserSignIn(
         priorCookieHeader: string | null;
         scoped?: boolean;
         reauthSubject?: string;
-        expectedSubject?: string;
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
-  >,
-  admitStage?: (subject: string) => Promise<boolean | null>
+  >
 ): Promise<BrowserCallbackOutcome> {
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
@@ -654,46 +645,7 @@ export async function completeBrowserSignIn(
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
-  const { expectedSubject } = reservation ?? {};
-  let subject = reauthSubject;
-  if (subject === undefined && (admitStage !== undefined || expectedSubject !== undefined)) {
-    const inspected = await setup.client.inspectCode({
-      code,
-      codeVerifier: transaction.verifier,
-      redirectUri: setup.redirectUri,
-    });
-    if (inspected.kind === 'retryable') return retry(inspected.reason, inspected.retryAfterSeconds);
-    if (inspected.kind !== 'ok') {
-      return {
-        kind: 'failed',
-        reason: 'exchange_failed',
-        code: failureCode(inspected),
-        setCookies: [clearTransaction],
-      };
-    }
-    subject = inspected.value.subject;
-  }
-  if (expectedSubject !== undefined && subject !== expectedSubject) {
-    return {
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'conversion_subject_mismatch',
-      setCookies: [clearTransaction],
-    };
-  }
-  if (admitStage !== undefined && subject !== undefined) {
-    const eligible = await admitStage(subject);
-    if (eligible === null) return retry('rollout_check_unavailable', null);
-    if (!eligible) {
-      return {
-        kind: 'stage_refused',
-        returnTo: transaction.return_to,
-        userId: subject,
-        setCookies: [clearTransaction],
-      };
-    }
-  }
-
+  const subject = reauthSubject;
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,

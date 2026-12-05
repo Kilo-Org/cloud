@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -641,31 +641,6 @@ export async function readBrowserContinuation(
   return row;
 }
 
-/** The live continuation of one kind stored for this browser authority, if any. */
-export async function readBrowserContinuationForAuthority(
-  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  kind: BrowserContinuation['kind'],
-  claimHash?: string
-): Promise<BrowserContinuation | undefined> {
-  const [row] = await db
-    .select()
-    .from(web_browser_continuations)
-    .where(
-      and(
-        eq(web_browser_continuations.binding_hash, authority.binding_hash),
-        eq(web_browser_continuations.generation, authority.generation),
-        eq(web_browser_continuations.kind, kind),
-        gt(web_browser_continuations.expires_at, sql`now()`),
-        ...(claimHash === undefined
-          ? []
-          : [sql`${web_browser_continuations.facts}->>'claim_hash' = ${claimHash}`])
-      )
-    )
-    .orderBy(desc(web_browser_continuations.expires_at))
-    .limit(1);
-  return row;
-}
-
 export function browserReservation(authority: BrowserAuthority): BrowserReservation {
   const {
     reservation_hash: hash,
@@ -939,15 +914,12 @@ export async function consumeBrowserContinuation(
   operation:
     | string
     | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
-  replaceOperation?: string,
-  conversionOwner?: string
+  replaceOperation?: string
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's user → authority → continuation lock order for owned conversions.
   const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
-  const keep = conversionOwner !== undefined;
   return db
     .transaction(async tx => {
-      if (keep && !(await continuationSubjectsAvailable(tx, conversionOwner))) return undefined;
       if (
         !(await reserveBrowserAuthority(
           expected.binding_hash,
@@ -966,33 +938,16 @@ export async function consumeBrowserContinuation(
         eq(web_browser_continuations.generation, expected.generation),
         eq(web_browser_continuations.kind, kind),
         gt(web_browser_continuations.expires_at, sql`now()`),
-        conversionOwner === undefined
-          ? undefined
-          : eq(web_browser_continuations.user_id, conversionOwner),
         ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
           ? [eq(web_browser_continuations.user_id, expected.user_id)]
           : [])
       );
-      // A conversion keeps its proof: every callback attempt (including a retry of a bound
-      // reservation) re-validates the NextAuth session it was started for.
-      const [claimed] = keep
-        ? await tx.select().from(web_browser_continuations).where(claimable).for('update')
-        : await tx.delete(web_browser_continuations).where(claimable).returning();
+      const [claimed] = await tx.delete(web_browser_continuations).where(claimable).returning();
       if (claimed === undefined) throw claimLost;
       // Select the final operation under the same lock; refusal rolls back both writes.
       const claimedOperation =
         typeof operation === 'string' ? operation : operation.onClaim(claimed);
       if (claimedOperation === null) throw claimLost;
-      if (keep) {
-        // Record the claim on the kept proof so a later start can tell this flow's reservation
-        // from an unrelated one before releasing it.
-        await tx
-          .update(web_browser_continuations)
-          .set({
-            facts: sql`coalesce(${web_browser_continuations.facts}, '{}'::jsonb) || jsonb_build_object('claim_hash', ${hash(claimedOperation)}::text)`,
-          })
-          .where(claimable);
-      }
       if (action === null) {
         await releaseBrowserAuthority(expected, pendingOperation, tx);
       } else {
@@ -1018,21 +973,6 @@ export async function consumeBrowserContinuation(
       if (error === claimLost) return undefined;
       throw error;
     });
-}
-
-/** Removes a kept continuation once its work is published. */
-export async function deleteBrowserContinuation(
-  proof: string,
-  kind: BrowserContinuation['kind']
-): Promise<void> {
-  await db
-    .delete(web_browser_continuations)
-    .where(
-      and(
-        eq(web_browser_continuations.proof_hash, hash(proof)),
-        eq(web_browser_continuations.kind, kind)
-      )
-    );
 }
 
 export function ownsBrowserReservation(
@@ -1079,22 +1019,6 @@ function ownedReservation(expected: BrowserAuthority, operation: string) {
     eq(web_browser_authorities.generation, expected.generation),
     eq(web_browser_authorities.reservation_hash, hash(operation))
   );
-}
-
-/** Clears this snapshot's own live reservation, when it still owns it. */
-export async function releaseBrowserReservation(expected: BrowserAuthority): Promise<void> {
-  if (expected.reservation_hash === null) return;
-  await db
-    .update(web_browser_authorities)
-    .set(idleReservation)
-    .where(
-      and(
-        eq(web_browser_authorities.binding_hash, expected.binding_hash),
-        eq(web_browser_authorities.generation, expected.generation),
-        eq(web_browser_authorities.reservation_hash, expected.reservation_hash),
-        eq(web_browser_authorities.reservation_rotated, false)
-      )
-    );
 }
 
 export async function releaseBrowserAuthority(
@@ -1377,23 +1301,6 @@ export async function deleteUserBrowserAuthorities(
     })
     .where(eq(web_browser_authorities.user_id, userId))
     .returning({ binding: web_browser_authorities.binding_hash });
-  await connection
-    .update(web_browser_authorities)
-    .set(idleReservation)
-    .where(
-      and(
-        eq(web_browser_authorities.reservation_action, 'issue'),
-        eq(web_browser_authorities.reservation_rotated, false),
-        sql`exists (
-        select 1 from ${web_browser_continuations}
-        where ${web_browser_continuations.user_id} = ${userId}
-          and ${web_browser_continuations.kind} = 'conversion'
-          and ${web_browser_continuations.binding_hash} = ${web_browser_authorities.binding_hash}
-          and ${web_browser_continuations.generation} = ${web_browser_authorities.generation}
-          and ${web_browser_continuations.facts}->>'claim_hash' = ${web_browser_authorities.reservation_hash}
-      )`
-      )
-    );
   await connection.delete(web_browser_continuations).where(
     or(
       eq(web_browser_continuations.user_id, userId),

@@ -8,11 +8,6 @@ import {
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { normalizeConnectionId } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
-import {
-  readBrowserSignInStage,
-  startIsAdmitted,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import {
   browserReservationIsLive,
   createBrowserBinding,
@@ -94,16 +89,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       retryAfterSeconds: state.retryAfterSeconds,
     });
   }
-
-  // The silent start exists only where this browser's sign-in is UTS; the legacy page serves the
-  // rest and selects the connection from the address's domain as it always does.
-  const stage = await readBrowserSignInStage();
-  const admitted = await startIsAdmitted(stage, {
-    cookieHeader: request.headers.get('cookie'),
-    bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
-    optIn: false,
-  });
-  if (!admitted) return signInPage(setup);
 
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');

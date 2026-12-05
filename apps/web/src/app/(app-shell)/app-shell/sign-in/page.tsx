@@ -2,18 +2,13 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import {
-  readBrowserSignInStage,
-  utsCallbackMayPublish,
-  utsSignInEntry,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -75,26 +70,10 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
         </div>
       );
     }
-    // The stage-0 opt-in converts a NextAuth session only when the flag admits this account to
-    // the internal stage; a live UTS session always returns the browser to the app.
-    if (state.status === 'signed_in') {
-      if (state.family === 'uts' || params.uts !== '1') redirect(callbackPath);
-      const auth = await getUserFromAuth({ adminOnly: false });
-      const stage = await readBrowserSignInStage();
-      if (
-        auth.user === null ||
-        stage.kind !== 'internal' ||
-        !(await utsCallbackMayPublish(stage, auth.user))
-      ) {
-        redirect(callbackPath);
-      }
-    }
+    // A signed-in browser returns to the app; `?uts=1` is a reauth opt-in, not a new identity.
+    if (state.status === 'signed_in') redirect(callbackPath);
   }
-  const entry = await utsSignInEntry(
-    cookieHeader,
-    params.uts === '1',
-    headersList.get(SIGNIN_BUCKET_HEADER)
-  );
+  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
   if (entry.surface === 'nextauth') {
     return (
       <div className="flex flex-col items-center">
@@ -124,7 +103,6 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
       <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
       <UtsSignInButton
         callbackPath={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
-        internal={entry.internal}
         sso={hint?.sso ?? true}
         domain={hint?.domain ?? null}
       >

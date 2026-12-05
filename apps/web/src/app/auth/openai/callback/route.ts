@@ -9,7 +9,7 @@ import {
 } from '@/lib/auth/legacy-browser-attempt';
 import { OPENAI_REDIRECT_PATH } from '@kilocode/web-shared/lib/auth/openai/config';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -178,7 +178,7 @@ async function redirectCallbackFailureToByok(
 }
 
 async function handler(request: NextRequest, _context: unknown) {
-  if (await servesUtsBrowserSignIn(request.headers.get('cookie'))) return scopedCallback(request);
+  if (servesUtsBrowserSignIn()) return scopedCallback(request);
 
   const errorCode = request.nextUrl.searchParams.get('error');
 

@@ -1821,17 +1821,25 @@ test('one direct database gate per deployment: production and staging hold the c
   ).run;
   assert.equal(dbGateInstall, ciDrizzleInstall);
 
-  // Production keeps one direct gate with the credential and no OIDC token.
+  // Production keeps one db-gate job behind the DB_MIGRATION_CREDENTIAL_SOURCE selector
+  // (defaulting to POSTGRES_URL secret, or STS-issued short-lived lease when set to 'lease').
   const productionDbJobs = Object.keys(production.jobs).filter(
-    job => !production.jobs[job].uses && production.jobs[job].env?.POSTGRES_URL
+    job =>
+      !production.jobs[job].uses &&
+      (production.jobs[job].env?.POSTGRES_URL ||
+        production.jobs[job].steps?.some(step => step.env?.POSTGRES_URL))
   );
   assert.deepEqual(productionDbJobs, ['db-gate'], 'production must gate the database with one job');
   const productionGate = production.jobs['db-gate'];
   assert.equal(productionGate.environment, 'production');
   assert.equal(productionGate['timeout-minutes'], 45);
-  assert.equal(productionGate.permissions, undefined, 'production gate mints nothing');
-  assert.equal(productionGate.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.deepEqual(productionGate.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(productionGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(
+    productionGate.env.POSTGRES_URL,
+    undefined,
+    'POSTGRES_URL is scoped to DB steps only'
+  );
   const productionSteps = productionGate.steps;
   assert.equal(
     productionSteps.filter(step => step.uses === blacksmithCheckout).length,
@@ -1842,6 +1850,12 @@ test('one direct database gate per deployment: production and staging hold the c
   const productionCheckout = productionSteps.find(step => step.uses === blacksmithCheckout);
   assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(productionCheckout.with.lfs, undefined, 'production db-gate checkout skips LFS');
+  const productionIssue = productionSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode !== 'revoke'
+  );
+  const productionRevoke = productionSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode === 'revoke'
+  );
   const productionStartup = productionSteps.findIndex(
     step => step.name === 'Check production DB startup path'
   );
@@ -1849,7 +1863,26 @@ test('one direct database gate per deployment: production and staging hold the c
     step => step.name === 'Run Drizzle migrations'
   );
   const productionInstall = productionSteps.findIndex(step => step.run === dbGateInstall);
-  assert.ok(productionInstall < productionStartup && productionStartup < productionMigrate);
+  assert.ok(
+    productionInstall < productionIssue &&
+      productionIssue < productionStartup &&
+      productionStartup < productionMigrate &&
+      productionMigrate < productionRevoke
+  );
+  assert.equal(
+    productionSteps[productionIssue].if,
+    "vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'"
+  );
+  assert.equal(productionSteps[productionIssue].with.target, 'app');
+  assert.equal(productionSteps[productionIssue].with['sts-url'], 'https://sts.kiloapps.io');
+  assert.equal(
+    productionSteps[productionRevoke].if,
+    "always() && steps.db-lease.outputs.LEASE_ID != ''"
+  );
+  const expectedUrlExpr =
+    "${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}";
+  assert.equal(productionSteps[productionStartup].env.POSTGRES_URL, expectedUrlExpr);
+  assert.equal(productionSteps[productionMigrate].env.POSTGRES_URL, expectedUrlExpr);
   assert.match(productionSteps[productionStartup].run, /scripts\/check-production-db-startup\.ts/);
   assert.equal(
     productionSteps[productionMigrate].run,
@@ -1862,14 +1895,14 @@ test('one direct database gate per deployment: production and staging hold the c
     'production has no proxy path'
   );
 
-  // Staging keeps the same direct gate with the staging credential and no OIDC token.
+  // Staging keeps the same dual-mode gate backed by sts-staging.
   const stagingGate = staging.jobs['db-gate'];
   assert.equal(stagingGate.needs, 'check-changes');
   assert.equal(stagingGate.environment, 'staging');
   assert.equal(stagingGate['timeout-minutes'], 15);
-  assert.equal(stagingGate.permissions, undefined, 'the staging gate mints nothing');
-  assert.equal(stagingGate.env.POSTGRES_URL, '${{ secrets.POSTGRES_URL }}');
+  assert.deepEqual(stagingGate.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(stagingGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(stagingGate.env.POSTGRES_URL, undefined, 'POSTGRES_URL is scoped to DB steps only');
   assert.equal(staging.jobs['db-gate-selector'], undefined, 'staging has no selector');
   assert.equal(staging.jobs['db-gate-proxy'], undefined, 'staging has no proxy path');
   const stagingSteps = stagingGate.steps;
@@ -1877,23 +1910,39 @@ test('one direct database gate per deployment: production and staging hold the c
   assert.equal(stagingSteps.filter(step => step.run === dbGateInstall).length, 1);
   const stagingCheckout = stagingSteps.find(step => step.uses === blacksmithCheckout);
   assert.equal(stagingCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
-  assert.equal(stagingCheckout.with.lfs, undefined, 'the staging gate checkout skips LFS');
+  assert.equal(stagingCheckout.with.lfs, undefined, 'staging db-gate checkout skips LFS');
   assert.equal(
     stagingCheckout.with['persist-credentials'],
     false,
     'the staging gate keeps no token'
+  );
+  const stagingIssue = stagingSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode !== 'revoke'
+  );
+  const stagingRevoke = stagingSteps.findIndex(
+    step => step.uses === './.github/actions/sts-db-lease' && step.with?.mode === 'revoke'
   );
   const stagingStartup = stagingSteps.findIndex(
     step => step.name === 'Check staging DB startup path'
   );
   const stagingMigrate = stagingSteps.findIndex(step => step.name === 'Run Drizzle migrations');
   const stagingInstall = stagingSteps.findIndex(step => step.run === dbGateInstall);
-  assert.ok(stagingInstall < stagingStartup && stagingStartup < stagingMigrate);
+  assert.ok(
+    stagingInstall < stagingIssue &&
+      stagingIssue < stagingStartup &&
+      stagingStartup < stagingMigrate &&
+      stagingMigrate < stagingRevoke
+  );
+  assert.equal(stagingSteps[stagingIssue].if, "vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'");
+  assert.equal(stagingSteps[stagingIssue].with.target, 'app');
+  assert.equal(stagingSteps[stagingIssue].with['sts-url'], 'https://sts-staging.kiloapps.io');
+  assert.equal(stagingSteps[stagingRevoke].if, "always() && steps.db-lease.outputs.LEASE_ID != ''");
+  assert.equal(stagingSteps[stagingStartup].env.POSTGRES_URL, expectedUrlExpr);
+  assert.equal(stagingSteps[stagingMigrate].env.POSTGRES_URL, expectedUrlExpr);
   assert.match(stagingSteps[stagingStartup].run, /scripts\/check-production-db-startup\.ts/);
   assert.equal(stagingSteps[stagingMigrate].run, 'NODE_ENV=production pnpm run drizzle migrate');
   assert.equal(stagingSteps[stagingMigrate].if, undefined);
   assert.doesNotMatch(JSON.stringify(stagingGate), /migration proxy/i);
-
   // Counterweight to the skipped LFS above: the web build itself keeps its
   // objects, because next.config.mjs fails on the kilo-anim pointer file.
   const buildCheckout = ci.jobs['build'].steps.find(step =>
@@ -3412,7 +3461,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only Vercel stage, promotion, decision, Worker deploy and MCP release may hold OIDC', () => {
+test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP release may hold OIDC', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
@@ -3437,6 +3486,7 @@ test('only Vercel stage, promotion, decision, Worker deploy and MCP release may 
         ...bundles.map(id => [id, 'write']),
         ...(name === 'production' || name === 'staging'
           ? [
+              ['db-gate', 'write'],
               ['decide-apps', 'write'],
               ['deploy-workers', 'write'],
               ['detect-workers', 'write'],

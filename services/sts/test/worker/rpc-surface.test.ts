@@ -2,6 +2,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretsBroker } from '../../src/broker';
 import { BundleDO } from '../../src/dos/BundleDO';
+import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
 import { DenialDO } from '../../src/dos/DenialDO';
 import { DeployTokenDO } from '../../src/dos/DeployTokenDO';
 import { GithubAppTokenDO } from '../../src/dos/GithubAppTokenDO';
@@ -13,6 +14,7 @@ import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import {
   getBundleId,
   getBundleStub,
+  getDbMigrationLeaseStub,
   getDenialStub,
   getDeployTokenStub,
   getGithubAppTokenStub,
@@ -96,6 +98,12 @@ const surfaces: Record<string, Surface> = {
     rpc: ['alarm', 'mint'],
     stub: () => getGithubAppTokenStub(env, config),
     internal: [['privateKeyForMint', []]],
+  },
+  DbMigrationLeaseDO: {
+    prototype: DbMigrationLeaseDO.prototype,
+    rpc: ['alarm', 'issue', 'revoke'],
+    stub: () => getDbMigrationLeaseStub(env, config),
+    internal: [['resolveConnection', ['app']]],
   },
   TokenSignerDO: {
     prototype: TokenSignerDO.prototype,

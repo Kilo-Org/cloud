@@ -2,6 +2,10 @@ import {
   AudienceSchema,
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
+  DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
+  DbMigrationLeaseTargetSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   LEASE_GRANT_MAX_TTL_SECONDS,
@@ -661,10 +665,64 @@ export const GithubAppTokenGrantSchema = z.strictObject({
 
 export type GithubAppTokenGrant = z.infer<typeof GithubAppTokenGrantSchema>;
 
+export const DB_MIGRATION_LEASE_GRANT = 'db-migration-lease';
+
+/** Ceilings on CI database migration lease grants. */
+export const DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING = 4;
+export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 12;
+
+/**
+ * Q71 carve-out for CI database migration leases (decided by Igor 2026-12-05):
+ * `deploy-production.yml` and `deploy-staging.yml` run `db-gate` on `workflow_run`, `schedule`,
+ * and `workflow_dispatch` on `refs/heads/main` inside their protected GitHub environments, where
+ * they previously read long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
+ * migration-only login is strictly narrower than the stored secret it replaces. A policy uses
+ * this carve-out only when it matches the exact Kilo-Org/cloud ids, environment, main ref,
+ * workflow file, and holds ONLY the `db-migration-lease` grant for `app`.
+ */
+export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
+  repository: 'Kilo-Org/cloud',
+  repositoryId: '1145038391',
+  repositoryOwnerId: '201822503',
+  entries: [
+    {
+      environment: 'production',
+      stsEnvironment: 'production',
+      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      target: 'app',
+    },
+    {
+      environment: 'staging',
+      stsEnvironment: 'staging',
+      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
+      target: 'app',
+    },
+  ],
+} as const;
+
+/**
+ * One CI database migration lease grant: the target database (`app` or `uts`), the maximum lease
+ * lifetime (default 15 minutes), and per-run / per-hour issuance limits.
+ */
+export const DbMigrationLeaseGrantSchema = z.strictObject({
+  grant: z.literal(DB_MIGRATION_LEASE_GRANT),
+  target: DbMigrationLeaseTargetSchema,
+  ttlSeconds: z
+    .number()
+    .int()
+    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
+    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
+    .default(DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS),
+  maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
+  maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(6),
+});
+
+export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
   LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
   GithubAppTokenGrantSchema,
+  DbMigrationLeaseGrantSchema,
 ]);
 
 export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
@@ -700,6 +758,13 @@ export function githubAppTokenGrant(policy: Policy): GithubAppTokenGrant | undef
   return githubAppTokenGrants(policy)[0];
 }
 
+/** The policy's DB migration lease entry, or undefined when it lists none. */
+export function dbMigrationLeaseGrant(policy: Policy): DbMigrationLeaseGrant | undefined {
+  return policy.dynamic.find(
+    (entry): entry is DbMigrationLeaseGrant => entry.grant === DB_MIGRATION_LEASE_GRANT
+  );
+}
+
 export type SecretAliases = Readonly<Record<string, string>>;
 
 /** Grants for one STS environment or one non-production Vercel target. */
@@ -726,7 +791,7 @@ export const PolicySchema = z.strictObject({
    */
   dynamic: z
     .array(DynamicGrantSchema)
-    .max(LeaseGrantSchema.options.length + GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+    .max(LeaseGrantSchema.options.length + GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 3)
     .default([]),
   environmentGrants: z
     .partialRecord(
@@ -866,6 +931,10 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
       problems.push(...githubAppTokenProblems(policy, entry));
       continue;
     }
+    if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
+      problems.push(...dbMigrationLeaseProblems(policy, entry));
+      continue;
+    }
     const ceiling = LEASE_GRANT_MAX_TTL_SECONDS[entry.grant];
     if (entry.maxTtlSeconds > ceiling) {
       problems.push(`dynamic ${entry.grant}: maxTtlSeconds is above ${ceiling}`);
@@ -881,6 +950,79 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     if (entry.grant === 'replica-read' && policy.identity.kind !== 'worker-binding') {
       problems.push('dynamic replica-read is only for a worker-binding policy');
     }
+  }
+  return problems;
+}
+
+/**
+ * True for a policy inside `Q71_DB_MIGRATION_LEASE_CARVE_OUT`: a Kilo-Org/cloud app migration
+ * policy bound to `deploy-production.yml` (`production`) or `deploy-staging.yml` (`staging`) on
+ * `refs/heads/main`, accepting nothing beyond `workflow_run`, `schedule`, and `workflow_dispatch`,
+ * and holding ONLY its `db-migration-lease` grant.
+ */
+function usesDbMigrationLeaseCarveOut(policy: Policy, identity: GithubIdentity): boolean {
+  const carveOut = Q71_DB_MIGRATION_LEASE_CARVE_OUT;
+  const grant = dbMigrationLeaseGrant(policy);
+  if (grant === undefined) return false;
+  return (
+    identity.repository === carveOut.repository &&
+    identity.repositoryId === carveOut.repositoryId &&
+    identity.repositoryOwnerId === carveOut.repositoryOwnerId &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.events.every(event => CARVE_OUT_EVENTS.includes(event)) &&
+    identity.jobWorkflowEvents === undefined &&
+    policy.environments.length === 1 &&
+    policy.dynamic.length === 1 &&
+    policy.secrets.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    carveOut.entries.some(
+      entry =>
+        entry.environment === identity.environment &&
+        entry.stsEnvironment === policy.environments[0] &&
+        entry.jobWorkflowRef === identity.jobWorkflowRefs[0] &&
+        entry.target === grant.target
+    )
+  );
+}
+
+/**
+ * A CI database migration lease serves only a GitHub job bound to a protected GitHub environment
+ * on `refs/heads/main`, in every STS environment. `workflow_run` is admitted only for the pinned
+ * `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows.
+ */
+function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant): string[] {
+  const problems: string[] = [];
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') {
+    problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT} is only for a github-oidc policy`);
+  } else {
+    if (identity.environment === undefined) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} must bind identity.environment`
+      );
+    }
+    if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+    const listsWorkflowRun =
+      identity.events.includes('workflow_run') ||
+      Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+        events.includes('workflow_run')
+      );
+    if (listsWorkflowRun && !usesDbMigrationLeaseCarveOut(policy, identity)) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} accepts workflow_run only for the pinned migration deploy workflows`
+      );
+    }
+  }
+  if (entry.maxPerRun > entry.maxPerHour) {
+    problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT}: maxPerRun is above maxPerHour`);
   }
   return problems;
 }
@@ -1167,6 +1309,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
     usesCloudflareDeployCarveOut(policy, identity) ||
+    usesDbMigrationLeaseCarveOut(policy, identity) ||
     usesCiBundleCarveOut(policy, identity) ||
     usesKiloMcpReleaseBundleException(policy, identity) ||
     usesVercelDecisionException(policy, identity);

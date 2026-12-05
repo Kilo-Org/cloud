@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+#
+# Issues or revokes a short-lived Postgres migration login from Kilo STS using this job's GitHub
+# OIDC token.
+#
+# Tokens, passwords, and connection URLs never appear in argv or logs: curl reads its Authorization
+# header from stdin, jq reads responses from files in a mode 0700 temp directory deleted on exit,
+# and both the full connectionUrl and its password segment are masked with ::add-mask:: before
+# writing to GITHUB_OUTPUT. Nothing is written to GITHUB_ENV.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+readonly MAX_BODY_BYTES=65536
+readonly MAX_ATTEMPTS=3
+readonly MAX_RETRY_WAIT_SECONDS=60
+readonly DEFAULT_RETRY_WAIT_SECONDS=5
+
+fail() {
+  local unsafe='[^A-Za-z0-9 ._:;/()=,-]'
+  local message=${1//$unsafe/?}
+  printf '::error title=sts-db-lease::%s\n' "${message:0:300}"
+  exit 1
+}
+
+warn() {
+  local unsafe='[^A-Za-z0-9 ._:;/()=,-]'
+  local message=${1//$unsafe/?}
+  printf '::warning title=sts-db-lease::%s\n' "${message:0:300}"
+}
+
+for tool in cat curl jq mktemp rm sleep; do
+  command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed on the runner"
+done
+
+mode=${INPUT_MODE:-issue}
+target=${INPUT_TARGET:-}
+lease_id=${INPUT_LEASE_ID:-}
+ttl_seconds=${INPUT_TTL_SECONDS:-}
+sts_url=${INPUT_STS_URL:-https://sts.kiloapps.io}
+
+case $mode in
+  issue | revoke) ;;
+  *) fail "input mode must be issue or revoke" ;;
+esac
+
+case $sts_url in
+  https://sts.kiloapps.io | https://sts-staging.kiloapps.io) ;;
+  *) fail "input sts-url must be https://sts.kiloapps.io or https://sts-staging.kiloapps.io" ;;
+esac
+
+if [[ $mode == issue ]]; then
+  case $target in
+    app | uts) ;;
+    *) fail "input target must be app or uts" ;;
+  esac
+  if [[ -n $ttl_seconds && ! $ttl_seconds =~ ^[0-9]{1,5}$ ]]; then
+    fail "input ttl-seconds must be a positive integer"
+  fi
+  [[ -n ${GITHUB_OUTPUT-} && -f $GITHUB_OUTPUT ]] ||
+    fail "GITHUB_OUTPUT is not set; run this action in a GitHub Actions job"
+else
+  if [[ -z $lease_id ]]; then
+    echo "sts-db-lease: no lease-id supplied; nothing to revoke."
+    exit 0
+  fi
+  [[ $lease_id =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
+    fail "input lease-id is not a valid UUID"
+fi
+
+[[ -n ${ACTIONS_ID_TOKEN_REQUEST_URL-} && -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN-} ]] ||
+  fail "no GitHub OIDC token available; the job needs permissions: id-token: write"
+[[ $ACTIONS_ID_TOKEN_REQUEST_URL =~ ^https://[^[:space:]\"\\]+$ ]] ||
+  fail "ACTIONS_ID_TOKEN_REQUEST_URL is not an https URL"
+[[ $ACTIONS_ID_TOKEN_REQUEST_TOKEN =~ ^[A-Za-z0-9._-]+$ ]] ||
+  fail "ACTIONS_ID_TOKEN_REQUEST_TOKEN has an unexpected format"
+
+temp_root=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+tmp=$(mktemp -d "$temp_root/sts-db-lease.XXXXXX") || fail "could not create a temporary directory"
+cleanup() {
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+
+curl_options=(--silent --proto '=https' --max-filesize "$MAX_BODY_BYTES" --write-out '%{http_code}')
+
+retryable_curl_exit() {
+  case $1 in
+    7 | 16 | 28 | 35 | 52 | 55 | 56 | 92) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+audience=${sts_url//:/%3A}
+audience=${audience//\//%2F}
+separator='?'
+[[ $ACTIONS_ID_TOKEN_REQUEST_URL == *\?* ]] && separator='&'
+oidc_url="$ACTIONS_ID_TOKEN_REQUEST_URL${separator}audience=$audience"
+
+request_oidc_token() {
+  local status curl_exit=0
+  rm -f -- "$tmp/oidc.json"
+  status=$(
+    printf 'header = "Authorization: Bearer %s"\nurl = "%s"\n' \
+      "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$oidc_url" |
+      curl -q --config - "${curl_options[@]}" --max-time 30 --output "$tmp/oidc.json" 2>/dev/null
+  ) || curl_exit=$?
+  if ((curl_exit != 0)); then
+    retryable_curl_exit "$curl_exit" ||
+      fail "GitHub OIDC token request failed (curl exit $curl_exit)"
+    problem="GitHub OIDC token request failed (curl exit $curl_exit)"
+    return 1
+  fi
+  if [[ $status =~ ^5[0-9][0-9]$ ]]; then
+    problem="GitHub OIDC token request returned HTTP $status"
+    return 1
+  fi
+  [[ $status == 200 ]] || fail "GitHub OIDC token request returned HTTP ${status:0:3}"
+  jq -s -r '
+    if length == 1 and (.[0] | type == "object" and (.value | type) == "string"
+      and (.value | test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")))
+    then "::add-mask::" + .[0].value
+    else error
+    end
+  ' "$tmp/oidc.json" 2>/dev/null || fail "GitHub OIDC response holds no token"
+}
+
+refusal_detail() {
+  jq -s -r '
+    if length == 1 and (.[0] | type == "object")
+    then .[0] | [.status, .reason, .error] | map(select(type == "string" and test("^[a-z_]{1,64}$"))) | join(" ")
+    else empty
+    end
+  ' "$tmp/response.json" 2>/dev/null || true
+}
+
+retry_wait_from_response() {
+  local retry_after
+  retry_after=$(jq -s -r '
+    if length == 1 and (.[0] | type == "object" and (.retryAfterSeconds | type) == "number")
+    then .[0].retryAfterSeconds | floor
+    else empty
+    end
+  ' "$tmp/response.json" 2>/dev/null || true)
+  if [[ $retry_after =~ ^[0-9]+$ ]] && ((retry_after >= 1)); then
+    if ((retry_after > MAX_RETRY_WAIT_SECONDS)); then
+      echo "$MAX_RETRY_WAIT_SECONDS"
+    else
+      echo "$retry_after"
+    fi
+  else
+    echo "$DEFAULT_RETRY_WAIT_SECONDS"
+  fi
+}
+
+if [[ $mode == issue ]]; then
+  endpoint="$sts_url/v1/ci/db-migration-lease"
+  if [[ -n $ttl_seconds ]]; then
+    jq -n --arg target "$target" --argjson ttl "$ttl_seconds" \
+      '{ target: $target, ttlSeconds: $ttl }' >"$tmp/request.json"
+  else
+    jq -n --arg target "$target" '{ target: $target }' >"$tmp/request.json"
+  fi
+else
+  endpoint="$sts_url/v1/ci/db-migration-lease/revoke"
+  jq -n --arg leaseId "$lease_id" '{ leaseId: $leaseId }' >"$tmp/request.json"
+fi
+
+attempt=1
+while :; do
+  problem=""
+  wait_seconds=$DEFAULT_RETRY_WAIT_SECONDS
+  if request_oidc_token; then
+    rm -f -- "$tmp/response.json"
+    jq -r '"header = \"Authorization: Bearer " + .value + "\""' "$tmp/oidc.json" >"$tmp/curl.cfg"
+    printf 'header = "Content-Type: application/json"\nurl = "%s"\n' "$endpoint" >>"$tmp/curl.cfg"
+    curl_exit=0
+    status=$(
+      curl -q --config "$tmp/curl.cfg" "${curl_options[@]}" \
+        --max-time 30 --request POST --data-binary "@$tmp/request.json" \
+        --output "$tmp/response.json" 2>/dev/null
+    ) || curl_exit=$?
+    rm -f -- "$tmp/curl.cfg" "$tmp/oidc.json"
+
+    if ((curl_exit != 0)); then
+      if [[ $mode == issue ]]; then
+        # Never retry an ambiguous issue transport error automatically if a role may exist?
+        # Transient connect/TLS failures before sending or 503s may retry; cap at MAX_ATTEMPTS.
+        if retryable_curl_exit "$curl_exit"; then
+          problem="STS request failed (curl exit $curl_exit)"
+        else
+          fail "STS request failed (curl exit $curl_exit)"
+        fi
+      else
+        if retryable_curl_exit "$curl_exit"; then
+          problem="STS revoke request failed (curl exit $curl_exit)"
+        else
+          warn "STS revoke request failed (curl exit $curl_exit); expiry alarm will drop the role"
+          exit 0
+        fi
+      fi
+    elif [[ $status == 200 ]]; then
+      break
+    elif [[ $status == 503 || $status == 429 || $status =~ ^5[0-9][0-9]$ ]]; then
+      detail=$(refusal_detail)
+      problem="STS returned HTTP $status${detail:+ ($detail)}"
+      wait_seconds=$(retry_wait_from_response)
+    else
+      detail=$(refusal_detail)
+      if [[ $mode == revoke ]]; then
+        warn "STS revoke returned HTTP ${status:0:3}${detail:+ ($detail)}; expiry alarm will drop the role"
+        exit 0
+      fi
+      fail "STS refused DB migration lease with HTTP ${status:0:3}${detail:+ ($detail)}"
+    fi
+  fi
+
+  if ((attempt >= MAX_ATTEMPTS)); then
+    if [[ $mode == revoke ]]; then
+      warn "STS revoke failed after $MAX_ATTEMPTS attempts ($problem); expiry alarm will drop the role"
+      exit 0
+    fi
+    fail "STS DB migration lease failed after $MAX_ATTEMPTS attempts ($problem)"
+  fi
+  attempt=$((attempt + 1))
+  sleep "$wait_seconds"
+done
+
+if [[ $mode == revoke ]]; then
+  echo "sts-db-lease: revoked lease $lease_id."
+  exit 0
+fi
+
+# Validate issue response and mask both the full connectionUrl and its password before output.
+jq -e '
+  type == "object" and
+  .status == "ok" and
+  (.leaseId | type == "string" and test("^[0-9a-fA-F-]{36}$")) and
+  (.roleName | type == "string" and test("^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$")) and
+  (.connectionUrl | type == "string" and test("^postgresql://[^\\s]+$")) and
+  (.expiresAt | type == "string" and length > 0)
+' "$tmp/response.json" >/dev/null 2>&1 || fail "STS returned an unexpected DB migration lease payload"
+
+# Mask the connection URL and its password segment (escaping % for GitHub workflow commands).
+jq -r '
+  def esc: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+  .connectionUrl as $url |
+  ($url | capture("^postgresql://[^:@/]+:(?<pw>[^@/]+)@").pw) as $pw |
+  "::add-mask::" + ($url | esc),
+  "::add-mask::" + ($pw | esc)
+' "$tmp/response.json"
+
+{
+  jq -r '"DATABASE_URL=" + .connectionUrl' "$tmp/response.json"
+  jq -r '"LEASE_ID=" + .leaseId' "$tmp/response.json"
+  jq -r '"ROLE_NAME=" + .roleName' "$tmp/response.json"
+  jq -r '"EXPIRES_AT=" + .expiresAt' "$tmp/response.json"
+} >>"$GITHUB_OUTPUT"
+
+role_name=$(jq -r '.roleName' "$tmp/response.json")
+expires_at=$(jq -r '.expiresAt' "$tmp/response.json")
+echo "sts-db-lease: issued role $role_name (expires $expires_at)."

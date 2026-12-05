@@ -5,18 +5,24 @@ import {
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
+  STS_DB_MIGRATION_LEASE_HTTP_PATH,
+  STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_GITHUB_APP_TOKEN_HTTP_PATH,
   STS_STALE_HEADER,
   bundleResultHttpStatus,
   cloudflareDeployTokenResultHttpStatus,
   cloudflareDeployTokenRevokeResultHttpStatus,
+  dbMigrationLeaseResultHttpStatus,
+  dbMigrationLeaseRevokeResultHttpStatus,
   githubAppTokenResultHttpStatus,
   mintResultHttpStatus,
   type BundleRequest,
   type BundleResult,
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
+  type DbMigrationLeaseResult,
+  type DbMigrationLeaseRevokeResult,
   type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -24,6 +30,7 @@ import { recordDenial } from './audit/denials';
 import { serveBundle } from './broker';
 import {
   BUNDLE_REQUEST_MAX_BODY_BYTES,
+  DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
   TOKEN_JWKS_CACHE_MS,
@@ -32,6 +39,11 @@ import {
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
+import {
+  recordDbMigrationLeaseDenial,
+  serveDbMigrationLease,
+  serveDbMigrationLeaseRevoke,
+} from './db-migration-leases/serve';
 import {
   recordDeployTokenDenial,
   serveDeployToken,
@@ -534,6 +546,16 @@ export function githubAppTokenResponse(result: GithubAppTokenResult): Response {
   return noStoreJson(result, githubAppTokenResultHttpStatus(result));
 }
 
+/** Maps a DB migration lease answer to its HTTP response; exported for response-shape tests. */
+export function dbMigrationLeaseResponse(result: DbMigrationLeaseResult): Response {
+  return noStoreJson(result, dbMigrationLeaseResultHttpStatus(result));
+}
+
+/** Maps a DB migration lease revoke answer to its HTTP response. */
+export function dbMigrationLeaseRevokeResponse(result: DbMigrationLeaseRevokeResult): Response {
+  return noStoreJson(result, dbMigrationLeaseRevokeResultHttpStatus(result));
+}
+
 function noStoreJson(result: object, status: number): Response {
   const headers = new Headers({ 'cache-control': 'no-store', 'content-type': 'application/json' });
   if ('retryAfterSeconds' in result) headers.set('retry-after', String(result.retryAfterSeconds));
@@ -789,6 +811,47 @@ export async function handleRequest(
         }),
       respond: githubAppTokenResponse,
     });
+  }
+  if (request.method === 'POST' && pathname === STS_DB_MIGRATION_LEASE_HTTP_PATH) {
+    const { policies } = authority;
+    return await oidcRoute<DbMigrationLeaseResult>(request, env, ctx, config, policies, {
+      route: 'db migration lease',
+      maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
+      emptyBodyIsObject: true,
+      denyIdentity: (subject, reason, waitUntil) =>
+        recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason),
+      serve: (caller, body, waitUntil) =>
+        serveDbMigrationLease(env, config, {
+          caller: { ...caller, identity: caller.provider },
+          request: body,
+          policies,
+          waitUntil,
+        }),
+      respond: dbMigrationLeaseResponse,
+    });
+  }
+  if (request.method === 'POST' && pathname === STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH) {
+    return await oidcRoute<DbMigrationLeaseRevokeResult>(
+      request,
+      env,
+      ctx,
+      config,
+      authority.policies,
+      {
+        route: 'db migration lease revoke',
+        maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
+        emptyBodyIsObject: false,
+        denyIdentity: (subject, reason, waitUntil) =>
+          recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason),
+        serve: (caller, body, waitUntil) =>
+          serveDbMigrationLeaseRevoke(env, config, {
+            caller: { ...caller, identity: caller.provider },
+            request: body,
+            waitUntil,
+          }),
+        respond: dbMigrationLeaseRevokeResponse,
+      }
+    );
   }
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);

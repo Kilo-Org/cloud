@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
+  DbMigrationLeaseRequestSchema,
+  DbMigrationLeaseResultSchema,
+  DbMigrationLeaseRevokeRequestSchema,
+  DbMigrationLeaseRevokeResultSchema,
+  DbMigrationRoleNameSchema,
+  dbMigrationLeaseResultHttpStatus,
+  dbMigrationLeaseRevokeResultHttpStatus,
+} from './db-migration-lease';
+
+describe('db-migration-lease contracts', () => {
+  it('accepts valid issue and revoke requests and rejects unknown fields or out-of-range TTLs', () => {
+    expect(DbMigrationLeaseRequestSchema.parse({})).toEqual({});
+    expect(
+      DbMigrationLeaseRequestSchema.parse({
+        target: 'uts',
+        ttlSeconds: DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
+      })
+    ).toEqual({ target: 'uts', ttlSeconds: 900 });
+    expect(DbMigrationLeaseRequestSchema.safeParse({ target: 'other' }).success).toBe(false);
+    expect(
+      DbMigrationLeaseRequestSchema.safeParse({
+        ttlSeconds: DB_MIGRATION_LEASE_MIN_TTL_SECONDS - 1,
+      }).success
+    ).toBe(false);
+    expect(
+      DbMigrationLeaseRequestSchema.safeParse({
+        ttlSeconds: DB_MIGRATION_LEASE_MAX_TTL_SECONDS + 1,
+      }).success
+    ).toBe(false);
+    expect(DbMigrationLeaseRequestSchema.safeParse({ extra: true }).success).toBe(false);
+
+    const leaseId = '11111111-2222-4333-8444-555555555555';
+    expect(DbMigrationLeaseRevokeRequestSchema.parse({ leaseId })).toEqual({ leaseId });
+    expect(DbMigrationLeaseRevokeRequestSchema.safeParse({ leaseId: 'not-a-uuid' }).success).toBe(
+      false
+    );
+  });
+
+  it('validates ephemeral migration role names', () => {
+    expect(DbMigrationRoleNameSchema.safeParse('kilo_mig_1234567890_ab12cd34ef56').success).toBe(
+      true
+    );
+    expect(DbMigrationRoleNameSchema.safeParse('kilo_mig_abc_ab12cd34ef56').success).toBe(false);
+    expect(DbMigrationRoleNameSchema.safeParse('postgres').success).toBe(false);
+    expect(DbMigrationRoleNameSchema.safeParse('kilo_mig_1_short').success).toBe(false);
+  });
+
+  it('maps issue and revoke results to their HTTP status codes', () => {
+    const samplePassword = crypto.randomUUID().replaceAll('-', '');
+    const ok = DbMigrationLeaseResultSchema.parse({
+      status: 'ok',
+      leaseId: '11111111-2222-4333-8444-555555555555',
+      target: 'app',
+      roleName: 'kilo_mig_42_ab12cd34ef56',
+      connectionUrl: `postgresql://kilo_mig_42_ab12cd34ef56:${samplePassword}@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`,
+      expiresAt: '2026-12-05T12:15:00.000Z',
+      ttlSeconds: 900,
+    });
+    expect(dbMigrationLeaseResultHttpStatus(ok)).toBe(200);
+    expect(dbMigrationLeaseResultHttpStatus({ status: 'invalid_request' })).toBe(400);
+    expect(
+      dbMigrationLeaseResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })
+    ).toBe(401);
+    expect(
+      dbMigrationLeaseResultHttpStatus({ status: 'denied', reason: 'grant_not_allowed' })
+    ).toBe(403);
+    expect(dbMigrationLeaseResultHttpStatus({ status: 'denied', reason: 'target_mismatch' })).toBe(
+      403
+    );
+    expect(dbMigrationLeaseResultHttpStatus({ status: 'denied', reason: 'not_configured' })).toBe(
+      403
+    );
+    expect(
+      dbMigrationLeaseResultHttpStatus({
+        status: 'limited',
+        reason: 'run_limit',
+        retryAfterSeconds: 60,
+      })
+    ).toBe(429);
+    expect(dbMigrationLeaseResultHttpStatus({ status: 'unavailable', retryAfterSeconds: 30 })).toBe(
+      503
+    );
+
+    const revoked = DbMigrationLeaseRevokeResultSchema.parse({
+      status: 'revoked',
+      leaseId: '11111111-2222-4333-8444-555555555555',
+    });
+    expect(dbMigrationLeaseRevokeResultHttpStatus(revoked)).toBe(200);
+    expect(dbMigrationLeaseRevokeResultHttpStatus({ status: 'not_found' })).toBe(404);
+    expect(dbMigrationLeaseRevokeResultHttpStatus({ status: 'invalid_request' })).toBe(400);
+    expect(
+      dbMigrationLeaseRevokeResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })
+    ).toBe(401);
+    expect(
+      dbMigrationLeaseRevokeResultHttpStatus({ status: 'denied', reason: 'environment_mismatch' })
+    ).toBe(403);
+    expect(
+      dbMigrationLeaseRevokeResultHttpStatus({ status: 'unavailable', retryAfterSeconds: 30 })
+    ).toBe(503);
+  });
+});

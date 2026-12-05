@@ -70,6 +70,8 @@
     // Hyperdrive bindings of the read replicas the lease object sweeps (README "Replica sessions");
     // empty sweeps none. Production grants no `replica-read` until this names its replica.
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    // JSON map of CI DB migration lease targets (README "Database migration leases"); empty turns leases off.
+    "DB_MIGRATION_LEASE_TARGETS": "",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit" }],
@@ -85,6 +87,7 @@
       { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
       { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+      { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
     ],
   },
   "migrations": [
@@ -95,6 +98,7 @@
     { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
     { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
     { "tag": "v7", "new_sqlite_classes": ["GithubAppTokenDO"] },
+    { "tag": "v8", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
   ],
   "env": {
     "staging": {
@@ -125,6 +129,7 @@
         "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "LEASE_REPLICA_SWEEP_BINDINGS": "",
+        "DB_MIGRATION_LEASE_TARGETS": "",
       },
       "queues": {
         "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-staging" }],
@@ -140,6 +145,7 @@
           { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
           { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+          { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
         ],
       },
     },
@@ -167,6 +173,7 @@
         "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "",
         "LEASE_REPLICA_SWEEP_BINDINGS": "",
+        "DB_MIGRATION_LEASE_TARGETS": "",
       },
       "queues": {
         "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],
@@ -182,6 +189,7 @@
           { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
           { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+          { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
         ],
       },
     },

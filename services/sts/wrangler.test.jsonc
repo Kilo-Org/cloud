@@ -34,6 +34,7 @@
     "CF_DEPLOY_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
     // The sweep tests build the lease object with their own replica bindings.
     "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_APP_PASSWORD\",\"clientHost\":\"aws-0-eu-central-1.pooler.supabase.com\",\"clientPort\":5432,\"poolerProjectRef\":\"abcdefghijklmnopqrst\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_UTS_PASSWORD\",\"clientHost\":\"aws-0-eu-central-1.pooler.supabase.com\",\"clientPort\":5432,\"poolerProjectRef\":\"ngggrkxdmuyzmfcuopql\",\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],
@@ -49,6 +50,7 @@
       { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
       { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+      { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
       { "name": "LEGACY_PUSH_BUNDLE_DO", "class_name": "LegacyBundleReceiverDO" },
       { "name": "COMPAT_REFRESHER_DO", "class_name": "CompatRefresherDO" },
     ],
@@ -62,5 +64,6 @@
     { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
     { "tag": "v7", "new_sqlite_classes": ["LegacyBundleReceiverDO", "CompatRefresherDO"] },
     { "tag": "v8", "new_sqlite_classes": ["GithubAppTokenDO"] },
+    { "tag": "v9", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
   ],
 }

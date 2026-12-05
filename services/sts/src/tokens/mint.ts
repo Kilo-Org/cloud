@@ -13,6 +13,7 @@ import {
   MIN_TOKEN_LIFETIME_SECONDS,
   TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+  TOKEN_SIGNER_SLOW_MS,
 } from '../constants';
 import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
@@ -104,10 +105,11 @@ export async function serveMint(
   let signed = new Map<string, IssuedToken>();
   let signerElapsedMs = 0;
   if (allowed.length > 0) {
+    const shard = pickTokenSignerShard();
     const started = performance.now();
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(env, config, pickTokenSignerShard()).mint({
+        await getTokenSignerStub(env, config, shard).mint({
           environment: config.environment,
           workload: caller.workload,
           identity: caller.identity,
@@ -117,11 +119,24 @@ export async function serveMint(
       TOKEN_SIGNER_DEADLINE_MS
     );
     signerElapsedMs = Math.round(performance.now() - started);
-    if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
-      console.error('sts: token signer call failed; no token is returned', {
+    const signerOutcome = outcome.status === 'answered' ? outcome.value.status : outcome.status;
+    if (signerElapsedMs >= TOKEN_SIGNER_SLOW_MS) {
+      console.warn('sts: token signer call was slow', {
+        event: 'sts.token_signer.call_slow',
         stage: 'signer',
         workload: caller.workload,
-        outcome: outcome.status === 'answered' ? 'unavailable' : outcome.status,
+        shard,
+        elapsedMs: signerElapsedMs,
+        outcome: signerOutcome,
+      });
+    }
+    if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
+      console.error('sts: token signer call failed; no token is returned', {
+        event: 'sts.token_signer.call_failed',
+        stage: 'signer',
+        workload: caller.workload,
+        shard,
+        outcome: signerOutcome,
         elapsedMs: signerElapsedMs,
         retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
       });

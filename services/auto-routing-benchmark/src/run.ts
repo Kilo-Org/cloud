@@ -152,6 +152,7 @@ import {
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
   cancelDeciderCase,
+  catalogLoadFailureDetail,
   destroyDeciderCliContainer,
   hasThrottleDiagnostic,
   isRetryableContainerAvailabilityError,
@@ -2495,7 +2496,10 @@ export function benchmarkErrorCategory(error: unknown): string {
   const status = /\bHTTP (\d{3})\b/.exec(message)?.[1] ?? 'unknown';
   if (message.startsWith('token mint failed')) return `token_mint_http_${status}`;
   if (message.startsWith('token mint returned')) return 'token_mint_response_shape';
-  if (message.startsWith('benchmark executable model catalog failed')) {
+  const cliCatalogDetail =
+    /^Benchmark model catalog could not be loaded \(cli:([a-z0-9_]+)\)\./.exec(message)?.[1];
+  if (cliCatalogDetail !== undefined) return `catalog_cli_${cliCatalogDetail}`;
+  if (message.includes('benchmark executable model catalog failed')) {
     return `catalog_http_${status}`;
   }
   if (message.includes(CONTAINER_NOT_REACHED_PREFIX)) return 'container_not_reached';
@@ -3224,6 +3228,13 @@ async function caseInferenceProxy(
      * reads; `null` for a probe, which makes no catalog read through the proxy.
      */
     catalogToken: string | null;
+    /**
+     * The `kilo-api` token for the organization catalog read, forwarded only to that exact
+     * route; `null` for a probe, whose container is never started.
+     */
+    organizationCatalogToken: string | null;
+    /** The run's benchmark org, the organization catalog path segment. */
+    benchmarkOrgId: string | null;
     kiloApiUrl: string;
   }
 ): Promise<CaseInferenceProxy> {
@@ -3244,7 +3255,18 @@ async function caseInferenceProxy(
     invocationHeader: BENCHMARK_CASE_HEADER,
     ...(input.catalogToken === null
       ? {}
-      : { catalog: { url: input.kiloApiUrl, authorization: `Bearer ${input.catalogToken}` } }),
+      : {
+          catalog: {
+            url: input.kiloApiUrl,
+            authorization: `Bearer ${input.catalogToken}`,
+            ...(input.organizationCatalogToken !== null && input.benchmarkOrgId !== null
+              ? {
+                  organizationId: input.benchmarkOrgId,
+                  organizationAuthorization: `Bearer ${input.organizationCatalogToken}`,
+                }
+              : {}),
+          },
+        }),
   };
 }
 
@@ -3558,15 +3580,16 @@ async function processDeciderJob(
     }
     // Short-lived user tokens are minted at most once per audience per queue message and
     // never logged. Each goes only to routes that verify its audience: `kilo-api` reads the
-    // organization catalog for a probe, and `kilo-gateway` is the CLI container's credential
-    // for its gateway catalog reads. A probe's inference carries only the case capability,
-    // so a probe never needs a gateway token. A CLI case warms its container before the paid
-    // ledger row exists, so the CLI's one-time sqlite migration never burns the first
-    // case's timeout and container capacity pressure defers the message with no ledger row
-    // written. Ordinary warmup failures are non-fatal: the first case absorbs whatever
-    // warmup work remains. Container capacity failures are infrastructure pressure, so the
-    // queue retries the message. Warmup waits for the first case that needs a CLI call, so
-    // rechecking awaited output stays in D1.
+    // organization catalog (the probe's catalog client and the CLI container's exact org
+    // catalog route), and `kilo-gateway` is the CLI container's credential for its gateway
+    // catalog reads. A probe's inference carries only the case capability, so a probe never
+    // needs a gateway token. A CLI case warms its container before the paid ledger row
+    // exists, so the CLI's one-time sqlite migration never burns the first case's timeout
+    // and container capacity pressure defers the message with no ledger row written.
+    // Ordinary warmup failures are non-fatal: the first case absorbs whatever warmup work
+    // remains. Container capacity failures are infrastructure pressure, so the queue retries
+    // the message. Warmup waits for the first case that needs a CLI call, so rechecking
+    // awaited output stays in D1.
     const minted = new Map<BenchmarkTokenAudience, Promise<string>>();
     const mintedToken = (audience: BenchmarkTokenAudience) => {
       let token = minted.get(audience);
@@ -3699,13 +3722,20 @@ async function processDeciderJob(
         const capabilitySecret = await readCaseInferenceCapabilitySecret(env, ctx);
         // Mint before the paid start, so a mint failure never follows it. A probe needs only
         // the `kilo-api` token for its catalog read; a CLI case's container needs the
-        // `kilo-gateway` token.
+        // `kilo-gateway` token for its gateway catalog reads and the `kilo-api` token for
+        // its organization catalog read.
         const launch = isProbeCase(benchCase)
-          ? { kind: 'probe' as const, benchCase, catalogToken: null }
+          ? {
+              kind: 'probe' as const,
+              benchCase,
+              catalogToken: null,
+              organizationCatalogToken: null,
+            }
           : {
               kind: 'cli' as const,
               benchCase,
               catalogToken: await mintedToken(KILO_GATEWAY_AUDIENCE),
+              organizationCatalogToken: await mintedToken(KILO_API_AUDIENCE),
             };
         if (launch.kind === 'probe') await mintedToken(KILO_API_AUDIENCE);
         else await warmUpContainer(launch.catalogToken);
@@ -3763,6 +3793,8 @@ async function processDeciderJob(
           generation,
           startedAt,
           catalogToken: launch.catalogToken,
+          organizationCatalogToken: launch.organizationCatalogToken,
+          benchmarkOrgId,
           kiloApiUrl: env.KILO_CLI_API_URL,
         });
         // A probe goes straight to the gateway with the captured request template; every
@@ -3902,6 +3934,8 @@ async function processDeciderJob(
           generation,
           startedAt,
           catalogToken: launch.catalogToken,
+          organizationCatalogToken: launch.organizationCatalogToken,
+          benchmarkOrgId,
           kiloApiUrl: env.KILO_CLI_API_URL,
         });
         attemptStartedAt = startedAt;
@@ -4092,7 +4126,10 @@ async function processDeciderJob(
           // no new permanent-failure vote: the lane ends without recording another attempt.
           throw new BenchmarkModelUnavailableError(PROFILE_MODEL_UNAVAILABLE_FAILURE_REASON);
         }
-        if (isCatalogLoadFailureResult(result) || unsupported || throttled) {
+        const catalogFailure = isCatalogLoadFailureResult(result);
+        // Only the safe normalized code is kept: the raw stderr never enters the error.
+        const catalogDetail = catalogFailure ? catalogLoadFailureDetail(result) : null;
+        if (catalogFailure || unsupported || throttled) {
           // A known-unbilled failure produced no charge: the exact generation goes back to
           // the queue for another attempt with its payers intact — but only if CaseStore's
           // native-proof guard lets it. A refused release keeps the ledger row and quits the
@@ -4117,7 +4154,9 @@ async function processDeciderJob(
           throw new BenchmarkCatalogLoadError(
             unsupported
               ? 'Gateway rejected the exact model for an unbilled call.'
-              : 'Benchmark model catalog could not be loaded.',
+              : catalogDetail === null
+                ? 'Benchmark model catalog could not be loaded.'
+                : `Benchmark model catalog could not be loaded (cli:${catalogDetail}).`,
             unsupported ? 'model_resolution' : 'catalog_load'
           );
         }

@@ -32,6 +32,8 @@ const INFERENCE_GATEWAY_API = new Map([
 // `/api/gateway/v1/models`. Nothing else is a setup call this runner needs.
 const CATALOG_READ_PATHS = new Set(['/api/openrouter/models', '/api/gateway/v1/models']);
 const CATALOG_READ_QUERY = new Set(['output_modalities']);
+// One path segment in the organization catalog route: no slash, encoding or traversal.
+const SAFE_ORGANIZATION_ID = /^[A-Za-z0-9._-]+$/;
 // A case capability is valid for 15 minutes from the signed `startedAt`; the worker is the
 // authority, this only keeps a stale local grant from being used at all.
 const CASE_CAPABILITY_WINDOW_MS = 15 * 60_000;
@@ -153,15 +155,49 @@ function trustedStop(response) {
 }
 
 async function proxyRequest(req, res, proxy) {
-  const requestUrl = new URL(req.url ?? '/', `http://127.0.0.1:${proxyPort}`);
-  const api = req.method === 'POST' ? INFERENCE_GATEWAY_API.get(requestUrl.pathname) : undefined;
-  const catalogRead =
+  // Match the raw origin-form path before URL parsing can normalize it, so a spelling the
+  // CLI did not send cannot borrow a catalog credential. A fragment is not part of an
+  // origin-form target, so any request carrying one is refused as a whole.
+  const requestTarget = req.url ?? '';
+  const fragmentStart = requestTarget.indexOf('#');
+  const hasFragment = fragmentStart !== -1;
+  const requestPath = hasFragment ? requestTarget.slice(0, fragmentStart) : requestTarget;
+  const queryStart = requestPath.indexOf('?');
+  const rawPathname = queryStart === -1 ? requestPath : requestPath.slice(0, queryStart);
+  const requestUrl = new URL(requestPath, `http://127.0.0.1:${proxyPort}`);
+  const api =
+    !hasFragment && req.method === 'POST' ? INFERENCE_GATEWAY_API.get(rawPathname) : undefined;
+  const allowedCatalogQuery = [...requestUrl.searchParams.keys()].every(name =>
+    CATALOG_READ_QUERY.has(name)
+  );
+  const gatewayCatalogRead =
+    !hasFragment &&
     req.method === 'GET' &&
-    CATALOG_READ_PATHS.has(requestUrl.pathname) &&
-    [...requestUrl.searchParams.keys()].every(name => CATALOG_READ_QUERY.has(name));
-  if (api === undefined && !catalogRead) {
+    CATALOG_READ_PATHS.has(rawPathname) &&
+    allowedCatalogQuery;
+  const organizationId = proxy.catalog?.organizationId;
+  const organizationAuthorization = proxy.catalog?.organizationAuthorization;
+  const organizationCatalogPath =
+    organizationId && organizationAuthorization
+      ? `/api/gateway/v1/organizations/${organizationId}/models`
+      : null;
+  const organizationCatalogRead =
+    !hasFragment &&
+    req.method === 'GET' &&
+    organizationCatalogPath !== null &&
+    rawPathname === organizationCatalogPath &&
+    allowedCatalogQuery;
+  if (api === undefined && !gatewayCatalogRead && !organizationCatalogRead) {
     // Unknown route or method: refuse locally. An alternate spelling of an inference path,
-    // a setup call or a redirect target can never borrow a credential here.
+    // a setup call or a redirect target can never borrow a credential here. Only the method
+    // and the raw path are logged; the query string, headers and tokens never are.
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_case_proxy_route_refused',
+        method: req.method,
+        pathname: rawPathname,
+      })
+    );
     sendJson(res, 404, { error: 'benchmark proxy route not allowed' });
     return;
   }
@@ -188,9 +224,11 @@ async function proxyRequest(req, res, proxy) {
   const target =
     api !== undefined
       ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
-      : new URL(`${requestUrl.pathname}${requestUrl.search}`, upstream.url);
+      : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
   // One id per outbound model request, minted here and sent once: a CLI-supplied value is
-  // stripped above, and the Worker requires a UUID for its one-time admission.
+  // stripped above, and the Worker requires a UUID for its one-time admission. Each route
+  // class sends exactly its own credential: the capability for inference, the organization
+  // bearer only for the organization catalog route, and the gateway bearer for the rest.
   const extra =
     api !== undefined
       ? {
@@ -198,7 +236,9 @@ async function proxyRequest(req, res, proxy) {
           [proxy.invocationHeader]: proxy.invocation,
           [MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
         }
-      : { authorization: upstream.authorization };
+      : organizationCatalogRead
+        ? { authorization: upstream.organizationAuthorization }
+        : { authorization: upstream.authorization };
   let response;
   try {
     response = await fetch(target, {
@@ -212,6 +252,17 @@ async function proxyRequest(req, res, proxy) {
     if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_transport');
     sendJson(res, 502, { error: 'benchmark upstream unreachable' });
     return;
+  }
+  if ((gatewayCatalogRead || organizationCatalogRead) && !response.ok) {
+    // A failed catalog read is what a setup call reports as an unloadable catalog; keep the
+    // route and status only, never the response headers or body.
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_case_proxy_catalog_error',
+        pathname: rawPathname,
+        status: response.status,
+      })
+    );
   }
   res.writeHead(response.status, forwardResponseHeaders(response));
   // A Worker refusal may carry the trusted stop; an admitted upstream reply never does (and
@@ -647,7 +698,34 @@ function parseCaseProxy(value) {
     ) {
       return null;
     }
-    catalogTransport = { url: catalog.url, authorization: catalog.authorization };
+    const { organizationId, organizationAuthorization } = catalog;
+    if (organizationId !== undefined || organizationAuthorization !== undefined) {
+      // The organization route is a second credential: a half-configured pair, a path
+      // segment that could escape the route, or a non-bearer credential is refused whole.
+      if (
+        typeof organizationId !== 'string' ||
+        !SAFE_ORGANIZATION_ID.test(organizationId) ||
+        organizationId === '.' ||
+        organizationId === '..' ||
+        typeof organizationAuthorization !== 'string' ||
+        !/^Bearer \S+$/.test(organizationAuthorization)
+      ) {
+        return null;
+      }
+      catalogTransport = {
+        url: catalog.url,
+        authorization: catalog.authorization,
+        organizationId,
+        organizationAuthorization,
+      };
+    } else {
+      catalogTransport = {
+        url: catalog.url,
+        authorization: catalog.authorization,
+        organizationId: null,
+        organizationAuthorization: null,
+      };
+    }
   }
   return {
     url,

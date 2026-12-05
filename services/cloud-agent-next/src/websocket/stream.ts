@@ -497,9 +497,11 @@ export function createStreamHandler(
      * Broadcast a new event to all matching /stream clients.
      *
      * For each connected WebSocket with the 'stream' tag:
-     * 1. Deserialize the attachment to get filters
-     * 2. Check if the event matches the client's filters
-     * 3. Send the formatted event if it matches
+     * 1. Skip sockets that are no longer open; the hibernation API can list a
+     *    closed socket until the runtime removes it, and `send()` throws then
+     * 2. Deserialize the attachment to get filters
+     * 3. Check if the event matches the client's filters
+     * 4. Send the formatted event if it matches
      *
      * @param event - The stored event to broadcast
      */
@@ -507,6 +509,12 @@ export function createStreamHandler(
       const allWs = state.getWebSockets('stream');
 
       for (const ws of allWs) {
+        if (ws.readyState !== WebSocket.OPEN) {
+          logger
+            .withFields({ sessionId, eventId: event.id, readyState: ws.readyState })
+            .debug('Skipping client stream broadcast to closed WebSocket');
+          continue;
+        }
         try {
           const attachment = ws.deserializeAttachment() as StreamAttachment | null;
 

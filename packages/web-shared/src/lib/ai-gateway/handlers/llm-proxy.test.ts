@@ -156,7 +156,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { handleLlmProxyRequest } from './llm-proxy';
-import { handleFimCompletionsRequest } from './fim-completions';
+import { handleEmbeddingsRequest } from './embeddings';
 import {
   createEmptyEnkryptOutputDetectors,
   createKiloDefaultEnkryptInputDetectors,
@@ -1822,11 +1822,11 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           client_id: 'ci-kilocode-docs-sync',
           sub: user.id,
         });
-        const response = await handleFimCompletionsRequest(
+        const response = await handleEmbeddingsRequest(
           makeRequest(
-            { model: 'codestral-latest', prompt: 'hello' },
+            { model: 'mistralai/codestral-embed-2505', input: 'hello' },
             { authorization: `Bearer ${token}` },
-            '/fim/completions'
+            '/embeddings'
           ) as never
         );
         expect(response.status).toBe(403);

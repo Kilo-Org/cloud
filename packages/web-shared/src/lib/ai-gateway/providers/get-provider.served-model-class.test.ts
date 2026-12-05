@@ -31,7 +31,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
     jest
       .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
       .isGatewayUserByokEligibleModel(modelId),
-  getByokCredentials: jest.fn().mockResolvedValue({ kind: 'credentials', credentials: [] }),
   getStoredByokKeys: jest.fn(async () => ({
     keys: [],
     decrypt: async () => {

@@ -6,7 +6,7 @@ import {
   logMicrodollarUsageAndReportToBouncer,
   processTokenData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { startInactiveSpan, captureMessage } from '@sentry/nextjs';
+import { captureMessage } from '@sentry/nextjs';
 import { APP_URL, FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
 import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
@@ -35,7 +35,6 @@ import { normalizeProjectId } from '@kilocode/web-shared/lib/normalizeProjectId'
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { getXKiloCodeVersionNumber } from '@kilocode/web-shared/lib/userAgent';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import type { EventSourceMessage } from 'eventsource-parser';
 import type {
   MicrodollarUsageContext,
   MicrodollarUsageStats,
@@ -54,12 +53,10 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   computeOpenRouterCostFields,
-  drainSseStream,
   parseJson,
   parseUsageWithRecovery,
   providerReportsIsByok,
   readResponseText,
-  reportUpstreamStreamError,
   selectUsageCostFields,
   type ParsedJson,
   type ReadResponseBody,
@@ -1090,13 +1087,6 @@ function untrustedProjectId(header: string | null): string | null {
   return projectId;
 }
 
-export function extractFimPromptInfo(body: { prompt: string; suffix?: string | null }): PromptInfo {
-  return {
-    system_prompt_length: (body.suffix || '').length + body.prompt.length,
-    system_prompt_kind: null,
-  };
-}
-
 /** An input item with a role, as both the chat and the responses APIs use. */
 function isRoleMessage(value: unknown): value is { role?: unknown; content?: unknown } {
   return typeof value === 'object' && value !== null && 'role' in value;
@@ -1135,25 +1125,21 @@ function lastUserTurnText(input: unknown): string | null {
 
 /**
  * The request shapes that carry a user prompt. The body is typed structurally
- * because only the three gateway kinds pass through here, and FIM's `prompt`
- * body is not part of `GatewayRequest`.
+ * because only the three gateway kinds pass through here.
  */
 type PromptBearingRequest = {
-  kind: GatewayChatApiKind | 'fim_completions';
-  body: { messages?: unknown; input?: unknown; prompt?: unknown };
+  kind: GatewayChatApiKind;
+  body: { messages?: unknown; input?: unknown };
 };
 
 /**
  * The last user turn's text, which bouncer hashes into a prompt SimHash.
  * Chat Completions and Messages carry it in `messages`, Responses in `input`
- * (a prompt string or an input-item list), FIM in `prompt`. Null when the
- * request carries no user text.
+ * (a prompt string or an input-item list). Null when the request carries no
+ * user text.
  */
 export function lastUserPromptText(request: PromptBearingRequest): string | null {
   if (request.kind === 'responses') return lastUserTurnText(request.body.input);
-  if (request.kind === 'fim_completions') {
-    return typeof request.body.prompt === 'string' ? request.body.prompt : null;
-  }
   return lastUserTurnText(request.body.messages);
 }
 
@@ -1237,217 +1223,6 @@ export function extractReasoningSetting(body: unknown): string | null {
   const bucket = reasoningBudgetBucket(reasoning?.max_tokens);
   if (bucket) labels.push(`reasoning:budget:${bucket}`);
   return labels.length > 0 ? labels.join('+') : null;
-}
-
-// ============================================================================
-// FIM-Specific Code
-// ============================================================================
-
-export type FimUsage = {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
-};
-
-const fimUsageSchema = z.object({
-  prompt_tokens: z.number(),
-  completion_tokens: z.number(),
-  total_tokens: z.number().optional(),
-});
-
-const fimResponseSchema = z.object({
-  id: z.string().nullish(),
-  model: z.string().nullish(),
-  usage: fimUsageSchema.nullish(),
-  choices: z
-    .array(
-      z.object({
-        delta: z.object({ content: z.string().nullish() }).nullish(),
-        text: z.string().nullish(),
-      })
-    )
-    .nullish(),
-  error: upstreamStreamErrorSchema.nullish(),
-});
-
-function computeFimMicrodollarCost(
-  usage: Pick<FimUsage, 'prompt_tokens' | 'completion_tokens'>,
-  provider: ProviderType
-): number {
-  switch (provider) {
-    case 'mistral':
-      return Math.round(usage.prompt_tokens * 0.3 + usage.completion_tokens * 0.9);
-    default:
-      console.error('Unknown provider for FIM cost calculation', provider);
-      return 0;
-  }
-}
-
-function parseMistralFimUsageFromString(
-  response: string,
-  provider: ProviderType,
-  statusCode: number
-): MicrodollarUsageStats {
-  const json = fimResponseSchema.parse(parseUsageResponse(response, statusCode));
-  const usage = json.usage;
-  if (!usage && statusCode < 400) {
-    throw new Error('SUSPICIOUS: No FIM usage information');
-  }
-
-  return {
-    messageId: json.id ?? null,
-    model: json.model ?? null,
-    responseContent: json.choices?.[0]?.text || '',
-    hasError: !json.model || json.error != null || statusCode >= 400,
-    inference_provider: provider,
-    inputTokens: usage?.prompt_tokens ?? 0,
-    outputTokens: usage?.completion_tokens ?? 0,
-    cacheHitTokens: 0,
-    cacheWriteTokens: 0,
-    cost_mUsd: 0,
-    is_byok: null,
-    finish_reason: null,
-    latency: null,
-    generation_time: null,
-    streamed: null,
-    cancelled: null,
-    status_code: statusCode,
-  };
-}
-
-async function parseMistralFimUsageFromStream(
-  stream: ReadableStream<Uint8Array>,
-  requestSpan: Span | undefined,
-  provider: ProviderType,
-  statusCode: number,
-  usesUserCredentials: boolean,
-  requestStartedAt: number | undefined
-): Promise<MicrodollarUsageStats> {
-  requestSpan?.end();
-  const streamProcessingSpan = startInactiveSpan({
-    name: 'fim-stream-processing',
-    op: 'performance',
-  });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
-  let effectiveStatusCode = statusCode;
-  let usage: z.infer<typeof fimUsageSchema> | undefined;
-
-  const onEvent = (event: EventSourceMessage) => {
-    if (event.data === '[DONE]') return false;
-
-    const json = fimResponseSchema.parse(JSON.parse(event.data));
-
-    if (json.error != null) {
-      reportedError = true;
-      if (typeof json.error.code === 'number') effectiveStatusCode = json.error.code;
-      reportUpstreamStreamError({
-        label: 'FIM upstream error',
-        source: 'fim_sse_processing',
-        error: json.error,
-        usesUserCredentials,
-        logContext: { provider, messageId: json.id ?? messageId, model: json.model ?? model },
-        sentryExtra: { provider, messageId: json.id ?? messageId, model: json.model ?? model },
-      });
-    }
-
-    model = json.model ?? model;
-    messageId = json.id ?? messageId;
-    usage = json.usage ?? usage;
-
-    const choice = json.choices?.[0];
-    const contentDelta = choice?.delta?.content ?? choice?.text;
-    if (contentDelta) {
-      responseContent += contentDelta;
-    }
-    return !!contentDelta;
-  };
-
-  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
-    stream,
-    onEvent,
-    streamProcessingSpan,
-    requestStartedAt,
-    'fim.time_to_first_token_ms',
-    () => ({ messageId, model })
-  );
-
-  if (!usage && !reportedError && !wasAborted && malformedEventCount === 0) {
-    captureMessage('SUSPICIOUS: No usage info in FIM stream', {
-      level: 'error',
-      tags: { source: 'fim_usage_processing' },
-      extra: { messageId, model },
-    });
-  }
-
-  return {
-    messageId,
-    model,
-    responseContent,
-    hasError: reportedError || wasAborted || malformedEventCount > 0,
-    inference_provider: provider,
-    inputTokens: usage?.prompt_tokens ?? 0,
-    outputTokens: usage?.completion_tokens ?? 0,
-    cacheHitTokens: 0,
-    cacheWriteTokens: 0,
-    cost_mUsd: 0,
-    is_byok: null,
-    finish_reason: null,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: null,
-    cancelled: null,
-    status_code: effectiveStatusCode,
-  };
-}
-
-export function countAndStoreFimUsage(
-  clonedResponse: Response,
-  usageContext: MicrodollarUsageContext,
-  requestSpan: Span | undefined
-) {
-  const logFileExtension = usageContext.isStreaming ? '.log.resp.sse' : '.log.resp.json';
-  debugSaveProxyResponseStream(clonedResponse, logFileExtension);
-
-  const statusCode = clonedResponse.status;
-  const { requestStartedAt } = usageContext;
-  const usageStatsPromise = parseUsageWithRecovery(clonedResponse, usageContext, () => {
-    if (!clonedResponse.body) return null;
-    return usageContext.isStreaming
-      ? parseMistralFimUsageFromStream(
-          clonedResponse.body,
-          requestSpan,
-          usageContext.provider,
-          statusCode,
-          usageContext.user_byok,
-          requestStartedAt
-        )
-      : readResponseText(clonedResponse.body, requestStartedAt).then(({ text, timing }) => ({
-          ...parseMistralFimUsageFromString(text, usageContext.provider, statusCode),
-          ...timing,
-        }));
-  });
-
-  const usagePromise = usageStatsPromise.then(usageStats => {
-    usageStats.cost_mUsd =
-      usageStats.inputTokens || usageStats.outputTokens
-        ? computeFimMicrodollarCost(
-            { prompt_tokens: usageStats.inputTokens, completion_tokens: usageStats.outputTokens },
-            usageContext.provider
-          )
-        : 0;
-    usageStats.market_cost = usageStats.cost_mUsd;
-
-    if (usageContext.is_free || usageContext.user_byok) {
-      usageStats.cost_mUsd = 0;
-    }
-
-    return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
-  });
-  after(usagePromise);
-  return { statsPromise: usageStatsPromise, usagePromise };
 }
 
 // ============================================================================

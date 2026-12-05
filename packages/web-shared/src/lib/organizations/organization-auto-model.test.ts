@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import type { Organization } from '@kilocode/db/schema';
 import type { EnabledByokProvider } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import {
-  getByokCredentials,
-  getEnabledByokProviders,
-} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { getEnabledByokProviders } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   getDirectByokCatalogModelId,
   getDirectByokModel,
@@ -41,7 +38,6 @@ jest.mock(
   })
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
-  getByokCredentials: jest.fn(),
   getEnabledByokProviders: jest.fn(async () => []),
 }));
 jest.mock(
@@ -179,7 +175,6 @@ describe('validateOrganizationAutoTarget with direct BYOK targets', () => {
         apiKind: 'chat_completions',
       })
     ).resolves.toEqual({ kind: 'ok', modelId: 'synthetic/hf:moonshotai/kimi-k2.6' });
-    expect(jest.mocked(getByokCredentials)).not.toHaveBeenCalled();
   });
 
   test('rejects a target when the organization has no enabled key for its provider', async () => {

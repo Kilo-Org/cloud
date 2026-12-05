@@ -159,7 +159,9 @@ const SCRIPT = `'use strict';
       },
     }));
     const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
-    if (!verified.ok) throw failure(verified.data);
+    // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
+    // the page reports.
+    if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
     return verified.data;
   };
 
@@ -270,12 +272,13 @@ const SCRIPT = `'use strict';
       status('Signed in.');
       window.location.reload();
     } catch (error) {
-      // An abort, or a list the user dismissed, says nothing; a refused sign-in says why.
-      const quiet =
-        controller.signal.aborted ||
-        (error && (error.name === 'AbortError' || error.name === 'NotAllowedError'));
-      if (error instanceof Error && error.message === UNAVAILABLE) showUnavailable();
-      else if (!quiet) status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+      // The request runs at page load, before the user asks for anything: an abort, a list the
+      // user dismissed, a browser or authenticator that cannot serve it, or a refused challenge
+      // says nothing, and the passkey tile still works. Only a passkey the user picked and the
+      // server refused says why.
+      if (error && error.picked === true) {
+        status('That did not work: ' + error.message);
+      }
     } finally {
       if (autofill === controller) autofill = null;
     }

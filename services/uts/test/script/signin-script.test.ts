@@ -1366,4 +1366,30 @@ describe('passkey autofill', () => {
     expect(page.element('status').textContent).toBe('That did not work: unknown_passkey');
     expect(page.reloads()).toBe(0);
   });
+
+  it('says nothing when the browser cannot serve the request or the challenge is refused', async () => {
+    for (const browser of [
+      {
+        capabilities: { relatedOrigins: true },
+        conditional: true,
+        get: async () => {
+          throw new DOMException(
+            "Resident credentials or empty 'allowCredentials' lists are not supported at this time.",
+            'NotSupportedError'
+          );
+        },
+        replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      },
+      {
+        capabilities: { relatedOrigins: true },
+        conditional: true,
+        replies: { '/signin/passkey/options': [{ status: 429, data: { error: 'rate_limited' } }] },
+      },
+    ]) {
+      const page = await load(signIn(), browser);
+      expect(page.element('status').textContent).toBe('');
+      expect(page.element('passkey-sign-in').hidden).toBe(false);
+      expect(page.reloads()).toBe(0);
+    }
+  });
 });

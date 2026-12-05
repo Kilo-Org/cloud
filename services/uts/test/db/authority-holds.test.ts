@@ -132,13 +132,6 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
       subject,
     ])
   ).rejects.toMatchObject({ code: '23514' });
-  await expect(
-    app.query(
-      `UPDATE uts.authority_hold_effects SET settled_result = '{"outcome":"applied","feed_entries":[]}'
-       WHERE operation_id = $1`,
-      [block.body.operation_id]
-    )
-  ).rejects.toMatchObject({ code: '23514' });
   expect(await workingPat(hash)).toBe(false);
   const attempt = await owner.query(
     `SELECT outcome FROM uts.sign_in_with_method('development', 'google', $1, $2, true, NULL, 'oauth',

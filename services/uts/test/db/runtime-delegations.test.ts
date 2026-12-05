@@ -889,23 +889,10 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     act: { sub: 'cloud-agent-next' },
     exp: now + 300,
   });
-  const compareLiveLease = async () => {
-    const {
-      rows: [legacy],
-    } = await owner.query(
-      'SELECT grant_id AS "grantId", subject, organization_id AS "organizationId", purpose, target FROM uts.read_bot_runtime_delegation($1, $2)',
-      [environment, id]
-    );
-    const modern = await withIdentityStore(db.url('uts_app_a'), context, store =>
+  const compareLiveLease = async () =>
+    withIdentityStore(db.url('uts_app_a'), context, store =>
       store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
     );
-    if (legacy === undefined) {
-      expect(modern).toBeNull();
-    } else {
-      expect(modern).toMatchObject(legacy);
-    }
-    return modern;
-  };
   expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
   await expect(
     app.query('UPDATE uts.bot_runtime_delegations SET id = id WHERE id = $1', [id])

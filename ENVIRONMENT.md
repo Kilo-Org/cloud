@@ -51,7 +51,6 @@ Before enabling issuance, qualify the UTS browser sign-in and the matching infer
 - `SESSION_INGEST_UTS_RENAME_NOTIFY` - On the Session Ingest worker, set to `legacy-and-uts` before enabling the matching Web issuer. Unset or any other value leaves the route on its existing credential and keeps the scope out of the resource metadata. [WORKER]
 - `SESSION_INGEST_DELETE_TOKEN_ISSUER` - Independently set to `uts` to use `session-ingest:sessions.delete-personal` for deleting personal sessions through the same Web boundary. Workspace-managed Cloud Agent sessions keep the existing internal credential. Unset or any other value keeps the existing credential. [SERVER]
 
-
 Activation order for the scoped rename arm (each switch is a separate reviewed change):
 
 1. Deploy and verify the production Web grant for `session-ingest:session-rename.notify` in `services/sts/policy/web.yaml` before proceeding with steps 2–4. The grant alone does not switch either sender or receiver.
@@ -62,7 +61,6 @@ Activation order for the scoped rename arm (each switch is a separate reviewed c
 Rollback reverses 4, then 3. A `USER_BEARER_ACCEPT` of `uts-only` closes the legacy rename path even while the local rename selector is off.
 
 Before enabling any of these switches, verify the current scoped UTS browser session, the issuer's Session Ingest resource in that environment, and the receiver's UTS feed and acceptance. `SESSION_INGEST_WORKER_URL` must equal the registered Session Ingest origin (local UTS proof: `http://localhost:8821`; no staging resource is registered). An eligible request fails rather than falling back if the selected session, issuer, or receiver cannot serve it. Organization sessions, bearer clients, and in-process callers keep their existing credentials. The receiver relays a personal rename only while the notification title equals the title committed in SQL and the session is the caller's own personal row.
-
 
 ### UTS account import
 

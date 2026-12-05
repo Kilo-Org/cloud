@@ -1486,9 +1486,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           script: script.name,
           // A staging Worker shares the account: label it so a production deploy can filter it
           // out of its own review without dropping it from the audit trail.
-          scriptEnvironment: script.name.endsWith(STAGING_SCRIPT_SUFFIX)
-            ? 'staging'
-            : 'production',
+          scriptEnvironment: script.name.endsWith(STAGING_SCRIPT_SUFFIX) ? 'staging' : 'production',
           modifiedAt: script.modifiedAt,
           ...liveTokens(live),
           unexpectedInCheck: unexpected.length,

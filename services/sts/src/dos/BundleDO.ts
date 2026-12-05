@@ -420,8 +420,17 @@ export class BundleDO extends DurableObject<Env> {
     if (beforeSeal !== null && fence !== undefined && bundle.generation <= fence) {
       return { status: 'superseded', row: beforeSeal };
     }
-    // Sealing yields, so fence the generation again once the row is ready to commit.
-    const sealed = beforeSeal?.etag === etag ? null : await sealJson(keys.sealKey, bundle.secrets);
+    // Sealing yields, so fence the generation again once the row is ready to commit. A row whose
+    // missing names do not match the bundle's was written before alias secrets lived in the sealed
+    // payload (its etag matches, but its payload lacks them): reseal it.
+    const beforeSealMissingMatches =
+      beforeSeal !== null &&
+      beforeSeal.missing.length === bundle.missing.length &&
+      beforeSeal.missing.every(name => bundle.missing.includes(name));
+    const sealed =
+      beforeSeal?.etag === etag && beforeSealMissingMatches
+        ? null
+        : await sealJson(keys.sealKey, bundle.secrets);
 
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
@@ -431,7 +440,12 @@ export class BundleDO extends DurableObject<Env> {
       }
       this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
 
-      if (existing !== null && existing.etag === etag) {
+      if (
+        existing !== null &&
+        existing.etag === etag &&
+        existing.missing.length === bundle.missing.length &&
+        existing.missing.every(name => bundle.missing.includes(name))
+      ) {
         this.#db
           .update(schema.bundle)
           .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })

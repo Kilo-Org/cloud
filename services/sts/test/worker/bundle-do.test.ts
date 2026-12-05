@@ -2,6 +2,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditLog } from '../../src/audit/log';
+import { computeBundleEtag } from '../../src/bundle/etag';
 import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
@@ -237,7 +238,64 @@ environmentGrants:
     });
   });
 
-  ;
+  it('reseals a row written before alias secrets joined the sealed payload', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [staging]
+identity: { kind: worker-binding }
+secrets: [O11Y_CF_AE_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET]
+environmentGrants:
+  staging:
+    aliases: { O11Y_CF_AE_API_TOKEN: CANONICAL }
+`,
+    });
+    class AliasBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new AliasBundleDO(state, env);
+      const bundle = await workloadBundle(
+        { O11Y_KILO_GATEWAY_CLIENT_SECRET: { version: 1 } },
+        { policyHash: await index.workloadHash('staging', 'o11y') }
+      );
+      bundle.secrets.O11Y_CF_AE_API_TOKEN = {
+        value: 'canonical-fixture',
+        version: 2,
+        id: 'id-canonical',
+        sharedTarget: 'CANONICAL',
+        source: 'own',
+      };
+      const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+      const etag = await computeBundleEtag(keys.etagKey, bundle.policyHash, bundle.secrets, []);
+      // The pre-upgrade row: full etag, alias omitted from the payload, name in missing.
+      const sealed = await sealJson(keys.sealKey, {
+        O11Y_KILO_GATEWAY_CLIENT_SECRET: bundle.secrets.O11Y_KILO_GATEWAY_CLIENT_SECRET,
+      });
+      state.storage.kv.put('bundle-keys', keys);
+      state.storage.sql.exec(
+        `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+         VALUES (1, ?, 'staging', ?, ?, ?, 0, ?, ?, ?)`,
+        bundle.workload,
+        etag,
+        bundle.policyHash,
+        bundle.fetchedAt,
+        JSON.stringify(['O11Y_CF_AE_API_TOKEN']),
+        sealed.iv,
+        sealed.ciphertext
+      );
+
+      expect(await object.putBundleV2({ ...bundle, generation: 1 })).toMatchObject({
+        status: 'stored',
+      });
+      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+        status: 'ok',
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'canonical-fixture', version: 2 } },
+        missing: [],
+      });
+    });
+  });
 
   it("records a GitHub caller's workflow file, run id and attempt as flat attributes", async () => {
     const stub = getBundleStub(env, config, 'o11y');

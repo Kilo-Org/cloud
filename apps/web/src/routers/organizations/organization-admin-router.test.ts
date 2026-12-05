@@ -48,7 +48,10 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_admin_org'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
+
+import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
@@ -66,6 +69,7 @@ describe('organization admin router', () => {
     mockAfterResponse.mockClear();
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
+    jest.mocked(syncOrganizationStripeRootMetadata).mockClear();
   });
 
   beforeAll(async () => {
@@ -1571,6 +1575,8 @@ describe('organization admin router', () => {
           organizationId: childOrganization.id,
           parentOrganizationId: parentOrganization.id,
         });
+
+        expect(syncOrganizationStripeRootMetadata).toHaveBeenCalledWith(childOrganization.id);
 
         const hierarchy = await caller.organizations.admin.getHierarchy({
           organizationId: parentOrganization.id,

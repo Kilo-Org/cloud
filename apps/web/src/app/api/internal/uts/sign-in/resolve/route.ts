@@ -37,13 +37,17 @@ import {
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import {
   getWebCopyRpId,
   webAccountCopyEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
-import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import {
+  utsAuthMethodProofSchema,
+  WORKOS_PROOF_ISSUER,
+} from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   advanceUserAuthorityVersion,
@@ -204,7 +208,7 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
     provider: 'workos',
     providerAccountId: input.subject,
     subject: input.subject,
-    issuer: 'https://api.workos.com/',
+    issuer: WORKOS_PROOF_ISSUER,
     clientId: input.clientId,
     verifiedEmail: null,
     workosConnectionId: input.connection,
@@ -304,9 +308,19 @@ async function resolve(
     );
     return outcome;
   };
-  // Like the legacy sign-in, a proven non-SSO method of an account whose primary domain requires
-  // SSO goes to SSO. This runs before the copy, which refuses such an account until its WorkOS
-  // method is proven.
+  // The owner's own row answers a blocked or deleted status before anything downstream: the copy
+  // may refuse such an account for another reason and the SSO redirect may still be configured,
+  // but neither may hide that the account is gone.
+  const owner = await db.query.kilocode_users.findFirst({
+    where: eq(users.id, subject),
+    columns: { blocked_at: true, blocked_reason: true },
+  });
+  if (owner) {
+    if (isGoneOrDeletingBlockedReason(owner.blocked_reason)) return refuse('account_deleted');
+    if (isBlockedAccount(owner)) return refuse('account_blocked');
+  }
+  // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
+  // for the whole outer deadline, and no copy state can change that answer.
   if (
     input.provider !== 'workos' &&
     input.provider !== 'passkey' &&
@@ -317,6 +331,7 @@ async function resolve(
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
   if (source.outcome !== 'snapshot') return refuse(source.reason);
+  // The authority version can mark the account deleted before its row carries the reason.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   const snapshot = source.snapshot;
   if (input.provider === 'passkey') {

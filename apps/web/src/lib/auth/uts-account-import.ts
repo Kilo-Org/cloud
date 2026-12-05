@@ -46,6 +46,7 @@ import {
   googleEmailIsAuthoritative,
   utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
+  WORKOS_PROOF_ISSUER,
   type UtsAuthMethodObservation,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -63,7 +64,7 @@ const registrations = {
   claude: { issuer: CLAUDE_OIDC_ISSUER, clientId: CLAUDE_SIGN_IN_CLIENT_ID },
   anaconda: { issuer: 'https://auth.anaconda.com/api/auth', clientId: ANACONDA_CLIENT_ID },
   linkedin: { issuer: 'https://www.linkedin.com/oauth', clientId: LINKEDIN_CLIENT_ID },
-  workos: { issuer: 'https://api.workos.com', clientId: WORKOS_CLIENT_ID },
+  workos: { issuer: WORKOS_PROOF_ISSUER, clientId: WORKOS_CLIENT_ID },
 } satisfies Partial<Record<AuthProviderId, { issuer: string; clientId: string | undefined }>>;
 
 const githubPrimarySchema = z.array(

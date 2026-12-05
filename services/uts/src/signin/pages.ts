@@ -124,6 +124,8 @@ function render(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>${escapeHtml(title)}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
 <script src="${SIGNIN_SCRIPT_URL}" defer></script>
 ${turnstile ? `<script src="${TURNSTILE_SCRIPT}" defer></script>\n` : ''}</head>

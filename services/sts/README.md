@@ -736,7 +736,8 @@ GitHub Actions workloads of `Kilo-Org/kilocode` (`github-oidc`, production only,
 `refs/heads/main`, each workflow file pinned to `@refs/heads/main`, except `ci-kilocode-app-key-v2`
 on `refs/heads/v2`; see [GitHub Actions callers](#github-actions-callers)). All are in
 `Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no token, lease or
-deploy token; their bundles are `/ci/<workload>`:
+deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation token; their bundles are
+`/ci/<workload>`:
 
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
@@ -752,10 +753,11 @@ deploy token; their bundles are `/ci/<workload>`:
 `Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its seven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
-`kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only
-`KILOCODE_MAINTAINER_APP_KEY`. The loader refuses a production policy off `main` unless it equals a
-`GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every field (`src/policy/schema.ts`). No policy admits
-`release-v2`.
+`kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only a
+`github-app-token` for `kilo-maintainer` on `Kilo-Org/kilocode` with `contents`, `pull_requests` and
+`workflows` write. It delivers no secret: the job mints the token itself. The loader refuses a
+production policy off `main` unless it equals a `GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every
+field (`src/policy/schema.ts`). No policy admits `release-v2`.
 
 These kilocode-side rules hold these policies to what they name:
 
@@ -796,7 +798,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
-| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
+| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -1167,7 +1169,7 @@ Preconditions on the GitHub side, which STS cannot check:
   has no required reviewers, so the branch rulesets carry the review: `v2` requires an approved
   pull request with no bypass actor, the same bar as `main`. `ci-kilocode-app-key-v2` pins the
   whole `kilo-v2.yml` file, so a job added to that file later with `environment: automation`
-  would also receive the key; such a change needs an approved pull request on `v2`.
+  would also receive the installation token; such a change needs an approved pull request on `v2`.
 - **Environment names** use only letters, digits, `.`, `_` and `-`, and the workflow spells them
   exactly as the policy does.
 - **Desktop rollout.** The STS identity belongs to the workflow file, not to a job name or matrix
@@ -1763,9 +1765,8 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
    `github-app-relay` journald logs (`caller: "sts"`, `environment: "production"`, no tokens), and
    `ai.kilo.sts.github_app_token.minted` in `kilo-audit`.
 5. Migrate remaining callers to `POST /v1/ci/github-app-token`.
-6. Once every caller holds an installation token (including `ci-kilocode-app-key-v2` on `v2`, or
-   after `v2` retires), remove `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete
-   the `/shared` secret.
+6. Once every caller holds an installation token (the remaining callers are on `main`), remove
+   `KILOCODE_MAINTAINER_APP_KEY` from the remaining policy and delete the `/shared` secret.
 
 
 ## Database migration leases
@@ -1774,7 +1775,7 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
 migration job proves itself with its GitHub OIDC token (audience: this STS) and receives a
 short-lived, migration-only Postgres login (`kilo_mig_<runid>_<rand>`) valid for 15 minutes
 (configurable up to 30 minutes), with `CONNECTION LIMIT 2`, `NOINHERIT`, and `NOCREATEROLE`,
-instead of holding a long-lived `POSTGRES_URL` or `UTS_MIGRATION_DB_PASSWORD` secret.
+instead of holding a long-lived database credential such as `POSTGRES_URL`.
 
 ### Workers -> Supabase Postgres transport decision
 
@@ -1844,8 +1845,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
   - `ci-db-migrate-app-staging` (staging STS -> `deploy-staging.yml`, env `staging`, target `app`)
   - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
-    `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; retains
-    `UTS_MIGRATION_DB_PASSWORD` until cutover completes)
+    `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
+    secret)
 
 ### Database roles and UTS `CREATE ROLE` coverage
 
@@ -2053,22 +2054,23 @@ on argv.
       }
     }
     ```
-4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The two deploy
-   workflows read only the lease, so they need no variable. `uts-production-migrations.yml` keeps
-   its legacy password arm and its `DB_MIGRATION_CREDENTIAL_SOURCE` selector until the UTS cutover
-   (`services/uts/README.md`, "Production migrations from CI").
+4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The deploy
+   workflows and `uts-production-migrations.yml` read only the lease, so they need no variable.
 5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
    `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
    revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
    Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
-6. **Production proof (after staging is proven):** dispatch `deploy-production.yml` on `main` ->
-   confirm `db-gate` passes and revokes cleanly.
-7. **Post-cutover secret removal:** the two deploy workflows read only the lease, so nothing reads
-   `POSTGRES_URL` or `DB_MIGRATION_CREDENTIAL_SOURCE` for the app any more:
+6. **Production proof (after staging is proven):** dispatch `uts-production-migrations.yml` on
+   `main` with `mode=status` first -> confirm a green ledger read, revoke and audit events; then
+   dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
+7. **Post-cutover secret removal:** the three workflows read only the lease, so nothing reads
+   `POSTGRES_URL`, a UTS database password or `DB_MIGRATION_CREDENTIAL_SOURCE` any more:
    - Delete `POSTGRES_URL` from the GitHub `staging` and `production` environments.
-   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on both environments.
-   - Rollback is a revert of the lease-only workflow change, which restores the arms and needs
-     those secrets again.
+   - Delete the `/ci/ci-uts-migrate` secret in production Infisical.
+   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on the `staging`, `production` and
+     `uts-production-migrations` environments.
+   - Rollback is a revert of each lease-only workflow change, which restores the legacy arms and
+     needs those secrets again.
 
 ## Cloudflare deploy tokens
 

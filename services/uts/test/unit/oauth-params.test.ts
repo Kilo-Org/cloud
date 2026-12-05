@@ -1,8 +1,12 @@
 import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
   audienceOfResource,
+  gatewayEndpointResource,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
   protectedResourceMetadataFor,
@@ -224,6 +228,29 @@ describe('request parameters', () => {
       }
     }
   );
+
+  it('accept an AI gateway endpoint URL as the resource of its inference scope, exactly', () => {
+    for (const [environment, origin] of [
+      ['production', 'https://ai-gateway.kilo.ai'],
+      ['staging', 'https://staging-ai-gateway.kilo.ai'],
+      ['development', 'http://localhost:3010'],
+    ] as const) {
+      for (const path of KILO_GATEWAY_ENDPOINT_PATHS) {
+        const resource = `${origin}${path}`;
+        expect(gatewayEndpointResource(environment, path)).toBe(resource);
+        expect(audiencesOfResources([resource], environment)).toEqual([KILO_GATEWAY_AUDIENCE]);
+        expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [KILO_GATEWAY_AUDIENCE])).toBe(false);
+      }
+      for (const unregistered of [
+        `${origin}/api/v1/systemone`,
+        `${origin}/api/v1/chat`,
+        `${origin}/api/v1/chat/completions/`,
+        `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}?stream=true`,
+      ]) {
+        expect(audiencesOfResources([unregistered], environment)).toBeNull();
+      }
+    }
+  });
 
   it('hold exactly the agreed origins, loopback in development only', () => {
     expect(UTS_RESOURCE_ORIGINS).toEqual({

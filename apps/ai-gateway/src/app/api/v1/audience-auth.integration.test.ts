@@ -289,6 +289,120 @@ describe('gateway models audience authentication', () => {
     getAvailableModelsForOrganization.mockResolvedValue({ data: [{ id: 'organization/model' }] });
   });
 
+  test('FIM OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
+    });
+    try {
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      mockUtsTransport.mockReturnValue({
+        status: 'configured',
+        transport: {
+          ...fixture.transport({ list: emptyRevocationList(), available: true }),
+          environment: 'production',
+          scopeRegistry: (audience, scope) =>
+            audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+              ? { requiresSession: false, patEligible: true }
+              : null,
+        },
+      });
+      const claims = {
+        sub: user.id,
+        aud: KILO_GATEWAY_AUDIENCE,
+        scope: INFERENCE_SCOPE,
+        env: 'production',
+      };
+      const tokenCases = [
+        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 400],
+        [signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE), 401],
+        [await fixture.token(claims), 400],
+        [await fixture.foreignToken(claims), 401],
+        ['anonymous', 401],
+      ] as const;
+      // Isolate the route so its cached verifier uses this test's issuer and feed.
+      await jest.isolateModulesAsync(async () => {
+        const { POST } = await import('./fim/completions/route');
+        const request = (token?: string, host = 'ai-gateway.kilo.ai') => {
+          currentHeaders = new Headers({
+            host,
+            'x-forwarded-host': host,
+            ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+          });
+          // The URL and both host signals name the canonical endpoint, as a request that arrived
+          // on the deployed gateway does.
+          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/fim/completions', {
+            method: 'POST',
+            headers: currentHeaders,
+            body: JSON.stringify({ model: 'unsupported', prompt: 'test' }),
+          });
+        };
+        const responses = async () => {
+          const result = [];
+          for (const [token, expectedStatus] of tokenCases) {
+            const response = await POST(request(token));
+            expect(response.status).toBe(expectedStatus);
+            result.push({
+              headers: Object.fromEntries(response.headers),
+              body: await response.json(),
+            });
+          }
+          return result;
+        };
+
+        delete process.env.KILO_GATEWAY_OAUTH_DISCOVERY;
+        const legacyAnonymous = await POST(request());
+        expect(legacyAnonymous.status).toBe(401);
+        expect(legacyAnonymous.headers.get('www-authenticate')).toBeNull();
+        const existingTokenResponses = await responses();
+
+        process.env.KILO_GATEWAY_OAUTH_DISCOVERY = 'true';
+        mockUtsTransport.mockReturnValueOnce({ status: 'unconfigured', reason: 'invalid STS_URL' });
+        const noVerifier = await POST(request());
+        expect(noVerifier.status).toBe(401);
+        expect(noVerifier.headers.get('www-authenticate')).toBeNull();
+
+        // A request relayed from the web app names its alias in the host signals, and its 401
+        // keeps no discovery pointer: the client's URL was not this resource.
+        const relayed = await POST(request(undefined, 'app.kilo.ai'));
+        expect(relayed.status).toBe(401);
+        expect(relayed.headers.get('www-authenticate')).toBeNull();
+
+        const challenged = await POST(request());
+        expect(challenged.status).toBe(401);
+        const challenge = challenged.headers.get('www-authenticate');
+        expect(challenge).toBe(
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
+        );
+        await expect(challenged.json()).resolves.toEqual(await legacyAnonymous.json());
+        expect(await responses()).toEqual(existingTokenResponses);
+
+        // RFC 9728 section 3.3: the challenged endpoint URL is the document's resource, exactly.
+        const metadataHref = /resource_metadata="([^"]+)"/.exec(challenge ?? '')?.[1];
+        if (metadataHref === undefined) throw new Error('missing resource_metadata');
+        const metadataUrl = new URL(metadataHref);
+        const { GET: metadata } =
+          await import('../../.well-known/oauth-protected-resource/[...resource]/route');
+        const document = await metadata(new Request(metadataUrl)).json();
+        const challengedEndpoint = `${metadataUrl.origin}${metadataUrl.pathname.slice(
+          '/.well-known/oauth-protected-resource'.length
+        )}`;
+        expect(document).toEqual({
+          resource: challengedEndpoint,
+          authorization_servers: ['https://uts.test'],
+          scopes_supported: ['kilo-gateway:inference'],
+          bearer_methods_supported: ['header'],
+        });
+        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/fim/completions');
+      });
+    } finally {
+      env.restore();
+    }
+  });
+
   test.each([
     ['legacy credential', undefined],
     ['gateway-audience credential', KILO_GATEWAY_AUDIENCE],

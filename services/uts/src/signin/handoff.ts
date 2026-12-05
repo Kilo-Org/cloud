@@ -17,11 +17,7 @@ import { requestNetwork } from './network';
 import { confirmAppPage, idpSsoPage, messagePage, signInPage, unavailablePage } from './pages';
 import type { SsoConfig } from './providers/config';
 import type { SsoConnectionCard } from './providers/flow-store';
-import {
-  authorizationFormBinding,
-  idpConfirmationBinding,
-  isSameOriginPost,
-} from './requests';
+import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
 
@@ -234,10 +230,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       ssoOn !== null &&
       (matchingSession ||
         isSameOriginPost(request) ||
-        anonymousWriteRetryAfter(
-          requestNetwork(request).clientIp,
-          'sso_connection_lookup'
-        ) === null)
+        anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'sso_connection_lookup') ===
+          null)
         ? await idpChoice(request, deps, namedConnection, session)
         : null;
     // The named connection is authoritative: a session is reused only when it signed in through

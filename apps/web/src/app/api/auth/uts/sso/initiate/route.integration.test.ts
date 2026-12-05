@@ -172,14 +172,16 @@ test('a fresh unbound browser completes the IdP start and the real callback', as
   expect(transactionCookie).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}=/);
 
   const response = await callback(
-    callbackRequest(state, issueCodeFor(transactionCookie, user.id), `${transactionCookie}; ${bindingCookie}`)
+    callbackRequest(
+      state,
+      issueCodeFor(transactionCookie, user.id),
+      `${transactionCookie}; ${bindingCookie}`
+    )
   );
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe(`${setup().appOrigin}/`);
   expect(
-    response.headers
-      .getSetCookie()
-      .some(value => value.startsWith('kilo-web-authority-'))
+    response.headers.getSetCookie().some(value => value.startsWith('kilo-web-authority-'))
   ).toBe(true);
   expect(uts.calls).toContainEqual({ path: '/token', status: 200 });
 });
@@ -212,14 +214,16 @@ test('a recoverable binding is reconciled and completes the real callback', asyn
   const transactionCookie = cookiePair(started.headers.getSetCookie()[0] ?? '');
 
   const response = await callback(
-    callbackRequest(state, issueCodeFor(transactionCookie, user.id), `${transactionCookie}; ${bindingCookie}`)
+    callbackRequest(
+      state,
+      issueCodeFor(transactionCookie, user.id),
+      `${transactionCookie}; ${bindingCookie}`
+    )
   );
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe(`${setup().appOrigin}/`);
   expect(
-    response.headers
-      .getSetCookie()
-      .some(value => value.startsWith('kilo-web-authority-'))
+    response.headers.getSetCookie().some(value => value.startsWith('kilo-web-authority-'))
   ).toBe(true);
   expect(uts.calls).toContainEqual({ path: '/token', status: 200 });
 });

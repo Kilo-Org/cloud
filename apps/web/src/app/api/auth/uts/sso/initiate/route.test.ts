@@ -204,9 +204,7 @@ describe('a signed-out browser', () => {
       location.searchParams.get('state')
     );
     expect(store).not.toHaveBeenCalled();
-    expect(response.headers.getSetCookie()).toContain(
-      'kilo-web-authority-new=credential; Path=/'
-    );
+    expect(response.headers.getSetCookie()).toContain('kilo-web-authority-new=credential; Path=/');
   });
 
   test('mints a browser binding first when the browser is unbound', async () => {

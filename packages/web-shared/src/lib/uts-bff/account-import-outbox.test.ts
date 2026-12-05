@@ -1007,11 +1007,7 @@ it('settles the rest of a wave when one snapshot read rejects, then rethrows', a
 it('does not start snapshot reads after the deadline, and releases their rows', async () => {
   const ids = ['skip-read-0', 'skip-read-1', 'skip-read-2', 'skip-read-3'];
   await seedAccounts(ids);
-  await seedContinuityProofs([ids[0]]);
-  await db
-    .update(kilocode_users)
-    .set({ account_deletion_requested_at: new Date().toISOString() })
-    .where(inArray(kilocode_users.id, ids.slice(2)));
+  await seedContinuityProofs(ids);
   const restoreEnvironment = stageContinuityEnvironment();
   const controller = new AbortController();
   const read = jest
@@ -1027,24 +1023,18 @@ it('does not start snapshot reads after the deadline, and releases their rows', 
   });
   try {
     for (const id of ids) await enqueueUtsAccountImport(id);
-    await makeDueInOrder(ids);
     expect(await drainUtsAccounts(all, send, controller.signal)).toMatchObject({
       claimed_count: 4,
       completed_count: 0,
-      retry_count: 1,
-      sender_failure_count: 1,
+      retry_count: 2,
+      sender_failure_count: 2,
     });
     expect(send).not.toHaveBeenCalled();
-    const rows = await db
-      .select({ userId: outbox.user_id, status: outbox.status, last: outbox.last_outcome })
-      .from(outbox);
-    // The last two rows were never read: a read would settle them as a deletion request.
-    expect(rows.filter(row => ids.slice(2).includes(row.userId ?? ''))).toEqual(
-      expect.arrayContaining(
-        ids.slice(2).map(id => ({ userId: id, status: 'pending', last: 'work_budget' }))
-      )
-    );
-    expect(rows.filter(row => row.last === 'account_deletion_requested')).toEqual([]);
+    // Only the first read pair ran; the other two rows released without a read. Every row needs
+    // continuity, so a started read always reports the pause.
+    const rows = await db.select({ last: outbox.last_outcome }).from(outbox);
+    expect(rows.filter(row => row.last === 'uts_registration_unavailable')).toHaveLength(2);
+    expect(rows.filter(row => row.last === 'work_budget')).toHaveLength(2);
   } finally {
     read.mockRestore();
     restoreEnvironment();
@@ -1210,12 +1200,54 @@ it('does not wait past the deadline for a stalled delivery', async () => {
   ]);
 });
 
-it('settles accepted deliveries when a sibling settlement fails', async () => {
+it('keeps settling the wave when the first settlement fails', async () => {
+  const ids = ['settle-first-a', 'settle-first-b', 'settle-first-c'];
+  await seedAccounts(ids);
+  for (const id of ids) await enqueueUtsAccountImport(id);
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>().mockResolvedValue({
+    result: { outcome: 'imported' },
+    status: 200,
+    retryAfterMs: 0,
+  });
+  // Sequences survive a rollback, so only the first settlement attempt fails.
+  await db.execute(sql`CREATE SEQUENCE fixture_settle_failure_seq`);
+  await db.execute(sql`
+    CREATE FUNCTION fixture_settle_failure() RETURNS trigger AS $$
+    BEGIN
+      IF nextval('fixture_settle_failure_seq') = 1 THEN
+        RAISE EXCEPTION 'fixture first settlement failure';
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql
+  `);
+  await db.execute(
+    sql`CREATE TRIGGER fixture_settle_failure BEFORE UPDATE ON ${outbox} FOR EACH ROW EXECUTE FUNCTION fixture_settle_failure()`
+  );
+  try {
+    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
+      'fixture first settlement failure'
+    );
+    expect(
+      await db.select({ status: outbox.status }).from(outbox).where(inArray(outbox.user_id, ids))
+    ).toEqual(
+      expect.arrayContaining([
+        { status: 'completed' },
+        { status: 'completed' },
+        { status: 'pending' },
+      ])
+    );
+  } finally {
+    await db.execute(sql`DROP TRIGGER IF EXISTS fixture_settle_failure ON ${outbox}`);
+    await db.execute(sql`DROP FUNCTION IF EXISTS fixture_settle_failure()`);
+    await db.execute(sql`DROP SEQUENCE IF EXISTS fixture_settle_failure_seq`);
+  }
+});
+
+it('keeps a receiver cooldown when the paused row fails to settle', async () => {
   const [paused, accepted] = ['settle-paused', 'settle-accepted'];
   await seedAccounts([paused, accepted]);
   for (const id of [paused, accepted]) await enqueueUtsAccountImport(id);
-  // The paused row settles first, so its failed settlement is the only writer of its cooldown.
-  await makeDueInOrder([paused, accepted]);
   await db.execute(
     sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_settlement CHECK (NOT (user_id = 'settle-paused' AND last_outcome IS NOT NULL))`
   );
@@ -1231,10 +1263,9 @@ it('settles accepted deliveries when a sibling settlement fails', async () => {
     expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject(
       { status: 'completed' }
     );
-    // The receiver cooldown commits before the rows settle, so a failed settlement keeps it.
+    // The receiver cooldown commits before the rows settle, so its own failed settlement keeps it.
     const [state] = await db.select().from(drainState);
     expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
-    // The failed row keeps its claim for the lease window instead of a false settlement.
     const [failed] = await db.select().from(outbox).where(eq(outbox.user_id, paused));
     expect(failed).toMatchObject({ status: 'pending' });
     expect(failed.claim_id).not.toBeNull();

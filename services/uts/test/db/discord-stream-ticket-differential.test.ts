@@ -64,6 +64,11 @@ it('refuses direct deletes of live tickets and clearing a consumption stamp', as
     )
   ).toBe(true);
   expect(
+    await sqlStateOf(() =>
+      app.query('DELETE FROM uts.discord_run_stream_tickets WHERE ticket_hash = $1', [live])
+    )
+  ).toBe('23514');
+  expect(
     await store.transaction(tx =>
       issueDiscordStreamTicket(tx, environment, reference, consumed, rootId)
     )

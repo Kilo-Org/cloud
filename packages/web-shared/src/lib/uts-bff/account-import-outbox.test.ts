@@ -1554,22 +1554,12 @@ it('delivers qualified accounts when the continuity readback throws', async () =
   }
 });
 
-it('delivers qualified accounts when the qualifying re-read cannot build one', async () => {
+it('delivers qualified accounts when the qualifying re-read transaction rejects', async () => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-  const [qualifying, plain] = ['mirror-reread-fails', 'mirror-reread-plain'];
+  const [qualifying, plain] = ['mirror-reread-rejects', 'mirror-reread-plain'];
   await seedAccounts([qualifying, plain]);
   await seedContinuityProofs([qualifying]);
   const restoreEnvironment = stageContinuityEnvironment();
-  const read = jest
-    .spyOn(utsAccountOperator, 'readImportContinuity')
-    .mockImplementation(async () => {
-      // The account's snapshot stops building between the two reads, so only its re-read throws.
-      await db
-        .update(user_auth_provider)
-        .set({ created_at: 'infinity' })
-        .where(eq(user_auth_provider.kilo_user_id, qualifying));
-      return continuityQualified;
-    });
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
     .mockImplementation(async snapshot => ({
@@ -1580,17 +1570,33 @@ it('delivers qualified accounts when the qualifying re-read cannot build one', a
   try {
     for (const id of [plain, qualifying]) await enqueueUtsAccountImport(id);
     await makeDueInOrder([plain, qualifying]);
-    await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow();
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0][0].app_user_id).toBe(plain);
-    expect((await db.select().from(outbox).where(eq(outbox.user_id, plain)))[0]).toMatchObject({
-      status: 'completed',
-    });
-    expect((await db.select().from(outbox).where(eq(outbox.user_id, qualifying)))[0]).toMatchObject(
-      { status: 'pending', claim_id: null, last_outcome: 'work_budget' }
-    );
+    const read = jest
+      .spyOn(utsAccountOperator, 'readImportContinuity')
+      .mockResolvedValue(continuityQualified);
+    // The first read-only transaction is the wave's initial snapshot read; the second is the
+    // qualifying re-read, which fails as a whole.
+    const transaction = db.transaction;
+    const alternate = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce(transaction)
+      .mockImplementationOnce(() => Promise.reject(new Error('fixture re-read failure')));
+    try {
+      await expect(drainUtsAccounts(all, send, deadline())).rejects.toThrow(
+        'fixture re-read failure'
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0].app_user_id).toBe(plain);
+      expect((await db.select().from(outbox).where(eq(outbox.user_id, plain)))[0]).toMatchObject({
+        status: 'completed',
+      });
+      expect(
+        (await db.select().from(outbox).where(eq(outbox.user_id, qualifying)))[0]
+      ).toMatchObject({ status: 'pending', claim_id: null, last_outcome: 'work_budget' });
+    } finally {
+      alternate.mockRestore();
+      read.mockRestore();
+    }
   } finally {
-    read.mockRestore();
     restoreEnvironment();
   }
 });

@@ -24,6 +24,7 @@ import {
   loadUtsAccountSnapshot,
   loadWebAccountMirror,
   loadWebAccountMirrors,
+  type WebMirrorAccountRead,
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
 import type { UtsImportContinuityReader } from './account-import-provider-registration';
@@ -1543,7 +1544,18 @@ it('caps provider methods and passkeys per account in one read', async () => {
       passkeysAtLimit.id,
       passkeysOverLimit.id,
     ];
-    const batch = await loadWebAccountMirrors(inputs, read);
+    // Capture the batched read's query results, then group the transferred rows by owner.
+    const query = jest.spyOn(Client.prototype, 'query');
+    let batch: WebMirrorAccountRead[] = [];
+    const settled: unknown[] = [];
+    try {
+      batch = await loadWebAccountMirrors(inputs, read);
+      for (const entry of query.mock.results) {
+        if (entry.type === 'return') settled.push(await Promise.resolve(entry.value));
+      }
+    } finally {
+      query.mockRestore();
+    }
     expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
     expect(batch[1]).toEqual({
       outcome: 'unsupported_snapshot',
@@ -1555,35 +1567,23 @@ it('caps provider methods and passkeys per account in one read', async () => {
       expect(await loadWebAccountMirror(id, read)).toEqual(batch[index]);
     }
 
-    // The database itself transfers no more than the deciding row per owner.
-    const returned = async (id: string) => {
-      const query = jest.spyOn(Client.prototype, 'query');
-      try {
-        await loadWebAccountMirror(id, read);
-        const settled: unknown[] = [];
-        for (const entry of query.mock.results) {
-          if (entry.type === 'return') settled.push(await Promise.resolve(entry.value));
-        }
-        const rows = settled.flatMap(value => {
-          if (typeof value !== 'object' || value === null || !('rows' in value)) return [];
-          return Array.isArray(value.rows) ? value.rows : [];
-        });
-        return {
-          methods: rows.filter(
-            row => typeof row === 'object' && row !== null && 'provider_account_id' in row
-          ).length,
-          passkeys: rows.filter(
-            row => typeof row === 'object' && row !== null && 'credential_id' in row
-          ).length,
-        };
-      } finally {
-        query.mockRestore();
-      }
-    };
-    expect((await returned(methodsOverLimit.id)).methods).toBeLessThanOrEqual(33);
-    expect((await returned(passkeysOverLimit.id)).passkeys).toBeLessThanOrEqual(
-      UTS_WEB_MIRROR_PASSKEY_LIMIT + 1
-    );
+    // The database itself transfers exactly the deciding row set per owner, not every row.
+    const transferred = settled.flatMap(value => {
+      if (typeof value !== 'object' || value === null || !('rows' in value)) return [];
+      return Array.isArray(value.rows) ? value.rows : [];
+    });
+    const owners = new Map<string, { methods: number; passkeys: number }>();
+    for (const row of transferred) {
+      if (typeof row !== 'object' || row === null || !('kilo_user_id' in row)) continue;
+      const owner = row.kilo_user_id;
+      if (typeof owner !== 'string') continue;
+      const counts = owners.get(owner) ?? { methods: 0, passkeys: 0 };
+      if ('provider_account_id' in row) counts.methods++;
+      if ('credential_id' in row) counts.passkeys++;
+      owners.set(owner, counts);
+    }
+    expect(owners.get(methodsOverLimit.id)?.methods).toBe(33);
+    expect(owners.get(passkeysOverLimit.id)?.passkeys).toBe(UTS_WEB_MIRROR_PASSKEY_LIMIT + 1);
   } finally {
     await db.delete(passkey_credentials).where(inArray(passkey_credentials.kilo_user_id, users));
     await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));

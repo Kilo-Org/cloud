@@ -607,25 +607,31 @@ async function readSnapshotRows(
     `)
   ).rows;
   for (const method of methods) rowsFor(rows, method.kilo_user_id).methods.push(method);
-  const holds = await tx
-    .select({
-      userId: proofHolds.user_id,
-      provider: proofHolds.receipt_provider,
-      method: proofHolds.receipt_method,
-      pending: sql<boolean>`bool_or(${proofHolds.hold_until} > now())`,
-      observedAt: sql<string>`max(${proofHolds.receipt_at})::text`,
-    })
-    .from(proofHolds)
-    .where(
-      and(
-        inArray(proofHolds.user_id, ids),
-        eq(proofHolds.cancelled, false),
-        isNotNull(proofHolds.receipt_at)
+  // A pending receipt only matters to an account that can still be imported: an owner over the
+  // method cap refuses before the receipt check, so its receipts need not be read. Every owner
+  // within the cap keeps its receipts, because a pending hold is account-wide.
+  const receiptIds = ids.filter(id => rowsFor(rows, id).methods.length < METHOD_ROWS);
+  if (receiptIds.length > 0) {
+    const holds = await tx
+      .select({
+        userId: proofHolds.user_id,
+        provider: proofHolds.receipt_provider,
+        method: proofHolds.receipt_method,
+        pending: sql<boolean>`bool_or(${proofHolds.hold_until} > now())`,
+        observedAt: sql<string>`max(${proofHolds.receipt_at})::text`,
+      })
+      .from(proofHolds)
+      .where(
+        and(
+          inArray(proofHolds.user_id, receiptIds),
+          eq(proofHolds.cancelled, false),
+          isNotNull(proofHolds.receipt_at)
+        )
       )
-    )
-    .groupBy(proofHolds.user_id, proofHolds.receipt_provider, proofHolds.receipt_method);
-  for (const hold of holds) {
-    if (hold.userId !== null) rowsFor(rows, hold.userId).holds.push(hold);
+      .groupBy(proofHolds.user_id, proofHolds.receipt_provider, proofHolds.receipt_method);
+    for (const hold of holds) {
+      if (hold.userId !== null) rowsFor(rows, hold.userId).holds.push(hold);
+    }
   }
   const passkeys = (
     await tx.execute<PasskeyRow>(sql`

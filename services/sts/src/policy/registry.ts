@@ -93,6 +93,8 @@ export const POLICY_FILES = [
   'ci-kilo-app-changelog-pr.yaml',
   'ci-meta-janitor-approve.yaml',
   'ci-uts-migrate.yaml',
+  'ci-db-migrate-app.yaml',
+  'ci-db-migrate-app-staging.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

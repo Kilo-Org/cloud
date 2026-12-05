@@ -303,15 +303,21 @@ export async function applyMigrations(
       await assertOwnerDefaults(client, alreadyApplied.includes('0001_identity.sql'));
     }
 
-    await client.query('CREATE SCHEMA IF NOT EXISTS uts_migrations');
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS uts_migrations.applied (
-         name text PRIMARY KEY,
-         checksum text NOT NULL,
-         applied_at timestamptz NOT NULL DEFAULT now()
-       )`
+    // Skip CREATE SCHEMA/TABLE when the ledger already exists so leased logins do not need
+    // database-wide CREATE privileges to record applied migrations after `RESET ROLE`.
+    const { rows: ledgerCheck } = await client.query<{ present: boolean }>(
+      `SELECT pg_catalog.to_regclass('uts_migrations.applied') IS NOT NULL AS present`
     );
-
+    if (!ledgerCheck[0]?.present) {
+      await client.query('CREATE SCHEMA IF NOT EXISTS uts_migrations');
+      await client.query(
+        `CREATE TABLE IF NOT EXISTS uts_migrations.applied (
+           name text PRIMARY KEY,
+           checksum text NOT NULL,
+           applied_at timestamptz NOT NULL DEFAULT now()
+         )`
+      );
+    }
     for (const migration of pending) {
       await client.query('BEGIN');
       try {

@@ -9,6 +9,8 @@ import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
 import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
 import ciCommunityDashboardCronPolicy from '../../policy/ci-community-dashboard-cron.yaml';
+import ciDbMigrateAppStagingPolicy from '../../policy/ci-db-migrate-app-staging.yaml';
+import ciDbMigrateAppPolicy from '../../policy/ci-db-migrate-app.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
 import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-dashboard.yaml';
@@ -168,6 +170,8 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
+  'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
+  'ci-db-migrate-app-staging.yaml': ciDbMigrateAppStagingPolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
   'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,

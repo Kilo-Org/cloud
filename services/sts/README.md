@@ -1802,6 +1802,210 @@ Setup and migration (callers switch first, then the key leaves the bundles):
 4. Once every caller holds an installation token, remove `KILOCODE_MAINTAINER_APP_KEY` from the
    policies and bundles, then delete the `/shared` secret.
 
+
+## Database migration leases
+
+`POST /v1/ci/db-migration-lease` and `POST /v1/ci/db-migration-lease/revoke`: a GitHub Actions
+migration job proves itself with its GitHub OIDC token (audience: this STS) and receives a
+short-lived, migration-only Postgres login (`kilo_mig_<runid>_<rand>`) valid for 15 minutes
+(configurable up to 30 minutes), with `CONNECTION LIMIT 2`, `NOINHERIT`, and `NOCREATEROLE`,
+instead of holding a long-lived `POSTGRES_URL` or `UTS_MIGRATION_DB_PASSWORD` secret.
+
+### Workers -> Supabase Postgres transport decision
+
+Other Workers in this repository reach Supabase Postgres in two ways:
+
+- **Hyperdrive (`pg.Client` with `env.<BINDING>.connectionString`, caching disabled):** used by
+  `services/uts`, `services/auto-routing`, `services/ai-attribution`, and STS's own replica
+  sweeper (`src/leases/replica-sweep.ts`).
+- **Direct TCP via `cloudflare:sockets` (`pg.Client` under `nodejs_compat`):** used by
+  `services/uts/src/rotation/postgres.ts`. As documented in `services/uts/README.md` ("Login
+  rotation", precondition 1), workerd's `cloudflare:sockets` verifies TLS only against Cloudflare's
+  platform public root store and cannot pin the Supabase Root 2021 CA. Supabase's direct hosts
+  (`db.<ref>.supabase.co:5432`, IPv6-only on newer projects such as UTS) and session poolers
+  (`aws-0-*.pooler.supabase.com:5432`) present certificates signed by the Supabase Root 2021 CA,
+  and setting `rejectUnauthorized: false` is forbidden.
+
+`DbMigrationLeaseDO` therefore supports two configured target transport modes in
+`DB_MIGRATION_LEASE_TARGETS` (JSON var in `wrangler.jsonc`):
+
+1. **`hyperdrive` (chosen path for Supabase staging and production):** STS connects as
+   `kilo_lease_issuer` through a dedicated, caching-disabled Hyperdrive binding
+   (`DB_MIGRATION_LEASE_APP` / `DB_MIGRATION_LEASE_UTS`). Hyperdrive handles Supabase TLS and
+   IPv4/IPv6 origin reachability, and STS builds the client-facing `postgresql://` URL returned to
+   GitHub Actions from `clientHost`, `clientPort`, `clientDatabase`, optional `poolerProjectRef`,
+   and `sslMode: "verify-full"`. The `kilo_lease_issuer` password is also archived in Infisical
+   `/ci/minting` (`DB_MIGRATION_ISSUER_APP_PASSWORD` / `DB_MIGRATION_ISSUER_UTS_PASSWORD`) as the
+   rotation source of truth.
+2. **`direct` (public-CA Postgres endpoints and local/CI container tests):** STS connects directly
+   over `cloudflare:sockets` with `pg.Client`, reading the issuer password from Infisical
+   `/ci/minting` as the `minting` identity. Non-loopback hosts require `rejectUnauthorized: true`
+   and SCRAM-SHA-256 authentication (refusing cleartext or MD5).
+
+In both modes, STS computes an RFC 5802/7677 SCRAM-SHA-256 verifier in the Worker and passes only
+the verifier to `kilo_mig_lease.create_lease($1, $2, $3::timestamptz)` — the plaintext lease
+password never crosses the wire to Postgres and never appears in DDL statements or server logs.
+
+### Grant schema and policy rules
+
+```yaml
+dynamic:
+  - grant: db-migration-lease
+    target: app # 'app' | 'uts'
+    ttlSeconds: 900 # 300..1800, default 900 (15 min)
+    maxPerRun: 2 # 1..4, default 2
+    maxPerHour: 6 # 1..12, default 6
+```
+
+Rules the loader enforces (`src/policy/schema.ts`):
+
+- Only a `github-oidc` policy bound to a protected `identity.environment`, accepting
+  `refs/heads/main` alone, in every STS environment.
+- At most one `db-migration-lease` grant per policy (`maxPerRun <= maxPerHour`).
+- `workflow_run` is refused except for the pinned `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows:
+  `Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main` (environment
+  `production`, target `app`) and `deploy-staging.yml@refs/heads/main` (environment `staging`,
+  target `app`), holding only the `db-migration-lease` grant.
+- Shipped policies:
+  - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
+  - `ci-db-migrate-app-staging` (staging STS -> `deploy-staging.yml`, env `staging`, target `app`)
+  - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
+    `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; retains
+    `UTS_MIGRATION_DB_PASSWORD` until cutover completes)
+
+### Database roles and UTS `CREATE ROLE` coverage
+
+- **Issuer login (`kilo_lease_issuer`):** `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB CREATEROLE
+  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4`, with server-side log redaction settings
+  (`log_statement = 'none'`, `log_min_duration_statement = -1`, `log_min_error_statement = 'panic'`,
+  `pgaudit.log = 'none'`). Holds `ADMIN` on the target migration role with `INHERIT FALSE, SET FALSE`
+  on PG 16+ (`WITH ADMIN OPTION` on PG 15), so it can delegate the role without holding schema
+  privileges itself.
+- **`app` target (`sql/setup-lease-issuer-app.sql`):** grants `kilo_app_migrator` (default, safe on
+  both PG 15 and PG 17; PG 15 operators may optionally pass `-v migration_role=postgres`) with
+  `SET TRUE, INHERIT FALSE` (PG 16+) and runs `ALTER ROLE <login> SET role = '<migration_role>'`.
+  Every table, index, and ledger row Drizzle creates is therefore owned by `<migration_role>`,
+  never by the ephemeral login.
+- **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
+  FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
+  `uts_migrations` and `SELECT, INSERT` on `uts_migrations.applied` so `services/uts/scripts/migrator.ts`
+  can read and append the ledger after `RESET ROLE`. `migrator.ts` skips `CREATE SCHEMA/TABLE IF
+  NOT EXISTS` when `uts_migrations.applied` already exists, so leased logins need no database-wide
+  `CREATE` privilege.
+- **UTS `CREATE ROLE` / `ALTER ROLE` migrations (`services/uts/drizzle/0032_web_account_mirror.sql`):**
+  ephemeral `kilo_mig_*` logins are intentionally `NOCREATEROLE` so a compromised CI run cannot
+  create a persistent backdoor login that outlives the 15-minute lease. Routine UTS schema
+  migrations execute under `SET LOCAL ROLE uts_owner` and succeed with the leased login. Rare
+  migrations that introduce or alter Postgres roles (e.g. `RESET ROLE; CREATE ROLE ...; ALTER ROLE
+  ...`) are refused under the leased login and run instead through the break-glass operator
+  launcher (`services/uts/scripts/migrate.sh` as `postgres`) before or during that migration's
+  rollout.
+
+### Lifecycle, revocation, and audit
+
+- `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces
+  `maxPerRun`, `maxPerHour`, and active lease limits before calling Postgres. It never stores
+  passwords, SCRAM verifiers, or connection URLs.
+- On `POST /v1/ci/db-migration-lease/revoke` (same workload and same GitHub `run_id` required;
+  other callers receive `404 not_found` + audited denial) or when the Durable Object alarm fires
+  at `expiresAt`:
+  1. Transaction 1 commits `kilo_mig_lease.block_lease(<role>)`: `ALTER ROLE ... NOLOGIN VALID
+     UNTIL '-infinity'` and `kilo_mig_lease.end_sessions(<role>)` (`pg_terminate_backend` only on
+     tracked `kilo_mig_lease.lease_role` OIDs).
+  2. Transaction 2 runs `kilo_mig_lease.drop_lease(<role>)`: verifies `NOLOGIN`, ends any race
+     sessions, calls `cleanup_owned` (`REASSIGN OWNED BY <role> TO <migration_role>` so migrated
+     objects are never dropped, then `DROP OWNED BY <role>` to revoke direct grants), ends sessions
+     again, and runs `DROP ROLE <role>`.
+- Failed drops retry with exponential backoff (30 s up to 1 h) for 24 hours past expiry before
+  marking the lease `unconfirmed` and logging an error.
+- Audit stream `sts:<environment>:db-migration-leases` records `ai.kilo.sts.db_migration_lease.issued`,
+  `ai.kilo.sts.db_migration_lease.issue_failed`, and `ai.kilo.sts.db_migration_lease.dropped`;
+  denials are recorded in `DenialDO` as `ai.kilo.sts.db_migration_lease.denied`.
+
+### Operator runbook: provisioning and cutover
+
+Run in staging first, verify end-to-end, then repeat for production. Never print or pass passwords
+on argv.
+
+1. **Create `kilo_lease_issuer` on each target database (as `postgres` on the primary):**
+   - Main app DB (staging, then production):
+     ```sh
+     export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
+     psql "<app primary direct URL with sslmode=verify-full>" -v ON_ERROR_STOP=1 \
+       -f services/sts/sql/setup-lease-issuer-app.sql
+     ```
+     (On a PG 15 app DB keeping `postgres` as schema owner, add `-v migration_role=postgres`; on
+     PG 16/17 with existing `public` tables owned by `postgres`, review and pass
+     `-v transfer_public_owner=1`.)
+   - UTS DB (production `ngggrkxdmuyzmfcuopql`, PG 17):
+     ```sh
+     export KILO_LEASE_ISSUER_PASSWORD="$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=')"
+     psql "<UTS primary URL with sslmode=verify-full>" -v ON_ERROR_STOP=1 \
+       -f services/sts/sql/setup-lease-issuer-uts.sql
+     ```
+2. **Store the issuer passwords in Infisical `/ci/minting` (readable only by `sts-minting-<env>`):**
+   - Staging Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`
+   - Production Infisical `/ci/minting`: `DB_MIGRATION_ISSUER_APP_PASSWORD`,
+     `DB_MIGRATION_ISSUER_UTS_PASSWORD`
+   - Never place either secret in `/shared` or `/workloads/*` (enforced by `MINTING_SECRET_NAMES`).
+3. **Create caching-disabled Hyperdrive configs for Supabase targets and bind them in `services/sts/wrangler.jsonc`:**
+   ```sh
+   wrangler hyperdrive create sts-db-mig-lease-app-staging \
+     --connection-string="postgresql://kilo_lease_issuer.<ref>:<pw>@<pooler>:5432/postgres" \
+     --caching-disabled=true
+   wrangler hyperdrive create sts-db-mig-lease-app-prod \
+     --connection-string="postgresql://kilo_lease_issuer.<ref>:<pw>@<pooler>:5432/postgres" \
+     --caching-disabled=true
+   wrangler hyperdrive create sts-db-mig-lease-uts-prod \
+     --connection-string="postgresql://kilo_lease_issuer.ngggrkxdmuyzmfcuopql:<pw>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres" \
+     --caching-disabled=true
+   ```
+   Bind `DB_MIGRATION_LEASE_APP` (staging + prod) and `DB_MIGRATION_LEASE_UTS` (prod) in
+   `services/sts/wrangler.jsonc` and populate `DB_MIGRATION_LEASE_TARGETS`, e.g.:
+   ```json
+   {
+     "app": {
+       "mode": "hyperdrive",
+       "binding": "DB_MIGRATION_LEASE_APP",
+       "clientHost": "<app pooler host>",
+       "clientPort": 5432,
+       "clientDatabase": "postgres",
+       "poolerProjectRef": "<app 20-char ref>",
+       "sslMode": "verify-full"
+     },
+     "uts": {
+       "mode": "hyperdrive",
+       "binding": "DB_MIGRATION_LEASE_UTS",
+       "clientHost": "aws-0-eu-central-1.pooler.supabase.com",
+       "clientPort": 5432,
+       "clientDatabase": "postgres",
+       "poolerProjectRef": "ngggrkxdmuyzmfcuopql",
+       "sslMode": "verify-full"
+     }
+   }
+   ```
+4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). Keep GitHub
+   repository variable `DB_MIGRATION_CREDENTIAL_SOURCE` unset (defaults to `secret`).
+5. **Staging cutover and proof:**
+   - Set repository (or staging environment) variable `DB_MIGRATION_CREDENTIAL_SOURCE=lease` for
+     staging first (or dispatch `deploy-staging.yml` with `DB_MIGRATION_CREDENTIAL_SOURCE=lease`).
+   - Confirm `db-gate` issues `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts`
+     and `drizzle migrate`, revokes the lease at job end, emits
+     `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to Axiom, and leaves zero `kilo_mig_*`
+     roles in `pg_roles`.
+6. **Production cutover and proof:**
+   - Set repository variable `DB_MIGRATION_CREDENTIAL_SOURCE=lease`.
+   - Dispatch `uts-production-migrations.yml` on `main` with `mode=status` first -> confirm green
+     status read, revoke, and audit events.
+   - Dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
+   - Instant rollback at any point before step 7: set `DB_MIGRATION_CREDENTIAL_SOURCE=secret` (or
+     delete the variable).
+7. **Post-cutover secret removal (after 24–48 h green in production):**
+   - Delete `POSTGRES_URL` from GitHub `staging` and `production` environments.
+   - Remove `UTS_MIGRATION_DB_PASSWORD` from `services/sts/policy/ci-uts-migrate.yaml`, remove the
+     legacy `Read the admin login from STS` arm and `DB_MIGRATION_CREDENTIAL_SOURCE` selector from
+     the three workflows, deploy STS, and delete `/ci/ci-uts-migrate/UTS_MIGRATION_DB_PASSWORD` in
+     production Infisical.
 ## Cloudflare deploy tokens
 
 STS mints one Cloudflare account API token for one CI deploy (design 4.4, 4.5 and 6.1 job 3). The

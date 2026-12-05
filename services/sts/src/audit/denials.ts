@@ -2,6 +2,10 @@ import {
   AudienceSchema,
   BUNDLE_DENIED_REASONS,
   CloudflareTokenIdSchema,
+  DB_MIGRATION_LEASE_DENIED_REASONS,
+  DB_MIGRATION_LEASE_LIMITED_REASONS,
+  DbMigrationLeaseIdSchema,
+  DbMigrationLeaseTargetSchema,
   DEPLOY_TOKEN_DENIED_REASONS,
   DEPLOY_TOKEN_LIMITED_REASONS,
   GITHUB_APP_TOKEN_DENIED_REASONS,
@@ -14,6 +18,7 @@ import {
   MINT_DENIED_REASONS,
   ScopeSchema,
   type LeaseGrant,
+  type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { getDenialStub } from '../dos/stubs';
@@ -67,6 +72,20 @@ export const GITHUB_APP_TOKEN_DENIAL_REASONS = [
 ] as const;
 export type GithubAppTokenDenialReason = (typeof GITHUB_APP_TOKEN_DENIAL_REASONS)[number];
 
+/**
+ * Why STS refused a DB migration lease or its revoke: the caller's answer (`denied` or `limited`),
+ * or, for a revoke the caller hears as `not_found`, whether the lease belongs to another workload
+ * (`not_owner`), another GitHub run (`other_run`), or was never issued (`unknown_lease`).
+ */
+export const DB_MIGRATION_LEASE_DENIAL_REASONS = [
+  ...DB_MIGRATION_LEASE_DENIED_REASONS,
+  ...DB_MIGRATION_LEASE_LIMITED_REASONS,
+  'not_owner',
+  'other_run',
+  'unknown_lease',
+] as const;
+export type DbMigrationLeaseDenialReason = (typeof DB_MIGRATION_LEASE_DENIAL_REASONS)[number];
+
 type DenialBase = {
   /** `migration-attest`: an `attestGithubRun` call, from the migration proxy's binding. */
   channel: 'worker-binding' | 'http' | 'migration-attest';
@@ -113,6 +132,14 @@ export type GithubAppTokenDenial = DenialBase & {
   reason: GithubAppTokenDenialReason;
 };
 
+/** A refused DB migration lease or revoke from an identified caller. */
+export type DbMigrationLeaseDenial = DenialBase & {
+  kind: 'db_migration_lease';
+  reason: DbMigrationLeaseDenialReason;
+  target?: DbMigrationLeaseTarget;
+  leaseId?: string;
+};
+
 /**
  * A refused migration run attestation: a props caller other than the migration proxy
  * (`caller_not_allowed`, the caller as actor), or a GitHub token whose signature verified but
@@ -129,6 +156,7 @@ export type Denial =
   | LeaseDenial
   | DeployTokenDenial
   | GithubAppTokenDenial
+  | DbMigrationLeaseDenial
   | MigrationAttestDenial;
 
 /** The longest actor, claim value, audience or scope a denial row holds. */
@@ -172,6 +200,13 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     ...DenialBaseSchema,
     kind: z.literal('github_app_token'),
     reason: z.enum(GITHUB_APP_TOKEN_DENIAL_REASONS),
+  }),
+  z.strictObject({
+    ...DenialBaseSchema,
+    kind: z.literal('db_migration_lease'),
+    reason: z.enum(DB_MIGRATION_LEASE_DENIAL_REASONS),
+    target: DbMigrationLeaseTargetSchema.optional(),
+    leaseId: DbMigrationLeaseIdSchema.optional(),
   }),
   z.strictObject({
     ...DenialBaseSchema,
@@ -226,6 +261,17 @@ export function denialKey(denial: Denial): string {
       claims,
     ]);
   }
+  if (denial.kind === 'db_migration_lease') {
+    return JSON.stringify([
+      'db_migration_lease',
+      denial.channel,
+      denial.reason,
+      denial.actor,
+      denial.target ?? null,
+      denial.leaseId ?? null,
+      claims,
+    ]);
+  }
   if (denial.kind === 'migration_attest') {
     return JSON.stringify([
       'migration_attest',
@@ -259,6 +305,8 @@ export function overflowDenial(denial: Denial): Denial {
       return { ...base, kind: 'deploy_token', reason: denial.reason };
     case 'github_app_token':
       return { ...base, kind: 'github_app_token', reason: denial.reason };
+    case 'db_migration_lease':
+      return { ...base, kind: 'db_migration_lease', reason: denial.reason };
     default:
       return { ...base, reason: denial.reason };
   }

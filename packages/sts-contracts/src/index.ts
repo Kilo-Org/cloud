@@ -9,3 +9,4 @@ export * from './deploy-token';
 export * from './github-app-token';
 export * from './canary';
 export * from './migration';
+export * from './db-migration-lease';

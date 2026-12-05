@@ -1,0 +1,185 @@
+// Tests .github/actions/sts-db-lease/sts-db-lease.sh with stand-in curl and sleep binaries.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+const actionPath = new URL('../.github/actions/sts-db-lease/', import.meta.url).pathname;
+const OIDC_TOKEN = ['stand-in-header', 'stand-in-payload', 'stand-in-signature'].join('.');
+const LEASE_ID = '11111111-2222-4333-8444-555555555555';
+const ROLE_NAME = 'kilo_mig_987654321_abc123def456';
+const LEASE_PW = 'ephemeral_test_pw_0123456789abcdef';
+const CONN_URL = `postgresql://${ROLE_NAME}:${LEASE_PW}@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`;
+
+const STUB_CURL = `#!/usr/bin/env bash
+dir="$STUB_DIR"
+output=""
+config_file=""
+data_file=""
+printf '%s\\n' "$*" >>"$dir/argv.log"
+while (($#)); do
+  case $1 in
+    --output) output=$2; shift ;;
+    --config) config_file=$2; shift ;;
+    --data-binary) data_file=\${2#@}; shift ;;
+  esac
+  shift
+done
+if [[ $config_file == "-" ]]; then
+  config=$(cat)
+else
+  config=$(cat "$config_file")
+fi
+printf '%s\\n' "$config" >>"$dir/configs.log"
+if [[ -n $data_file && -f $data_file ]]; then
+  cat "$data_file" >>"$dir/bodies.log"
+  printf '\\n' >>"$dir/bodies.log"
+fi
+if [[ $config == *'/v1/ci/db-migration-lease'* ]]; then
+  n=$(($(cat "$dir/sts.count" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"$dir/sts.count"
+  prefix="$dir/sts.$n"
+  [[ -f $prefix.status ]] || prefix="$dir/sts"
+else
+  prefix="$dir/oidc"
+fi
+if [[ -f $prefix.exit ]]; then exit "$(cat "$prefix.exit")"; fi
+[[ -z $output ]] || cp "$prefix.body" "$output"
+printf '%s' "$(cat "$prefix.status")"
+`;
+
+const STUB_SLEEP = `#!/usr/bin/env bash
+printf '%s\\n' "$1" >>"$STUB_DIR/sleeps.log"
+`;
+
+function runAction({ sts = [], inputs = {} } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'sts-db-lease-test-'));
+  try {
+    const stubs = join(dir, 'bin');
+    spawnSync('mkdir', ['-p', stubs]);
+    writeFileSync(join(stubs, 'curl'), STUB_CURL);
+    writeFileSync(join(stubs, 'sleep'), STUB_SLEEP);
+    chmodSync(join(stubs, 'curl'), 0o755);
+    chmodSync(join(stubs, 'sleep'), 0o755);
+    writeFileSync(join(dir, 'oidc.status'), '200');
+    writeFileSync(join(dir, 'oidc.body'), JSON.stringify({ value: OIDC_TOKEN }));
+    sts.forEach((answer, index) => {
+      const prefix = join(dir, `sts.${index + 1}`);
+      writeFileSync(`${prefix}.status`, String(answer.status ?? '000'));
+      writeFileSync(`${prefix}.body`, JSON.stringify(answer.body ?? {}));
+      if (answer.exit !== undefined) writeFileSync(`${prefix}.exit`, String(answer.exit));
+    });
+    const output = join(dir, 'github-output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', [join(actionPath, 'sts-db-lease.sh')], {
+      encoding: 'utf8',
+      env: {
+        PATH: `${stubs}:${process.env.PATH}`,
+        STUB_DIR: dir,
+        RUNNER_TEMP: dir,
+        GITHUB_OUTPUT: output,
+        GITHUB_ACTION_PATH: actionPath,
+        ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example.test/token?api-version=2.0',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
+        INPUT_MODE: 'issue',
+        INPUT_TARGET: 'app',
+        INPUT_STS_URL: 'https://sts.kiloapps.io',
+        ...inputs,
+      },
+    });
+    const read = name => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      output: read('github-output'),
+      argv: read('argv.log'),
+      bodies: read('bodies.log'),
+      sleeps: read('sleeps.log'),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('issues a lease, masks URL and password, and writes outputs without leaking secrets to argv', () => {
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app',
+          roleName: ROLE_NAME,
+          connectionUrl: CONN_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+        },
+      },
+    ],
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.ok(res.stdout.includes(`::add-mask::${OIDC_TOKEN}`));
+  assert.ok(res.stdout.includes(`::add-mask::${CONN_URL}`));
+  assert.ok(res.stdout.includes(`::add-mask::${LEASE_PW}`));
+  assert.ok(res.output.includes(`DATABASE_URL=${CONN_URL}\n`));
+  assert.ok(res.output.includes(`LEASE_ID=${LEASE_ID}\n`));
+  assert.ok(res.output.includes(`ROLE_NAME=${ROLE_NAME}\n`));
+  assert.ok(!res.argv.includes(OIDC_TOKEN), 'OIDC token must never appear in curl argv');
+  assert.ok(!res.argv.includes(LEASE_PW), 'lease password must never appear in argv');
+  assert.deepEqual(JSON.parse(res.bodies.trim()), { target: 'app' });
+});
+
+test('retries transient 503 using retryAfterSeconds and succeeds on the second attempt', () => {
+  const res = runAction({
+    sts: [
+      { status: 503, body: { status: 'unavailable', retryAfterSeconds: 7 } },
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'uts',
+          roleName: ROLE_NAME,
+          connectionUrl: CONN_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+        },
+      },
+    ],
+    inputs: { INPUT_TARGET: 'uts' },
+  });
+  assert.equal(res.status, 0);
+  assert.equal(res.sleeps.trim(), '7');
+});
+
+test('fails immediately on 403 refusal without retrying', () => {
+  const res = runAction({
+    sts: [{ status: 403, body: { status: 'denied', reason: 'grant_not_allowed' } }],
+  });
+  assert.equal(res.status, 1);
+  assert.equal(res.sleeps, '');
+  assert.match(res.stdout, /grant_not_allowed/);
+});
+
+test('revokes an issued lease and exits 0 when lease-id is empty', () => {
+  const noop = runAction({ inputs: { INPUT_MODE: 'revoke', INPUT_LEASE_ID: '' } });
+  assert.equal(noop.status, 0);
+  assert.equal(noop.bodies, '');
+
+  const revoked = runAction({
+    sts: [{ status: 200, body: { status: 'revoked', leaseId: LEASE_ID } }],
+    inputs: { INPUT_MODE: 'revoke', INPUT_LEASE_ID: LEASE_ID },
+  });
+  assert.equal(revoked.status, 0, revoked.stdout + revoked.stderr);
+  assert.deepEqual(JSON.parse(revoked.bodies.trim()), { leaseId: LEASE_ID });
+});
+
+test('refuses an unknown sts-url origin before requesting an OIDC token', () => {
+  const res = runAction({ inputs: { INPUT_STS_URL: 'https://evil.example.com' } });
+  assert.equal(res.status, 1);
+  assert.equal(res.argv, '');
+});

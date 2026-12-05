@@ -27,7 +27,8 @@ case ${1-}:$# in
   status:1 | apply:1) ;;
   *) fail 'Usage: ci-migrate.sh status | apply' ;;
 esac
-[[ -n ${UTS_MIGRATION_DB_PASSWORD-} ]] || fail 'UTS_MIGRATION_DB_PASSWORD is not set.'
+[[ -n ${UTS_MIGRATION_DB_PASSWORD-} || -n ${UTS_MIGRATION_LEASE_URL-} ]] ||
+  fail 'Neither UTS_MIGRATION_DB_PASSWORD nor UTS_MIGRATION_LEASE_URL is set.'
 if [[ $1 == apply ]]; then
   [[ -n ${UTS_MIGRATION_MAIN_URL-} ]] || fail 'UTS_MIGRATION_MAIN_URL is not set.'
 fi
@@ -45,16 +46,26 @@ install -d -m 0700 "$home/.config/kilo"
 chmod go-w "$home" "$home/.config" "$home/.config/kilo"
 install -m 0600 "$UTS_MIGRATION_TARGET" "$home/.config/kilo/uts-migration-target.json"
 
-password=$(jq -rn 'env.UTS_MIGRATION_DB_PASSWORD | @uri')
-# The runner decodes %25, %0D and %0A in a workflow command; the encoded password has no CR or LF.
-if [[ ${GITHUB_ACTIONS-} == true ]]; then printf '::add-mask::%s\n' "${password//%/%25}"; fi
-# jq reads the password from the environment, never from its arguments.
-UTS_MIGRATION_DATABASE_URL=$(jq -rn --arg user "postgres.$ref" --arg host "$pooler" --arg ca "$ca" \
-  '"postgresql://" + $user + ":" + (env.UTS_MIGRATION_DB_PASSWORD | @uri) + "@" + $host
-    + ":5432/postgres?sslmode=verify-full&sslrootcert=" + ($ca | @uri)')
+if [[ -n ${UTS_MIGRATION_LEASE_URL-} ]]; then
+  # Append the pinned Supabase Root 2021 CA to the STS-issued lease URL without exposing it in argv.
+  UTS_MIGRATION_DATABASE_URL=$(jq -rn --arg ca "$ca" '
+    (env.UTS_MIGRATION_LEASE_URL | split("?")[0]) +
+    "?sslmode=verify-full&sslrootcert=" + ($ca | @uri)
+  ')
+  if [[ ${GITHUB_ACTIONS-} == true ]]; then
+    printf '::add-mask::%s\n' "${UTS_MIGRATION_DATABASE_URL//%/%25}"
+  fi
+else
+  password=$(jq -rn 'env.UTS_MIGRATION_DB_PASSWORD | @uri')
+  # The runner decodes %25, %0D and %0A in a workflow command; the encoded password has no CR or LF.
+  if [[ ${GITHUB_ACTIONS-} == true ]]; then printf '::add-mask::%s\n' "${password//%/%25}"; fi
+  # jq reads the password from the environment, never from its arguments.
+  UTS_MIGRATION_DATABASE_URL=$(jq -rn --arg user "postgres.$ref" --arg host "$pooler" --arg ca "$ca" \
+    '"postgresql://" + $user + ":" + (env.UTS_MIGRATION_DB_PASSWORD | @uri) + "@" + $host
+      + ":5432/postgres?sslmode=verify-full&sslrootcert=" + ($ca | @uri)')
+fi
 export UTS_MIGRATION_DATABASE_URL
-unset UTS_MIGRATION_DB_PASSWORD password
-
+unset UTS_MIGRATION_DB_PASSWORD UTS_MIGRATION_LEASE_URL password
 if [[ $1 == apply ]]; then
   deadline=$(date -u -d "@$(($(date -u +%s) + 300))" +%Y-%m-%dT%H:%M:%SZ)
   apply_pending() {

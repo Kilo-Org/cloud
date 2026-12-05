@@ -199,6 +199,7 @@ export const STS_CLASS_NAMES: readonly string[] = [
   'LeaseDO',
   'DeployTokenDO',
   'GithubAppTokenDO',
+  'DbMigrationLeaseDO',
 ];
 
 // Prefix matches, wider than the deployment lists on purpose: a binding to a name that only looks
@@ -1304,6 +1305,15 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         if (!hyperdrive.has(replica)) {
           problems.push(
             `${block.where}: LEASE_REPLICA_SWEEP_BINDINGS names ${replica}, which is no Hyperdrive binding of this block`
+          );
+        }
+      }
+      for (const [targetName, targetConfig] of Object.entries(
+        vars.data.DB_MIGRATION_LEASE_TARGETS
+      )) {
+        if (targetConfig?.mode === 'hyperdrive' && !hyperdrive.has(targetConfig.binding)) {
+          problems.push(
+            `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} names ${targetConfig.binding}, which is no Hyperdrive binding of this block`
           );
         }
       }

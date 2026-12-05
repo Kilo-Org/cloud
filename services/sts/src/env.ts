@@ -1,4 +1,11 @@
 import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import {
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+} from './constants';
+import { isLoopbackHost, type DbMigrationTargetConfig } from './db-migration-leases/postgres';
+import type { DbMigrationLeaseDO } from './dos/DbMigrationLeaseDO';
 import { z } from 'zod';
 import type { BundleDO } from './dos/BundleDO';
 import type { DenialDO } from './dos/DenialDO';
@@ -54,6 +61,80 @@ const ReplicaSweepBindingsSchema = z
   .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
   .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
 
+const DbMigrationTargetConfigSchema = z
+  .discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('hyperdrive'),
+      binding: z.string().regex(/^DB_MIGRATION_LEASE_[A-Z0-9_]{1,40}$/),
+      clientHost: z.string().min(1).max(255),
+      clientPort: z.number().int().min(1).max(65535).default(5432),
+      clientDatabase: z.string().min(1).max(63).default('postgres'),
+      poolerProjectRef: z
+        .string()
+        .regex(/^[a-z0-9]{20}$/)
+        .optional(),
+      sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
+    }),
+    z.strictObject({
+      mode: z.literal('direct'),
+      host: z.string().min(1).max(255),
+      port: z.number().int().min(1).max(65535).default(5432),
+      database: z.string().min(1).max(63).default('postgres'),
+      user: z.string().min(1).max(128),
+      passwordSecret: z.enum([
+        DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+        DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+      ]),
+      clientHost: z.string().min(1).max(255).optional(),
+      clientPort: z.number().int().min(1).max(65535).optional(),
+      poolerProjectRef: z
+        .string()
+        .regex(/^[a-z0-9]{20}$/)
+        .optional(),
+      sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
+    }),
+  ])
+  .refine(
+    target => {
+      const host =
+        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      return target.sslMode !== 'disable' || isLoopbackHost(host);
+    },
+    { message: 'sslMode disable is allowed only for loopback hosts' }
+  );
+
+const DbMigrationTargetsMapSchema = z.strictObject({
+  app: DbMigrationTargetConfigSchema.optional(),
+  uts: DbMigrationTargetConfigSchema.optional(),
+});
+
+/**
+ * JSON map of configured DB migration lease targets (`{ "app": ..., "uts": ... }`), or empty when
+ * no target is enabled in this environment yet.
+ */
+const DbMigrationLeaseTargetsSchema = z
+  .string()
+  .default('')
+  .transform((value, ctx): Partial<Record<DbMigrationLeaseTarget, DbMigrationTargetConfig>> => {
+    const trimmed = value.trim();
+    if (trimmed === '') return {};
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'DB_MIGRATION_LEASE_TARGETS must be valid JSON' });
+      return z.NEVER;
+    }
+    const result = DbMigrationTargetsMapSchema.safeParse(parsed);
+    if (!result.success) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `DB_MIGRATION_LEASE_TARGETS is invalid: ${result.error.message}`,
+      });
+      return z.NEVER;
+    }
+    return result.data;
+  });
 /** The non-empty JWS `kid` of the key that signs `/.well-known/jwks-snapshot`. */
 export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
@@ -92,6 +173,7 @@ export const EnvVarsSchema = z.object({
    */
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
+  DB_MIGRATION_LEASE_TARGETS: DbMigrationLeaseTargetsSchema,
   MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
@@ -154,6 +236,10 @@ export type StsConfig = {
   cloudflareDeployAccountId: string | null;
   /** The Hyperdrive binding names of the replicas the lease object sweeps; empty for none. */
   replicaSweepBindings: readonly string[];
+  /** Per-target connection config for CI database migration leases; empty when disabled. */
+  dbMigrationLeaseTargets: Readonly<
+    Partial<Record<DbMigrationLeaseTarget, DbMigrationTargetConfig>>
+  >;
   /**
    * The JWS `kid` of the dedicated key that signs the key-set snapshot, or null when this
    * environment serves no snapshot (the route answers 404).
@@ -178,6 +264,7 @@ export type Env = {
   MIGRATION_PROXY_AUDIENCE: string;
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
+  DB_MIGRATION_LEASE_TARGETS?: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
   JWKS_SNAPSHOT_SIGNER?: string;
   JWKS_SNAPSHOT_PUBLIC_KEY?: string;
@@ -192,6 +279,9 @@ export type Env = {
   STS_LEASE_DO: DurableObjectNamespace<LeaseDO>;
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
   STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
+  STS_DB_MIGRATION_LEASE_DO: DurableObjectNamespace<DbMigrationLeaseDO>;
+  DB_MIGRATION_LEASE_APP?: Hyperdrive;
+  DB_MIGRATION_LEASE_UTS?: Hyperdrive;
   AUDIT_QUEUE: Queue;
 };
 
@@ -246,6 +336,7 @@ export function readConfig(env: Env): StsConfig {
       vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
     replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
+    dbMigrationLeaseTargets: vars.DB_MIGRATION_LEASE_TARGETS,
     jwksSnapshotKeyVersion:
       vars.JWKS_SNAPSHOT_KEY_VERSION === undefined || vars.JWKS_SNAPSHOT_KEY_VERSION === ''
         ? null

@@ -8,6 +8,7 @@ import { parse } from 'yaml';
 import { DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, type CloudflareDeployPins } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import {
+  DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
   RegistrationSchema,
@@ -52,6 +53,9 @@ function dynamicKey(entry: DynamicGrant): string {
   }
   if (entry.grant === MIGRATION_RUN_GRANT) {
     return entry.grant;
+  }
+  if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
+    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}`;
   }
   if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
     const repositories = [...entry.repositories].sort().join('+');

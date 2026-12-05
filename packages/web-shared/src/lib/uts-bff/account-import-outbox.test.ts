@@ -1210,11 +1210,13 @@ it('does not wait past the deadline for a stalled delivery', async () => {
 });
 
 it('settles accepted deliveries when a sibling settlement fails', async () => {
-  const [paused, accepted, rejected] = ['settle-paused', 'settle-accepted', 'settle-rejected'];
-  await seedAccounts([paused, accepted, rejected]);
-  for (const id of [paused, accepted, rejected]) await enqueueUtsAccountImport(id);
+  const [paused, accepted] = ['settle-paused', 'settle-accepted'];
+  await seedAccounts([paused, accepted]);
+  for (const id of [paused, accepted]) await enqueueUtsAccountImport(id);
+  // The paused row settles first, so its failed settlement is the only writer of its cooldown.
+  await makeDueInOrder([paused, accepted]);
   await db.execute(
-    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_settlement CHECK (user_id <> 'settle-rejected')`
+    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_fixture_settlement CHECK (user_id <> 'settle-paused')`
   );
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
@@ -1228,9 +1230,13 @@ it('settles accepted deliveries when a sibling settlement fails', async () => {
     expect((await db.select().from(outbox).where(eq(outbox.user_id, accepted)))[0]).toMatchObject(
       { status: 'completed' }
     );
-    // The receiver cooldown commits before the siblings settle, so a failed settlement keeps it.
+    // The receiver cooldown commits before the rows settle, so a failed settlement keeps it.
     const [state] = await db.select().from(drainState);
     expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+    // The failed row keeps its claim for the lease window instead of a false settlement.
+    const [failed] = await db.select().from(outbox).where(eq(outbox.user_id, paused));
+    expect(failed).toMatchObject({ status: 'pending' });
+    expect(failed.claim_id).not.toBeNull();
   } finally {
     await db.execute(sql`ALTER TABLE ${outbox} DROP CONSTRAINT reject_fixture_settlement`);
   }

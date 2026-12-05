@@ -66,6 +66,10 @@ afterEach(() => {
 function env(vars: Record<string, string | undefined> = {}) {
   return {
     ENVIRONMENT: 'production',
+    // The production deployment's STS settings: without both, `sts-only` cannot build a verifier
+    // and answers 500.
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
     ADMIN_SECRET: { get: async () => LEGACY_SECRET },
     STS: stsBinding({ AI_ATTRIBUTION_ADMIN_SECRET: LEGACY_SECRET }),
     ATTRIBUTION_TRACKER: { idFromName: (name: string) => name, get: () => tracker },

@@ -420,12 +420,13 @@ describe('linkWorkos', () => {
       id: 'org_workos',
       previousExternalId: null,
     });
+    // The released organization keeps only its own later sync; the move adds no release for it.
     expect((await ssoEvents(released.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: null,
-        released: true,
-        workosOrganizationId: 'org_workos',
+        domain: 'released.test',
+        released: false,
+        workosOrganizationId: 'org_other',
       },
     ]);
   });

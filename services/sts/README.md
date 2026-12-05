@@ -2037,33 +2037,23 @@ on argv.
        }
      }
      ```
-4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). Keep GitHub
-   repository variable `DB_MIGRATION_CREDENTIAL_SOURCE` unset (defaults to `secret`).
-5. **Staging cutover and proof (staging environment ONLY):**
-   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` **only on the GitHub `staging` environment**
-     (Settings -> Environments -> `staging` -> Environment variables). Do **not** set it at
-     repository scope yet: `deploy-production.yml` (`environment: production`) and
-     `uts-production-migrations.yml` (`environment: uts-production-migrations`) also read
-     `vars.DB_MIGRATION_CREDENTIAL_SOURCE`, whereas setting it on the `staging` environment alone
-     affects only `deploy-staging.yml` (`db-gate`).
-   - Dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
-     `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
-     revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
-     Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
-6. **Production cutover and proof (after staging is proven):**
-   - Set `DB_MIGRATION_CREDENTIAL_SOURCE=lease` on the `uts-production-migrations` and `production`
-     GitHub environments (or at repository scope, removing the `staging` environment override).
-   - Dispatch `uts-production-migrations.yml` on `main` with `mode=status` first -> confirm green
-     status read, revoke, and audit events.
-   - Dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
-   - Instant rollback at any point before step 7: set `DB_MIGRATION_CREDENTIAL_SOURCE=secret` (or
-     delete the variable on the affected environment / repository).
-7. **Post-cutover secret removal (after 24–48 h green in production):**
-   - Delete `POSTGRES_URL` from GitHub `staging` and `production` environments.
-   - Remove `UTS_MIGRATION_DB_PASSWORD` from `services/sts/policy/ci-uts-migrate.yaml`, remove the
-     legacy `Read the admin login from STS` arm and `DB_MIGRATION_CREDENTIAL_SOURCE` selector from
-     the three workflows, deploy STS, and delete `/ci/ci-uts-migrate/UTS_MIGRATION_DB_PASSWORD` in
-     production Infisical.
+4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The two deploy
+   workflows read only the lease, so they need no variable. `uts-production-migrations.yml` keeps
+   its legacy password arm and its `DB_MIGRATION_CREDENTIAL_SOURCE` selector until the UTS cutover
+   (`services/uts/README.md`, "Production migrations from CI").
+5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
+   `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
+   revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
+   Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`.
+6. **Production proof (after staging is proven):** dispatch `deploy-production.yml` on `main` ->
+   confirm `db-gate` passes and revokes cleanly.
+7. **Post-cutover secret removal:** the two deploy workflows read only the lease, so nothing reads
+   `POSTGRES_URL` or `DB_MIGRATION_CREDENTIAL_SOURCE` for the app any more:
+   - Delete `POSTGRES_URL` from the GitHub `staging` and `production` environments.
+   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on both environments.
+   - Rollback is a revert of the lease-only workflow change, which restores the arms and needs
+     those secrets again.
+
 ## Cloudflare deploy tokens
 
 STS mints one Cloudflare account API token for one CI deploy (design 4.4, 4.5 and 6.1 job 3). The

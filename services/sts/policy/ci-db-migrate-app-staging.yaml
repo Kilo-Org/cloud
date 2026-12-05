@@ -1,7 +1,7 @@
 # Staging main app database migration gate: the db-gate job of deploy-staging.yml in GitHub
 # environment staging (main-only). Issues a 15-minute migration-only Postgres login via staging STS
-# when DB_MIGRATION_CREDENTIAL_SOURCE=lease (README "Database migration leases"). workflow_run with
-# schedule and workflow_dispatch uses Q71_DB_MIGRATION_LEASE_CARVE_OUT.
+# (README "Database migration leases"). workflow_run with schedule and workflow_dispatch uses
+# Q71_DB_MIGRATION_LEASE_CARVE_OUT.
 workload: ci-db-migrate-app-staging
 environments: [staging]
 identity:

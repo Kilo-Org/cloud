@@ -100,7 +100,6 @@ jobs:
 
       - name: Issue DB migration lease from STS
         id: db-lease
-        if: vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease'
         uses: ./.github/actions/sts-db-lease
         with:
           target: app
@@ -108,12 +107,12 @@ jobs:
 
       - name: Check staging DB startup path
         env:
-          POSTGRES_URL: ${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}
+          POSTGRES_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: NODE_ENV=production pnpm exec tsx scripts/check-production-db-startup.ts
 
       - name: Run Drizzle migrations
         env:
-          POSTGRES_URL: ${{ vars.DB_MIGRATION_CREDENTIAL_SOURCE == 'lease' && steps.db-lease.outputs.DATABASE_URL || secrets.POSTGRES_URL }}
+          POSTGRES_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: NODE_ENV=production pnpm run drizzle migrate
 
       - name: Revoke DB migration lease

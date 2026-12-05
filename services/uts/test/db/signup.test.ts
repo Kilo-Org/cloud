@@ -90,11 +90,7 @@ async function accountWithMethod(
   return accountId;
 }
 
-function completion(
-  id: string,
-  cookieHash: Uint8Array,
-  accountId: string
-): CompleteSignUpInput {
+function completion(id: string, cookieHash: Uint8Array, accountId: string): CompleteSignUpInput {
   return {
     environment,
     id,
@@ -131,9 +127,10 @@ describe('pending sign-ups', () => {
     expect(await store.readSignUp(id, sha256('another secret'))).toBeNull();
     expect(await store.readSignUp(randomUUID(), cookieHash)).toBeNull();
     // The secret itself is never stored.
-    const stored = await owner.query('SELECT cookie_hash FROM uts.sign_in_pending_signups WHERE id = $1', [
-      id,
-    ]);
+    const stored = await owner.query(
+      'SELECT cookie_hash FROM uts.sign_in_pending_signups WHERE id = $1',
+      [id]
+    );
     expect(stored.rows[0].cookie_hash.equals(Buffer.from(secret))).toBe(false);
   });
 
@@ -161,9 +158,9 @@ describe('pending sign-ups', () => {
     );
     expect(consumed.rows[0].consumed_at).not.toBeNull();
     expect(await store.readSignUp(id, cookieHash)).toBeNull();
-    expect(
-      await store.completeSignUp(completion(id, cookieHash, accountId))
-    ).toEqual({ outcome: 'expired' });
+    expect(await store.completeSignUp(completion(id, cookieHash, accountId))).toEqual({
+      outcome: 'expired',
+    });
   });
 
   it('keeps the row and its admission id while the account is not there yet', async () => {
@@ -171,17 +168,18 @@ describe('pending sign-ups', () => {
     const subject = randomUUID();
     const { id, cookieHash } = await oauthPending(subject, email);
     const pending = await store.readSignUp(id, cookieHash);
-    expect(
-      await store.completeSignUp(completion(id, cookieHash, 'oauth/missing'))
-    ).toEqual({ outcome: 'account_missing' });
+    expect(await store.completeSignUp(completion(id, cookieHash, 'oauth/missing'))).toEqual({
+      outcome: 'account_missing',
+    });
     expect(await store.readSignUp(id, cookieHash)).toMatchObject({
       admissionId: pending?.admissionId,
     });
     // The retry that finds the account signs in with the same pending row.
     const accountId = await accountWithMethod('google', subject, email);
-    expect(
-      await store.completeSignUp(completion(id, cookieHash, accountId))
-    ).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
+    expect(await store.completeSignUp(completion(id, cookieHash, accountId))).toMatchObject({
+      outcome: 'signed_in',
+      signedIn: { accountId },
+    });
   });
 
   it('refuses an expired row', async () => {
@@ -196,18 +194,20 @@ describe('pending sign-ups', () => {
       [id]
     );
     expect(await store.readSignUp(id, cookieHash)).toBeNull();
-    expect(
-      await store.completeSignUp(completion(id, cookieHash, accountId))
-    ).toEqual({ outcome: 'expired' });
+    expect(await store.completeSignUp(completion(id, cookieHash, accountId))).toEqual({
+      outcome: 'expired',
+    });
   });
 
   it('signs an email sign-up in with its code method', async () => {
     const email = address();
     const accountId = await accountWithMethod('email', email, email);
     const { id, cookieHash } = await emailPending(email);
-    expect(
-      await store.completeSignUp(completion(id, cookieHash, accountId))
-    ).toMatchObject({ outcome: 'signed_in', provider: 'email', method: 'email_code' });
+    expect(await store.completeSignUp(completion(id, cookieHash, accountId))).toMatchObject({
+      outcome: 'signed_in',
+      provider: 'email',
+      method: 'email_code',
+    });
     const session = await owner.query(
       `SELECT amr::text[] AS amr FROM uts.browser_sessions WHERE account_id = $1`,
       [accountId]

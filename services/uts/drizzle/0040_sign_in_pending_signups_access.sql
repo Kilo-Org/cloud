@@ -8,7 +8,8 @@ SET LOCAL ROLE uts_owner;
 GRANT SELECT, DELETE ON uts.sign_in_pending_signups TO uts_app;
 --> statement-breakpoint
 GRANT INSERT (id, admission_id, provider, subject, email, email_proven, method,
-  turnstile_passed, client_id, hosted_domain, name, image_url, return_to, cookie_hash, expires_at),
+  turnstile_passed, client_id, hosted_domain, name, image_url, return_to, cookie_hash,
+  created_at, expires_at, consumed_at),
   UPDATE (consumed_at) ON uts.sign_in_pending_signups TO uts_app;
 --> statement-breakpoint
 

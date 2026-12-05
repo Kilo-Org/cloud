@@ -235,13 +235,13 @@ describe('startBrowserSignIn', () => {
 
   test('carries the sign-up mode into the authorize query only with the option', async () => {
     expect(
-      new URL(startBrowserSignIn(setup, '/profile', undefined, null, 'signup').location).searchParams.get(
-        'mode'
-      )
+      new URL(
+        startBrowserSignIn(setup, '/profile', undefined, null, 'signup').location
+      ).searchParams.get('mode')
     ).toBe('signup');
-    expect(
-      new URL(startBrowserSignIn(setup, '/profile').location).searchParams.has('mode')
-    ).toBe(false);
+    expect(new URL(startBrowserSignIn(setup, '/profile').location).searchParams.has('mode')).toBe(
+      false
+    );
     const recovered = await startBrowserRecovery(setup, '/profile', undefined, null, 'signup');
     if (recovered === null) throw new Error('expected a recovery start');
     expect(new URL(recovered.location).searchParams.get('mode')).toBe('signup');

@@ -1,5 +1,5 @@
 {
-  "id": "557c4439-bac1-4731-b551-202be665f8a1",
+  "id": "750430c3-2296-470c-9237-03489295b78d",
   "prevId": "c56d183b-58d6-4b9a-8cc8-2d56ec6049d9",
   "version": "7",
   "dialect": "postgresql",
@@ -6883,11 +6883,11 @@
         },
         "sign_in_pending_signups_profile_check": {
           "name": "sign_in_pending_signups_profile_check",
-          "value": "((name IS NULL OR length(name) <= 256) AND (image_url IS NULL OR length(image_url) <= 2048) AND (hosted_domain IS NULL OR length(hosted_domain) <= 253) AND (client_id IS NULL OR length(client_id) <= 512))"
+          "value": "(((name IS NULL) OR (length(name) <= 256)) AND ((image_url IS NULL) OR (length(image_url) <= 2048)) AND ((hosted_domain IS NULL) OR (length(hosted_domain) <= 253)) AND ((client_id IS NULL) OR (length(client_id) <= 512)))"
         },
         "sign_in_pending_signups_consumed_shape": {
           "name": "sign_in_pending_signups_consumed_shape",
-          "value": "(consumed_at IS NULL OR consumed_at >= created_at)"
+          "value": "((consumed_at IS NULL) OR (consumed_at >= created_at))"
         }
       },
       "isRLSEnabled": false

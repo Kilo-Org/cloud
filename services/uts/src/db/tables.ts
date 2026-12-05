@@ -1860,11 +1860,11 @@ export const signInPendingSignups = uts.table(
     ),
     check(
       'sign_in_pending_signups_profile_check',
-      sql`((name IS NULL OR length(name) <= 256) AND (image_url IS NULL OR length(image_url) <= 2048) AND (hosted_domain IS NULL OR length(hosted_domain) <= 253) AND (client_id IS NULL OR length(client_id) <= 512))`
+      sql`(((name IS NULL) OR (length(name) <= 256)) AND ((image_url IS NULL) OR (length(image_url) <= 2048)) AND ((hosted_domain IS NULL) OR (length(hosted_domain) <= 253)) AND ((client_id IS NULL) OR (length(client_id) <= 512)))`
     ),
     check(
       'sign_in_pending_signups_consumed_shape',
-      sql`(consumed_at IS NULL OR consumed_at >= created_at)`
+      sql`((consumed_at IS NULL) OR (consumed_at >= created_at))`
     ),
   ]
 );

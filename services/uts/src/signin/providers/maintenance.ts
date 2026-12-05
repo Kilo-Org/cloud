@@ -69,10 +69,7 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
   const pending = await tx
     .delete(s)
     .where(
-      inArray(
-        s.id,
-        tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch)
-      )
+      inArray(s.id, tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch))
     );
   return [
     { kind: 'sign_in_flows', deleted: flow.rowCount ?? 0 },

@@ -23,7 +23,7 @@ const MAIL = {
   UTS_TURNSTILE_SITE_KEY: '0x4AAAAAAA-test_key',
   UTS_MAILGUN_SENDING_KEY: 'mailgun-key',
   UTS_TURNSTILE_SECRET_KEY: 'turnstile-secret',
-  UTS_MAIL_ALLOWED_RECIPIENTS: 'example.test',
+  UTS_MAIL_ALLOWED_RECIPIENTS: '@example.test',
   SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
   SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
   SIGNIN_APPLE_ENABLED: 'true',
@@ -84,9 +84,9 @@ function methodsWith(
     startFlow: unexpected,
     ssoDispatchOf: unexpected,
     ssoConnectionCard: unexpected,
-    readFlow: unexpected,
+    readFlow: implementation.readFlow ?? unexpected,
     completeFlow: unexpected,
-    localSignInOwner: unexpected,
+    localSignInOwner: implementation.localSignInOwner ?? unexpected,
     startEmail: unexpected,
     verifyEmailCode: unexpected,
     completeEmailLink: unexpected,
@@ -143,7 +143,11 @@ describe('create card page', () => {
   it('shows the provider, the masked address and the quiet create widget', async () => {
     const row = pending();
     const { methods } = methodsWith({ readSignUp: async () => row });
-    const response = await handleSignUpRequest(cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)), '/signin/create', methods);
+    const response = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
     expect(response?.status).toBe(200);
     const html = await response?.text();
     expect(html).toContain('<h1 id="page-title">Create your Kilo account</h1>');
@@ -159,7 +163,11 @@ describe('create card page', () => {
   it('answers an expired card without the cookie and never reads the store', async () => {
     const row = pending();
     const { methods, calls } = methodsWith({});
-    const response = await handleSignUpRequest(cardRequest(`/signin/create?id=${row.id}`), '/signin/create', methods);
+    const response = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`),
+      '/signin/create',
+      methods
+    );
     expect(response?.status).toBe(400);
     expect(await response?.text()).toContain('This sign-up expired.');
     expect(calls).toEqual([]);
@@ -175,11 +183,17 @@ describe('create card page', () => {
       hostedDomain: null,
     });
     const { methods } = methodsWith({ readSignUp: async () => row });
-    const response = await handleSignUpRequest(cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)), '/signin/create', methods);
+    const response = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
     const html = await response?.text();
     expect(html).not.toContain('cf-turnstile');
     expect(html).toContain('with <strong>email</strong> as p…@example.test');
-    expect(response?.headers.get('Content-Security-Policy')).not.toContain('challenges.cloudflare.com');
+    expect(response?.headers.get('Content-Security-Policy')).not.toContain(
+      'challenges.cloudflare.com'
+    );
   });
 });
 
@@ -192,7 +206,12 @@ describe('create card post', () => {
         readSignUp: async () => row,
         completeSignUp: async () => ({
           outcome: 'signed_in',
-          signedIn: { sessionId: 's-1', accountId: 'web-account-1', accountCreated: true, methodLinked: false },
+          signedIn: {
+            sessionId: 's-1',
+            accountId: 'web-account-1',
+            accountCreated: true,
+            methodLinked: false,
+          },
           returnTo: row.returnTo,
           provider: 'google',
           method: 'oauth',
@@ -248,7 +267,10 @@ describe('create card post', () => {
       {
         readSignUp: async () => null,
       },
-      { create: async () => ({ outcome: 'ready', accountId: 'a' }), turnstile: async () => 'passed' }
+      {
+        create: async () => ({ outcome: 'ready', accountId: 'a' }),
+        turnstile: async () => 'passed',
+      }
     );
     const response = await handleSignUpRequest(
       postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' }, cookieFor(row.id)),
@@ -290,7 +312,14 @@ describe('create card post', () => {
   });
 
   it('runs the email create without a second Turnstile check', async () => {
-    const row = pending({ provider: 'email', method: 'email_code', turnstilePassed: true, clientId: null, name: null, hostedDomain: null });
+    const row = pending({
+      provider: 'email',
+      method: 'email_code',
+      turnstilePassed: true,
+      clientId: null,
+      name: null,
+      hostedDomain: null,
+    });
     const turnstile = vi.fn(async () => 'refused' as const);
     const create = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }));
     const { methods } = methodsWith(
@@ -298,7 +327,12 @@ describe('create card post', () => {
         readSignUp: async () => row,
         completeSignUp: async () => ({
           outcome: 'signed_in',
-          signedIn: { sessionId: 's-1', accountId: 'web-account-1', accountCreated: true, methodLinked: false },
+          signedIn: {
+            sessionId: 's-1',
+            accountId: 'web-account-1',
+            accountCreated: true,
+            methodLinked: false,
+          },
           returnTo: row.returnTo,
           provider: 'email',
           method: 'email_code',
@@ -337,10 +371,16 @@ describe('create card post', () => {
       methods
     );
     const html = await response?.text();
-    expect(html).toContain(`/signin/oauth/google/start?return_to=${encodeURIComponent(row.returnTo)}`);
-    expect(html).toContain(`/signin/oauth/apple/start?return_to=${encodeURIComponent(row.returnTo)}`);
+    expect(html).toContain(
+      `/signin/oauth/google/start?return_to=${encodeURIComponent(row.returnTo)}`
+    );
+    expect(html).toContain(
+      `/signin/oauth/apple/start?return_to=${encodeURIComponent(row.returnTo)}`
+    );
     expect(html).not.toContain('evil');
-    expect(response?.headers.get('Set-Cookie')).toContain(`${signUpCookieName(row.id)}=; Path=/; Max-Age=0`);
+    expect(response?.headers.get('Set-Cookie')).toContain(
+      `${signUpCookieName(row.id)}=; Path=/; Max-Age=0`
+    );
   });
 
   it('answers email_in_use with the sign-in sentence and clears the card cookie', async () => {
@@ -356,7 +396,9 @@ describe('create card post', () => {
     );
     expect(response?.status).toBe(409);
     expect(await response?.text()).toContain('An account with this email already exists.');
-    expect(response?.headers.get('Set-Cookie')).toContain(`${signUpCookieName(row.id)}=; Path=/; Max-Age=0`);
+    expect(response?.headers.get('Set-Cookie')).toContain(
+      `${signUpCookieName(row.id)}=; Path=/; Max-Age=0`
+    );
   });
 });
 
@@ -444,7 +486,9 @@ describe('offering the card from a finished sign-in', () => {
       identity('person@example.test')
     );
     expect(response.status).toBe(303);
-    expect(response.headers.get('Location')).toBe('http://localhost:3000/users/sign_in?signup=true');
+    expect(response.headers.get('Location')).toBe(
+      'http://localhost:3000/users/sign_in?signup=true'
+    );
     expect(calls.some(call => call.method === 'beginSignUp')).toBe(false);
   });
 });

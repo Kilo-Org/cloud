@@ -1105,7 +1105,9 @@ describe('relation privileges', () => {
           'image_url',
           'return_to',
           'cookie_hash',
+          'created_at',
           'expires_at',
+          'consumed_at',
         ],
         device_codes: [
           'device_code_hash',

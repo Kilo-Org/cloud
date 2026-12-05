@@ -577,14 +577,21 @@ describe('create card', () => {
       '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="create-account"'
     );
     expect(html).toContain('data-appearance="interaction-only"');
-    expect(html).toContain('<form method="post" action="/signin/create" id="signup-form" data-turnstile="required">');
+    expect(html).toContain(
+      '<form method="post" action="/signin/create" id="signup-form" data-turnstile="required">'
+    );
     expect(html).toContain('with <strong>Google</strong> as p…@example.test');
     expect(html).not.toContain('person@example.test');
     expect(html).toContain('Use another sign-in method');
   });
 
   it('shows no widget for an email card and keeps the card form waiting', async () => {
-    const response = card({ provider: 'email', siteKey: null, clientOrigin: null, email: 'a@example.test' });
+    const response = card({
+      provider: 'email',
+      siteKey: null,
+      clientOrigin: null,
+      email: 'a@example.test',
+    });
     expect(response.headers.get('Content-Security-Policy')).not.toContain(
       'challenges.cloudflare.com'
     );

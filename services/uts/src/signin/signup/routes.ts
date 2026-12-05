@@ -2,11 +2,7 @@ import { UTS_SIGNUP_PATH, UtsOAuthProviderSchema } from '@kilocode/uts-contracts
 import { z } from 'zod';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
-import {
-  continuedReturnPath,
-  openReturnPath,
-  plainReturnPath,
-} from '../device/continuation';
+import { continuedReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
 import { TURNSTILE_CREATE_ACTION, TURNSTILE_RESPONSE_FIELD } from '../email/turnstile';
 import {
   type SignInMethods,

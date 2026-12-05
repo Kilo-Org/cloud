@@ -393,6 +393,10 @@ describe('OpenID Connect identity', () => {
           emailProven: proven,
           workosConnectionId: null,
           workosOrganizationId: null,
+          profile: {
+            clientId: 'client-1',
+            ...(typeof claims.hd === 'string' ? { hostedDomain: claims.hd } : {}),
+          },
         },
       });
       vi.restoreAllMocks();
@@ -837,6 +841,7 @@ describe('GitHub and Discord identity', () => {
         emailProven: false,
         workosConnectionId: null,
         workosOrganizationId: null,
+        profile: { clientId: 'client-1' },
       },
     });
     const userCall = calls.find(call => call.url === 'https://api.gh.test/user');

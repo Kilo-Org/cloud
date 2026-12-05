@@ -1,7 +1,4 @@
-import {
-  UTS_SIGNIN_MODE_PARAM,
-  UTS_SIGNIN_MODE_SIGNUP,
-} from '@kilocode/uts-contracts';
+import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 

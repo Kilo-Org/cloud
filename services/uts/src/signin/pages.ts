@@ -8,7 +8,11 @@ import {
   type UtsOAuthProvider,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
+import {
+  TURNSTILE_ACTION,
+  TURNSTILE_CREATE_ACTION,
+  TURNSTILE_RESPONSE_FIELD,
+} from './email/turnstile';
 import { maskedAddress } from './email/address';
 import { plainReturnPath } from './device/continuation';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
@@ -171,18 +175,17 @@ export type ProviderTile = { provider: UtsOAuthProvider; name: string };
  * on the page in this order, the rest under "Other sign-in options". A record, so a new provider
  * cannot be left without a place.
  */
-export const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> =
-  {
-    anaconda: { name: 'Anaconda', place: 0 },
-    google: { name: 'Google', place: 1 },
-    github: { name: 'GitHub', place: 2 },
-    openai: { name: 'ChatGPT', place: 3 },
-    anthropic: { name: 'Claude', place: 4 },
-    apple: { name: 'Apple', place: 5 },
-    gitlab: { name: 'GitLab', place: 6 },
-    discord: { name: 'Discord', place: 7 },
-    linkedin: { name: 'LinkedIn', place: 8 },
-  };
+export const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
+  anaconda: { name: 'Anaconda', place: 0 },
+  google: { name: 'Google', place: 1 },
+  github: { name: 'GitHub', place: 2 },
+  openai: { name: 'ChatGPT', place: 3 },
+  anthropic: { name: 'Claude', place: 4 },
+  apple: { name: 'Apple', place: 5 },
+  gitlab: { name: 'GitLab', place: 6 },
+  discord: { name: 'Discord', place: 7 },
+  linkedin: { name: 'LinkedIn', place: 8 },
+};
 
 /** A provider's display name, as its tile and the create card show it. */
 export function providerDisplayName(provider: UtsOAuthProvider): string {
@@ -351,11 +354,14 @@ export function signUpCardPage(view: {
     view.notice === null
       ? ''
       : `<p class="notice notice-error" role="alert">${escapeHtml(view.notice)}</p>\n`;
-  const widget = view.siteKey === null ? '' : turnstileWidget(view.siteKey, 'interaction-only');
+  const widget =
+    view.siteKey === null
+      ? ''
+      : turnstileWidget(view.siteKey, 'interaction-only', TURNSTILE_CREATE_ACTION);
   return render(
     'Create your Kilo account',
     'signup',
-    `<p>Create your Kilo account with <strong>${escapeHtml(provider)}</strong> as ${escapeHtml(maskedAddress(view.email))}.</p>
+    `${notice}<p>Create your Kilo account with <strong>${escapeHtml(provider)}</strong> as ${escapeHtml(maskedAddress(view.email))}.</p>
 <form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
 <input type="hidden" name="id" value="${escapeHtml(view.id)}">
 ${widget}<button type="submit">Create account and continue</button>
@@ -447,7 +453,8 @@ export function signInPage(choices: SignInChoices): Response {
   const noscript = scriptFree ? `${needs} The other sign-in methods work without it.` : needs;
   const title =
     choices.mode === 'signup' ? 'Create your Kilo account' : 'Sign in or create an account';
-  const lead = choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
+  const lead =
+    choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
   return render(
     title,
     'sign-in',

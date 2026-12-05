@@ -34,7 +34,8 @@ jest.mock('@/components/auth/AuthPageLayout', () => ({
     React.createElement('main', null, children),
 }));
 
-const START_PATH = '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsignup%3Dtrue&mode=signup';
+const START_PATH =
+  '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsignup%3Dtrue&mode=signup';
 
 beforeEach(() => {
   mockHeaders.mockReset().mockResolvedValue(new Headers());
@@ -91,7 +92,7 @@ describe('SignUpPage', () => {
     );
     expect(html).toContain('Create your Kilo account.');
     expect(html).toContain(
-      'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile%26signup%3Dtrue&mode=signup"'
+      'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile%26signup%3Dtrue&amp;mode=signup"'
     );
     expect(mockRedirect).not.toHaveBeenCalled();
   });

@@ -54,7 +54,9 @@ describe('start route sign-in mode', () => {
     ['an unknown mode', 'callbackPath=%2Fprofile&mode=other'],
   ])('drops %s', async (_label, query) => {
     const html = await (await GET(arrival(query))).text();
-    expect(html).toContain('action="http://localhost:3000/api/auth/uts/start?callbackPath=%2Fprofile"');
+    expect(html).toContain(
+      'action="http://localhost:3000/api/auth/uts/start?callbackPath=%2Fprofile"'
+    );
     expect(html).not.toContain('mode=');
   });
 });

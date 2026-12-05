@@ -77,14 +77,16 @@ const SURFACES = [
     dir: 'services/auto-routing',
     evidence: [
       ['services/auto-routing/src/caller-auth.ts', 'helper-call'],
-      ['services/auto-routing/src/auth.ts', 'helper-call'],
+      // The STS verifier of every guarded route; the shared-secret helper is gone.
+      ['services/auto-routing/src/auth.ts', 'verify-library'],
     ],
   },
   {
     entry: 'services/auto-routing-benchmark',
     dir: 'services/auto-routing-benchmark',
     evidence: [
-      ['services/auto-routing-benchmark/src/auth.ts', 'helper-call'],
+      // The STS verifier of every guarded route; the shared-secret helper is gone.
+      ['services/auto-routing-benchmark/src/auth.ts', 'verify-library'],
       ['services/auto-routing-benchmark/src/case-inference-capability.ts', 'helper-call'],
     ],
   },

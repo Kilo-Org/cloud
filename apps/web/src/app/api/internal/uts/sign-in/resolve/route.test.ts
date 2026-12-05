@@ -394,6 +394,10 @@ it.each([
   'answers the %s status before sending an SSO member to SSO',
   async (_label, status, reason) => {
     const { id, input } = await seedWorkosMember();
+    // The member's WorkOS method needs the proof a WorkOS sign-in records; the copy path then
+    // reaches the snapshot whose status the resolver answers first.
+    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+    mockSend.mockClear();
     await db.update(kilocode_users).set(status).where(eq(kilocode_users.id, id));
     const google = randomUUID();
     await db.insert(user_auth_provider).values({

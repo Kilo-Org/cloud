@@ -542,6 +542,21 @@ describe('drizzle', () => {
       return rows.map(row => row.name);
     }
 
+    /** Every application heap that still has pages. */
+    async function zeroPageHeaps() {
+      const { rows } = await db.execute<{ name: string }>(sql`
+        SELECT c.relname AS name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relkind = 'r'
+          AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
+          AND pg_relation_size(c.oid) > 0
+      `);
+      return rows;
+    }
+
     beforeEach(cleanupDbForTest);
 
     it('empties every table and partition, including FK-dependent rows', async () => {
@@ -654,17 +669,37 @@ describe('drizzle', () => {
 
       await cleanupDbForTest();
 
-      const { rows } = await db.execute<{ name: string }>(sql`
-        SELECT c.relname AS name
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND c.relkind = 'r'
-          AND c.relname <> 'migrations'
-          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
-          AND pg_relation_size(c.oid) > 0
-      `);
-      expect(rows).toEqual([]);
+      expect(await zeroPageHeaps()).toEqual([]);
+    });
+
+    it('retries VACUUM until a concurrent reader releases its snapshot', async () => {
+      const reader = await pool.connect();
+      try {
+        // A snapshot older than the DELETE keeps every deleted page until it ends, so the first
+        // VACUUM cannot truncate. The horizon is database-wide: reading any table takes one.
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
+
+        const owner = await insertTestUser();
+        await createTestOrganization('Cleanup reader pin', owner.id, 0);
+
+        const { promise: released, resolve } = Promise.withResolvers<void>();
+        // The pending commit belongs to a second Postgres session, so fake timers cannot drive
+        // it; release it inside the cleanup's retry window, after its first VACUUM.
+        const timer = setTimeout(() => {
+          void reader.query('COMMIT').then(resolve);
+        }, 300);
+        try {
+          await cleanupDbForTest();
+          await released;
+        } finally {
+          clearTimeout(timer);
+        }
+
+        expect(await zeroPageHeaps()).toEqual([]);
+      } finally {
+        reader.release();
+      }
     });
   });
 });

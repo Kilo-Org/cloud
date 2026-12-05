@@ -1,26 +1,26 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { and, eq, inArray } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { and, eq } from 'drizzle-orm';
 import { organizations, uts_web_authority_outbox } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
 
-const mockGetOrganization = jest.fn<(id: string) => Promise<{ id: string; externalId: string | null }>>();
-const mockUpdateOrganization = jest.fn<() => Promise<unknown>>();
-
 jest.mock('@/lib/workos', () => ({
   getWorkOsClient: async () => ({
     organizations: {
-      getOrganization: mockGetOrganization,
-      updateOrganization: mockUpdateOrganization,
+      getOrganization: (id: string) => mockGetOrganization(id),
+      updateOrganization: (input: unknown) => mockUpdateOrganization(input),
     },
   }),
 }));
 
+const mockGetOrganization =
+  jest.fn<(id: string) => Promise<{ id: string; externalId: string | null }>>();
+const mockUpdateOrganization = jest.fn<(input: unknown) => Promise<unknown>>();
+
 const initialScrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
 const initialOutbox = process.env.UTS_WEB_AUTHORITY_OUTBOX;
-const organizationIds: string[] = [];
 
 beforeAll(async () => {
   // The legacy pair enables the authority outbox; the copy switch also enables it and drags in
@@ -34,23 +34,12 @@ afterAll(async () => {
   else process.env.UTS_WEB_AUTHORITY_SCRUB = initialScrub;
   if (initialOutbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
   else process.env.UTS_WEB_AUTHORITY_OUTBOX = initialOutbox;
-  if (organizationIds.length > 0) {
-    await db
-      .delete(uts_web_authority_outbox)
-      .where(
-        and(
-          eq(uts_web_authority_outbox.stream, 'organization'),
-          inArray(uts_web_authority_outbox.subject, organizationIds)
-        )
-      );
-    await db.delete(organizations).where(inArray(organizations.id, organizationIds));
-  }
+  await cleanupDbForTest();
 });
 
-async function createOrganization(name: string, ssoDomain: string | null = null) {
+async function seedOrganization(name: string, ssoDomain: string | null = null) {
   const owner = await insertTestUser();
   const organization = await createTestOrganization(name, owner.id, 0);
-  organizationIds.push(organization.id);
   if (ssoDomain !== null)
     await db
       .update(organizations)
@@ -79,8 +68,8 @@ describe('linkWorkos', () => {
   });
 
   it('moves the WorkOS organization and syncs the SSO tie of both organizations', async () => {
-    const target = await createOrganization(`Link target ${crypto.randomUUID()}`, 'target.test');
-    const previous = await createOrganization(
+    const target = await seedOrganization(`Link target ${crypto.randomUUID()}`, 'target.test');
+    const previous = await seedOrganization(
       `Link previous ${crypto.randomUUID()}`,
       'previous.test'
     );
@@ -114,7 +103,7 @@ describe('linkWorkos', () => {
   });
 
   it('syncs only the target when the WorkOS organization had no app organization', async () => {
-    const target = await createOrganization(`Link fresh ${crypto.randomUUID()}`);
+    const target = await seedOrganization(`Link fresh ${crypto.randomUUID()}`);
     mockGetOrganization.mockResolvedValue({ id: 'org_workos_new', externalId: null });
 
     await expect(linkWorkos(target.id, 'org_workos_new')).resolves.toEqual({
@@ -133,7 +122,6 @@ describe('linkWorkos', () => {
   });
 
   it('changes nothing for an organization that no longer exists', async () => {
-    mockGetOrganization.mockClear();
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();
     expect(mockGetOrganization).not.toHaveBeenCalled();
     expect(mockUpdateOrganization).not.toHaveBeenCalled();

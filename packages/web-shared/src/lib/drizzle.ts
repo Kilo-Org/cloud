@@ -873,6 +873,43 @@ const cleanupRoots = drizzleSql`
   )
 `;
 
+const VACUUM_TRUNCATE_ATTEMPTS = 50;
+const VACUUM_TRUNCATE_RETRY_MS = 100;
+
+/** The emptied relations whose heap still has pages, in the same qualified-name form. */
+async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
+  const { rows } = await primaryDb.execute<{ name: string }>(drizzleSql`
+    SELECT format('%I.%I', n.nspname, c.relname) AS name
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE format('%I.%I', n.nspname, c.relname) = ANY(ARRAY[${drizzleSql.join(
+      tables.map(name => drizzleSql`${name}`),
+      drizzleSql`, `
+    )}]::text[])
+      AND pg_relation_size(c.oid) > 0
+  `);
+  return rows.map(row => row.name);
+}
+
+/**
+ * VACUUM truncates an emptied heap only while no transaction can still see the rows the cleanup
+ * deleted: a snapshot taken before that DELETE keeps every page until it ends. A test database
+ * can have such a reader, which is why a single pass left pages behind intermittently, so retry
+ * while it finishes.
+ */
+async function vacuumEmptyHeaps(tables: readonly string[]): Promise<void> {
+  let pending = [...tables];
+  for (let attempt = 0; attempt < VACUUM_TRUNCATE_ATTEMPTS && pending.length > 0; attempt++) {
+    if (attempt > 0) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
+      await promise;
+    }
+    await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
+    pending = await untruncatedHeaps(pending);
+  }
+}
+
 /**
  * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
  * would: every application table and partition empty, every owned identity/serial sequence
@@ -951,5 +988,5 @@ export async function cleanupDbForTest(): Promise<void> {
 
   // Shrinks the emptied heaps back to zero pages, as TRUNCATE leaves them, so the
   // next file inserts into a fresh heap and the next cleanup skips these tables.
-  if (emptied.length > 0) await primaryDb.execute(drizzleSql.raw(`VACUUM ${emptied.join(', ')}`));
+  await vacuumEmptyHeaps(emptied);
 }

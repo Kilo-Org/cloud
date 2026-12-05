@@ -1,11 +1,9 @@
 import type { BenchmarkCaseInvocation } from '@kilocode/auto-routing-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   BENCHMARK_CASE_CAPABILITY_TTL_MS,
   BENCHMARK_CASE_HEADER,
-  type CaseCapabilityCandidate,
   issueCaseInferenceCapability,
   verifyCaseInferenceCapability,
 } from './case-inference-capability';
@@ -20,16 +18,14 @@ const invocation: BenchmarkCaseInvocation = {
   generation: 1,
   startedAt: 1_800_000_000_000,
 };
+
+/** The shared internal secret: the legacy gateway arm signs its assignment with it. */
 const secret = 'synthetic-case-inference-secret';
 
-/** A second, workload-local secret: the split the verifier tries first once STS serves it. */
+/** The workload-local secret that signs case capabilities. */
 const splitSecret = 'split-case-capability-fixture';
 
-/** The shared fallback. Its acceptance is the only one reported as a legacy shared secret. */
-const legacyCandidate: CaseCapabilityCandidate = { secret, legacy: true };
-const primaryCandidate: CaseCapabilityCandidate = { secret: splitSecret, legacy: false };
-
-async function signedHeaders(signingSecret = secret) {
+async function signedHeaders(signingSecret = splitSecret) {
   const issued = await issueCaseInferenceCapability(signingSecret, invocation);
   return new Headers({
     authorization: issued.authorization,
@@ -41,10 +37,10 @@ describe('benchmark inference capability', () => {
   it('authenticates the exact launched generation until its deadline', async () => {
     const headers = await signedHeaders();
     const deadline = invocation.startedAt + BENCHMARK_CASE_CAPABILITY_TTL_MS;
-    expect(await verifyCaseInferenceCapability([legacyCandidate], headers, deadline - 1)).toEqual(
+    expect(await verifyCaseInferenceCapability([splitSecret], headers, deadline - 1)).toEqual(
       invocation
     );
-    expect(await verifyCaseInferenceCapability([legacyCandidate], headers, deadline)).toBeNull();
+    expect(await verifyCaseInferenceCapability([splitSecret], headers, deadline)).toBeNull();
   });
 
   it.each<Partial<BenchmarkCaseInvocation>>([
@@ -63,59 +59,40 @@ describe('benchmark inference capability', () => {
       bytesToBase64url(new TextEncoder().encode(JSON.stringify({ ...invocation, ...change })))
     );
     expect(
-      await verifyCaseInferenceCapability([legacyCandidate], headers, invocation.startedAt + 1)
+      await verifyCaseInferenceCapability([splitSecret], headers, invocation.startedAt + 1)
     ).toBeNull();
   });
 
   it('rejects an invalid transport and does not accept a different signing key', async () => {
     const headers = await signedHeaders();
     expect(
-      await verifyCaseInferenceCapability(
-        [{ secret: 'different-key', legacy: true }],
-        headers,
-        invocation.startedAt
-      )
+      await verifyCaseInferenceCapability(['different-key'], headers, invocation.startedAt)
     ).toBeNull();
     headers.set(BENCHMARK_CASE_HEADER, '#invalid');
     expect(
-      await verifyCaseInferenceCapability([legacyCandidate], headers, invocation.startedAt)
+      await verifyCaseInferenceCapability([splitSecret], headers, invocation.startedAt)
     ).toBeNull();
   });
 
-  it('accepts a token the split capability secret signs as the primary candidate', async () => {
-    const headers = await signedHeaders(splitSecret);
-    expect(
-      await verifyCaseInferenceCapability(
-        [primaryCandidate, legacyCandidate],
-        headers,
-        invocation.startedAt
-      )
-    ).toEqual(invocation);
-  });
-
-  it('still verifies the shared secret while issuance has not moved', async () => {
+  it('accepts a token the split capability secret signs', async () => {
     const headers = await signedHeaders();
     expect(
-      await verifyCaseInferenceCapability(
-        [primaryCandidate, legacyCandidate],
-        headers,
-        invocation.startedAt
-      )
+      await verifyCaseInferenceCapability([splitSecret], headers, invocation.startedAt)
     ).toEqual(invocation);
   });
 
-  it('verifies the shared secret when the split name is absent during rollout', async () => {
-    const headers = await signedHeaders();
+  it('rejects a token signed with the shared internal secret', async () => {
+    const headers = await signedHeaders(secret);
     expect(
-      await verifyCaseInferenceCapability([legacyCandidate], headers, invocation.startedAt)
-    ).toEqual(invocation);
+      await verifyCaseInferenceCapability([splitSecret], headers, invocation.startedAt)
+    ).toBeNull();
   });
 
-  it('rejects a forged, expired or wrong-secret capability when both are configured', async () => {
+  it('rejects a forged, expired or wrong-secret capability', async () => {
     const expired = await signedHeaders();
     expect(
       await verifyCaseInferenceCapability(
-        [primaryCandidate, legacyCandidate],
+        [splitSecret],
         expired,
         invocation.startedAt + BENCHMARK_CASE_CAPABILITY_TTL_MS
       )
@@ -124,85 +101,21 @@ describe('benchmark inference capability', () => {
     const forged = await signedHeaders();
     forged.set('authorization', 'Bearer forged');
     expect(
-      await verifyCaseInferenceCapability(
-        [primaryCandidate, legacyCandidate],
-        forged,
-        invocation.startedAt
-      )
+      await verifyCaseInferenceCapability([splitSecret], forged, invocation.startedAt)
     ).toBeNull();
 
     const wrongKey = await signedHeaders();
     expect(
-      await verifyCaseInferenceCapability(
-        [primaryCandidate, { secret: 'third-key', legacy: true }],
-        wrongKey,
-        invocation.startedAt
-      )
+      await verifyCaseInferenceCapability(['third-key'], wrongKey, invocation.startedAt)
     ).toBeNull();
   });
 
-  it('never reports the dedicated split secret as a legacy shared-secret acceptance', async () => {
-    const headers = await signedHeaders(splitSecret);
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    resetInternalAuthObservation();
-    try {
-      expect(
-        await verifyCaseInferenceCapability([primaryCandidate], headers, invocation.startedAt)
-      ).toEqual(invocation);
-      expect(log).not.toHaveBeenCalled();
-    } finally {
-      log.mockRestore();
-      resetInternalAuthObservation();
-    }
-  });
-
-  it('reports a legacy fallback acceptance as a legacy shared secret', async () => {
-    const headers = await signedHeaders();
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    resetInternalAuthObservation();
-    try {
-      expect(
-        await verifyCaseInferenceCapability(
-          [primaryCandidate, legacyCandidate],
-          headers,
-          invocation.startedAt
-        )
-      ).toEqual(invocation);
-      expect(
-        log.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
-      ).toEqual([
-        expect.objectContaining({
-          event: 'kilo_internal_auth',
-          receiver: 'auto-routing-benchmark',
-          auth: 'legacy_shared_secret',
-          count: 1,
-        }),
-      ]);
-    } finally {
-      log.mockRestore();
-      resetInternalAuthObservation();
-    }
-  });
-
-  it('fails closed when no candidate secret is configured or every one is blank', async () => {
+  it('fails closed when no signing secret is configured or it is blank', async () => {
     const headers = await signedHeaders();
     expect(await verifyCaseInferenceCapability([], headers, invocation.startedAt)).toBeNull();
+    expect(await verifyCaseInferenceCapability(['   '], headers, invocation.startedAt)).toBeNull();
     expect(
-      await verifyCaseInferenceCapability(
-        [{ secret: '   ', legacy: true }],
-        headers,
-        invocation.startedAt
-      )
-    ).toBeNull();
-    expect(
-      await verifyCaseInferenceCapability(
-        [
-          { secret: '   ', legacy: false },
-          { secret: '', legacy: true },
-        ],
-        headers,
-        invocation.startedAt
-      )
+      await verifyCaseInferenceCapability(['   ', ''], headers, invocation.startedAt)
     ).toBeNull();
   });
 });

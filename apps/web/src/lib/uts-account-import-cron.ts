@@ -44,6 +44,8 @@ export function createUtsAccountImportCron({
       backfill_mode: scan?.mode ?? 'off',
       drain_enabled: drain !== null,
     };
+    // A tick ends inside the one-minute schedule and the 75 s drain lease, leaving a hard buffer
+    // for the final wave's settlements and the lease release before the next cron fires.
     const deadline = AbortSignal.timeout(45_000);
     try {
       if (scan !== null) {

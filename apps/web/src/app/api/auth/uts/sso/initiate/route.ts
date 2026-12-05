@@ -1,0 +1,145 @@
+import type { NextRequest } from 'next/server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  browserSessionResponse,
+  browserSessionSetup,
+  isAppOriginRequest,
+  isSpeculativeRequest,
+  startBrowserSignIn,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { normalizeConnectionId } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import {
+  browserReservationIsLive,
+  createBrowserBinding,
+  isBrowserStartRecovery,
+  readBrowserAuthority,
+  recoverBrowserAuthority,
+  staleBrowserAuthorityCookies,
+  storeBrowserContinuation,
+  type BrowserAuthorityRead,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+
+/**
+ * The WorkOS IdP-initiated sign-in (the application's Initiate Login URI): an employee clicks the
+ * Kilo tile in Okta, Google Workspace or Entra ID, and WorkOS redirects here with the one
+ * `connection_id` query parameter its tile click carries.
+ *
+ * A signed-out browser starts a fresh UTS browser-session flow carrying that connection, and UTS
+ * shows its one-click confirmation card before anything starts, so the employee's identity-provider
+ * session signs them in after one click. Everything else answers the ordinary sign-in page: a browser
+ * that already holds a Kilo session (a cross-site tile click never replaces or switches it), a
+ * browser whose sign-in is not UTS yet, and any query that is not exactly one well-formed
+ * `connection_id`. No answer reveals whether a connection or organization exists.
+ */
+
+/** The validated connection of this arrival, or null. Any other name or a repeat answers null. */
+function idpConnectionId(params: URLSearchParams): string | null {
+  const entries = [...params.entries()];
+  if (entries.length !== 1) return null;
+  const [name, value] = entries[0] ?? [];
+  return name === 'connection_id' && typeof value === 'string'
+    ? normalizeConnectionId(value)
+    : null;
+}
+
+/** The legacy Enterprise SSO page: where this deployment signs in until UTS serves it. */
+function signInPage(setup: { appOrigin: string } | null): Response {
+  const origin = setup?.appOrigin ?? APP_URL;
+  return browserSessionResponse({ status: 303, location: `${origin}/users/sign_in?sso=true` });
+}
+
+function startUnavailable(setCookies: readonly string[] = []): Response {
+  return browserSessionResponse({
+    status: 503,
+    text: 'Could not start the sign-in. Reload this page to try again.',
+    setCookies,
+  });
+}
+
+export async function GET(request: NextRequest): Promise<Response> {
+  const setup = browserSessionSetup();
+  // No UTS browser sign-in in this deployment (off, or an emergency rollback): the app's
+  // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
+  if (setup === null) return signInPage(null);
+  if (!isAppOriginRequest(setup, request, new URL(request.url))) {
+    return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+  }
+  if (isSpeculativeRequest(request)) return browserSessionResponse({ status: 204 });
+
+  const connectionId = idpConnectionId(request.nextUrl.searchParams);
+  if (connectionId === null) return signInPage(setup);
+
+  // Deploy and rollback skew: an older UTS issuer ignores `connection_id` and would silently
+  // approve whatever live issuer session the browser holds. Only mint a connection-bearing start
+  // where the issuer that shows the confirmation card is live; otherwise the Enterprise SSO page
+  // signs the employee in exactly as it did before this route existed.
+  if (process.env.UTS_SSO_IDP_INITIATE !== 'on') return signInPage(setup);
+
+  // A browser that already holds a Kilo session keeps it: a cross-site tile click never silently
+  // overwrites or switches a signed-in session. An unanswerable check starts nothing either.
+  const state = await getBrowserSessionState();
+  if (state.status === 'signed_in') {
+    return browserSessionResponse({ status: 303, location: `${setup.appOrigin}/` });
+  }
+  if (state.status === 'unavailable') {
+    return browserSessionResponse({
+      status: 503,
+      text: 'Could not check your sign-in. Reload this page to try again.',
+      retryAfterSeconds: state.retryAfterSeconds,
+    });
+  }
+
+  const secure = setup.appOrigin.startsWith('https://');
+  const cookieHeader = request.headers.get('cookie');
+  let expiryCookies: readonly string[] = [];
+  try {
+    const selected = await readBrowserAuthority(cookieHeader, secure);
+    if (selected.kind === 'unavailable') return startUnavailable();
+    // Computed before any early answer, so a stray authority cookie whose binding is gone is
+    // expired on every response, not only when a new binding is minted.
+    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    if (selected.kind === 'unbound') {
+      return browserSessionResponse({
+        status: 303,
+        location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
+        setCookies: [...expiryCookies, await createBrowserBinding(secure)],
+      });
+    }
+    const recovering: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }> | null =
+      selected.kind === 'recoverable'
+        ? selected
+        : selected.kind === 'ended' && isBrowserStartRecovery(selected.authority)
+          ? selected
+          : null;
+    // Another tab's live sign-in for this browser owns the generation; start nothing for it.
+    if (
+      recovering === null &&
+      selected.kind !== 'missing_credential' &&
+      browserReservationIsLive(selected.authority)
+    ) {
+      return startUnavailable(expiryCookies);
+    }
+    // A recovery here is a tile click, never an explicit reauth: the authority is reconciled to an
+    // ended generation, and the transaction is the ordinary sign-in the callback consumes. Only
+    // `/api/auth/uts/start`'s `reauth` sends a signed recovery request.
+    const started = startBrowserSignIn(setup, null, undefined, connectionId);
+    const startState = new URL(started.location).searchParams.get('state');
+    if (startState === null) return startUnavailable(expiryCookies);
+    if (recovering !== null) {
+      const recovered = await recoverBrowserAuthority(recovering, cookieHeader, secure, startState);
+      if (recovered === undefined) return startUnavailable(expiryCookies);
+      expiryCookies = recovered.setCookies;
+    } else {
+      // The callback consumes this continuation and publishes the browser session under it.
+      await storeBrowserContinuation(startState, selected.authority, { kind: 'uts_start' }, 600);
+    }
+    return browserSessionResponse({
+      status: 303,
+      location: started.location,
+      setCookies: [started.setCookie, ...expiryCookies],
+    });
+  } catch {
+    return startUnavailable(expiryCookies);
+  }
+}

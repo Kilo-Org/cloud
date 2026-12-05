@@ -225,7 +225,10 @@ beforeEach(async () => {
     // The production sender pins STS on the worker's web routes, so the receipts read mints
     // rather than falling back to the shared key this fixture also grants.
     STS: {
-      ...stsBinding({ INTERNAL_API_SECRET: SECRET }),
+      ...stsBinding({
+        BENCHMARK_CASE_CAPABILITY_SECRET: SECRET,
+        INTERNAL_API_SECRET: SECRET,
+      }),
       async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
         return {
           status: 'ok' as const,
@@ -1514,7 +1517,7 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
 describe('case inference capability configuration', () => {
   const SPLIT_SECRET = 'split-secret';
 
-  it('answers the marked not-configured stop when both candidate secrets are absent', async () => {
+  it('answers the marked not-configured stop when the capability secret is absent', async () => {
     const resolved = await createCaseInferenceDeps({ ...bindings, STS: stsBinding({}) });
     expect(resolved.capabilitySecrets).toEqual([]);
     expect(resolved.resolvePayer).toBeUndefined();
@@ -1537,7 +1540,7 @@ describe('case inference capability configuration', () => {
         BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,
       }),
     });
-    expect(resolved.capabilitySecrets).toEqual([{ secret: SPLIT_SECRET, legacy: false }]);
+    expect(resolved.capabilitySecrets).toEqual([SPLIT_SECRET]);
     expect(resolved.resolvePayer).toBeUndefined();
 
     const response = await handleCaseInference(resolved, {
@@ -1552,7 +1555,7 @@ describe('case inference capability configuration', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM paid_model_requests').get()).toEqual({ n: 0 });
   });
 
-  it('tries the dedicated split secret first and marks only the shared fallback legacy', async () => {
+  it('verifies only the dedicated split secret and rejects the shared internal secret', async () => {
     const resolved = await createCaseInferenceDeps({
       ...bindings,
       STS: stsBinding({
@@ -1560,10 +1563,17 @@ describe('case inference capability configuration', () => {
         BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,
       }),
     });
-    expect(resolved.capabilitySecrets).toEqual([
-      { secret: SPLIT_SECRET, legacy: false },
-      { secret: SECRET, legacy: true },
-    ]);
+    expect(resolved.capabilitySecrets).toEqual([SPLIT_SECRET]);
     expect(resolved.resolvePayer).toBeDefined();
+
+    // A token the shared internal secret signs is not a case capability.
+    const sharedKey = await handleCaseInference(resolved, {
+      api: 'chat/completions',
+      request: await caseRequest(crypto.randomUUID(), SECRET),
+      db,
+    });
+    expect(sharedKey.status).toBe(401);
+    expect(sharedKey.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(await sharedKey.json()).toMatchObject({ error: { code: 'unauthorized' } });
   });
 });

@@ -176,8 +176,10 @@ const PRODUCTION_STRICT_SELECTORS = [
 ] as const;
 const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
+  'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+  'INTERNAL_BOT_TOKEN_MINT_ISSUER',
   'KILO_API_BEARER_ACCEPT',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
   'USAGE_RECORD_AUTH',
@@ -1112,7 +1114,6 @@ describe('the /api/internal protected-resource metadata', () => {
       resource: `${APP_URL}/api/internal`,
       authorization_servers: [STS_ISSUERS.production],
       scopes_supported: expect.arrayContaining([
-        'web:bot-token.watch.mint',
         'web:claude-billing.payer-state.read',
         'web:byoc-credentials.read',
         'web:scim.sync',
@@ -1123,7 +1124,35 @@ describe('the /api/internal protected-resource metadata', () => {
       ]),
       bearer_methods_supported: ['header'],
     });
+    // The retired mint leaves the document with its route.
+    expect(metadata.scopes_supported).not.toContain('web:bot-token.watch.mint');
+    expect(metadata.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
     expect(keySetFetches).toHaveLength(before);
+  });
+
+  it('drops the bot mint scopes off production once the issuer switch is on', async () => {
+    process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = 'uts';
+    process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
+
+    const document = (await (await internalResourceMetadata()).json()) as {
+      scopes_supported: string[];
+    };
+
+    expect(document.scopes_supported).not.toContain('web:bot-token.watch.mint');
+    expect(document.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
+    expect(document.scopes_supported).toContain('web:claude-billing.payer-state.read');
+  });
+
+  it('keeps the bot mint scopes off production until the issuer switch retires them', async () => {
+    process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
+
+    const document = (await (await internalResourceMetadata()).json()) as {
+      scopes_supported: string[];
+    };
+
+    expect(document.scopes_supported).toEqual(
+      expect.arrayContaining(['web:bot-token.watch.mint', 'web:bot-token.benchmark.mint'])
+    );
   });
 
   it('is a 404 without an STS deployment', async () => {

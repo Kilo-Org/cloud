@@ -7,11 +7,9 @@ import {
 } from '@kilocode/verify';
 import {
   BOUNCER_WATCH_BOT,
-  GATEWAY_CI_INFERENCE,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
-  isGatewayCiClientId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
@@ -45,29 +43,8 @@ const botPurposePair = z.union([
     .transform(pair => pair.purpose),
 ]);
 export type GatewayBotPurpose = Exclude<z.infer<typeof botPurposePair>, undefined>;
-const ciPayer = z
-  .strictObject({
-    organizationId: z.uuid(),
-    subjects: z.partialRecord(
-      z.string().refine(isGatewayCiClientId),
-      z.string().min(1).max(255).regex(/^\S+$/)
-    ),
-  })
-  .refine(({ subjects }) => {
-    const ids = Object.values(subjects);
-    return ids.length > 0 && new Set(ids).size === ids.length;
-  });
 
-function parseCiPayer(raw: string | undefined) {
-  if (!raw) return null;
-  try {
-    return ciPayer.safeParse(JSON.parse(raw)).data ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** A UUID in one spelling, so the configured payer and a request header compare equal. */
+/** A UUID in one spelling, so a token's organization and a request header compare equal. */
 function canonicalUuid(value: string): string | null {
   const parsed = z.uuid().safeParse(value);
   return parsed.success ? parsed.data.toLowerCase() : null;
@@ -110,7 +87,7 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: GatewayChatContext & { payer: string | undefined },
+  ci?: GatewayChatContext,
   automation?: {
     requestedOrganizationId: string | null;
     attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
@@ -133,7 +110,7 @@ export async function verifyGatewayUtsAccess(
 export async function decideGatewayUtsAccess(
   result: VerifyResult,
   scope: string,
-  ci?: GatewayChatContext & { payer: string | undefined },
+  ci?: GatewayChatContext,
   automation?: {
     requestedOrganizationId: string | null;
     attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
@@ -365,32 +342,6 @@ export async function decideGatewayUtsAccess(
       return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
     }
     return insufficientScope('non_user_grant');
-  }
-  if (actor === null && isGatewayCiClientId(clientId)) {
-    const payer = parseCiPayer(ci?.payer);
-    const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (
-      !ci?.allowCi ||
-      !payer ||
-      payerOrganizationId === null ||
-      payer.subjects[clientId] !== subject
-    ) {
-      return insufficientScope('ci_not_allowed');
-    }
-    if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {
-      return insufficientScope('ci_grant_shape');
-    }
-    if (claims.exp - claims.iat > GATEWAY_CI_INFERENCE.lifetimeSeconds) {
-      return insufficientScope('lifetime');
-    }
-    if (claims.exp * 1000 <= Date.now()) {
-      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
-    }
-    const requested = ci.requestedOrganizationId;
-    if (org !== null || (requested !== null && canonicalUuid(requested) !== payerOrganizationId)) {
-      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
-    }
-    return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
   // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
   const cimd = actor === null && clientId.startsWith('https://');

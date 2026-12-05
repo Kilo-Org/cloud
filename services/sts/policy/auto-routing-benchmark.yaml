@@ -2,10 +2,16 @@
 # only. Over its `STS` SecretsBroker binding (WEB_INTERNAL_AUTH=sts) it writes pool pins, reads
 # usage receipts and the production routing profile, and records its grader's own LLM usage at the
 # web app, one scope each. It reads its runtime secrets over the same binding.
-# BOT_TOKEN_MINT_SECRET, INTERNAL_API_SECRET and OPENROUTER_API_KEY resolve from /shared.
+# BOT_TOKEN_MINT_SECRET and OPENROUTER_API_KEY resolve from /shared.
 # BENCHMARK_CASE_CAPABILITY_SECRET is this workload's own credential for the 15-minute
 # case-inference capability and resolves from /workloads/auto-routing-benchmark. The Node CLI
 # scripts under src/ read OPENROUTER_API_KEY from process.env.
+# INTERNAL_API_SECRET is not granted: production pins BENCHMARK_CASE_GATEWAY_AUTH=sts and every
+# other edge is STS-only, so no production path reads the shared key. Local `pnpm dev` keeps
+# BENCHMARK_CASE_GATEWAY_AUTH=legacy and signs the gateway assignment with the shared secret from
+# dev/local/auth/workloads.json. A rollback that re-admits the shared key must restore this grant
+# and deploy it first, because production reads every secret over STS and the retained Secrets
+# Store binding is no runtime fallback.
 # `uts:bot-token.mint` lets it ask UTS for its one-audience, one-scope bot tokens; the UTS
 # `BOT_TOKEN_POLICIES` entry for this workload limits them to the benchmark bot and organization.
 # `web:bot-token.benchmark.mint` authenticates the Web bridge; Web independently checks the
@@ -18,7 +24,6 @@ identity:
 secrets:
   - BENCHMARK_CASE_CAPABILITY_SECRET
   - BOT_TOKEN_MINT_SECRET
-  - INTERNAL_API_SECRET
   - OPENROUTER_API_KEY
 audiences:
   - uts

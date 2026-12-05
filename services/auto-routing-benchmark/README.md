@@ -1881,7 +1881,8 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   (same file precedence) overrides it. The local secrets manager serves the key through STS and
   skips the example placeholder; without a key the Worker fails closed before contacting
   OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and
-  `BOT_TOKEN_MINT_SECRET`. Restart the local stack after changing a key.
+  `BOT_TOKEN_MINT_SECRET`, and serves this workload's own
+  `BENCHMARK_CASE_CAPABILITY_SECRET`. Restart the local stack after changing a key.
 
 ### Hitting it locally
 
@@ -1946,7 +1947,11 @@ assignment as base64url JSON and is not independently signed: the bearer
 authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
 the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
 (`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
-travels to the Gateway. Production's Gateway receiver is `sts-only`, so unsetting
+travels to the Gateway. A case capability verifies only against
+`BENCHMARK_CASE_CAPABILITY_SECRET`; the shared secret only signs the legacy
+assignment. Production's policy no longer grants the shared name, so rolling back
+to the legacy arm must restore that grant and deploy it first. Production's
+Gateway receiver is `sts-only`, so unsetting
 the switch needs a Gateway deployment that admits the HMAC again first; off
 production that receiver returns `503 admission_unavailable` on the STS arm and
 accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,

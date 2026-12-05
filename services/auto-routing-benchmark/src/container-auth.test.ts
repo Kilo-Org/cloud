@@ -1607,6 +1607,201 @@ it('refuses unknown methods, unlisted rewrites and noncanonical debug paths befo
   await running.done;
 });
 
+const caseOrganizationCatalogProxy = {
+  ...caseInferenceProxy,
+  catalog: {
+    ...caseInferenceProxy.catalog,
+    organizationId: DEFAULT_BENCHMARK_ORG_ID,
+    organizationAuthorization: 'Bearer organization-token',
+  },
+};
+
+it('forwards the exact organization catalog read with the organization credential', async () => {
+  const fetch = vi.fn(async () => new Response('{"data":[]}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
+  await flushServer();
+
+  const catalog = proxyRequest('GET', `${organizationCatalogPath}?output_modalities=text`);
+  await flushServer();
+  const [target, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  expect(String(target)).toBe(
+    `https://catalog.test${organizationCatalogPath}?output_modalities=text`
+  );
+  // Only the organization bearer: never the gateway catalog token, never the capability.
+  expect(init.headers).toEqual({ authorization: 'Bearer organization-token' });
+  expect(await catalog).toEqual({ status: 200, body: '{"data":[]}' });
+
+  const inference = proxyRequest('POST', '/api/gateway/v1/responses', '{}');
+  await flushServer();
+  const [inferenceTarget, inferenceInit] = fetch.mock.calls[1] as unknown as [URL, RequestInit];
+  expect(String(inferenceTarget)).toBe('https://worker.test/case-inference/responses');
+  expect(inferenceInit.headers).toMatchObject({ authorization: 'Bearer capability-token' });
+  expect(JSON.stringify(inferenceInit.headers)).not.toContain('organization-token');
+  expect(await inference).toEqual({ status: 200, body: '{"data":[]}' });
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('keeps gateway catalog reads on the gateway bearer with an org pair', async () => {
+  const fetch = vi.fn(async () => new Response('{"data":[]}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
+  await flushServer();
+
+  const catalog = proxyRequest('GET', '/api/gateway/v1/models');
+  await flushServer();
+  const [target, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  expect(String(target)).toBe('https://catalog.test/api/gateway/v1/models');
+  expect(init.headers).toEqual({ authorization: 'Bearer bot-token' });
+  expect(await catalog).toEqual({ status: 200, body: '{"data":[]}' });
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('refuses every organization catalog spelling it did not authorize', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.fn(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
+  await flushServer();
+
+  for (const [method, path] of [
+    ['GET', '/api/gateway/v1/organizations/other-org/models'],
+    ['GET', `${organizationCatalogPath}/../other/models`],
+    ['GET', `${organizationCatalogPath}#fragment`],
+    ['GET', `${organizationCatalogPath}?foo=bar`],
+    ['GET', `${organizationCatalogPath}/extra`],
+    ['POST', organizationCatalogPath],
+  ]) {
+    const response = await proxyRequest(method, path);
+    expect({ path, status: response.status }).toEqual({ path, status: 404 });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  const refusals = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+  for (const entry of refusals) {
+    expect(Object.keys(entry).sort()).toEqual(['event', 'method', 'reason']);
+  }
+  // Each refusal is classified by a fixed reason, never by echoing the request target.
+  expect(refusals.map(entry => entry.reason)).toEqual([
+    'org_catalog_unconfigured',
+    'route_not_allowed',
+    'fragment',
+    'query',
+    'route_not_allowed',
+    'method',
+  ]);
+  const logged = JSON.stringify(refusals);
+  expect(logged).not.toContain('other-org');
+  expect(logged).not.toContain('foo=bar');
+  expect(logged).not.toContain('organization-token');
+  expect(logged).not.toContain(organizationCatalogPath);
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('logs a failed catalog read with its route class and status only', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.fn(async () => new Response('{"error":"upstream"}', { status: 503 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseOrganizationCatalogProxy });
+  await flushServer();
+
+  expect(await proxyRequest('GET', organizationCatalogPath)).toEqual({
+    status: 503,
+    body: '{"error":"upstream"}',
+  });
+  expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+    event: 'benchmark_case_proxy_catalog_error',
+    route: 'organization_catalog',
+    status: 503,
+  });
+  const logged = JSON.stringify(warn.mock.calls);
+  expect(logged).not.toContain('organization-token');
+  expect(logged).not.toContain(organizationCatalogPath);
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('never logs an untrusted request target in a refusal', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.fn(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  const untrusted = 'http://attacker.test/private-segment-value/api/gateway/v1/models';
+  expect((await proxyRequest('GET', untrusted)).status).toBe(404);
+  expect((await proxyRequest('BREW', '/api/gateway/v1/models')).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
+
+  const refusals = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+  expect(refusals).toContainEqual({
+    event: 'benchmark_case_proxy_route_refused',
+    method: 'GET',
+    reason: 'route_not_allowed',
+  });
+  expect(refusals).toContainEqual({
+    event: 'benchmark_case_proxy_route_refused',
+    method: 'other',
+    reason: 'method',
+  });
+  const logged = JSON.stringify(refusals);
+  expect(logged).not.toContain('private-segment-value');
+  expect(logged).not.toContain('attacker.test');
+  expect(logged).not.toContain(untrusted);
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('refuses the organization catalog route without the organization credential', async () => {
+  const fetch = vi.fn(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  expect((await proxyRequest('GET', organizationCatalogPath)).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it.each([
+  ['only the organization id', { organizationId: DEFAULT_BENCHMARK_ORG_ID }],
+  ['only the organization bearer', { organizationAuthorization: 'Bearer organization-token' }],
+  [
+    'an organization id with a slash',
+    { organizationId: 'org/other', organizationAuthorization: 'Bearer organization-token' },
+  ],
+  [
+    'a traversal organization id',
+    { organizationId: '..', organizationAuthorization: 'Bearer organization-token' },
+  ],
+  [
+    'a non-bearer organization credential',
+    { organizationId: DEFAULT_BENCHMARK_ORG_ID, organizationAuthorization: 'organization-token' },
+  ],
+])('rejects malformed org catalog pair: %s', async (_name, organizationCatalog) => {
+  await loadServer();
+  const response = await request('/run', {
+    ...runBody,
+    inferenceProxy: {
+      ...caseInferenceProxy,
+      catalog: { ...caseInferenceProxy.catalog, ...organizationCatalog },
+    },
+  }).done;
+  expect(response).toEqual({ status: 400, body: { error: 'inferenceProxy is malformed' } });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
 it('keeps real credentials out of the split child and refuses its decision transport locally', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
   vi.stubGlobal('fetch', fetch);

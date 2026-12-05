@@ -25,6 +25,24 @@ export type CredentialHolder = {
   browserSessionId: string | null;
 };
 
+/**
+ * Locks the row the caller's session names, so a concurrent revocation either commits before the
+ * lock or waits for the statement that holds it. A keep that waits on a bot key then re-reads the
+ * session through `accountSession` and refuses when the revocation got there first.
+ */
+export async function lockAccountSession(db: UtsDb, { accountId, grantId }: AccountSession) {
+  await db
+    .select({ id: refreshGrants.id })
+    .from(refreshGrants)
+    .where(and(eq(refreshGrants.id, grantId), eq(refreshGrants.accountId, accountId)))
+    .for('share');
+  await db
+    .select({ id: browserSessions.id })
+    .from(browserSessions)
+    .where(and(eq(browserSessions.id, grantId), eq(browserSessions.accountId, accountId)))
+    .for('share');
+}
+
 export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession) {
   return db
     .select({

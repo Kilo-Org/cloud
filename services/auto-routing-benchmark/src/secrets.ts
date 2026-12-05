@@ -13,12 +13,17 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
- * `INTERNAL_API_SECRET`, `BOT_TOKEN_MINT_SECRET` and `OPENROUTER_API_KEY` resolve from
- * `/shared`; `BENCHMARK_CASE_CAPABILITY_SECRET` is this workload's own credential from
+ * `BOT_TOKEN_MINT_SECRET` and `OPENROUTER_API_KEY` resolve from `/shared`;
+ * `BENCHMARK_CASE_CAPABILITY_SECRET` is this workload's own credential from
  * `/workloads/auto-routing-benchmark` and has no Secrets Store binding, so STS holds its only
- * copy. services/sts/policy/auto-routing-benchmark.yaml grants all four. Nothing reads the
- * bindings below: they are the rollback copy the copier table and the policy/reader name check
- * still track.
+ * copy. services/sts/policy/auto-routing-benchmark.yaml grants those three.
+ *
+ * `INTERNAL_API_SECRET` has no production read: the non-production legacy gateway arm
+ * (`BENCHMARK_CASE_GATEWAY_AUTH=legacy`, local `pnpm dev`) reads it from its local STS bundle and
+ * signs the gateway assignment with it. It never verifies a case capability; only
+ * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
+ * no longer grants the name. Nothing reads the bindings below: they are the rollback copy the
+ * copier table and the policy/reader name check still track.
  */
 export const BINDINGS = {
   BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',

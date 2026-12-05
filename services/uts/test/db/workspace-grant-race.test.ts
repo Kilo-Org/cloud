@@ -5,9 +5,9 @@ import { IdentityStore } from '../../src/db/client';
 import { sidebarGrant, worktreeGrant } from '../../src/exchange/workspace-grant-store';
 import { insertAccount, insertBrowserSession, randomHash, TestDatabase } from './harness';
 
-type Arm = 'legacy' | 'drizzle';
+const environment = 'development';
 
-async function capture(launchArm: Arm, stopArm: Arm) {
+it('serializes workspace retirement against renewal and derivation on two connections', async () => {
   const db = await TestDatabase.create();
   try {
     const owner = await db.connectAsOwner();
@@ -48,59 +48,34 @@ async function capture(launchArm: Arm, stopArm: Arm) {
       organizationId: null,
       deadline: Math.floor(issuedAt.getTime() / 1000) + 600,
     });
-    const env = 'development';
     const storeA = new IdentityStore(a);
     const storeB = new IdentityStore(b);
-    const legacyWorktree = async (action: string, client = a, value = binding) => {
-      const result = await client.query<{
-        browser_session_id: string;
-        issued_at: number;
-        deadline: number;
-      }>('SELECT * FROM uts.worktree_runtime_grant($1, $2, $3, $4, $5, $6, $7)', [
-        env,
-        action,
-        destination,
-        value,
-        source.id,
-        source.issuedAt,
-        source.kid,
-      ]);
-      return result.rows[0] ?? null;
-    };
-    const legacySidebar = async (action: string, client = a) => {
-      const result = await client.query<{ deadline: number }>(
-        'SELECT * FROM uts.workspace_sidebar_grant($1, $2, $3, $4, $5, $6)',
-        [env, action, parent, source.id, source.issuedAt, source.kid]
-      );
-      return result.rows[0] ?? null;
-    };
-    const issue =
-      launchArm === 'legacy'
-        ? await legacyWorktree('issue')
-        : await worktreeGrant(
-            storeA,
-            env,
-            { action: 'issue', admission: 'fixture', binding },
-            destination,
-            source
-          );
+
+    const issue = await worktreeGrant(
+      storeA,
+      environment,
+      { action: 'issue', admission: 'fixture', binding },
+      destination,
+      source
+    );
     expect(issue?.browser_session_id).toBe(id);
     expect(issue?.deadline).toBeGreaterThan(issue?.issued_at ?? Infinity);
-    const registered =
-      launchArm === 'legacy'
-        ? await legacySidebar('register')
-        : await sidebarGrant(
-            storeA,
-            env,
-            { action: 'register', admission: 'fixture', parent },
-            source
-          );
+    const registered = await sidebarGrant(
+      storeA,
+      environment,
+      { action: 'register', admission: 'fixture', parent },
+      source
+    );
     expect(registered?.deadline).toBeGreaterThan(Math.floor(issuedAt.getTime() / 1000));
     const wrong = { ...binding, operationKey: crypto.randomUUID() };
     expect(
-      launchArm === 'legacy'
-        ? await legacyWorktree('renew', a, wrong)
-        : await worktreeGrant(storeA, env, { action: 'renew', binding: wrong }, destination, null)
+      await worktreeGrant(
+        storeA,
+        environment,
+        { action: 'renew', binding: wrong },
+        destination,
+        null
+      )
     ).toBeNull();
 
     const [
@@ -113,8 +88,8 @@ async function capture(launchArm: Arm, stopArm: Arm) {
     ] = await Promise.all(
       [a, b].map(client => client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
     );
-    const blocked = async (pid: number) => {
-      await expect
+    const blocked = (pid: number) =>
+      expect
         .poll(
           async () => {
             const { rowCount } = await observer.query(
@@ -126,23 +101,22 @@ async function capture(launchArm: Arm, stopArm: Arm) {
           { timeout: 1000, interval: 10 }
         )
         .toBe(1);
-    };
     await owner.query('BEGIN');
     await owner.query(
       "SELECT pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || $1::uuid::text, 0))",
       [destination.grantId]
     );
-    const stop =
-      stopArm === 'legacy'
-        ? legacyWorktree('revoke')
-        : worktreeGrant(storeA, env, { action: 'revoke', binding }, destination, null);
+    const stop = worktreeGrant(
+      storeA,
+      environment,
+      { action: 'revoke', binding },
+      destination,
+      null
+    );
     let renewal: Promise<unknown> | undefined;
     try {
       await blocked(pa);
-      renewal =
-        launchArm === 'legacy'
-          ? legacyWorktree('renew', b)
-          : worktreeGrant(storeB, env, { action: 'renew', binding }, destination, null);
+      renewal = worktreeGrant(storeB, environment, { action: 'renew', binding }, destination, null);
       await blocked(pb);
     } finally {
       await owner.query('ROLLBACK');
@@ -152,22 +126,16 @@ async function capture(launchArm: Arm, stopArm: Arm) {
 
     await owner.query('BEGIN');
     await owner.query('SELECT uts.lock_subject($1)', [account]);
-    const sidebarStop =
-      stopArm === 'legacy'
-        ? legacySidebar('revoke')
-        : sidebarGrant(storeA, env, { action: 'revoke', parent }, undefined);
+    const sidebarStop = sidebarGrant(storeA, environment, { action: 'revoke', parent }, undefined);
     let derive: Promise<unknown> | undefined;
     try {
       await blocked(pa);
-      derive =
-        launchArm === 'legacy'
-          ? legacySidebar('derive', b)
-          : sidebarGrant(
-              storeB,
-              env,
-              { action: 'derive', parent, operation: { type: 'list' } },
-              undefined
-            );
+      derive = sidebarGrant(
+        storeB,
+        environment,
+        { action: 'derive', parent, operation: { type: 'list' } },
+        undefined
+      );
       await blocked(pb);
     } finally {
       await owner.query('ROLLBACK');
@@ -192,16 +160,7 @@ async function capture(launchArm: Arm, stopArm: Arm) {
       { grant_type: 'worktree_runtime', action: 'issue', actor: 'user' },
       { grant_type: 'workspace_sidebar', action: 'register', actor: 'user' },
     ]);
-    return { retirement: retirement.rows, audit: audit.rows };
   } finally {
     await db.drop();
   }
-}
-
-it('preserves workspace grant retirement, feed and audit under old, new and mixed writers', async () => {
-  const legacy = await capture('legacy', 'legacy');
-  expect(await capture('legacy', 'legacy')).toEqual(legacy);
-  expect(await capture('drizzle', 'drizzle')).toEqual(legacy);
-  expect(await capture('legacy', 'drizzle')).toEqual(legacy);
-  expect(await capture('drizzle', 'legacy')).toEqual(legacy);
-});
+}, 30_000);

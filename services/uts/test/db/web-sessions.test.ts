@@ -1,10 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import {
-  PERSONAL_RUNTIME_CONTROL_SCOPES,
-  UTS_SCOPE_REGISTRY,
-  utsScopeEntry,
-} from '@kilocode/uts-contracts';
+import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -926,32 +922,6 @@ describe('an organization-bound token from the browser session', () => {
     expect(await scopedMint('owner')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
-  it.each([
-    ['member', ROLE_SCOPE],
-    ['billing_manager', 'kilo-gateway:inference'],
-    ['billing_manager', 'kilo-api:organizations.write'],
-  ])('refuses role %s as an inherited assertion for %s', async (role, scope) => {
-    const { accountId, handle } = await webSession();
-    const { handleHash, assertion } = handleInput(handle);
-    const orgId = randomUUID();
-    const before = await auditRows(accountId);
-    const { rows } = await app.query<{ outcome: string }>(
-      'SELECT outcome FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, false, $7, $8)',
-      [
-        environment,
-        handleHash,
-        assertion.jkt,
-        assertion.jti,
-        assertion.expiresAt,
-        scope,
-        orgId,
-        role,
-      ]
-    );
-    expect(rows).toEqual([{ outcome: 'org_denied' }]);
-    expect(await auditRows(accountId)).toEqual(before);
-  });
-
   it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
     'issues %s to a target member only',
     async scope => {
@@ -1213,19 +1183,6 @@ describe('a handle replaced by a step-up', () => {
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
-  });
-});
-
-describe('the step-up mirror', () => {
-  it('agrees with the scope registry for every registered scope and an unknown one', async () => {
-    const scopes = [...Object.keys(UTS_SCOPE_REGISTRY), 'gateway:unknown.read'];
-    const result = await owner.query<{ scope: string; step_up: boolean }>(
-      'SELECT scope, uts.scopes_need_step_up(ARRAY[scope]) AS step_up FROM unnest($1::text[]) AS scope',
-      [scopes]
-    );
-    expect(result.rows).toEqual(
-      scopes.map(scope => ({ scope, step_up: utsScopeEntry(scope)?.stepUp === true }))
-    );
   });
 });
 

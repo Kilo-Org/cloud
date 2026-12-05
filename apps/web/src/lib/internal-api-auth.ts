@@ -483,6 +483,25 @@ function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
   return value === 'dual' || value === 'sts' ? value : null;
 }
 
+/** The Web bot mint's two STS scopes: the whole mint retires as one route, so both leave with it. */
+const RETIRED_BOT_MINT_SCOPES: readonly string[] = [
+  STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+];
+
+/**
+ * Whether the Web bot mint has retired. A Vercel production deployment always retires it,
+ * whatever `INTERNAL_BOT_TOKEN_MINT_ISSUER` says: Bouncer Watch and Auto Routing Benchmark mint
+ * at UTS in production, and `BOT_TOKEN_MINT_SECRET` is no longer enrolled, so a stale, missing or
+ * invalid value cannot reach the shared secret. Staging, previews, tests and local development
+ * keep the configured value, where unset is the rollback.
+ */
+export function botTokenMintRetired(): boolean {
+  return (
+    process.env.VERCEL_ENV === 'production' || process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER === 'uts'
+  );
+}
+
 function toNextResponse(response: Response): NextResponse {
   return new NextResponse(response.body, { status: response.status, headers: response.headers });
 }
@@ -624,15 +643,20 @@ export function authorizeInternalRouteRequest(
 /**
  * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
  * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
- * the deployment has no STS environment, issuer and canonical origin. It reads configuration
- * only: no request value, secret or key set.
+ * the deployment has no STS environment, issuer and canonical origin. A retired bot mint leaves
+ * this document with its route. It reads configuration only: no request value, secret or key set.
  */
 export async function internalServiceResourceMetadata(): Promise<Response> {
   const notFound = new Response(null, { status: 404 });
   const scopes = new Set<string>();
+  const mintRetired = botTokenMintRetired();
   for (const edge of Object.values<ReceiverEdge>(RECEIVER_EDGES)) {
     const mode = receiverMode(edge);
-    if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
+    if (mode !== 'dual' && mode !== 'sts') continue;
+    for (const grant of edge.grants) {
+      if (mintRetired && RETIRED_BOT_MINT_SCOPES.includes(grant.scope)) continue;
+      scopes.add(grant.scope);
+    }
   }
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;

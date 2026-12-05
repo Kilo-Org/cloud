@@ -9,7 +9,6 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
-import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
   type SandboxGrantInput,
@@ -19,10 +18,9 @@ import {
 import { TestDatabase } from './harness';
 
 /**
- * The sandbox grant statements (migration 0047, `uts.issue_sandbox_grant` and
- * `uts.mint_sandbox_token`) through the Worker's own store, run as the app login: the binding,
- * the retry, the membership and account rules, the scope and lifetime checks, and the revocation
- * entry an ended grant writes.
+ * The sandbox grant statements through the Worker's own store (`src/sandbox/store.ts`), run as the
+ * app login: the binding, the retry, the membership and account rules, the scope and lifetime
+ * checks, and the revocation entry an ended grant writes.
  */
 
 let db: TestDatabase;
@@ -104,7 +102,7 @@ async function untilBlocked(count: number, pending?: Promise<unknown>): Promise<
   }
 }
 
-describe('uts.issue_sandbox_grant', () => {
+describe('sandbox grant issue', () => {
   it('issues one active grant bound to the session, authorization, allocation and scopes', async () => {
     const grant = input({ orgId: ORG });
     const result = await store.issue(grant);
@@ -208,7 +206,7 @@ describe('uts.issue_sandbox_grant', () => {
   });
 });
 
-describe('uts.mint_sandbox_token', () => {
+describe('sandbox grant issue and mint', () => {
   it('mints for a scope of a live grant, capped at 5 minutes, and names the account and org', async () => {
     const issued = await store.issue(input({ orgId: ORG, ttlSeconds: 3600 }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');
@@ -318,12 +316,6 @@ describe('uts.mint_sandbox_token', () => {
     const unaffected = await store.issue(input({ orgId: ORG }));
     if (removed.outcome !== 'issued' || unaffected.outcome !== 'issued')
       throw new Error('expected issued');
-    const app = await db.connect('uts_app_b');
-    await expect(
-      app.query("UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1", [
-        removed.grantId,
-      ])
-    ).rejects.toMatchObject({ code: '23514', constraint: 'sandbox_end_audited' });
     const operation = await subjects.syncMembership({
       environment: 'development',
       workload: 'web',
@@ -512,51 +504,11 @@ describe('uts.mint_sandbox_token', () => {
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
     expect(retry).toEqual(first);
-    const legacy = await db.connect('uts_app_b');
-    const {
-      rows: [old],
-    } = await legacy.query<{ entries: unknown }>(
-      'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
-      [end.environment, end.sessionId, end.authorizationId, end.allocationId]
-    );
-    expect(first).toEqual(StatementFeedEntriesSchema.parse(old.entries));
     const { rows } = await owner.query(
       "SELECT event_id FROM uts.audit_events WHERE event_type = 'ai.kilo.uts.grant.revoked' AND event #>> '{data,attributes,grantId}' = $1",
       [issued.grantId]
     );
     expect(rows).toHaveLength(1);
-  });
-
-  it('rolls back an app retirement that has no matching end audit', async () => {
-    const binding = input();
-    const issued = await store.issue(binding);
-    if (issued.outcome !== 'issued') throw new Error('expected issued');
-    const direct = await db.connect('uts_app_b');
-    try {
-      await direct.query('BEGIN');
-      await direct.query(
-        `INSERT INTO uts.retired_sandbox_sessions (sandbox_session_id, authorization_id, allocation_id)
-         VALUES ($1, $2, $3)`,
-        [binding.sessionId, binding.authorizationId, binding.allocationId]
-      );
-      await direct.query(
-        "UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1",
-        [issued.grantId]
-      );
-      await expect(direct.query('COMMIT')).rejects.toMatchObject({
-        code: '23514',
-        constraint: 'sandbox_end_audited',
-      });
-      expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
-        outcome: 'issued',
-      });
-      const { rows } = await owner.query('SELECT 1 FROM uts.revocations WHERE subject_id = $1', [
-        issued.grantId,
-      ]);
-      expect(rows).toEqual([]);
-    } finally {
-      await direct.end();
-    }
   });
 
   it('makes a mint wait for an explicit end that holds the grant row, then refuses it', async () => {
@@ -566,15 +518,17 @@ describe('uts.mint_sandbox_token', () => {
     const ender = await db.connect('uts_app_a');
     try {
       await ender.query('BEGIN');
-      await ender.query('SELECT uts.end_sandbox_grant($1, $2, $3, $4)', [
-        'development',
-        binding.sessionId,
-        binding.authorizationId,
-        binding.allocationId,
-      ]);
+      await ender.query(
+        'SELECT 1 FROM uts.sandbox_grants WHERE sandbox_session_id = $1 FOR UPDATE',
+        [binding.sessionId]
+      );
       const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
       const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
       await untilBlocked(1, minted);
+      await ender.query(
+        "UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE sandbox_session_id = $1",
+        [binding.sessionId]
+      );
       await ender.query('COMMIT');
       expect(await minted).toEqual({ outcome: 'grant_ended' });
     } finally {
@@ -790,20 +744,4 @@ describe('uts.mint_sandbox_token', () => {
       expect(rows.rows).toEqual([{ count: 0 }]);
     }
   );
-
-  it('grants EXECUTE on exactly the issue signature that takes the request start', async () => {
-    const { rows } = await owner.query(
-      `SELECT pg_get_function_identity_arguments(p.oid) AS arguments,
-              has_function_privilege('uts_app', p.oid, 'EXECUTE') AS app_executes
-       FROM pg_proc AS p
-       WHERE p.pronamespace = 'uts'::regnamespace AND p.proname = 'issue_sandbox_grant'`
-    );
-    expect(rows).toEqual([
-      {
-        arguments:
-          'p_account_id text, p_org_id uuid, p_session_id text, p_authorization_id text, p_allocation_id text, p_scopes text[], p_ttl_seconds integer, p_requested_at timestamp with time zone',
-        app_executes: true,
-      },
-    ]);
-  });
 });

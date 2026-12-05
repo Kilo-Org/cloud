@@ -44,6 +44,12 @@
     // environment below only.
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
     "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-binding",
+    // New analysis and remediation targets travel over the SECURITY_AUTO_ANALYSIS service binding
+    // instead of the shared HMAC: the receiver admits binding callers above, Cloud Agent Next
+    // already delivers them (`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding`), and previously
+    // prepared legacy targets keep their HMAC, which this value still accepts. A restart target
+    // with a deterministic claim stays on that HMAC path. src/callback-credential.ts.
+    "SECURITY_CALLBACK_TARGET_AUTH": "binding",
     "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",

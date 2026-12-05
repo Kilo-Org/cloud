@@ -24,6 +24,9 @@ export type BrowserSession = {
   accountId: string;
   authTime: Date;
   amr: AuthMethod[];
+  /** The WorkOS connection the session signed in through; the issuer's own read supplies it. */
+  ssoConnectionId?: string | null;
+  ssoOrganizationId?: string | null;
 };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */

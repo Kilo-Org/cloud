@@ -57,8 +57,9 @@ scopes:
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
-# AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT stays `legacy-only` until it moves, so the grant alone
-# changes no traffic. It is a production grant only, like every phase 2 C1 grant.
+# AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT is `sts-only` in production, so the grant covers every
+# admin route and the shared secret is never read there. It is a production grant only, like every
+# phase 2 C1 grant.
 # UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
 # key is read through the Web runtime reader on the exact production target and in the staging
 # custom environment, which also keeps its existing kilo-web client key grant for the staging

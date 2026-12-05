@@ -3,7 +3,7 @@ import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
-import { GET } from './route';
+import { GET, maxDuration } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
   scanUtsAccountPages: jest.fn(),
@@ -11,6 +11,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
 }));
+
+it('limits the tick so a wave and its release finish before the next minute', () => {
+  expect(maxDuration).toBe(60);
+});
 
 const originalEnv = process.env;
 const syntheticSecret = 'synthetic-cron-secret';

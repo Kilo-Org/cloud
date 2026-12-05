@@ -191,6 +191,9 @@ describe('POST /api/internal/bot-token', () => {
     mockConfig.modern = true;
     mockUserRows.length = 0;
     mockMembershipRows.length = 0;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    delete process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER;
     delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
     delete process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES;
     mockSelectCallCount = 0;
@@ -313,32 +316,6 @@ describe('POST /api/internal/bot-token', () => {
       expect(mockSelectCallCount).toBe(0);
     });
 
-    it('admits the scoped token on the production target with the switch on legacy', async () => {
-      process.env.VERCEL_ENV = 'production';
-      process.env.VERCEL_TARGET_ENV = 'production';
-      process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'legacy';
-      const { userId, organizationId } = BENCHMARK_BODY;
-      mockUserRows.push(eligibleBot({ id: userId }));
-      mockMembershipRows.push(
-        membership('member', { kilo_user_id: userId, organization_id: organizationId })
-      );
-      const token = await serviceToken(
-        signingKey,
-        'auto-routing-benchmark',
-        STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-        STS_WEB_BENCHMARK_BOT_TOKEN_MINT.audience,
-        { issuer: STS_ISSUERS.production, environment: 'production' }
-      );
-
-      const response = await POST(
-        createRequest(BENCHMARK_BODY, { ...BENCHMARK_MARKER, authorization: `Bearer ${token}` })
-      );
-
-      expect(response.status).toBe(200);
-      const { token: minted }: { token: string } = await response.json();
-      expect(jwt.decode(minted)).toMatchObject({ kiloUserId: userId, organizationId });
-    });
-
     it('admits an independently enrolled exact pair, but not recombinations or unenrolled bots', async () => {
       const headers = await benchmarkBearer(signingKey);
       const { userId, organizationId } = CUSTOM_BODY;
@@ -414,8 +391,11 @@ describe('POST /api/internal/bot-token', () => {
   });
 
   describe('UTS cutover', () => {
-    it('answers 410 on both credential arms without a database or credential read', async () => {
-      process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = 'uts';
+    /**
+     * Every credential arm of the route, with the mint secret readable, so a response that is not
+     * the retirement proves the route went on to authenticate.
+     */
+    async function expectRetired() {
       mockUserRows.push(eligibleBot());
       mockMembershipRows.push(membership('member'));
       const previous = globalThis.__kilocodeServerSecretRead;
@@ -438,7 +418,22 @@ describe('POST /api/internal/bot-token', () => {
       } finally {
         globalThis.__kilocodeServerSecretRead = previous;
       }
+    }
+
+    it('answers 410 off production once the issuer switch is on', async () => {
+      process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = 'uts';
+      await expectRetired();
     });
+
+    it.each(['unset', 'uts', 'legacy', ''])(
+      'retires Vercel production whatever the issuer switch is %p',
+      async configured => {
+        process.env.VERCEL_ENV = 'production';
+        if (configured === 'unset') delete process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER;
+        else process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = configured;
+        await expectRetired();
+      }
+    );
   });
 
   describe('auth', () => {

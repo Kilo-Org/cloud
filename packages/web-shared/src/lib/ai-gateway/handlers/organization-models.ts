@@ -109,7 +109,7 @@ async function handleCiBotCatalog(
     auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
     return auth.authFailedResponse;
   }
-  // The CI grant is member-only in Cloud too: an owner/admin (or inherited) membership of the
+  // The CI bot grant is member-only in Cloud too: an owner/admin (or inherited) membership of the
   // payer organization is not the direct `member` role the bot was provisioned with.
   try {
     const [membership] = await readDb

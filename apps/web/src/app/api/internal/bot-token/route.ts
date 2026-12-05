@@ -22,7 +22,8 @@
  *
  * `INTERNAL_BOT_TOKEN_MINT_ISSUER=uts` retires the route: both arms answer 410
  * `{error:'use_uts_bot_token'}` and every caller mints at `POST /internal/bot-tokens` instead.
- * Unset keeps the two arms below, and is the rollback.
+ * Unset keeps the two arms below, and is the rollback. A Vercel production deployment always
+ * retires the route, whatever the switch says.
  *
  * URL: POST /api/internal/bot-token
  */
@@ -60,7 +61,7 @@ import {
   isEligibleInternalBotAccount,
   isInternalBotOrganizationRole,
 } from '@/lib/bot-users/eligibility';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalServiceRequest, botTokenMintRetired } from '@/lib/internal-api-auth';
 
 const IdentitySchema = z.object({
   userId: z.string().min(1),
@@ -127,7 +128,7 @@ export async function POST(req: NextRequest) {
   // The UTS bot mint (`POST /internal/bot-tokens`) replaces this route. Once the flag is on,
   // every caller is refused before a credential, a database read or a signer is touched, so a
   // caller that has not moved fails loudly instead of silently keeping the shared secret.
-  if (process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER === 'uts') {
+  if (botTokenMintRetired()) {
     return NextResponse.json(
       { error: 'use_uts_bot_token', path: '/internal/bot-tokens' },
       { status: 410 }

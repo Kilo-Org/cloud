@@ -223,6 +223,16 @@ describe('startBrowserSignIn', () => {
     expect(pending.state).not.toBe(pending.verifier);
   });
 
+  test("carries an IdP-initiated sign-in's connection as connection_id", () => {
+    const connection = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    const pending = startBrowserSignIn(setup, null, undefined, connection);
+    expect(new URL(pending.location).searchParams.get('connection_id')).toBe(connection);
+    // Every other start names no connection, so UTS selects as it always does.
+    expect(
+      new URL(startBrowserSignIn(setup, null).location).searchParams.has('connection_id')
+    ).toBe(false);
+  });
+
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
     const { setCookie, location } = startBrowserSignIn(setup, '/profile');
     expect(parseSetCookie(setCookie)).toMatchObject({
@@ -297,63 +307,6 @@ describe('completeBrowserSignIn', () => {
       })
     );
     expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
-    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
-  });
-
-  test('a beforeExchange refusal keeps the established session and never calls UTS', async () => {
-    const prior = await signIn();
-    const signed = await startBrowserRecovery(setup, '/profile');
-    if (signed === null) throw new Error('expected a signed recovery start');
-    const pending = pendingOf(signed);
-    const callsBefore = uts.calls.length;
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
-      }),
-      admitAll,
-      async () => ({
-        kind: 'ready',
-        priorCookieHeader: prior.sessionCookie,
-        scoped: true,
-        reauthSubject: SUBJECT,
-      }),
-      // A rollback after the flow started refuses before the exchange, which is what rotates the
-      // old handle inside UTS.
-      async () => false
-    );
-    expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
-    expect(uts.calls.length).toBe(callsBefore);
-    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
-  });
-
-  test('an ordinary callback refuses before rotating the existing approved UTS handle', async () => {
-    const prior = await signIn();
-    const pending = start('/profile?tab=account');
-    const [handle] = prior.session.value.split('.');
-    const code = uts.issueCode(
-      SUBJECT,
-      REDIRECT_URI,
-      createHash('sha256').update(pending.verifier).digest('base64url'),
-      undefined,
-      { sessionHandle: handle }
-    );
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code, state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
-      }),
-      admitAll,
-      undefined,
-      async subject => subject !== SUBJECT
-    );
-    expect(outcome).toMatchObject({
-      kind: 'stage_refused',
-      userId: SUBJECT,
-      returnTo: '/profile?tab=account',
-    });
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 

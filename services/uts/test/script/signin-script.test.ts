@@ -624,7 +624,63 @@ describe('passkey sign-in on the issuer host', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
-    expect(page.reloads()).toBe(1);
+    // The completed sign-in navigates to the page's return path, which is the request without the
+    // picker's hint: a reload would show the picker again.
+    expect(page.assigned).toEqual(['/signin/done']);
+    expect(page.reloads()).toBe(0);
+  });
+
+  it('navigates a completed sign-in to an authorization return path', async () => {
+    const page = await load(
+      signInPage({
+        returnTo: '/authorize?client_id=kilo-web',
+        clientOrigin: null,
+        rpId: RP_ID,
+        providers: [],
+        otherProviders: [],
+        email: { turnstileSiteKey: null },
+        sso: false,
+        device: null,
+        lastUsed: null,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      }
+    );
+    await page.click('passkey-sign-in');
+    expect(page.assigned).toEqual(['/authorize?client_id=kilo-web']);
+    expect(page.reloads()).toBe(0);
+  });
+
+  it('reloads instead of navigating to a return path that is not same-origin and relative', async () => {
+    for (const returnTo of [
+      'https://evil.example/authorize',
+      '//evil.example/authorize',
+      '/\\evil.example/authorize',
+      '/\t/evil.example/authorize',
+    ]) {
+      const page = await load(
+        signInPage({
+          returnTo,
+          clientOrigin: null,
+          rpId: RP_ID,
+          providers: [],
+          otherProviders: [],
+          email: { turnstileSiteKey: null },
+          sso: false,
+          device: null,
+          lastUsed: null,
+        }),
+        {
+          capabilities: { relatedOrigins: true },
+          replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+        }
+      );
+      await page.click('passkey-sign-in');
+      expect(page.assigned).toEqual([]);
+      expect(page.reloads()).toBe(1);
+    }
   });
 
   it('shows the notice when a browser that cannot say throws SecurityError at the ceremony', async () => {
@@ -1522,7 +1578,8 @@ describe('passkey autofill', () => {
     ]);
     // The page load's conditional request says so, and counts in the autofill window.
     expect(page.requests[0].body).toEqual({ ceremony: 'sign_in', autofill: true });
-    expect(page.reloads()).toBe(1);
+    expect(page.assigned).toEqual(['/signin/done']);
+    expect(page.reloads()).toBe(0);
   });
 
   it('asks nothing where the browser has no conditional UI or cannot use the passkeys here', async () => {
@@ -1559,7 +1616,8 @@ describe('passkey autofill', () => {
     // The tile asks without the autofill flag: it keeps the button's own challenge window.
     expect(page.requests[1].body).toEqual({ ceremony: 'sign_in' });
     expect(page.element('status').textContent).toBe('Signed in.');
-    expect(page.reloads()).toBe(1);
+    expect(page.assigned).toEqual(['/signin/done']);
+    expect(page.reloads()).toBe(0);
   });
 
   it('says why when the server refuses the passkey picked from the autofill', async () => {
@@ -1644,7 +1702,8 @@ describe('passkey autofill', () => {
     expect(page.element('status').textContent).toBe('That did not work: passkey_refused');
     await page.click('passkey-sign-in');
     expect(page.gets.map(get => get.mediation)).toEqual(['conditional', undefined]);
-    expect(page.reloads()).toBe(1);
+    expect(page.assigned).toEqual(['/signin/done']);
+    expect(page.reloads()).toBe(0);
   });
 
   it('replaces a request older than four minutes while the page is visible, and on focus', async () => {

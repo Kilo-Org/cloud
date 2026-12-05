@@ -27,7 +27,7 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { randomBytes } from 'node:crypto';
 import {
   consumeBrowserContinuation,
@@ -95,7 +95,7 @@ export async function POST(request: NextRequest) {
   const marked = hasBrowserBinding(cookieHeader) || hasScopedBrowserAuthority(cookieHeader);
   const confirm = request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1';
   let web: WebPasskeyRequest | null = null;
-  if (!(await servesUtsBrowserSignIn(cookieHeader))) {
+  if (!servesUtsBrowserSignIn()) {
     if (marked) web = { cookieHeader, mode: confirm ? 'reauth' : 'ticket' };
   } else if (confirm || marked) {
     web = { cookieHeader, mode: confirm ? 'confirm' : 'refuse' };

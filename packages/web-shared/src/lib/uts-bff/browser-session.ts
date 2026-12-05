@@ -195,6 +195,19 @@ export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Reque
   return request.headers.get('sec-fetch-site') === 'same-origin';
 }
 
+/**
+ * Whether this request is a speculative fetch (a prefetch or prerender), which must never start a
+ * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
+ * cover the browser's own speculation.
+ */
+export function isSpeculativeRequest(request: Request): boolean {
+  if (request.method === 'HEAD') return true;
+  if (request.headers.get('next-router-prefetch') === '1') return true;
+  if (request.headers.get('x-middleware-prefetch') === '1') return true;
+  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
+  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+}
+
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */
 function cookie(setup: BrowserSessionSetup, name: string, value: string, maxAge: number): string {
   const secure = setup.environment === 'development' ? '' : '; Secure';
@@ -336,7 +349,8 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
 function prepareBrowserSignIn(
   setup: BrowserSessionSetup,
   returnTo: string | null,
-  hint?: SignInRoutingHint
+  hint?: SignInRoutingHint,
+  connectionId?: string | null
 ) {
   const startedAt = Date.now();
   const transaction: Transaction = {
@@ -364,6 +378,9 @@ function prepareBrowserSignIn(
   // issuer, audience, organization, callback or return host.
   if (hint?.sso) query.set('sso', 'true');
   if (hint?.domain) query.set('domain', hint.domain);
+  // The IdP-initiated sign-in's connection: UTS starts that connection's SSO flow at once. It is
+  // a selector, never authority; the callback checks the profile's connection and organization.
+  if (connectionId !== undefined && connectionId !== null) query.set('connection_id', connectionId);
   return { transaction, query, codeChallenge, startedAt };
 }
 
@@ -383,13 +400,18 @@ function browserSignInRedirect(
   };
 }
 
-/** Redirect to the UTS authorization endpoint with a new transaction cookie. */
+/**
+ * Redirect to the UTS authorization endpoint with a new transaction cookie. `connectionId` is the
+ * IdP-initiated sign-in's WorkOS connection (`connection_id`), which UTS turns into an immediate
+ * SSO start; it is a selector only.
+ */
 export function startBrowserSignIn(
   setup: BrowserSessionSetup,
   returnTo: string | null,
-  hint?: SignInRoutingHint
+  hint?: SignInRoutingHint,
+  connectionId?: string | null
 ) {
-  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint);
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint, connectionId);
   return browserSignInRedirect(setup, transaction, query);
 }
 
@@ -397,12 +419,14 @@ export function startBrowserSignIn(
 export async function startBrowserRecovery(
   setup: BrowserSessionSetup,
   returnTo: string | null,
-  hint?: SignInRoutingHint
+  hint?: SignInRoutingHint,
+  connectionId?: string | null
 ) {
   const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
     setup,
     returnTo,
-    hint
+    hint,
+    connectionId
   );
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,
@@ -497,13 +521,6 @@ export type BrowserCallbackOutcome =
       /** The refused account, when the app has one. */
       userId?: string;
       setCookies: string[];
-    }
-  | {
-      /** The rollout refused the subject before the code could rotate its UTS session. */
-      kind: 'stage_refused';
-      returnTo: string;
-      userId?: string;
-      setCookies: string[];
     };
 
 /** Whether the app lets the UTS subject hold a web session, and the pepper it binds to. */
@@ -558,12 +575,10 @@ export async function completeBrowserSignIn(
         priorCookieHeader: string | null;
         scoped?: boolean;
         reauthSubject?: string;
-        expectedSubject?: string;
       }
     | { kind: 'retry' }
     | { kind: 'stale' }
-  >,
-  admitStage?: (subject: string) => Promise<boolean | null>
+  >
 ): Promise<BrowserCallbackOutcome> {
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
@@ -630,46 +645,7 @@ export async function completeBrowserSignIn(
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
-  const { expectedSubject } = reservation ?? {};
-  let subject = reauthSubject;
-  if (subject === undefined && (admitStage !== undefined || expectedSubject !== undefined)) {
-    const inspected = await setup.client.inspectCode({
-      code,
-      codeVerifier: transaction.verifier,
-      redirectUri: setup.redirectUri,
-    });
-    if (inspected.kind === 'retryable') return retry(inspected.reason, inspected.retryAfterSeconds);
-    if (inspected.kind !== 'ok') {
-      return {
-        kind: 'failed',
-        reason: 'exchange_failed',
-        code: failureCode(inspected),
-        setCookies: [clearTransaction],
-      };
-    }
-    subject = inspected.value.subject;
-  }
-  if (expectedSubject !== undefined && subject !== expectedSubject) {
-    return {
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'conversion_subject_mismatch',
-      setCookies: [clearTransaction],
-    };
-  }
-  if (admitStage !== undefined && subject !== undefined) {
-    const eligible = await admitStage(subject);
-    if (eligible === null) return retry('rollout_check_unavailable', null);
-    if (!eligible) {
-      return {
-        kind: 'stage_refused',
-        returnTo: transaction.return_to,
-        userId: subject,
-        setCookies: [clearTransaction],
-      };
-    }
-  }
-
+  const subject = reauthSubject;
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,

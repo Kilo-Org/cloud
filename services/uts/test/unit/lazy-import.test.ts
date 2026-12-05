@@ -63,7 +63,9 @@ function logged(errors: { mock: { calls: unknown[][] } }): Record<string, unknow
 
 /** `Date.now` answers `startedAt` first, then `startedAt + elapsedMs` for the line. */
 function clockAt(startedAt: number, elapsedMs: number): void {
-  vi.spyOn(Date, 'now').mockReturnValueOnce(startedAt).mockReturnValue(startedAt + elapsedMs);
+  vi.spyOn(Date, 'now')
+    .mockReturnValueOnce(startedAt)
+    .mockReturnValue(startedAt + elapsedMs);
 }
 
 afterEach(() => vi.restoreAllMocks());

@@ -3028,6 +3028,7 @@ describe('api routes', () => {
         throw error;
       });
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
         const outcome = Promise.resolve(app.fetch(request, makeTestEnv())).catch(
           (error: unknown) => error
@@ -3044,8 +3045,14 @@ describe('api routes', () => {
           });
         });
         controller.abort();
-        expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
-        if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
+        if (stalledStage === 'durable_object_cleanup') {
+          // Cleanup is off the success path: a canceled or failing cleanup is
+          // reported, never turned into a delete failure the browser can see.
+          expect((await outcome) as Response).toMatchObject({ status: 200 });
+        } else {
+          expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
+          if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
+        }
         const lines = log.mock.calls.map(([line]) => String(line));
         expect(lines.join('\n')).not.toContain(suppliedId);
         expect(
@@ -3067,9 +3074,85 @@ describe('api routes', () => {
       } finally {
         worklist.resolve([]);
         log.mockRestore();
+        errorLog.mockRestore();
       }
     }
   );
+
+  it('DELETE /session/:sessionId answers success while Durable Object cleanup is stalled', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const suppliedId = crypto.randomUUID();
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    // The worktree lookup finds no workspace to check.
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: null, scopeId: null }]);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        parent_session_id: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        created_on_platform: null,
+        cloud_agent_session_scope_id: null,
+      },
+    ]);
+
+    const stalledRemove = Promise.withResolvers<void>();
+    const sessionCache = { remove: vi.fn(() => stalledRemove.promise) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
+      sessionCache as unknown as ReturnType<typeof getSessionAccessCacheDO>
+    );
+    const ingestStub = { clear: vi.fn(async () => undefined) };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const connectionStub = { clearSession: vi.fn(async () => undefined) };
+    vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}`, {
+          method: 'DELETE',
+          headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: suppliedId },
+        }),
+        makeTestEnv(),
+        { waitUntil } as unknown as ExecutionContext
+      );
+
+      // The rows are committed; a stalled Durable Object no longer holds the
+      // response open.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(sessionCache.remove).toHaveBeenCalledWith(sessionId);
+      // The three independent clears start together instead of one after the
+      // other, so a stalled object cannot delay the other two.
+      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
+      expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
+
+      const stages = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_ingest_delete_stage_entered'))
+        .map(line => JSON.parse(line).stage);
+      expect(stages).toEqual(['access_checks', 'delete_transaction', 'durable_object_cleanup']);
+
+      // The handed-off cleanup still finishes once the object answers.
+      stalledRemove.resolve();
+      await waitUntil.mock.calls[0]?.[0];
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      stalledRemove.resolve();
+      log.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
 
   it.each([undefined, 'not-an-opaque-attempt-id'])(
     'DELETE /session/:sessionId does not log a missing or invalid attempt ID (%s)',

@@ -329,6 +329,11 @@ function notifyDeletedSessionRows(
   }
 }
 
+// The delete rows are committed before cleanup starts, so a slow or unavailable
+// Durable Object must not hold the response. This bounds the whole tree's
+// cleanup; each call keeps its own transient-error retry inside that bound.
+const SESSION_DELETE_CLEANUP_BUDGET_MS = 10_000;
+
 async function finishSessionTreeDeletion(
   c: Context<ApiContext>,
   kiloUserId: string,
@@ -336,9 +341,46 @@ async function finishSessionTreeDeletion(
   deletedRows: SessionDeletedRow[]
 ) {
   notifyDeletedSessionRows(c, kiloUserId, orderedSessionIds, deletedRows);
-  for (const sessionId of orderedSessionIds) {
-    await clearSessionLocalState(c.env, kiloUserId, sessionId);
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_CLEANUP_BUDGET_MS };
+  const failures: string[] = [];
+  await Promise.all(
+    orderedSessionIds.map(async sessionId => {
+      try {
+        await clearSessionLocalState(c.env, kiloUserId, sessionId, scope);
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+      }
+    })
+  );
+  if (failures.length > 0) {
+    console.error(
+      JSON.stringify({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: orderedSessionIds.length,
+        failedCount: failures.length,
+        error: failures[0],
+      })
+    );
   }
+}
+
+/**
+ * Runs post-commit cleanup outside the delete response when the runtime offers
+ * an execution context. A caller without one still gets a complete cleanup.
+ */
+async function handOffSessionTreeDeletion(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[],
+  deletedRows: SessionDeletedRow[]
+): Promise<void> {
+  const cleanup = finishSessionTreeDeletion(c, kiloUserId, orderedSessionIds, deletedRows);
+  const executionContext = getOptionalExecutionContext(c);
+  if (executionContext) {
+    executionContext.waitUntil(cleanup);
+    return;
+  }
+  await cleanup;
 }
 
 async function deleteOwnedLeafSession(
@@ -917,7 +959,7 @@ api.delete('/session/:sessionId', async c => {
     );
   }
   enterStage('durable_object_cleanup');
-  await finishSessionTreeDeletion(c, kiloUserId, deleted.orderedSessionIds, deleted.deletedRows);
+  await handOffSessionTreeDeletion(c, kiloUserId, deleted.orderedSessionIds, deleted.deletedRows);
   return c.json({ success: true }, 200);
 });
 

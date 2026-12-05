@@ -376,16 +376,23 @@ export function rateLimitedPage(retryAfter: number, returnTo: string | null): Re
   return response;
 }
 
-/** A provider or mail service failed: 503 with `Retry-After` when a retry can succeed, 502 for
- * an upstream answer that cannot be trusted. */
-export function upstreamFailurePage(retryable: boolean, returnTo: string | null): Response {
+/**
+ * A provider or mail service failed: 503 with `Retry-After` when a retry can succeed, 502 for an
+ * upstream answer that cannot be trusted. `retryAfterSeconds` is the wait the failed answer asked
+ * for; without one the page asks for two seconds.
+ */
+export function upstreamFailurePage(
+  retryable: boolean,
+  returnTo: string | null,
+  retryAfterSeconds = 2
+): Response {
   const response = messagePage(
     'Sign in to Kilo',
     'The sign-in could not be completed. Try again in a moment.',
     retryable ? 503 : 502,
     returnTo
   );
-  if (retryable) response.headers.set('Retry-After', '2');
+  if (retryable) response.headers.set('Retry-After', String(retryAfterSeconds));
   return response;
 }
 
@@ -691,7 +698,7 @@ export async function finishFlow(
     const back = plainReturnPath(flow.returnTo);
     return withCleared(
       kind === 'retryable'
-        ? upstreamFailurePage(true, back)
+        ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds)
         : kind === 'denied'
           ? refusalPage('provider_refused', back)
           : upstreamFailurePage(false, back)

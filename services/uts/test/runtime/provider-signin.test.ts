@@ -557,9 +557,15 @@ describe('provider routes', () => {
       expect(await denied.text()).toContain('Start the sign-in again.');
       const broken = await callback({ kind: 'refused', reason: 'token_response' });
       expect(broken.status).toBe(502);
-      const retryable = await callback({ kind: 'retryable', reason: 'token_503' });
+      const retryable = await callback({
+        kind: 'retryable',
+        reason: 'token_503',
+        retryAfterSeconds: 30,
+      });
       expect(retryable.status).toBe(503);
-      expect(retryable.headers.get('Retry-After')).not.toBeNull();
+      expect(retryable.headers.get('Retry-After')).toBe('30');
+      const defaulted = await callback({ kind: 'retryable', reason: 'token_503' });
+      expect(defaulted.headers.get('Retry-After')).toBe('2');
       expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
         {
           event: 'uts.signin.provider_failed',
@@ -572,6 +578,12 @@ describe('provider routes', () => {
           provider: 'google',
           kind: 'refused',
           reason: 'token_response',
+        },
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'retryable',
+          reason: 'token_503',
         },
         {
           event: 'uts.signin.provider_failed',

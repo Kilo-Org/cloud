@@ -90,14 +90,21 @@ export function workosAuthorizationUrl(
 }
 
 /**
- * Why the provider side failed. `retryable`: the provider did not answer, or answered 5xx, so the
- * same sign-in can succeed later (a 503 page). `denied`: the provider answered the exchange with
- * a 4xx, or with an OAuth error code, so the code expired or was reused, or the provider refused
- * the user's authorization; the user starts again (a 400 page). `refused`: the provider's answer
- * failed its checks (an identity that does not verify, a body that does not parse), so the
- * upstream is broken rather than the sign-in (a 502 page).
+ * Why the provider side failed. `retryable`: the provider did not answer, answered 5xx, or asked
+ * the caller to slow down (429, or a 403 whose rate-limit budget is spent), so the same sign-in
+ * can succeed later (a 503 page with its retry delay). `denied`: the provider answered the
+ * exchange with a 4xx, or with an OAuth error code, so the code expired or was reused, or the
+ * provider refused the user's authorization; the user starts again (a 400 page). `refused`: the
+ * provider's answer failed its checks, or our client authentication is wrong (an identity that
+ * does not verify, a body that does not parse, a redirect, a 401), so the upstream is broken
+ * rather than the sign-in (a 502 page).
  */
-export type ProviderFailure = { kind: 'retryable' | 'denied' | 'refused'; reason: string };
+export type ProviderFailure = {
+  kind: 'retryable' | 'denied' | 'refused';
+  reason: string;
+  /** Seconds a retryable answer asked for; absent lets the page use its own default of two. */
+  retryAfterSeconds?: number;
+};
 
 export type IdentityResult =
   | { status: 'ok'; identity: ProviderIdentity }
@@ -106,9 +113,13 @@ export type IdentityResult =
 class ProviderError extends Error {
   override name = 'ProviderError';
   readonly failure: ProviderFailure;
-  constructor(kind: ProviderFailure['kind'], reason: string) {
+  constructor(kind: ProviderFailure['kind'], reason: string, retryAfterSeconds?: number) {
     super(reason);
-    this.failure = { kind, reason };
+    this.failure = {
+      kind,
+      reason,
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    };
   }
 }
 
@@ -131,13 +142,35 @@ function oauthErrorCode(body: unknown): string | null {
 
 type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
 
+/** The longest delay a sign-in page asks a browser to wait. */
+const MAX_RETRY_AFTER_SECONDS = 300;
+
 /**
- * One outbound call; a network failure, a timeout, a 5xx or a 429 (the provider's own rate limit)
- * is retryable. The failure reason is `<step>_<status>`, followed by `_<code>` when the body
- * carries an OAuth error code. An error code is a denial even with status 200, as GitHub answers
- * a refused code, and so is a 4xx: the provider refused the sign-in itself. A client
- * authentication error is our configuration, and a redirect (never followed) or a body without
- * the fields a provider must send is a broken upstream answer, so both are refusals.
+ * Seconds a retryable answer asks the user to wait: its `Retry-After`, else the time until
+ * GitHub's `x-ratelimit-reset`, clamped to one second and five minutes. Undefined when the answer
+ * names no valid delay, so the page asks for its default of two seconds.
+ */
+function retryAfterSeconds(response: Response): number | undefined {
+  const header = response.headers.get('Retry-After');
+  const retryAfter = header === null ? Number.NaN : Number(header);
+  const resetHeader = response.headers.get('x-ratelimit-reset');
+  const reset = resetHeader === null ? Number.NaN : Number(resetHeader);
+  const seconds = Number.isFinite(retryAfter)
+    ? retryAfter
+    : Number.isFinite(reset)
+      ? reset - Date.now() / 1000
+      : Number.NaN;
+  if (!Number.isFinite(seconds)) return undefined;
+  return Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS);
+}
+
+/**
+ * One outbound call; a network failure, a timeout, a 5xx, a 429 or a 403 with no rate-limit
+ * budget left is retryable, carrying the answer's own delay. The failure reason is
+ * `<step>_<status>`, followed by `_<code>` when the body carries an OAuth error code. A redirect
+ * (never followed), a 401 and a client-authentication error are refusals: our configuration or a
+ * broken upstream, never the user's sign-in. Any other OAuth error code (even with status 200, as
+ * GitHub answers a refused code) and any other 4xx are denials: the provider refused the sign-in.
  */
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
@@ -155,9 +188,19 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   const code = oauthErrorCode(body);
   const reason =
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
-  if (response.status >= 500 || response.status === 429)
-    throw new ProviderError('retryable', reason);
-  if (code === 'invalid_client' || code === 'unauthorized_client')
+  // A redirect is never followed: the upstream breaks its contract whatever the body says.
+  if (response.status >= 300 && response.status < 400) throw new ProviderError('refused', reason);
+  const rateLimited =
+    response.status === 429 ||
+    (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0');
+  if (response.status >= 500 || rateLimited)
+    throw new ProviderError('retryable', reason, retryAfterSeconds(response));
+  if (
+    response.status === 401 ||
+    code === 'invalid_client' ||
+    code === 'unauthorized_client' ||
+    code === 'incorrect_client_credentials'
+  )
     throw new ProviderError('refused', reason);
   if (code !== null || response.status >= 400) throw new ProviderError('denied', reason);
   if (!response.ok) throw new ProviderError('refused', reason);

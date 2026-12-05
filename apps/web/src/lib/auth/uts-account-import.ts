@@ -9,7 +9,10 @@ import {
   uts_auth_import_handoffs as handoffs,
   uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  hasPendingDeletionRequest,
+  isBlockedAccount,
+} from '@kilocode/web-shared/lib/user/account-status';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   ANACONDA_CLIENT_ID,
@@ -286,12 +289,12 @@ async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<b
     .select({
       blocked_reason: kilocode_users.blocked_reason,
       blocked_at: kilocode_users.blocked_at,
-      deleting: kilocode_users.account_deletion_requested_at,
+      account_deletion_requested_at: kilocode_users.account_deletion_requested_at,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId))
     .for('share');
-  return !!owner && !owner.deleting && !isBlockedAccount(owner);
+  return !!owner && !hasPendingDeletionRequest(owner) && !isBlockedAccount(owner);
 }
 
 function observationSupersedes(
@@ -653,6 +656,18 @@ export async function scheduleUtsAuthObservation(
     } catch {
       warnExceptInTest('Could not stage an authenticated Web account import observation');
     }
+  });
+}
+
+/** Records the proof UTS observed in its own authenticated callback for this exact method. */
+export async function recordUtsSignInObservation(
+  userId: string,
+  method: Method,
+  proof: UtsAuthMethodObservation
+): Promise<void> {
+  const settlement = { userId, method, acceptedAt: new Date().toISOString(), enqueue: false };
+  await withWebAuthorityWriter(async tx => {
+    if (await lockProofOwner(tx, userId)) await persistAcceptedProof(tx, settlement, proof);
   });
 }
 

@@ -33,7 +33,10 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  hasPendingDeletionRequest,
+  isBlockedAccount,
+} from '@kilocode/web-shared/lib/user/account-status';
 import { readUserAuthorityVersion, webAuthorityEnabled } from './web-authority-outbox';
 import { getWebCopyRpId } from './account-import-config';
 import {
@@ -51,9 +54,6 @@ import {
 import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
 
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
-
-// The resend window outlives both a sign-in code and its confirmation reservation.
-const DELETION_INTENT_HOLD_MS = 60 * 60_000;
 
 type SnapshotMode = 'manual' | 'bulk' | 'mirror';
 type Company = NonNullable<AccountImportRequest['sso_authority']>;
@@ -340,13 +340,7 @@ function readSnapshot(
         if (mirror) return deletion(version);
         return { outcome: 'no_available_account', reason: 'account_deletion_in_progress' } as const;
       }
-      const requestedAt = Date.parse(user.account_deletion_requested_at ?? '');
-      if (
-        user.account_deletion_requested_at &&
-        (mode !== 'bulk' ||
-          !Number.isFinite(requestedAt) ||
-          Date.now() - requestedAt < DELETION_INTENT_HOLD_MS)
-      ) {
+      if (hasPendingDeletionRequest(user)) {
         return { outcome: 'no_available_account', reason: 'account_deletion_requested' } as const;
       }
       // Receipt cleanup and disabling producers do not retire an accepted correction obligation.

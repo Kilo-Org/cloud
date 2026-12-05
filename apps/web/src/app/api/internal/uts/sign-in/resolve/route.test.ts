@@ -296,6 +296,93 @@ it('refuses first-time WorkOS signup when the connection is no longer active for
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+async function seedWorkosMember(requestedDeletionAt: string | null = null) {
+  const input = await seedWorkosSignup();
+  const id = randomUUID();
+  users.push(id);
+  await db.insert(kilocode_users).values(
+    defineTestUserInsert({
+      id,
+      google_user_email: input.email,
+      account_deletion_requested_at: requestedDeletionAt,
+    })
+  );
+  await db.insert(organization_memberships).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    role: 'member',
+  });
+  // Linked by Web before proof recording existed: the row carries no proof.
+  await db.insert(user_auth_provider).values({
+    provider: 'workos',
+    provider_account_id: input.subject,
+    kilo_user_id: id,
+    email: input.email,
+    avatar_url: '',
+  });
+  return { id, input };
+}
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+
+const workosProofOf = async (id: string) =>
+  (
+    await db.query.user_auth_provider.findFirst({
+      where: eq(user_auth_provider.kilo_user_id, id),
+      columns: { uts_import_proof: true },
+    })
+  )?.uts_import_proof;
+
+it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {
+  // A deletion request support no longer acts on does not hold the account.
+  const { id, input } = await seedWorkosMember(daysAgo(15));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: id,
+      sso_authority: {
+        app_organization_id: input.appOrganizationId,
+        role: 'member',
+        workos_connection_id: input.connection,
+        workos_organization_id: input.organization,
+      },
+      verified_identities: [
+        expect.objectContaining({
+          provider: 'workos',
+          provider_subject: input.subject,
+          workos_connection_id: input.connection,
+        }),
+      ],
+    })
+  );
+  expect(await workosProofOf(id)).toMatchObject({
+    provider: 'workos',
+    subject: input.subject,
+    clientId: input.clientId,
+    workosConnectionId: input.connection,
+    workosOrganizationId: input.organization,
+  });
+});
+
+it('records no WorkOS proof and copies nothing when WorkOS no longer ties the connection to the org', async () => {
+  const { id, input } = await seedWorkosMember();
+  jest.mocked(lookupSso).mockResolvedValue({
+    id: input.organization,
+    connectionIds: ['conn_replacement'],
+    verifiedDomains: [input.domain],
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('holds an account while support can still carry out its deletion request', async () => {
+  const { id, input } = await seedWorkosMember(daysAgo(13));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it.each(['blacklist', 'blocked TLD'] as const)(
   'applies the existing %s before first-time WorkOS signup',
   async gate => {

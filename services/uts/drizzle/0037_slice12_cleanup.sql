@@ -24,7 +24,7 @@
 -- Rollback is one-way: this removes the old Worker's SQL fallback. Apply it only after the
 -- Drizzle writers have held full rollout with no fallback traffic.
 --
--- 55 triggers, 250 functions.
+-- 54 triggers, 250 functions.
 --
 -- Three mixed guards lose their cross-table lookups but keep their row-local clauses. Replacing
 -- the bodies here keeps the surviving triggers attached to the narrowed checks.
@@ -122,8 +122,6 @@ DROP TRIGGER authority_holds_guard_resolve ON uts.authority_holds;
 DROP TRIGGER authority_holds_guard_saved_status ON uts.authority_holds;
 --> statement-breakpoint
 DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions;
---> statement-breakpoint
-DROP TRIGGER attestation_claim ON uts.code_attestations;
 --> statement-breakpoint
 DROP TRIGGER attestation_key_use ON uts.code_attestations;
 --> statement-breakpoint

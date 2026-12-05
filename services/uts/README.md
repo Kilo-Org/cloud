@@ -2508,7 +2508,7 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
 
 ### Retained SQL
 
-`0037_slice12_cleanup.sql` removes the legacy plpgsql surface that no caller reaches: 55
+`0037_slice12_cleanup.sql` removes the legacy plpgsql surface that no caller reaches: 54
 cross-table guard triggers and 250 uncalled functions. It applies only after the Drizzle writers
 hold full rollout, and it is one-way, because those routines were the old Worker's fallback.
 

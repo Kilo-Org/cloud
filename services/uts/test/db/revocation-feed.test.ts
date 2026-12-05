@@ -228,10 +228,21 @@ describe('the retained revocation guards', () => {
     await expect(
       new IdentityStore(app).transaction(async tx => {
         await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-          VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
+          VALUES ('unblocked_account', ${accountId}, now() + interval '5 minutes')`);
         await tx.execute(shorten);
       })
     ).rejects.toMatchObject({ sqlState: '23514' });
+    await new IdentityStore(app).transaction(async tx => {
+      await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+        VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
+      await tx.execute(shorten);
+    });
+    const shortened = await owner.query<{ minutes: number }>(
+      `SELECT round(extract(epoch FROM feed_expires_at - now()) / 60)::int AS minutes
+       FROM uts.revocations WHERE kind = 'blocked_account' AND subject_id = $1`,
+      [accountId]
+    );
+    expect(shortened.rows).toEqual([{ minutes: 10 }]);
     await owner.query(
       "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() - interval '61 seconds' WHERE id = $1",
       [accountId]

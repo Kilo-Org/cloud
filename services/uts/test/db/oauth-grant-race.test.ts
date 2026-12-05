@@ -78,7 +78,9 @@ async function capture() {
     );
     const pass = await insertGatePass(owner, account, 'third_party_approve');
     await owner.query(
-      `SELECT uts.save_third_party_client($1,'Fixture','{https://client.example.com/callback}','{}',NULL,600)`,
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'Fixture', '{https://client.example.com/callback}', '{}', now(), now() + interval '10 minutes')`,
       [client]
     );
     await owner.query(

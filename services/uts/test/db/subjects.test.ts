@@ -1992,7 +1992,7 @@ describe('round-1 review fixes', () => {
     const oldHandle = randomBytes(32);
     const oldSession = await insertBrowserSession(owner, accountId);
     await owner.query(
-      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '1 minute' WHERE id = $1",
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '1 minute', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
       [oldSession, oldHandle]
     );
     expect(await live(oldHandle)).not.toBeNull();
@@ -2004,7 +2004,7 @@ describe('round-1 review fixes', () => {
     const newHandle = randomBytes(32);
     const newSession = await insertBrowserSession(owner, accountId);
     await owner.query(
-      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second' WHERE id = $1",
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
       [newSession, newHandle]
     );
     expect(await live(newHandle)).not.toBeNull();
